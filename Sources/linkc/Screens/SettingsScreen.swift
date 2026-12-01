@@ -69,6 +69,28 @@ struct SettingsScreen: View {
                     }
 
                     let refresher = model.coordinator?.modelListRefresher
+                    SectionHeader(title: "PROVIDERS").padding(.top, 6)
+                    Text("linkC never routes, delegates or hands off work to a provider that is off, and leaves it out of every menu. Sessions already open keep running.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                    ForEach(AgentKind.peers, id: \.self) { agent in
+                        SettingRow(title: agent.displayName, detail: "") {
+                            Toggle(agent.displayName, isOn: Binding(
+                                get: { model.preferences.agentModels.isEnabled(agent) },
+                                set: { isOn in
+                                    model.preferences.agentModels.setEnabled(isOn, for: agent)
+                                    // Its CLI was not listed while it was off.
+                                    if isOn { Task { await refresher?.refreshNow() } }
+                                }
+                            ))
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .labelsHidden()
+                        }
+                    }
+
                     HStack {
                         SectionHeader(title: "MODELS")
                         if refresher?.isRefreshing == true {
@@ -99,7 +121,8 @@ struct SettingsScreen: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 4)
                     }
-                    ForEach([AgentKind.claude, .codex, .agy, .grok, .opencode, .kilo, .crush], id: \.self) { agent in
+                    let tiered: [AgentKind] = [.claude, .codex, .agy, .grok, .opencode, .kilo, .crush]
+                    ForEach(tiered.filter(model.preferences.agentModels.isEnabled), id: \.self) { agent in
                         let lists = refresher?.lists ?? [:]
                         let choices = TierModelChoices.make(
                             agent: agent, lists: lists, settings: model.preferences.agentModels,
@@ -461,9 +484,11 @@ private struct SettingRow<Control: View>: View {
                 Text(title)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
-                Text(detail)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                }
             }
             Spacer(minLength: 12)
             control()

@@ -211,7 +211,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.store.updateState(id: session.id, to: .ready)
         let inbox = InboxStore(workspaceRoot: tempDir.path)
         let first = try inbox.enqueue(from: .claude, to: .agy, kind: .peerNote, body: "first")
-        let command = try inbox.enqueue(from: .agy, to: .agy, kind: .command, body: "/model gemini-3.8-flash-low")
+        let command = try inbox.enqueue(from: .agy, to: .agy, kind: .command, body: "/model gemini-4-hydrogen-low")
         let last = try inbox.enqueue(from: .claude, to: .agy, kind: .peerNote, body: "last")
         coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
         XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [first.prompt])
@@ -2947,7 +2947,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
     private func delegateAndGate(_ repo: URL, _ coordinator: AppCoordinator) async throws -> TaskRecord {
         let inbox = InboxStore(workspaceRoot: repo.path)
         let delegator = MCPServer(workspaceRoot: repo.path, environment: ["LINKC_AGENT": "claude"],
-                                   ancestorResolver: { _ in nil }, sessionResolver: { nil }, usageReaders: [:], modelLists: TestModelLists.none)
+                                   ancestorResolver: { _ in nil }, modelSettings: { .seeded }, sessionResolver: { nil }, usageReaders: [:], modelLists: TestModelLists.none)
         let base = try runGit(["rev-parse", "HEAD"], in: repo)
         let delegated = try mcpCall(delegator, "linkc_delegate_task", [
             "to": "codex", "prompt": "Make check.sh pass", "tier": "deep",
@@ -2971,7 +2971,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         try runGit(["commit", "-q", "-m", "worker"], in: repo)
         let sha = try runGit(["rev-parse", "HEAD"], in: repo)
         let worker = MCPServer(workspaceRoot: repo.path, environment: ["LINKC_AGENT": "codex"],
-                                ancestorResolver: { _ in nil }, sessionResolver: { nil }, usageReaders: [:], modelLists: TestModelLists.none)
+                                ancestorResolver: { _ in nil }, modelSettings: { .seeded }, sessionResolver: { nil }, usageReaders: [:], modelLists: TestModelLists.none)
         let reported = try mcpCall(worker, "linkc_complete_task", ["task_id": task.id, "status": "done", "summary": "worker change", "sha": sha])
         XCTAssertFalse(reported.isError, reported.text)
         return sha
@@ -3425,7 +3425,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let session = try coordinator.newSession(cwd: ws, agent: .agy, mode: .new, tier: .deep)
         coordinator.store.updateState(id: session.id, to: .ready)
 
-        _ = try inbox.enqueue(from: .agy, to: .agy, kind: .command, body: "/model gemini-3.8-flash-low")
+        _ = try inbox.enqueue(from: .agy, to: .agy, kind: .command, body: "/model gemini-4-hydrogen-low")
         coordinator.processPendingMessages(workspacePath: ws)
         XCTAssertEqual(coordinator.store.session(id: session.id)?.modelTier, .light)
 

@@ -575,8 +575,11 @@ final class AppModel {
     /// The empty state shows up to three recent launch folders as chips.
     var recentFolders: [String] { Array((recents?.paths ?? []).prefix(3)) }
 
+    /// The agent the empty state starts: Claude, or the first one on when Claude is off.
+    var defaultAgent: AgentKind? { preferences.agentModels.enabledPeers.first }
+
     /// The chips' launch path: a new session in a known folder, no picker in the way.
-    func startSession(in cwd: String, agent: AgentKind = .claude) {
+    func startSession(in cwd: String, agent: AgentKind) {
         guard let coordinator else { return }
         do {
             lastError = nil
@@ -1438,7 +1441,7 @@ final class AppModel {
         coordinator?.shutdown()
     }
 
-    func newSession(agent: AgentKind = .claude, mode: LaunchMode = .new) {
+    func newSession(agent: AgentKind, mode: LaunchMode) {
         guard let coordinator else { return }
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()

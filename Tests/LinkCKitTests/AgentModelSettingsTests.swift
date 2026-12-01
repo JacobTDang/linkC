@@ -12,9 +12,9 @@ final class AgentModelSettingsTests: XCTestCase {
         XCTAssertEqual(s.model(for: .codex, tier: .light), "gpt-5.6-luna")
         XCTAssertEqual(s.model(for: .codex, tier: .standard), "gpt-5.6-sol")
         XCTAssertEqual(s.model(for: .codex, tier: .deep), "gpt-6-astra")
-        XCTAssertEqual(s.model(for: .agy, tier: .light), "gemini-3.8-flash-low")
-        XCTAssertEqual(s.model(for: .agy, tier: .standard), "gemini-3.8-flash-medium")
-        XCTAssertEqual(s.model(for: .agy, tier: .deep), "gemini-3.1-pro-high")
+        XCTAssertEqual(s.model(for: .agy, tier: .light), "gemini-4-hydrogen-low")
+        XCTAssertEqual(s.model(for: .agy, tier: .standard), "gemini-4-hydrogen-medium")
+        XCTAssertEqual(s.model(for: .agy, tier: .deep), "gemini-4-hydrogen-high")
         XCTAssertEqual(s.defaultTier(for: .codex), .standard)
     }
 

@@ -28,11 +28,17 @@ public struct AgentModelSettings: Codable, Sendable, Equatable {
     /// Tier → effort, per agent. Absent for agents that cannot take an effort from linkC.
     public private(set) var efforts: [String: [String: ReasoningEffort]]
 
+    /// The agents turned off in Settings > Providers, by `AgentKind.rawValue`; one this build does not
+    /// know is kept. Off rather than on, so an agent a later build adds starts out on.
+    public private(set) var disabledAgents: Set<String>
+
     public init(
         models: [String: [String: String]],
         defaultTiers: [String: String],
-        efforts: [String: [String: ReasoningEffort]] = [:]
+        efforts: [String: [String: ReasoningEffort]] = [:],
+        disabledAgents: Set<String> = []
     ) {
+        self.disabledAgents = disabledAgents
         self.models = models
         self.defaultTiers = defaultTiers
         self.efforts = efforts
@@ -56,7 +62,7 @@ public struct AgentModelSettings: Codable, Sendable, Equatable {
             AgentKind.claude.rawValue: ["light": "haiku", "standard": "sonnet", "deep": "opus"],
             AgentKind.codex.rawValue: ["light": "gpt-5.6-luna", "standard": "gpt-5.6-sol", "deep": "gpt-6-astra"],
             AgentKind.agy.rawValue: [
-                "light": "gemini-3.8-flash-low", "standard": "gemini-3.8-flash-medium", "deep": "gemini-3.1-pro-high"
+                "light": "gemini-4-hydrogen-low", "standard": "gemini-4-hydrogen-medium", "deep": "gemini-4-hydrogen-high"
             ],
             AgentKind.grok.rawValue: ["light": "grok-4.7-low", "standard": "grok-4.7-medium", "deep": "grok-4.7-xhigh"],
             AgentKind.opencode.rawValue: [
@@ -98,6 +104,28 @@ public struct AgentModelSettings: Codable, Sendable, Equatable {
             ]
         }()
     )
+
+    /// Whether linkC may use `agent` at all. The shell is not a provider, so it is always on.
+    public func isEnabled(_ agent: AgentKind) -> Bool {
+        agent == .shell || !disabledAgents.contains(agent.rawValue)
+    }
+
+    /// The agents that are on, in `AgentKind.peers` order.
+    public var enabledPeers: [AgentKind] { AgentKind.peers.filter(isEnabled) }
+
+    /// Turns `agent` on or off. Its models stay as they are for when it comes back.
+    public mutating func setEnabled(_ enabled: Bool, for agent: AgentKind) {
+        if enabled {
+            disabledAgents.remove(agent.rawValue)
+        } else {
+            disabledAgents.insert(agent.rawValue)
+        }
+    }
+
+    /// Why `agent` cannot be used, or nil when it is on.
+    public func disabledRefusal(for agent: AgentKind) -> String? {
+        isEnabled(agent) ? nil : "\(agent.displayName) is turned off in linkC's Settings > Providers"
+    }
 
     /// The model id to launch, or nil when this agent has no model for this tier — the caller
     /// refuses rather than substituting one.

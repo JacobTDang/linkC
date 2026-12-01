@@ -10,7 +10,7 @@ final class MCPServerTests: XCTestCase {
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("linkc-mcp-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        server = MCPServer(workspaceRoot: tempDir.path, environment: ["LINKC_AGENT": "claude"], ancestorResolver: { _ in nil }, sessionResolver: { nil }, usageReaders: [:], kiloModels: { _ in [] }, modelLists: TestModelLists.none)
+        server = MCPServer(workspaceRoot: tempDir.path, environment: ["LINKC_AGENT": "claude"], ancestorResolver: { _ in nil }, modelSettings: { .seeded }, sessionResolver: { nil }, usageReaders: [:], kiloModels: { _ in [] }, modelLists: TestModelLists.none)
     }
 
     override func tearDownWithError() throws {
@@ -574,7 +574,7 @@ final class MCPServerTests: XCTestCase {
             },
             environment: ["LINKC_AGENT": "claude"],
             ancestorResolver: { _ in nil },
-            sessionResolver: { nil },
+            modelSettings: { .seeded }, sessionResolver: { nil },
             usageReaders: [:],
             kiloModels: { _ in [] }, modelLists: TestModelLists.none
         )

@@ -35,6 +35,8 @@ public final class ModelListRefresher {
     @ObservationIgnored private let cache: ModelListCache
     @ObservationIgnored private let runner: Runner
     @ObservationIgnored private let authRunner: Runner?
+    /// Whether the user has an agent on: the CLI of one turned off is never run.
+    @ObservationIgnored private let isEnabled: @MainActor @Sendable (AgentKind) -> Bool
     @ObservationIgnored private let sleep: Sleeper
     @ObservationIgnored private let authSleep: Sleeper
     @ObservationIgnored private let interval: Duration
@@ -51,6 +53,7 @@ public final class ModelListRefresher {
         cache: ModelListCache = .applicationSupport,
         runner: @escaping Runner = ModelListRefresher.liveRunner,
         authRunner: Runner? = nil,
+        isEnabled: @escaping @MainActor @Sendable (AgentKind) -> Bool = { _ in true },
         sleep: @escaping Sleeper = { try await Task.sleep(for: $0) },
         authSleep: @escaping Sleeper = { try await Task.sleep(for: $0) },
         interval: Duration = ModelListRefresher.defaultInterval,
@@ -60,6 +63,7 @@ public final class ModelListRefresher {
         self.cache = cache
         self.runner = runner
         self.authRunner = authRunner
+        self.isEnabled = isEnabled
         self.sleep = sleep
         self.authSleep = authSleep
         self.interval = interval
@@ -78,7 +82,7 @@ public final class ModelListRefresher {
             authLoopTask = Task { [weak self] in
                 while !Task.isCancelled {
                     guard let self else { return }
-                    await self.checkOpenCodeAuth()
+                    if self.isEnabled(.opencode) { await self.checkOpenCodeAuth() }
                     do {
                         try await self.authSleep(self.authInterval)
                     } catch is CancellationError {
@@ -156,6 +160,16 @@ public final class ModelListRefresher {
         }
         isRefreshing = true
         defer { isRefreshing = false }
+        while true {
+            let listed = ModelListParser.listedAgents.filter(isEnabled)
+            await refresh(listed)
+            // An agent turned on while this ran is listed now, not hours later.
+            guard !Task.isCancelled,
+                  ModelListParser.listedAgents.contains(where: { isEnabled($0) && !listed.contains($0) }) else { return }
+        }
+    }
+
+    private func refresh(_ agents: [AgentKind]) async {
 
         let cacheWasUnreadable: String?
         var working = lists
@@ -170,7 +184,7 @@ public final class ModelListRefresher {
         let stamped = now()
         // One `cursor-agent models` run serves Cursor and Grok.
         var cursorRun: Result<String, Error>?
-        for agent in ModelListParser.listedAgents {
+        for agent in agents {
             do {
                 let output: String
                 if agent == .cursor || agent == .grok {

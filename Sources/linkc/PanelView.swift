@@ -285,41 +285,45 @@ struct ChromeGlyph: View {
 struct LauncherMenu: View {
     let model: AppModel
 
+    private static let startable: [AgentKind] = [.claude, .agy, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .codex]
+    private static let continuable: [AgentKind] = [.claude, .agy, .cursor, .grok, .freebuff, .kilo, .opencode, .codex]
+    private static let resumable: [AgentKind] = [.claude, .agy, .cursor, .grok, .codex]
+
+    private static func name(_ kind: AgentKind) -> String {
+        switch kind {
+        case .agy: return "Antigravity (agy)"
+        case .cursor: return "Cursor Agent"
+        default: return kind.shortName
+        }
+    }
+
+    /// `agents` without the ones turned off in Settings > Providers.
+    private func enabled(_ agents: [AgentKind]) -> [AgentKind] {
+        agents.filter(model.preferences.agentModels.isEnabled)
+    }
+
     @State private var hovering = false
 
     var body: some View {
         Menu {
             Section("Autonomous Agent") {
-                Button("New Claude session…") { model.newSession(agent: .claude, mode: .new) }
-                Button("New Antigravity (agy) session…") { model.newSession(agent: .agy, mode: .new) }
-                Button("New Cursor Agent session…") { model.newSession(agent: .cursor, mode: .new) }
-                Button("New Grok session…") { model.newSession(agent: .grok, mode: .new) }
-                Button("New OpenCode session…") { model.newSession(agent: .opencode, mode: .new) }
-                Button("New Freebuff session…") { model.newSession(agent: .freebuff, mode: .new) }
-                Button("New Kilo session…") { model.newSession(agent: .kilo, mode: .new) }
-                Button("New Crush session…") { model.newSession(agent: .crush, mode: .new) }
-                Button("New Codex session…") { model.newSession(agent: .codex, mode: .new) }
+                ForEach(enabled(Self.startable), id: \.self) { kind in
+                    Button("New \(Self.name(kind)) session…") { model.newSession(agent: kind, mode: .new) }
+                }
             }
             Section("Terminal") {
                 Button("New terminal (zsh)…") { model.newShellTerminal() }
             }
             Divider()
             Menu("Continue last…") {
-                Button("Claude") { model.newSession(agent: .claude, mode: .continueLast) }
-                Button("Antigravity (agy)") { model.newSession(agent: .agy, mode: .continueLast) }
-                Button("Cursor Agent") { model.newSession(agent: .cursor, mode: .continueLast) }
-                Button("Grok") { model.newSession(agent: .grok, mode: .continueLast) }
-                Button("Freebuff") { model.newSession(agent: .freebuff, mode: .continueLast) }
-                Button("Kilo") { model.newSession(agent: .kilo, mode: .continueLast) }
-                Button("OpenCode") { model.newSession(agent: .opencode, mode: .continueLast) }
-                Button("Codex") { model.newSession(agent: .codex, mode: .continueLast) }
+                ForEach(enabled(Self.continuable), id: \.self) { kind in
+                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .continueLast) }
+                }
             }
             Menu("Resume…") {
-                Button("Claude") { model.newSession(agent: .claude, mode: .resume) }
-                Button("Antigravity (agy)") { model.newSession(agent: .agy, mode: .resume) }
-                Button("Cursor Agent") { model.newSession(agent: .cursor, mode: .resume) }
-                Button("Grok") { model.newSession(agent: .grok, mode: .resume) }
-                Button("Codex") { model.newSession(agent: .codex, mode: .resume) }
+                ForEach(enabled(Self.resumable), id: \.self) { kind in
+                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .resume) }
+                }
             }
             Divider()
             Button("Quit linkC") { NSApplication.shared.terminate(nil) }
@@ -421,26 +425,33 @@ private struct EmptyStateView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.top, 3)
-            Button("New session") { model.newSession(mode: .new) }
-                .buttonStyle(PrimaryButtonStyle())
-                .padding(.top, 18)
-            HStack(spacing: 6) {
-                QuietLink("Continue last") { model.newSession(mode: .continueLast) }
-                Text("·")
+            if let agent = model.defaultAgent {
+                Button("New session") { model.newSession(agent: agent, mode: .new) }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .padding(.top, 18)
+                HStack(spacing: 6) {
+                    QuietLink("Continue last") { model.newSession(agent: agent, mode: .continueLast) }
+                    Text("·")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textTertiary)
+                    QuietLink("Resume…") { model.newSession(agent: agent, mode: .resume) }
+                }
+                .padding(.top, 10)
+            } else {
+                Text("Every provider is off. Turn one on in Settings > Providers.")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.textTertiary)
-                QuietLink("Resume…") { model.newSession(mode: .resume) }
+                    .padding(.top, 18)
             }
-            .padding(.top, 10)
-            if !model.recentFolders.isEmpty {
-                jumpBackIn.padding(.top, 26)
+            if let agent = model.defaultAgent, !model.recentFolders.isEmpty {
+                jumpBackIn(agent).padding(.top, 26)
             }
         }
     }
 
     /// The void gains function: the last few launch folders as one-tap session starters —
     /// no folder picker in the way.
-    private var jumpBackIn: some View {
+    private func jumpBackIn(_ agent: AgentKind) -> some View {
         VStack(spacing: 8) {
             Text("JUMP BACK IN")
                 .font(.system(size: 9, weight: .bold))
@@ -450,7 +461,8 @@ private struct EmptyStateView: View {
                 ForEach(model.recentFolders, id: \.self) { path in
                     FolderChip(
                         path: path,
-                        action: { model.startSession(in: path) },
+                        action: { model.startSession(in: path, agent: agent) },
+                        agents: model.preferences.agentModels.enabledPeers,
                         onStartWith: { agent in model.startSession(in: path, agent: agent) }
                     )
                 }
@@ -476,6 +488,8 @@ private struct HeroGlyph: View {
 private struct FolderChip: View {
     let path: String
     let action: () -> Void
+    /// The agents the context menu offers.
+    var agents: [AgentKind] = []
     var onStartWith: ((AgentKind) -> Void)? = nil
 
     @State private var hovering = false
@@ -507,7 +521,7 @@ private struct FolderChip: View {
         .onHover { hovering = $0 }
         .help("Start a new session in \(name)")
         .contextMenu {
-            ForEach(AgentKind.allCases.filter { $0 != .shell }, id: \.self) { kind in
+            ForEach(agents, id: \.self) { kind in
                 Button("Start with \(kind.displayName)") {
                     onStartWith?(kind)
                 }

@@ -595,7 +595,8 @@ public final class AppCoordinator {
             sharedBrowserEnabled: sharedBrowserEnabled,
             defaults: .standard,
             modelSettings: modelSettings,
-            modelListRefresher: ModelListRefresher(authRunner: ModelListRefresher.liveAuthRunner),
+            modelListRefresher: ModelListRefresher(
+                authRunner: ModelListRefresher.liveAuthRunner, isEnabled: { modelSettings().isEnabled($0) }),
             usageReaders: MCPServer.defaultUsageReaders(),
             mcpWorkspaces: { MCPWorkspaceRegistry.applicationSupport.liveWorkspaces() },
             knownProjectsFile: .applicationSupport,
@@ -1290,6 +1291,9 @@ public final class AppCoordinator {
         asWorker: Bool = false,
         select: Bool
     ) throws -> Session {
+        if let refusal = modelSettings().disabledRefusal(for: agent) {
+            throw LinkCError.process(refusal)
+        }
         // A tier or model only ever pins a brand-new process. For Codex, `.continueLast`/`.resume`
         // argv starts with the `resume` subcommand (see AgentDescriptor), so appending `--model <id>`
         // after it — as this function does for `.new` — would land the flag after the subcommand

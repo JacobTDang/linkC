@@ -345,7 +345,7 @@ private struct ProjectRow: View {
             HStack(spacing: 6) {
                 if hovering {
                     Menu {
-                        ForEach(AgentKind.allCases.filter { $0 != .shell }, id: \.self) { kind in
+                        ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
                             Button("Add \(kind.displayName)") { model.spawnTeammate(in: project.path, agent: kind) }
                         }
                         Divider()
@@ -445,7 +445,7 @@ private struct SessionRow: View {
         .draggable(LinkCTerminalDrag(id: row.id))
         .contextMenu {
             Menu("Hand off to") {
-                ForEach(AgentKind.allCases.filter { $0 != .shell }, id: \.self) { kind in
+                ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
                     Menu(kind.displayName) {
                         if kind != .cursor && kind != .freebuff {
                             ForEach(ModelTier.resolutionOrder, id: \.self) { tier in
@@ -692,7 +692,7 @@ private struct EarlierSessionRow: View {
             }
         }
         .contextMenu {
-            ForEach(AgentKind.allCases.filter { $0 != .shell }, id: \.self) { kind in
+            ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
                 Button("Restore as \(kind.displayName)") { model.restore(session, as: kind) }
             }
         }

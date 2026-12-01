@@ -64,7 +64,7 @@ struct ProjectTabStrip: View {
                 }
                 .frame(height: 30)
                 Menu {
-                    ForEach(AgentKind.allCases.filter { $0 != .shell }, id: \.self) { kind in
+                    ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
                         Button("Add \(kind.displayName)") {
                             if let project = model.currentProject { model.spawnTeammate(in: project, agent: kind) }
                         }

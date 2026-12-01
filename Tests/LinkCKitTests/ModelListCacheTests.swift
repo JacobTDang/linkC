@@ -68,7 +68,7 @@ final class ModelListCacheTests: XCTestCase {
                 fetchedAt: Date(),
                 error: nil),
         ]
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         settings.setModel("hand-typed-id", for: .agy, tier: .deep)
         let available = ModelListCache.available(for: .agy, lists: lists, settings: settings)
         XCTAssertEqual(available.map(\.id), [
@@ -80,7 +80,7 @@ final class ModelListCacheTests: XCTestCase {
     }
 
     func testAvailableUsesFixedListWhenNoCache() {
-        let available = ModelListCache.available(for: .claude, lists: [:], settings: .seeded)
+        let available = ModelListCache.available(for: .claude, lists: [:], settings: .seededOnFlash)
         XCTAssertEqual(available.map(\.id), ["haiku", "sonnet", "opus"])
     }
 
@@ -91,7 +91,7 @@ final class ModelListCacheTests: XCTestCase {
                 fetchedAt: nil,
                 error: nil),
         ]
-        let available = ModelListCache.available(for: .claude, lists: lists, settings: .seeded)
+        let available = ModelListCache.available(for: .claude, lists: lists, settings: .seededOnFlash)
         XCTAssertEqual(available.map(\.id), ["Sonnet", "haiku", "opus"])
     }
 }

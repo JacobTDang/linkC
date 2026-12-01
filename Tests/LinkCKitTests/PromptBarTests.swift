@@ -65,7 +65,7 @@ final class PromptBarTests: XCTestCase {
     private func makeBar(
         installed: [AgentKind],
         gate: Gate? = nil,
-        settings: AgentModelSettings = .seeded,
+        settings: AgentModelSettings = .seededOnFlash,
         lists: @escaping @Sendable () throws -> [AgentKind: AgentModelList] = TestModelLists.none,
         clock: ManualClock,
         gatherings: Count = Count(),
@@ -183,7 +183,7 @@ final class PromptBarTests: XCTestCase {
 
     /// A tier model the free-model rules refuse: the line says which model and why.
     func testARefusedModelIsNamedInTheLine() async {
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         settings.setModel("opencode/paid-model", for: .opencode, tier: .standard)
         let clock = ManualClock()
         let bar = makeBar(installed: [.opencode], settings: settings, clock: clock)
@@ -268,7 +268,7 @@ final class PromptBarTests: XCTestCase {
         let current = OnScreen()
         current.folder = folder
         let services = PromptBar.Services(
-            folder: { current.folder }, settings: { .seeded },
+            folder: { current.folder }, settings: { .seededOnFlash },
             inputs: { folder in
                 RouteInputs(
                     isInstalled: { [.claude, .codex].contains($0) },
@@ -294,7 +294,7 @@ final class PromptBarTests: XCTestCase {
     /// A limited agent, a refused one, Cursor and Freebuff are never offered.
     func testTabCyclesOnlyThroughTheEligibleAgents() async throws {
         try inbox.recordLimit(agent: .claude, reason: "usage cap", cooldown: 3600)
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         settings.setModel("gemini-9-gone", for: .agy, tier: .standard)
         let clock = ManualClock()
         let bar = makeBar(
@@ -351,7 +351,7 @@ final class PromptBarTests: XCTestCase {
     /// A new preview that no longer lists the agent picked by hand drops it: the line goes back to the
     /// router's pick and says why the hand pick went.
     func testAnAgentPickedByHandIsDroppedWhenItCanNoLongerTakeTheTask() async {
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         settings.setModel("", for: .codex, tier: .light)
         let clock = ManualClock()
         let bar = makeBar(installed: [.claude, .codex], settings: settings, clock: clock)
@@ -408,7 +408,7 @@ final class PromptBarTests: XCTestCase {
         let clock = ManualClock()
         let listings = Count()
         let launches = Launches()
-        let opencode = AgentModelSettings.seeded.model(for: .opencode, tier: .light)!
+        let opencode = AgentModelSettings.seededOnFlash.model(for: .opencode, tier: .light)!
         let bar = makeBar(
             installed: [.codex, .opencode], clock: clock, listings: listings, listing: [opencode], launches: launches)
 
@@ -549,7 +549,7 @@ final class PromptBarTests: XCTestCase {
 
     func testWithNoProjectOnScreenEnterSaysSo() async {
         let services = PromptBar.Services(
-            folder: { nil }, settings: { .seeded },
+            folder: { nil }, settings: { .seededOnFlash },
             inputs: { _ in RouteInputs(isInstalled: { _ in true }, liveLimits: { _ in [] }, usageReaders: [:], agentsOpen: { ([], nil) }) },
             readLists: TestModelLists.none, listFolder: { _, _ in [] }, open: { _ in "S-1" })
         let bar = PromptBar(services: services, clock: ManualClock(), debounce: .milliseconds(250))
@@ -564,7 +564,7 @@ final class PromptBarTests: XCTestCase {
 
     /// A coordinator whose agents are stand-ins that wait like an idle agent.
     private func makeCoordinator(
-        settings: AgentModelSettings = .seeded,
+        settings: AgentModelSettings = .seededOnFlash,
         modelLists: @escaping @MainActor @Sendable () throws -> [AgentKind: AgentModelList] = { [:] },
         usageReaders: [AgentKind: MCPServer.UsageReader] = [:]
     ) -> AppCoordinator {
@@ -631,13 +631,13 @@ final class PromptBarTests: XCTestCase {
     /// OpenCode launches the Go copy of its tier model when OpenCode lists one: the preview names that
     /// model, the one the session runs.
     func testThePreviewNamesTheOpenCodeGoModelTheSessionLaunchesWith() async throws {
-        let configured = try XCTUnwrap(AgentModelSettings.seeded.model(for: .opencode, tier: .light))
+        let configured = try XCTUnwrap(AgentModelSettings.seededOnFlash.model(for: .opencode, tier: .light))
         let go = "opencode-go/" + configured.dropFirst("opencode/".count)
         let listed: [AgentKind: AgentModelList] = [.opencode: AgentModelList(
             models: [ListedModel(id: configured, name: configured), ListedModel(id: go, name: go)],
             fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))]
         // Only OpenCode has models, so the task goes to it.
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         for agent in AgentKind.allCases where agent != .opencode {
             for tier in ModelTier.allCases { settings.setModel("", for: agent, tier: tier) }
         }
@@ -676,7 +676,7 @@ final class PromptBarTests: XCTestCase {
 
     /// The tier has no model for the agent: nothing opens on some other model, and the error says where to set one.
     func testOpenRoutedRefusesATierWithNoModel() {
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         settings.setModel("", for: .codex, tier: .standard)
         let coordinator = makeCoordinator(settings: settings)
         defer { coordinator.shutdown() }
@@ -742,11 +742,11 @@ final class PromptBarTests: XCTestCase {
             inboxStore: inbox,
             environment: ["LINKC_AGENT": "claude"],
             ancestorResolver: { _ in nil },
-            modelSettings: { .seeded },
+            modelSettings: { .seededOnFlash },
             sessionResolver: { nil },
             usageReaders: [.claude: tight],
             isAgentInstalled: { _ in true },
-            openCodeModels: { _ in [AgentModelSettings.seeded.model(for: .opencode, tier: .standard)!] },
+            openCodeModels: { _ in [AgentModelSettings.seededOnFlash.model(for: .opencode, tier: .standard)!] },
             kiloModels: { _ in [] },
             modelLists: TestModelLists.none,
             knownProjects: knownProjects)

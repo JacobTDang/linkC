@@ -93,7 +93,7 @@ final class MCPServerHandoffTests: XCTestCase {
 
     /// The tool writes where only a linkC that knows handoffs reads.
     func testTheToolWritesToTheHandoffFolder() {
-        let srv = MCPServer(workspaceRoot: tempDir.path, environment: ["LINKC_AGENT": "claude"])
+        let srv = MCPServer(workspaceRoot: tempDir.path, environment: ["LINKC_AGENT": "claude"], modelSettings: { .seeded })
         XCTAssertEqual(srv.handoffRequests.directory, OpenRequestStore.handoffApplicationSupport.directory)
     }
 

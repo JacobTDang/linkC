@@ -1222,6 +1222,7 @@ public final class MCPServer: Sendable {
                 }
 
             case "linkc_get_models":
+                let settings = modelSettings()
                 let targetAgents: [AgentKind]
                 if let agentStr = args["agent"] as? String, !agentStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     guard let a = AgentKind(rawValue: agentStr.lowercased()) else {
@@ -1230,12 +1231,14 @@ public final class MCPServer: Sendable {
                     guard a != .shell else {
                         return toolResultResponse(id: id, text: "Error: Shell does not support AI models.", isError: true)
                     }
+                    if let refusal = settings.disabledRefusal(for: a) {
+                        return toolResultResponse(id: id, text: "Error: \(refusal).", isError: true)
+                    }
                     targetAgents = [a]
                 } else {
-                    targetAgents = AgentKind.peers
+                    targetAgents = settings.enabledPeers
                 }
 
-                let settings = modelSettings()
                 let lists: [AgentKind: AgentModelList]
                 do {
                     lists = try modelLists()
@@ -1335,7 +1338,9 @@ public final class MCPServer: Sendable {
                 let now = Date()
                 var text = "# Agent Usage\n\n"
 
-                for agent in [AgentKind.codex, .claude] + AgentKind.peers.filter({ $0 != .codex && $0 != .claude }) {
+                let usageOrder = [AgentKind.codex, .claude] + AgentKind.peers.filter { $0 != .codex && $0 != .claude }
+                let settings = modelSettings()
+                for agent in usageOrder where settings.isEnabled(agent) {
                     let usage = usageReaders[agent]?() ?? .unavailable(agent, reason: "no usage reader configured for this agent")
                     text += Self.renderUsageSection(usage, now: now)
                 }
@@ -1654,7 +1659,7 @@ public final class MCPServer: Sendable {
             caveat = " (The model lists could not be read: \(error).)"
         }
         var parts: [String] = []
-        for peer in AgentKind.peers where !peer.isLongTaskOnly {
+        for peer in settings.enabledPeers where !peer.isLongTaskOnly {
             let pools = ModelPool.pools(for: peer)
             if !pools.isEmpty {
                 let peerLimits = try inboxStore.liveLimits(agent: peer, timeout: lockTimeout)
@@ -1964,6 +1969,9 @@ public final class MCPServer: Sendable {
         guard toAgent != .shell else {
             return toolResultResponse(id: id, text: "Error: Cannot hand off to shell. Target an AI agent (\(AgentKind.peerList)).", isError: true)
         }
+        if let refusal = modelSettings().disabledRefusal(for: toAgent) {
+            return toolResultResponse(id: id, text: "Error: \(refusal). Pick another agent.", isError: true)
+        }
 
         let modelArg: String?
         if let raw = args["model"] {
@@ -2226,6 +2234,9 @@ public final class MCPServer: Sendable {
         }
         guard toAgent != .shell else {
             return toolResultResponse(id: id, text: "Error: Cannot delegate tasks to interactive terminal shell. Target an AI CLI agent (\(AgentKind.peerList)).", isError: true)
+        }
+        if let refusal = settings.disabledRefusal(for: toAgent) {
+            return toolResultResponse(id: id, text: "Error: \(refusal). Pick another agent.", isError: true)
         }
         if isQuestion, toAgent == .freebuff {
             return toolResultResponse(id: id, text: "Error: Freebuff is for long-running work; ask another agent.", isError: true)

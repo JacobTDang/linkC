@@ -132,7 +132,9 @@ public struct LiveSharedBrowserDevTools: SharedBrowserDevTools {
     public func pageTargets(port: Int) async throws -> [PageTarget] {
         let (data, status) = try await get("/json/version", port: port)
         guard status == 200 else { throw LinkCError.process("Chrome answered /json/version with HTTP \(status)") }
-        let reply = try await call("Target.getTargets", on: try Self.browserSocket(in: data))
+        let reply = try await DevToolsSocket.call(
+            "Target.getTargets", on: try Self.browserSocket(in: data),
+            timeout: session.configuration.timeoutIntervalForRequest)
         return try Self.pages(inTargets: reply)
     }
 
@@ -167,41 +169,6 @@ public struct LiveSharedBrowserDevTools: SharedBrowserDevTools {
             guard let id = info["targetId"] as? String else { return nil }
             let opener = (info["openerId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             return PageTarget(id: id, opener: opener)
-        }
-    }
-
-    /// Sends `method` on a new connection to `socket` and returns Chrome's reply, within the
-    /// session's request timeout.
-    private func call(_ method: String, on socket: URL) async throws -> Data {
-        let task = session.webSocketTask(with: socket)
-        task.resume()
-        defer { task.cancel(with: .normalClosure, reason: nil) }
-        let seconds = session.configuration.timeoutIntervalForRequest
-        return try await withThrowingTaskGroup(of: Data.self) { group in
-            group.addTask {
-                try await task.send(.string(#"{"id":1,"method":"\#(method)"}"#))
-                while true {
-                    let data: Data
-                    switch try await task.receive() {
-                    case .string(let text): data = Data(text.utf8)
-                    case .data(let bytes): data = bytes
-                    @unknown default: continue
-                    }
-                    let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-                    if reply?["id"] as? Int == 1 { return data }
-                }
-            }
-            group.addTask {
-                try await Task.sleep(for: .seconds(seconds))
-                // A receive does not end on cancellation; closing the socket ends it.
-                task.cancel(with: .goingAway, reason: nil)
-                throw LinkCError.process("Chrome did not answer \(method) within \(Int(seconds)) seconds")
-            }
-            defer { group.cancelAll() }
-            guard let reply = try await group.next() else {
-                throw LinkCError.process("Chrome's \(method) call ended without a reply")
-            }
-            return reply
         }
     }
 
