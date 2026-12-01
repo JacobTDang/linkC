@@ -63,9 +63,13 @@ enum TaskRouting {
     static func gather(
         prompt: String, settings: AgentModelSettings, sources: TierModelSources, inputs: RouteInputs
     ) throws -> RouteContext {
-        let installed = AgentKind.peers.filter { inputs.isInstalled($0) }
-        guard !installed.isEmpty else {
+        let present = AgentKind.peers.filter { inputs.isInstalled($0) }
+        guard !present.isEmpty else {
             throw LinkCError.process("no agent CLI is installed to route to")
+        }
+        let installed = present.filter(settings.isEnabled)
+        guard !installed.isEmpty else {
+            throw LinkCError.process("every installed agent is turned off — turn one on in linkC's Settings > Providers")
         }
         var limits: [RouterLimit] = []
         for agent in installed {
@@ -135,6 +139,7 @@ enum TaskRouting {
     /// Why `agent`, picked by hand, cannot take the task `context` was read for, as the cached lists and
     /// the free-model rules judge it, or nil when it can.
     static func handPickRefusal(_ agent: AgentKind, context: RouteContext, settings: AgentModelSettings) -> String? {
+        if let refusal = settings.disabledRefusal(for: agent) { return refusal }
         guard context.installed.contains(agent) else { return "not installed" }
         return Router.skipReason(
             for: agent, tier: context.tier, settings: settings, limits: context.limits, refusals: context.refusals)

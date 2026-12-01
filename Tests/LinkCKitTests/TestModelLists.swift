@@ -31,3 +31,15 @@ enum TestModelLists {
         [.agy: AgentModelList(models: ModelListParser.agy(agyListing), fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))]
     }
 }
+
+extension AgentModelSettings {
+    /// The seeded settings with agy on Flash, for tests about a model that lists fewer levels than
+    /// Hydrogen does, or that agy stopped listing.
+    static let seededOnFlash: AgentModelSettings = {
+        var settings = AgentModelSettings.seeded
+        settings.setModel("gemini-3.8-flash-low", for: .agy, tier: .light)
+        settings.setModel("gemini-3.8-flash-medium", for: .agy, tier: .standard)
+        settings.setModel("gemini-3.1-pro-high", for: .agy, tier: .deep)
+        return settings
+    }()
+}

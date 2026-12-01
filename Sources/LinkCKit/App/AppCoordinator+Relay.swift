@@ -431,6 +431,18 @@ extension AppCoordinator {
         var launched: Set<String> = []
         var heldThisPass: Set<String> = []
         for task in queued {
+            // Turned off while the task waited: nothing the queue does turns the agent on again.
+            if let reason = liveModelSettings().disabledRefusal(for: task.toAgent) {
+                do {
+                    try inboxStore.failTaskAndNotify(
+                        taskId: task.id, reason: reason, notifyBody: "failed — \(reason)", timeout: Self.relayLockTimeout)
+                    logTaskEnded(task, as: "failed", reason: reason)
+                } catch {
+                    if isRelayLockTimeout(error) { return true }
+                    NSLog("[linkC relay] dispatchTasks: task %@ disabled agent — %@", task.shortId, String(describing: error))
+                }
+                continue
+            }
             // A pool limit holds back only tasks that would run on that pool. The delegator is told
             // the first time a task is held, with what is limited and what is not.
             let taskModel = modelForLimit(of: task)
@@ -877,6 +889,18 @@ extension AppCoordinator {
                 // exist instead, and the user is told when it has waited too long.
                 guard message.kind == .task else {
                     noteUndeliveredNotice(message, workspacePath: norm, inboxStore: inboxStore)
+                    continue
+                }
+                if let reason = liveModelSettings().disabledRefusal(for: message.toAgent) {
+                    do {
+                        try inboxStore.markMessageFailed(id: message.id, timeout: Self.relayLockTimeout)
+                        lastSpawnFailure = SpawnFailure(agent: message.toAgent, workspacePath: workspacePath, error: reason)
+                        announceOpenCodeRefusal(reason, notice: reason, from: message.toAgent, to: message.fromAgent,
+                                                taskId: message.taskId, inboxStore: inboxStore)
+                    } catch {
+                        if isRelayLockTimeout(error) { return true }
+                        NSLog("[linkC relay] dispatchMessages: message %@ disabled agent — %@", message.id, String(describing: error))
+                    }
                     continue
                 }
                 let goal: String? = message.kind == .task ? message.prompt : nil
@@ -1525,6 +1549,7 @@ extension AppCoordinator {
         let supportedPeers: [AgentKind] = [.claude, .codex, .agy, .cursor, .grok, .opencode, .kilo]
         var candidates = supportedPeers.filter { candidate in
             guard !candidate.isLongTaskOnly else { return false }
+            guard liveModelSettings().isEnabled(candidate) else { return false }
             guard candidate != session.agentKind && candidate != currentTask?.fromAgent else { return false }
             do {
                 let peerModel = currentTask?.tier.flatMap { resolvedModel(for: candidate, tier: $0) }

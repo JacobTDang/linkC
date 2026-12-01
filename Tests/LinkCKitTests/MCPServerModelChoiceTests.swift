@@ -24,7 +24,7 @@ final class MCPServerModelChoiceTests: XCTestCase {
         openCodeModels: @escaping MCPServer.OpenCodeModelLister = { _ in
             ["opencode/big-pickle", "opencode/beam-free"]
         },
-        settings: AgentModelSettings = .seeded,
+        settings: AgentModelSettings = .seededOnFlash,
         modelSwitcher: MCPServer.ModelSwitcher? = nil
     ) -> MCPServer {
         server(readLists: { lists }, openCodeModels: openCodeModels, settings: settings, modelSwitcher: modelSwitcher)
@@ -35,7 +35,7 @@ final class MCPServerModelChoiceTests: XCTestCase {
         openCodeModels: @escaping MCPServer.OpenCodeModelLister = { _ in
             ["opencode/big-pickle", "opencode/beam-free"]
         },
-        settings: AgentModelSettings = .seeded,
+        settings: AgentModelSettings = .seededOnFlash,
         modelSwitcher: MCPServer.ModelSwitcher? = nil
     ) -> MCPServer {
         MCPServer(
@@ -146,7 +146,7 @@ final class MCPServerModelChoiceTests: XCTestCase {
     }
 
     func testADefaultTierSetToAModelTheCLIDoesNotListIsRefusedToo() throws {
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         settings.setModel("gemini-9-ghost", for: .agy, tier: .standard)
         let result = try call(server(lists: listedAgy(), settings: settings), "linkc_delegate_task", [
             "to": "agy", "prompt": "x",
@@ -255,7 +255,7 @@ final class MCPServerModelChoiceTests: XCTestCase {
 
         XCTAssertThrowsError(try MCPServer.limitRefusal(
             agent: .agy, limit: limit, model: "gemini-3.8-flash-medium",
-            readLists: { [:] }, settings: .seeded, inboxStore: inbox))
+            readLists: { [:] }, settings: .seededOnFlash, inboxStore: inbox))
     }
 
     /// A list of models that cannot be read does not hide the limit: the refusal still says what is limited.
@@ -266,7 +266,7 @@ final class MCPServerModelChoiceTests: XCTestCase {
 
         let text = try MCPServer.limitRefusal(
             agent: .agy, limit: limit, model: "gemini-3.8-flash-medium",
-            readLists: { throw CacheUnreadable() }, settings: .seeded, inboxStore: inbox)
+            readLists: { throw CacheUnreadable() }, settings: .seededOnFlash, inboxStore: inbox)
 
         XCTAssertTrue(text.contains("agy's Gemini pool is limited until"), text)
         XCTAssertTrue(text.contains("model lists could not be read"), text)
@@ -280,7 +280,7 @@ final class MCPServerModelChoiceTests: XCTestCase {
 
         let text = try MCPServer.limitRefusal(
             agent: .claude, limit: limit, model: nil,
-            readLists: { [:] }, settings: .seeded, inboxStore: inbox)
+            readLists: { [:] }, settings: .seededOnFlash, inboxStore: inbox)
 
         XCTAssertTrue(text.contains("Not limited:"), text)
         XCTAssertFalse(text.lowercased().contains("freebuff"), text)

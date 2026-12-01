@@ -87,6 +87,7 @@ public enum UsageRows {
         claude: AgentUsage?,
         codex: AgentUsage?,
         limits: [AgentKind: AgentLimitStatus],
+        isEnabled: (AgentKind) -> Bool = { _ in true },
         now: Date = Date()
     ) -> Result {
         var rows: [UsageRow] = []
@@ -94,7 +95,7 @@ public enum UsageRows {
         var livePercentages: [Int] = []
         var anyLimitHit = false
 
-        for agent in order {
+        for agent in order where isEnabled(agent) {
             // A cap linkC watched happen outranks every other source: it is the hardest fact
             // available, and while it holds the published figures cannot be acted on anyway.
             if let limit = limits[agent], limit.cooldownExpiresAt > now {

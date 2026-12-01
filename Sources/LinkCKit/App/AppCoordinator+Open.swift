@@ -24,7 +24,9 @@ extension AppCoordinator {
         let pending = requests.pending()
         guard !pending.isEmpty else { return }
         for request in pending {
-            if (request.agent == .opencode || request.agent == .kilo), request.task != nil {
+            // `act` refuses an agent that is off; its CLI is not run to list its models first.
+            if liveModelSettings().isEnabled(request.agent),
+               request.agent == .opencode || request.agent == .kilo, request.task != nil {
                 let tier = request.tier ?? defaultTier(for: request.agent)
                 let availability = request.agent == .kilo
                     ? kiloModelAvailability(in: request.folder, tier: tier)

@@ -24,6 +24,7 @@ public struct AgentModelStore: Sendable {
     private static let modelsKey = "models"
     private static let defaultTiersKey = "defaultTiers"
     private static let effortsKey = "efforts"
+    private static let disabledAgentsKey = "disabledAgents"
 
     public init(directory: URL) {
         self.fileURL = directory.appendingPathComponent("models.json", isDirectory: false)
@@ -154,7 +155,16 @@ public struct AgentModelStore: Sendable {
         } else {
             efforts = [:]
         }
-        return (AgentModelSettings(models: models, defaultTiers: defaultTiers, efforts: efforts), top)
+        var disabledAgents: Set<String> = []
+        if let value = top.removeValue(forKey: Self.disabledAgentsKey) {
+            guard let decoded = value.stringList else {
+                throw AgentModelStoreRefusal.unreadable("\"disabledAgents\" is not a list of strings")
+            }
+            disabledAgents = Set(decoded)
+        }
+        let settings = AgentModelSettings(
+            models: models, defaultTiers: defaultTiers, efforts: efforts, disabledAgents: disabledAgents)
+        return (settings, top)
     }
 
     /// Each stored effort as a `ReasoningEffort`. One this build does not know, a typo or the wrong
@@ -185,6 +195,9 @@ public struct AgentModelStore: Sendable {
         top[Self.effortsKey] = .object(settings.efforts.mapValues { tiers in
             JSONValue.object(tiers.mapValues { JSONValue.string($0.rawValue) })
         })
+        if !settings.disabledAgents.isEmpty {
+            top[Self.disabledAgentsKey] = .array(settings.disabledAgents.sorted().map(JSONValue.string))
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(top)
@@ -210,6 +223,17 @@ public enum AgentModelStoreRefusal: Error, Equatable, Sendable, CustomStringConv
 }
 
 private extension JSONValue {
+    /// This value as `[String]`, or nil if it isn't a JSON array of strings.
+    var stringList: [String]? {
+        guard case .array(let values) = self else { return nil }
+        var result: [String] = []
+        for value in values {
+            guard case .string(let text) = value else { return nil }
+            result.append(text)
+        }
+        return result
+    }
+
     /// This value as `[String: String]`, or nil if it isn't a JSON object of strings.
     var stringTable: [String: String]? {
         guard case .object(let dict) = self else { return nil }

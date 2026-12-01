@@ -160,7 +160,7 @@ standard or deep), configured per agent in **Settings > Models**, or a single mo
 agent's list. Each tier also has a reasoning effort (defaults: light → low, standard → medium,
 deep → high). Claude gets `--effort`; Codex gets `-c model_reasoning_effort=…`; Crush gets
 `reasoning_effort` on the pinned models in its per-session config. Antigravity keeps effort in its
-model ids (`gemini-3.8-flash-low`, `-medium`, `-high`), so it gets `--effort` only for a level
+model ids (`gemini-4-hydrogen-low`, `-medium`, `-high`), so it gets `--effort` only for a level
 `agy models` lists for the tier's model; any other model, such as its Claude ones, runs as
 configured, and Settings offers only the levels the model lists. Cursor Agent / Grok bake effort
 into model ids and cannot be pinned by linkC; OpenCode and Kilo's TUIs have no effort flag —
@@ -173,6 +173,10 @@ review, a database migration → deep), never picks Cursor (it takes no tier), s
 and pools, prefers usage headroom, ties to an agent already open in the folder, and says why it
 passed over the others. A verified task also carries a test command: linkC runs it itself, and the
 work only counts as done if the tests fail before it and pass after.
+
+**Settings > Providers** turns an agent off. linkC then never routes, delegates or hands off work to
+it, does not run its CLI, and leaves it out of every menu; a task already queued for it fails and says
+so. Sessions already open keep running. Grok is turned off on its own, though it runs on Cursor's CLI.
 
 linkC reads each agent's models from its own CLI (`agy models`, `cursor-agent models`,
 `opencode models`, `kilo models`, `crush models`) at launch, every 6 hours, when Settings opens and

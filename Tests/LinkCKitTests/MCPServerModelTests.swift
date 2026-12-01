@@ -12,7 +12,7 @@ final class MCPServerModelTests: XCTestCase {
             .appendingPathComponent("linkc-mcp-model-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         inboxStore = InboxStore(workspaceRoot: tempDir.path)
-        server = MCPServer(workspaceRoot: tempDir.path, inboxStore: inboxStore, environment: ["LINKC_AGENT": "claude"], ancestorResolver: { _ in nil }, sessionResolver: { nil }, usageReaders: [:], kiloModels: { _ in [] }, modelLists: TestModelLists.none)
+        server = MCPServer(workspaceRoot: tempDir.path, inboxStore: inboxStore, environment: ["LINKC_AGENT": "claude"], ancestorResolver: { _ in nil }, modelSettings: { .seeded }, sessionResolver: { nil }, usageReaders: [:], kiloModels: { _ in [] }, modelLists: TestModelLists.none)
     }
 
     override func tearDownWithError() throws {
@@ -333,7 +333,7 @@ final class MCPServerModelTests: XCTestCase {
             },
             environment: ["LINKC_AGENT": "claude"],
             ancestorResolver: { _ in nil },
-            sessionResolver: { nil },
+            modelSettings: { .seeded }, sessionResolver: { nil },
             usageReaders: [:],
             kiloModels: { _ in [] }, modelLists: TestModelLists.none
         )

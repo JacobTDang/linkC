@@ -21,7 +21,7 @@ final class AppCoordinatorAgyModelTests: XCTestCase {
     }
 
     private func makeCoordinator(
-        models: AgentModelSettings = .seeded,
+        models: AgentModelSettings = .seededOnFlash,
         lists: @escaping @MainActor @Sendable () throws -> [AgentKind: AgentModelList] = TestModelLists.none
     ) throws -> AppCoordinator {
         let stub = tempDir.appendingPathComponent("stub-agy.sh")
@@ -73,7 +73,7 @@ final class AppCoordinatorAgyModelTests: XCTestCase {
 
     private let yolo = AgentDescriptor.descriptor(for: .agy).yoloFlags
 
-    /// The default tier is standard in the seeded settings, whose agy model is `gemini-3.8-flash-medium`.
+    /// The default tier is standard in these settings, whose agy model is `gemini-3.8-flash-medium`.
     func testAUserOpenedAgySessionOpensOnTheDefaultTiersModel() throws {
         let coordinator = try makeCoordinator()
         defer { coordinator.shutdown() }
@@ -104,7 +104,7 @@ final class AppCoordinatorAgyModelTests: XCTestCase {
     /// agy lists Flash at low, medium and high, so the tier's effort (here not the light default)
     /// goes in `--effort` on Flash's base id, which agy resolves to that level.
     func testAnAgyTierWhoseModelListsTheLevelLaunchesTheBaseIdAtTheTiersEffort() throws {
-        var models = AgentModelSettings.seeded
+        var models = AgentModelSettings.seededOnFlash
         models.setEffort(.high, for: .agy, tier: .light)
         let coordinator = try makeCoordinator(models: models, lists: TestModelLists.agy)
         defer { coordinator.shutdown() }
@@ -131,7 +131,7 @@ final class AppCoordinatorAgyModelTests: XCTestCase {
     /// agy refuses `--effort` for its Claude models, which list no level: the worker would die at
     /// launch. The id runs as configured, with no flag.
     func testAnAgyClaudeModelLaunchesAsConfiguredWithNoEffort() throws {
-        var models = AgentModelSettings.seeded
+        var models = AgentModelSettings.seededOnFlash
         models.setModel("claude-opus-4-6-thinking", for: .agy, tier: .deep)
         let coordinator = try makeCoordinator(models: models, lists: TestModelLists.agy)
         defer { coordinator.shutdown() }
@@ -149,7 +149,7 @@ final class AppCoordinatorAgyModelTests: XCTestCase {
             (ReasoningEffort.high, ["--model", "gpt-oss-120b-medium"]),
             (.medium, ["--model", "gpt-oss-120b", "--effort", "medium"]),
         ] {
-            var models = AgentModelSettings.seeded
+            var models = AgentModelSettings.seededOnFlash
             models.setModel("gpt-oss-120b-medium", for: .agy, tier: .deep)
             models.setEffort(effort, for: .agy, tier: .deep)
             let coordinator = try makeCoordinator(models: models, lists: TestModelLists.agy)
@@ -164,7 +164,7 @@ final class AppCoordinatorAgyModelTests: XCTestCase {
 
     /// Flash has no xhigh: agy would refuse it, so the configured id runs at the level it names.
     func testAnAgyLevelTheModelLacksLaunchesTheIdAsConfigured() throws {
-        var models = AgentModelSettings.seeded
+        var models = AgentModelSettings.seededOnFlash
         models.setEffort(.xhigh, for: .agy, tier: .light)
         let coordinator = try makeCoordinator(models: models, lists: TestModelLists.agy)
         defer { coordinator.shutdown() }
@@ -204,7 +204,7 @@ final class AppCoordinatorAgyModelTests: XCTestCase {
 
     /// The default tier follows Settings, not the seeded value.
     func testTheDefaultTierComesFromSettings() throws {
-        var models = AgentModelSettings.seeded
+        var models = AgentModelSettings.seededOnFlash
         models.setDefaultTier(.deep, for: .agy)
         models.setModel("claude-opus-4-6-thinking", for: .agy, tier: .deep)
         let coordinator = try makeCoordinator(models: models)
@@ -220,7 +220,7 @@ final class AppCoordinatorAgyModelTests: XCTestCase {
     /// agy has no model for its default tier: the user's own session opens as it always did, on
     /// whatever agy picks, and is not refused.
     func testAnAgyDefaultTierWithNoModelOpensWithoutOne() throws {
-        var models = AgentModelSettings.seeded
+        var models = AgentModelSettings.seededOnFlash
         models.setModel("", for: .agy, tier: .standard)
         let coordinator = try makeCoordinator(models: models)
         defer { coordinator.shutdown() }

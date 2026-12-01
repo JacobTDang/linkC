@@ -23,7 +23,7 @@ final class MCPServerEffortAndRouterTests: XCTestCase {
     }
 
     private func server(
-        settings: AgentModelSettings = .seeded,
+        settings: AgentModelSettings = .seededOnFlash,
         installed: Set<AgentKind> = [.claude, .codex, .cursor, .agy, .grok, .opencode, .kilo, .crush],
         callerSession: String? = nil,
         openCodeModels: @escaping @Sendable (String) throws -> [String] = { _ in [
@@ -71,7 +71,7 @@ final class MCPServerEffortAndRouterTests: XCTestCase {
 
     /// With no effort given, the task takes its tier's effort from Settings, here not light's default.
     func testDelegateTaskDefaultsEffortFromTierSettings() throws {
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         settings.setEffort(.high, for: .claude, tier: .light)
         let result = try call(server(settings: settings), "linkc_delegate_task", [
             "to": "claude", "prompt": "Ordinary work.", "tier": "light",
@@ -124,7 +124,7 @@ final class MCPServerEffortAndRouterTests: XCTestCase {
     /// agy refuses at launch an effort it does not list for the model, which kills the worker, so an
     /// explicit one is refused when the task is delegated. A level agy lists is kept.
     func testAnAgyEffortTheModelDoesNotListIsRefused() throws {
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         settings.setModel("claude-opus-4-6-thinking", for: .agy, tier: .deep)
         let server = server(settings: settings, lists: TestModelLists.agy)
 
@@ -223,7 +223,7 @@ final class MCPServerEffortAndRouterTests: XCTestCase {
     }
 
     func testAutoRouteReportsEveryModelRefusalWhenNoCandidateRemains() throws {
-        var settings = AgentModelSettings.seeded
+        var settings = AgentModelSettings.seededOnFlash
         settings.setModel("kilo/paid", for: .kilo, tier: .deep)
         let result = try call(server(
             settings: settings,

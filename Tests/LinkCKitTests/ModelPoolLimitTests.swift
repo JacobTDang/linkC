@@ -72,7 +72,7 @@ final class ModelPoolLimitTests: XCTestCase {
             inboxStore: store,
             environment: ["LINKC_AGENT": "claude"],
             ancestorResolver: { _ in nil },
-            sessionResolver: { nil },
+            modelSettings: { .seeded }, sessionResolver: { nil },
             usageReaders: [:],
             modelLists: { lists })
         let request: [String: Any] = [
