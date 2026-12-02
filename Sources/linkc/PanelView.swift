@@ -30,11 +30,11 @@ struct PanelView: View {
                                     Rectangle()
                                         .fill(Color.white.opacity(0.05))
                                         .frame(width: 1)
-                                    RightPane(model: model, showsBack: false)
+                                    RightPane(model: model, showsBack: false, showsExpandLeft: false)
                                 }
                             } else if model.selectedId != nil || model.activeScreen != nil || model.boardProject != nil
                                 || model.appTab != nil {
-                                RightPane(model: model, showsBack: true)
+                                RightPane(model: model, showsBack: true, showsExpandLeft: false)
                                     .transition(.opacity)
                             } else {
                                 Sidebar(model: model, isSplit: false)
@@ -83,6 +83,8 @@ private enum Pane: Equatable {
 private struct RightPane: View {
     let model: AppModel
     let showsBack: Bool
+    /// The left column is collapsed: the tab row offers `»` to bring it back.
+    let showsExpandLeft: Bool
 
     var body: some View {
         ZStack {
@@ -104,27 +106,35 @@ private struct RightPane: View {
                 .transition(.opacity)
             } else if model.currentProject != nil {
                 VStack(spacing: 0) {
-                    ProjectTabStrip(model: model, onBack: showsBack ? { model.goBack() } : nil)
-                    if let bar = model.promptBar {
-                        PromptBarView(bar: bar, project: model.currentProject, focusRequest: model.promptBarFocusRequests)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 8)
+                    ProjectTabStrip(model: model, onBack: showsBack ? { model.goBack() } : nil,
+                                    onExpandLeft: showsExpandLeft ? { model.preferences.leftColumnCollapsed = false } : nil)
+                    if let id = model.selectedId, let session = model.sessions.first(where: { $0.id == id }),
+                       model.boardProject == nil, model.splitProject == nil, model.appTab == nil,
+                       let collisions = model.swarm(for: session.cwd)?.collisions, !collisions.isEmpty {
+                        CollisionBanner(collisions: collisions)
                     }
-                    if let split = model.splitProject {
-                        if model.tornOff.contains(.split(split)) {
-                            WindowedNote(model: model, item: .split(split))
+                    Group {
+                        if let split = model.splitProject {
+                            if model.tornOff.contains(.split(split)) {
+                                WindowedNote(model: model, item: .split(split))
+                            } else {
+                                SplitPane(model: model, project: split, host: nil)
+                                    .id(split)
+                            }
+                        } else if let board = model.boardProject {
+                            BoardPane(model: model, path: board)
+                                .id(board)
+                        } else if let app = model.appTab {
+                            AppTabPane(model: model, app: app)
+                                .id(app.id)
                         } else {
-                            SplitPane(model: model, project: split, host: nil)
-                                .id(split)
+                            TerminalPane(model: model)
                         }
-                    } else if let board = model.boardProject {
-                        BoardPane(model: model, path: board)
-                            .id(board)
-                    } else if let app = model.appTab {
-                        AppTabPane(model: model, app: app)
-                            .id(app.id)
-                    } else {
-                        TerminalPane(model: model, onBack: nil)
+                    }
+                    if model.promptBarOpen, let bar = model.promptBar {
+                        PromptBarView(bar: bar, project: model.currentProject, focusRequest: model.promptBarFocusRequests,
+                                      onFocusChange: { model.promptBarFocused = $0 },
+                                      onClose: { model.closePromptBar() })
                     }
                 }
                 .transition(.opacity)
@@ -138,52 +148,26 @@ private struct RightPane: View {
     }
 }
 
-/// The open terminal under its header strip. The agent reader swaps in for the terminal until
-/// dismissed.
+/// The open terminal. A subagent opened for reading swaps in for it until dismissed.
 private struct TerminalPane: View {
     let model: AppModel
-    let onBack: (() -> Void)?
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
-    /// An agent opened for reading — replaces the terminal until dismissed.
-    @State private var readerAgent: AgentRun?
-    /// The pane's width, which the terminal and the agents column share; nil until laid out.
-    @State private var paneWidth: CGFloat?
 
     var body: some View {
-        // The agent cards go with the terminal only while it shows here, not while a window holds it.
-        let shownHere = model.selectedId.flatMap { model.host(of: $0) == nil ? $0 : nil }
-        let placement = model.agentsColumnPlacement(for: shownHere, paneWidth: paneWidth, backingScale: displayScale)
-        VStack(alignment: .leading, spacing: 8) {
-            if let id = model.selectedId, let session = model.sessions.first(where: { $0.id == id }) {
-                SessionHeaderStrip(model: model, session: session, columnPlacement: placement, onBack: onBack) { readerAgent = $0 }
-            } else if let id = model.selectedId, let shell = model.shellRows.first(where: { $0.id == id }) {
-                ShellHeaderStrip(row: shell, onBack: onBack)
-            }
-            HStack(spacing: 0) {
-                ZStack {
-                    if let readerAgent {
-                        AgentReaderView(agent: currentAgent(readerAgent)) { self.readerAgent = nil }
-                            .transition(reduceMotion
-                                ? .opacity
-                                : .move(edge: .trailing).combined(with: .opacity))
-                    } else {
-                        terminal
-                            .transition(.opacity)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(Theme.viewSwap, value: readerAgent?.id)
-                AgentsColumnHost(model: model, sessionId: shownHere, placement: placement, inWindow: false)
+        ZStack {
+            if let reading = model.readingAgent {
+                AgentReaderView(agent: currentAgent(reading)) { model.readingAgent = nil }
+            } else {
+                terminal
             }
         }
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { paneWidth = $0 }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
         .onChange(of: model.selectedId, initial: true) { _, _ in
-            readerAgent = nil
+            // A selection that did not come through `focus` or `select` (a notification, a session ending)
+            // also ends the reading.
+            model.readingAgent = nil
             TerminalStyle.apply(to: model.selectedTerminal)
         }
     }

@@ -211,12 +211,28 @@ final class AppModel {
 
     /// Surface a one-off failure in the panel's error bar (fail loud, stay standing).
     func surface(error message: String) { lastError = message }
-    /// The field under a project's tab strip that routes a typed task to an agent. Nil until start-up
-    /// has a coordinator.
+    /// The prompt block's model: routes a typed task to an agent. Nil until start-up has a coordinator.
     private(set) var promptBar: PromptBar?
     /// Bumped by ⌘K; the prompt bar takes the cursor on each change.
     private(set) var promptBarFocusRequests = 0
-    func focusPromptBar() { promptBarFocusRequests += 1 }
+    /// The ⌘K prompt block shows at the bottom of the center while open.
+    var promptBarOpen = false
+    /// The prompt field has the keyboard: the hint bar's badge reads PROMPT.
+    var promptBarFocused = false
+    /// ⌘K: open the prompt block and put the cursor in it.
+    func focusPromptBar() {
+        promptBarOpen = true
+        promptBarFocusRequests += 1
+    }
+    /// Esc on an empty prompt, or the prompt losing the keyboard with nothing typed.
+    func closePromptBar() {
+        promptBarOpen = false
+        promptBarFocused = false
+    }
+
+    /// A subagent opened for reading from the tab row's subagents menu; it replaces the terminal until
+    /// dismissed, and goes when the selection changes.
+    var readingAgent: AgentRun?
 
     /// Copies `Resources/mods` into Application Support. No-op when this launch has no bundled
     /// mods folder (a bare `swift run`). Failures are logged and shown like other start-up notices.
@@ -857,6 +873,14 @@ final class AppModel {
         return nil
     }
 
+    /// A tab's glyph: only for a session that needs you, errs, or works. nil draws no glyph.
+    func tabStatus(_ tabID: String) -> TUIStatus? {
+        guard let session = sessions.first(where: { $0.id == tabID }) else { return nil }
+        let status = rowStatus(session)
+        let glyph = TUIGlyph.session(state: session.state, tone: status.tone, limited: status.isRateLimited)
+        return glyph == .needsYou || glyph == .error || glyph == .working || glyph == .limited ? glyph : nil
+    }
+
     var projectTabs: [ProjectTab] {
         guard let project = currentProject else { return [] }
         let canonicalProject = ProjectTabs.standardized(project)
@@ -1178,6 +1202,7 @@ final class AppModel {
     }
 
     func select(_ tab: ProjectTab) {
+        readingAgent = nil
         switch tab.kind {
         case .board:
             if let project = currentProject { showBoard(project) }
@@ -1512,6 +1537,7 @@ final class AppModel {
     /// opens the split holding `id`, when there is one — so a notification click gets the same
     /// treatment without going through this method at all.
     func focus(_ id: String) {
+        readingAgent = nil
         coordinator?.focusSession(id)
     }
 
