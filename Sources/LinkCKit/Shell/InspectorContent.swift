@@ -93,8 +93,12 @@ public struct InspectorContent: Equatable, Sendable {
         }
     }
 
-    /// The selected session. `contextFill` is 0–1; `limits` are its agent's plan windows; `cap` a limit
-    /// linkC watched happen; `tasks` its project's inbox tasks; `cards` its repo's agent cards.
+    /// How long a failed or expired task stays in the selected session's list: a day.
+    static let failureWindow: TimeInterval = 86_400
+
+    /// The selected session. `contextFill` is 0–1, clamped; a non-finite fill gives no context. `limits` are
+    /// its agent's plan windows; `cap` a limit linkC watched happen; `tasks` its project's inbox tasks (the
+    /// open ones it sent or holds, plus failed or expired ones from the last day); `cards` its repo's agent cards.
     public static func session(_ facts: SessionFacts, contextFill: Double?, cache: String?, limits: [KnownLimit],
                                cap: AgentLimitStatus?, tasks: [TaskRecord], cards: [AgentCard], now: Date) -> InspectorContent {
         let status = TUIGlyph.session(state: facts.state, tone: facts.tone, limited: facts.limited)
@@ -105,7 +109,9 @@ public struct InspectorContent: Equatable, Sendable {
             line: [facts.project, facts.agent.rawValue, named].compactMap { $0 }.joined(separator: " · "),
             folder: facts.folder)
 
-        let context = contextFill.map { fill -> InspectorMeter in
+        let context = contextFill.flatMap { raw -> InspectorMeter? in
+            guard raw.isFinite else { return nil }
+            let fill = min(max(raw, 0), 1)
             let percent = Int((fill * 100).rounded())
             return InspectorMeter(label: "context", percent: percent, text: "\(percent)%",
                                   tone: fill > 0.75 ? .working : nil, isStale: false, help: "")
@@ -119,22 +125,32 @@ public struct InspectorContent: Equatable, Sendable {
                 tone: .working, isStale: false, help: cap.reason))
         }
         usage += limits.map { limit in
-            let resets = limit.resets.flatMap(AgentCard.date).flatMap { $0 > now ? $0 : nil }
-            let wait = resets.map { date -> String in
+            let resets = limit.resets.flatMap(AgentCard.date)
+            // A window whose reset has passed has rolled over since it was read: dim it, promise no wait.
+            let isStale = resets.map { $0 <= now } ?? false
+            let wait = resets.flatMap { $0 > now ? $0 : nil }.map { date -> String in
                 let left = date.timeIntervalSince(now)
                 return left < 86_400 ? AgeFormat.compact(left) : AgeFormat.longSpan(left)
             }
             return InspectorMeter(
                 label: limit.label == "7d" ? "weekly" : limit.label, percent: limit.percent,
                 text: "\(limit.percent)%" + (wait.map { " · \($0)" } ?? ""),
-                tone: limit.percent >= 70 ? .working : nil, isStale: false, help: "")
+                tone: limit.percent >= 70 ? .working : nil, isStale: isStale, help: "")
         }
         if usage.isEmpty {
             usage = [InspectorMeter(label: "", percent: nil, text: "— no usage data", tone: .dim, isStale: false,
                                     help: "\(facts.agent.rawValue) reports no plan windows")]
         }
 
-        let own = tasks.filter { $0.state.isOpen && ($0.assigneeSessionId == facts.id || $0.fromSessionId == facts.id) }
+        let recent = now.addingTimeInterval(-Self.failureWindow)
+        let own = tasks.filter { task in
+            guard task.assigneeSessionId == facts.id || task.fromSessionId == facts.id else { return false }
+            switch task.state {
+            case .failed, .expired: return (task.finishedAt ?? task.createdAt) >= recent
+            case .done, .cancelled: return false
+            default: return task.state.isOpen
+            }
+        }
             .sorted { $0.createdAt < $1.createdAt }
             .map { task -> InspectorTask in
                 let sent = task.fromSessionId == facts.id

@@ -15,9 +15,10 @@ final class InspectorContentTests: XCTestCase {
 
     private func task(_ id: String, from: String? = nil, assignee: String? = nil, state: TaskState = .started,
                       prompt: String = "write the tests\nwith detail", to: AgentKind = .agy,
-                      minutesAgo: Double = 0) -> TaskRecord {
+                      minutesAgo: Double = 0, finishedMinutesAgo: Double? = nil) -> TaskRecord {
         TaskRecord(id: id, fromAgent: .claude, fromSessionId: from, toAgent: to, assigneeSessionId: assignee,
-                   prompt: prompt, state: state, createdAt: now - minutesAgo * 60)
+                   prompt: prompt, state: state, createdAt: now - minutesAgo * 60,
+                   finishedAt: finishedMinutesAgo.map { now - $0 * 60 })
     }
 
     private func session(_ facts: InspectorContent.SessionFacts, contextFill: Double? = nil, cache: String? = nil,
@@ -55,6 +56,22 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertNil(session(facts()).context, "no context reported, no section")
     }
 
+    func testContextIsClampedToTheMeter() throws {
+        let over = try XCTUnwrap(session(facts(), contextFill: 1.3).context)
+        XCTAssertEqual(over.percent, 100)
+        XCTAssertEqual(over.text, "100%")
+        XCTAssertEqual(over.tone, .working)
+        let under = try XCTUnwrap(session(facts(), contextFill: -0.2).context)
+        XCTAssertEqual(under.percent, 0)
+        XCTAssertEqual(under.text, "0%")
+        XCTAssertNil(under.tone)
+    }
+
+    func testANonFiniteContextFillGivesNoSection() {
+        XCTAssertNil(session(facts(), contextFill: .nan).context)
+        XCTAssertNil(session(facts(), contextFill: .infinity).context)
+    }
+
     func testTheCacheClockIsCarriedThrough() {
         XCTAssertEqual(session(facts(), cache: "◷ 3m").cache, "◷ 3m")
     }
@@ -84,12 +101,24 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(content.usage.count, 2)
     }
 
+    func testAWindowWhoseResetHasPassedReadsStaleWithoutAWait() {
+        let content = session(facts(), limits: [
+            KnownLimit(label: "5h", percent: 61, resets: (now - 600).formatted(.iso8601)),
+            KnownLimit(label: "7d", percent: 40, resets: now.formatted(.iso8601)),
+            KnownLimit(label: "1h", percent: 20, resets: (now + 3600).formatted(.iso8601)),
+            KnownLimit(label: "mo", percent: 10, resets: nil),
+        ])
+        XCTAssertEqual(content.usage.map(\.isStale), [true, true, false, false])
+        XCTAssertEqual(content.usage.map(\.percent), [61, 40, 20, 10])
+        XCTAssertEqual(content.usage.map(\.text), ["61%", "40%", "20% · 1h", "10%"])
+    }
+
     func testNoUsageDataSaysSo() {
         let content = session(facts())
         XCTAssertEqual(content.usage.map(\.text), ["— no usage data"])
     }
 
-    func testTasksAreTheOpenOnesThisSessionHoldsOrSent() {
+    func testTasksAreTheOpenOnesThisSessionHoldsOrSentAndTheRecentlyFailed() {
         let content = session(facts(id: "s1"), tasks: [
             task("sent", from: "s1", minutesAgo: 5),
             task("held", assignee: "s1", minutesAgo: 9),
@@ -101,6 +130,44 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(content.tasks.map(\.title), ["write the tests", "write the tests"])
         XCTAssertEqual(content.tasks.map(\.detail), ["← claude", "→ agy"])
         XCTAssertEqual(content.tasks.map(\.status), [.working, .working])
+    }
+
+    func testAFailedTaskFromTheLastDayShowsAsAnError() {
+        let content = session(facts(id: "s1"), tasks: [
+            task("failed", from: "s1", state: .failed, minutesAgo: 120, finishedMinutesAgo: 60),
+            task("expired", assignee: "s1", state: .expired, minutesAgo: 30),
+            task("open", from: "s1", minutesAgo: 5),
+        ])
+        XCTAssertEqual(content.tasks.map(\.id), ["failed", "expired", "open"])
+        XCTAssertEqual(content.tasks.map(\.status), [.error, .error, .working])
+        XCTAssertEqual(content.tasksTitle, "tasks 3")
+    }
+
+    func testOldFailuresAndCancelledTasksStayOut() {
+        let content = session(facts(id: "s1"), tasks: [
+            task("stale-fail", from: "s1", state: .failed, minutesAgo: 3 * 24 * 60, finishedMinutesAgo: 2 * 24 * 60),
+            task("never-finished", from: "s1", state: .expired, minutesAgo: 2 * 24 * 60),
+            task("cancelled", from: "s1", state: .cancelled, minutesAgo: 10, finishedMinutesAgo: 5),
+            task("done", from: "s1", state: .done, minutesAgo: 10, finishedMinutesAgo: 5),
+        ])
+        XCTAssertTrue(content.tasks.isEmpty)
+        XCTAssertEqual(content.tasksTitle, "tasks 0")
+    }
+
+    func testAFailureCountsFromWhenItFinishedNotWhenItWasSent() {
+        let content = session(facts(id: "s1"), tasks: [
+            task("long-run", from: "s1", state: .failed, minutesAgo: 3 * 24 * 60, finishedMinutesAgo: 10),
+        ])
+        XCTAssertEqual(content.tasks.map(\.id), ["long-run"])
+    }
+
+    func testTheOverviewKeepsOnlyOpenTasks() {
+        let content = InspectorContent.overview(
+            usage: UsageRows.Result(rows: [], unknown: [], headline: ""),
+            tasks: [.init(task: task("f", state: .failed, minutesAgo: 10, finishedMinutesAgo: 5), project: "linkC")],
+            now: now)
+        XCTAssertTrue(content.tasks.isEmpty)
+        XCTAssertEqual(content.tasksTitle, "tasks 0 open")
     }
 
     func testATaskOpensTheOtherSide() {
