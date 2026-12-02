@@ -92,11 +92,14 @@ struct SessionLineView<Subagents: View>: View {
             }
             .font(Theme.mono(Theme.smallSize))
             .lineLimit(1)
+            // Short and always worth reading whole: the tabs scroll instead.
+            .fixedSize(horizontal: true, vertical: false)
         } else {
             Text(line)
                 .font(Theme.mono(Theme.smallSize))
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 }

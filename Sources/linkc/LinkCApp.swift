@@ -220,12 +220,15 @@ final class AppModel {
     /// The prompt field has the keyboard: the hint bar's badge reads PROMPT.
     var promptBarFocused = false
     /// ⌘K: open the prompt block and put the cursor in it. The flag is set only while a block can mount
-    /// (the prompt model exists), so a block that mounts later never takes the keyboard on its own.
+    /// (the prompt model exists, a project is open and no screen covers it), so a block that mounts later
+    /// never takes the keyboard on its own.
     func focusPromptBar() {
         guard promptBar != nil else {
             NSLog("[linkC] the prompt block is not available yet: start-up has not built it")
             return
         }
+        // A ⌘K that lands while a screen fades in or the project fades out has no block to open.
+        guard activeScreen == nil, currentProject != nil else { return }
         promptBarOpen = true
         promptBarFocusRequests += 1
     }
