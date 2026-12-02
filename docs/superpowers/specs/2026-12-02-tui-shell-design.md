@@ -66,7 +66,7 @@ Every color, size and glyph below lives in `Theme` (colors, type) and a LinkCKit
 | starting | `◌` | dim |
 | usage limit | `⊘` | amber |
 | error, exited with failure | `×` | red |
-| plain terminal | `$` | secondary; green `●` when it serves a port |
+| plain terminal | `$` | secondary; then green `●` running, red `× code` failed, dim `exited` |
 
 - Tree lines: `├ └ │`.
 - Disclosure: `▾ ▸`.
@@ -79,17 +79,18 @@ Every color, size and glyph below lives in `Theme` (colors, type) and a LinkCKit
 untouched.
 
 **Motion.** Views swap instantly. Hover shows the raised step. The spinner is the only animation,
-and it stops under Reduce Motion (shows `●`).
+and it stops under Reduce Motion (shows `●`). The shimmer and the activity icons go: an activity line
+is plain dim text.
 
 ## 2. Layout
 
 ```
-linkC                 «│»  board  ◉ claude  agy  $ june  +      linkC · opus · bypass │ ◉ Cursor cont…  needs you
-projects        4 live │                                 2 subagents ▾  $0.41      │ linkC · claude · opus · bypass
+linkC                 «│»  board  ◉ claude  agy  $ june  +              linkC · opus │ ◉ Cursor cont…  needs you
+projects        4 live │                         2 subagents ▾  142k · $1.87       │ linkC · claude · opus
 ▾ linkC            ◉ 1 │                                                           │
   ├ ◉ Cursor cont…  2m │   (agent terminal)                                        │ context
-  │   opus · Review…   │                                                           │ 39,413 tok ██░░░░░░ 20%
-  └ $ june       :3000 │                                                           │
+  │   opus · Review…   │                                                           │ ██░░░░░░ 20%  ◷ 3m
+  └ $ june           ● │                                                           │
 attention     priority │                                                           │ usage · claude
 ◉ Cursor cont… · linkC │ ▌ write the docs page too                                 │ 5h     ████░░░░ 38% 4h
 ▸ earlier           11 │ ▌ agy · gemini-4 · standard   cheapest agent with room    │ weekly █░░░░░░░ 12% 6d
@@ -122,7 +123,7 @@ projects           4 live
   │   opus · Reviewing PR #107
   ├ ● agy                working
   │   gemini · Run swift test
-  └ $ june                :3000
+  └ $ june                    ●
 ▸ ml-snake
 terminals
   └ $ projects              ●
@@ -144,7 +145,8 @@ attention          priority
   - Line 1: tree line, status glyph, title, and on the right the state word or age.
   - Line 2, dim, indented under the title: `model · latest activity`, from the existing activity label.
     Line 2 is omitted when the session has neither a model nor activity.
-- **Terminal rows** are one line: `$`, name, and on the right the port or a green `●`.
+- **Terminal rows** are one line: `$`, name, and on the right a green `●` while running, a red
+  `× code` after a failed exit, or a dim `exited`. linkC does not know a terminal's ports, so none show.
 - **terminals:** unfiled terminals, as today.
 - **attention:** a flat list across all projects of sessions that need you, then errors, then usage
   limits, each ordered by how long it has waited. A row reads `glyph title · project`, with a limit's
@@ -165,8 +167,8 @@ attention          priority
 ## 4. Center
 
 ```
-»  board  ◉ claude  agy  $ june  +          linkC · opus · bypass
-   ──────                                     2 subagents ▾  $0.41
+»  board  ◉ claude  agy  $ june  +                  linkC · opus
+   ──────                             2 subagents ▾  142k · $1.87
    (agent terminal)
 
 ▌ write the docs page too, and link it from @README.md
@@ -182,8 +184,10 @@ attention          priority
   - Tear-off drag, ⌘1–9 and the tab context menu are unchanged.
   - `»` at the far left shows only while the left column is collapsed.
 - **Session header,** merged into the tab row's right side (replaces `SessionHeaderStrip`):
-  - Line 1, dim: `project · model · mode`.
-  - Line 2: the subagents chip (`n subagents ▾`, same popover) and the session's spend.
+  - Line 1, dim: `project · model` (a shell shows `project · folder`). linkC does not know an agent's
+    permission mode, so none shows.
+  - Line 2: the subagents chip (`n subagents ▾`, same popover) and the session's tokens and spend
+    (`selectedUsageLabel`).
   - The 2pt context hairline is replaced by the inspector's context meter.
   - The collision banner stays as a full-width strip under the tab row when it fires, drawn as a red
     `×` line.
@@ -202,12 +206,12 @@ attention          priority
 
 ```
 ◉ Cursor continuation  needs you
-linkC · claude · opus · bypass
-~/Projects/linkC · main
+linkC · claude · opus
+~/Projects/linkC
 
 context
-39,413 tok  ██░░░░░░  20%
-cache cold in 3m
+██░░░░░░  20%
+◷ cold in 3m
 
 usage · claude
 5h      ████░░░░  38%  4h
@@ -223,9 +227,10 @@ in this repo  3
 ○ codex · gpt-5       idle
 ```
 
-- **Header:** glyph, title, state; then `project · agent · model · mode`; then folder and branch.
-- **context:** the context meter, amber from the point where today's hairline turns gold; the cache
-  clock beneath. Hidden for an agent that reports no context.
+- **Header:** glyph, title, state; then `project · agent · model`; then the folder. No permission mode
+  or git branch: linkC has neither without new polling.
+- **context:** the context meter (from `contextFill`), amber above 75% as today's hairline is; the
+  cache clock beneath, from the session's card. Hidden for an agent that reports no context.
 - **usage · agent:** one meter per plan window of the session's agent, with reset time. A stale
   reading dims. An agent with no data shows `— no usage data` and the reason on hover.
 - **tasks:** linkC tasks this session holds or delegated, with state glyph and the other party. Hidden
@@ -271,8 +276,10 @@ per-agent values are not migrated; the inspector starts on.
 
 ## 7. Removed
 
-- The glass `NSVisualEffectView` behind the panel; the panel window becomes opaque `#0B0B0C`.
-- `PlaneCard`, `cardSurface` and the panel's card treatment.
+- The glass `NSVisualEffectView` behind the panel and torn-off windows; both become opaque `#0B0B0C`.
+  The panel window keeps a 10pt corner radius as its window shape; everything inside is square.
+- The card treatment in the shell. `PlaneCard` and `cardSurface` stay, repainted as the flat square
+  raised step, because the screens (part 2) still use them; part 2 removes them.
 - Agent logos (`AgentLogoView`) in the shell. The view is deleted if nothing else uses it.
 - `SessionHeaderStrip` and `ShellHeaderStrip` (merged into the tab row).
 - `AgentsColumnView`, `AgentsColumnHost`, the column's popover fallback, and the per-agent
