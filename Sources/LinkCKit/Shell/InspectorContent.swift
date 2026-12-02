@@ -52,6 +52,8 @@ public struct InspectorContent: Equatable, Sendable {
     public let tasksTitle: String
     public let tasks: [InspectorTask]
     public let repo: [InspectorRepoRow]
+    /// Why the repo's sessions can't be listed: git could not tell the repo, or a card's cache time is unreadable.
+    public let repoProblem: String?
 
     /// What the app knows of the selected session.
     public struct SessionFacts: Equatable, Sendable {
@@ -98,9 +100,11 @@ public struct InspectorContent: Equatable, Sendable {
 
     /// The selected session. `contextFill` is 0–1, clamped; a non-finite fill gives no context. `limits` are
     /// its agent's plan windows; `cap` a limit linkC watched happen; `tasks` its project's inbox tasks (the
-    /// open ones it sent or holds, plus failed or expired ones from the last day); `cards` its repo's agent cards.
+    /// open ones it sent or holds, plus failed or expired ones from the last day); `cards` its repo's agent cards,
+    /// `repoProblem` what stopped the column from listing them.
     public static func session(_ facts: SessionFacts, contextFill: Double?, cache: String?, limits: [KnownLimit],
-                               cap: AgentLimitStatus?, tasks: [TaskRecord], cards: [AgentCard], now: Date) -> InspectorContent {
+                               cap: AgentLimitStatus?, tasks: [TaskRecord], cards: [AgentCard], repoProblem: String?,
+                               now: Date) -> InspectorContent {
         let status = TUIGlyph.session(state: facts.state, tone: facts.tone, limited: facts.limited)
         let named = facts.model.flatMap { $0.isEmpty ? nil : AgentCard.modelLabel($0) }
         let header = InspectorHeader(
@@ -113,14 +117,15 @@ public struct InspectorContent: Equatable, Sendable {
             guard raw.isFinite else { return nil }
             let fill = min(max(raw, 0), 1)
             let percent = Int((fill * 100).rounded())
-            return InspectorMeter(label: "context", percent: percent, text: "\(percent)%",
+            // No label: the `context` header above the meter names it.
+            return InspectorMeter(label: "", percent: percent, text: "\(percent)%",
                                   tone: fill > 0.75 ? .working : nil, isStale: false, help: "")
         }
 
         var usage: [InspectorMeter] = []
         if let cap, cap.cooldownExpiresAt > now {
             usage.append(InspectorMeter(
-                label: "limit", percent: nil,
+                label: "", percent: nil,
                 text: "⊘ limit · retry \(AgeFormat.compact(from: now, to: cap.cooldownExpiresAt))",
                 tone: .working, isStale: false, help: cap.reason))
         }
@@ -169,7 +174,8 @@ public struct InspectorContent: Equatable, Sendable {
 
         return InspectorContent(header: header, context: context, cache: cache,
                                 usageTitle: "usage · \(facts.agent.rawValue)", usage: usage,
-                                tasksTitle: "tasks \(own.count)", tasks: own, repo: repo)
+                                tasksTitle: "tasks \(own.count)", tasks: own, repo: repo,
+                                repoProblem: repoProblem)
     }
 
     /// No session selected: every agent's usage, then the open tasks across projects.
@@ -188,7 +194,8 @@ public struct InspectorContent: Equatable, Sendable {
                               detail: "\($0.project) → \($0.task.toAgent.rawValue)", openId: $0.task.assigneeSessionId)
             }
         return InspectorContent(header: nil, context: nil, cache: nil, usageTitle: "usage", usage: meters,
-                                tasksTitle: "tasks \(open.count) open", tasks: open, repo: [])
+                                tasksTitle: "tasks \(open.count) open", tasks: open, repo: [],
+                                repoProblem: nil)
     }
 
     /// A prompt's first non-empty line, at most 80 characters.

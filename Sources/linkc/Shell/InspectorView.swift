@@ -33,11 +33,19 @@ struct InspectorView: View {
                              isSelected: false, action: task.openId.map { id in { onOpen(id) } })
                     }
                 }
-                if !content.repo.isEmpty {
-                    TUISectionHeader(title: "in this repo", qualifier: "\(content.repo.count)")
+                if !content.repo.isEmpty || content.repoProblem != nil {
+                    TUISectionHeader(title: "in this repo", qualifier: content.repo.isEmpty ? nil : "\(content.repo.count)")
                     ForEach(content.repo) { row in
                         Line(status: row.status, title: row.title, trailing: row.detail,
                              isSelected: row.isSelected, action: { onOpen(row.id) })
+                    }
+                    if let problem = content.repoProblem {
+                        Text("× " + problem)
+                            .font(Theme.mono(Theme.smallSize))
+                            .foregroundStyle(Theme.error)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
                     }
                 }
             }
@@ -113,6 +121,7 @@ private struct Line: View {
         let row = HStack(spacing: 0) {
             Text(status.glyph + " ").foregroundStyle(Theme.tone(status.tone))
             Text(title).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
+                .layoutPriority(1)
             Spacer(minLength: 6)
             Text(trailing).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.tail)
         }
@@ -120,6 +129,7 @@ private struct Line: View {
         .padding(.vertical, 1)
         .tuiRow(selected: isSelected, hovering: hovering && action != nil)
         .onHover { hovering = $0 }
+        .help(title + (trailing.isEmpty ? "" : " — " + trailing))
         if let action {
             Button(action: action) { row }.buttonStyle(.plain)
         } else {

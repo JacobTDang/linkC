@@ -23,9 +23,9 @@ final class InspectorContentTests: XCTestCase {
 
     private func session(_ facts: InspectorContent.SessionFacts, contextFill: Double? = nil, cache: String? = nil,
                          limits: [KnownLimit] = [], cap: AgentLimitStatus? = nil, tasks: [TaskRecord] = [],
-                         cards: [AgentCard] = []) -> InspectorContent {
+                         cards: [AgentCard] = [], repoProblem: String? = nil) -> InspectorContent {
         InspectorContent.session(facts, contextFill: contextFill, cache: cache, limits: limits, cap: cap,
-                                 tasks: tasks, cards: cards, now: now)
+                                 tasks: tasks, cards: cards, repoProblem: repoProblem, now: now)
     }
 
     func testTheHeaderNamesTheSessionAndWhereItRuns() throws {
@@ -51,6 +51,7 @@ final class InspectorContentTests: XCTestCase {
         let calm = try XCTUnwrap(session(facts(), contextFill: 0.2).context)
         XCTAssertEqual(calm.percent, 20)
         XCTAssertEqual(calm.text, "20%")
+        XCTAssertEqual(calm.label, "", "the context header already names it")
         XCTAssertNil(calm.tone)
         XCTAssertEqual(try XCTUnwrap(session(facts(), contextFill: 0.8).context).tone, .working)
         XCTAssertNil(session(facts()).context, "no context reported, no section")
@@ -97,6 +98,7 @@ final class InspectorContentTests: XCTestCase {
                                    cooldownExpiresAt: now + 2 * 3600)
         let content = session(facts(), limits: [KnownLimit(label: "5h", percent: 100, resets: nil)], cap: cap)
         XCTAssertEqual(content.usage.first?.text, "⊘ limit · retry 2h")
+        XCTAssertEqual(content.usage.first?.label, "", "the text already says limit")
         XCTAssertNil(content.usage.first?.percent)
         XCTAssertEqual(content.usage.count, 2)
     }
@@ -210,5 +212,17 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(content.repo.map(\.status), [.needsYou, .working])
         XCTAssertEqual(content.repo.map(\.isSelected), [true, false])
         XCTAssertEqual(content.repo.last?.detail, "gemini-4")
+    }
+
+    func testARepoProblemIsCarriedSoTheInspectorCanSayIt() {
+        XCTAssertEqual(session(facts(), repoProblem: "git cannot read the repo of /r").repoProblem,
+                       "git cannot read the repo of /r")
+        XCTAssertNil(session(facts()).repoProblem)
+    }
+
+    func testTheOverviewHasNoRepoProblem() {
+        let content = InspectorContent.overview(
+            usage: UsageRows.Result(rows: [], unknown: [], headline: ""), tasks: [], now: now)
+        XCTAssertNil(content.repoProblem)
     }
 }

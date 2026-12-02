@@ -36,6 +36,7 @@ extension AppModel {
                         cap: agentLimit(for: session),
                         tasks: inbox(for: session.cwd)?.tasks ?? [],
                         cards: column?.cards ?? [],
+                        repoProblem: column?.problem,
                         now: now)
     }
 
@@ -53,6 +54,7 @@ extension AppModel {
         inspectorOverlayOpen = false
         guard sessions.contains(where: { $0.id == id }) else {
             NSLog("[linkC] inspector: no live session %@ to open", id)
+            surface(error: "That session has ended.")
             return
         }
         if let beside {
