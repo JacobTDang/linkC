@@ -205,7 +205,7 @@ final class AppModel {
     private(set) var codexUsage: AgentUsage?
     /// The sidebar's non-observable inputs, published by `sampleSidebar()` only when they change.
     let sidebarSignal = SidebarSignalFeed()
-    /// The repo of each known project folder, for the agents column beside a terminal. Filled by the
+    /// The repo of each known project folder, for the inspector's repo list. Filled by the
     /// panel's sweep (`resolveRepoRoots`).
     let repoRoots = RepoRoots()
 
@@ -217,6 +217,8 @@ final class AppModel {
     private(set) var promptBarFocusRequests = 0
     /// The ⌘K prompt block shows at the bottom of the center while open.
     var promptBarOpen = false
+    /// The inspector shows as an overlay over the center, when it does not fit beside it.
+    var inspectorOverlayOpen = false
     /// The prompt field has the keyboard: the hint bar's badge reads PROMPT.
     var promptBarFocused = false
     /// ⌘K: open the prompt block and put the cursor in it. The flag is set only while a block can mount

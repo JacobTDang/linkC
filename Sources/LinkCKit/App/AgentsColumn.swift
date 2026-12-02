@@ -346,37 +346,6 @@ public struct TerminalGrid: Equatable, Sendable {
     }
 }
 
-/// Where the agents column shows beside a terminal, and what its toggle does there.
-public enum AgentsColumnPlacement: Equatable, Sendable {
-    /// Beside the terminal; the toggle hides it.
-    case beside
-    /// Off, with room for it; the toggle shows it.
-    case hidden
-    /// No room beside the terminal: the toggle opens the same cards in a popover.
-    case popover
-}
-
-/// How wide the column is, and when it gives way to the terminal.
-public enum AgentsColumnLayout {
-    public static let width: CGFloat = 236
-    /// Between the terminal and the column.
-    public static let gap: CGFloat = 8
-    /// The narrowest terminal the column may leave.
-    public static let minimumColumns = 80
-
-    /// Whether the column fits beside the terminal in `paneWidth` points and leaves it at least
-    /// `minimumColumns` columns of `grid`.
-    public static func fits(paneWidth: CGFloat, grid: TerminalGrid) -> Bool {
-        grid.columns(inViewWidth: paneWidth - width - gap) >= minimumColumns
-    }
-
-    /// Beside the terminal where the column fits and is on; the popover wherever it does not fit.
-    public static func placement(paneWidth: CGFloat, grid: TerminalGrid, isOn: Bool) -> AgentsColumnPlacement {
-        guard fits(paneWidth: paneWidth, grid: grid) else { return .popover }
-        return isOn ? .beside : .hidden
-    }
-}
-
 /// What a click on a card does, by where the cards are and where the card's terminal lives.
 public enum AgentCardClick: Equatable, Sendable {
     /// Opens the session as a click in its terminal does, and leaves the panel's selection alone.

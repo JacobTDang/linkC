@@ -448,38 +448,6 @@ final class AgentsColumnTests: XCTestCase {
         XCTAssertEqual(TerminalGrid(fontCellWidth: 7.3, backingScale: 1, scrollerWidth: 17).cellWidth, 8)
     }
 
-    /// The column gives way when it would leave the terminal under 80 columns.
-    func testTheColumnHidesWhenItWouldLeaveTheTerminalUnderEightyColumns() {
-        let room = AgentsColumnLayout.width + AgentsColumnLayout.gap + 17 + 80 * 8
-
-        XCTAssertEqual(room, 901)
-        XCTAssertTrue(AgentsColumnLayout.fits(paneWidth: room, grid: sfMono))
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: room - 0.5, grid: sfMono))
-        // Where 80 cells of the font's own advance would have let the column in, it leaves 75 columns.
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: 80 * 7.72705078125 + AgentsColumnLayout.width + AgentsColumnLayout.gap,
-                                               grid: sfMono))
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: 0, grid: sfMono))
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: 2_000, grid: TerminalGrid(fontCellWidth: 0, backingScale: 2, scrollerWidth: 17)),
-                       "no cell width yet: no room to judge")
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: 2_000, grid: TerminalGrid(fontCellWidth: 7.7, backingScale: 0, scrollerWidth: 17)),
-                       "no screen yet: no pixel grid to judge by")
-    }
-
-    /// Where the column fits it shows beside the terminal, or not, as its toggle says. Where it does
-    /// not, the toggle opens the same cards in a popover, whichever way the column is set.
-    func testWhereTheColumnDoesNotFitItsToggleOpensAPopover() {
-        let place = { (width: CGFloat, isOn: Bool) in AgentsColumnLayout.placement(paneWidth: width, grid: self.sfMono, isOn: isOn) }
-
-        XCTAssertEqual(place(901, true), .beside)
-        XCTAssertEqual(place(901, false), .hidden)
-        XCTAssertEqual(place(900, true), .popover)
-        XCTAssertEqual(place(900, false), .popover)
-        // The panel opens 760pt wide, leaving its terminal pane about 476pt; a torn-off terminal opens
-        // 720pt wide, its pane 696pt.
-        XCTAssertEqual(place(476, true), .popover)
-        XCTAssertEqual(place(696, true), .popover)
-    }
-
     // MARK: - Opening a card
 
     /// In the panel a card selects its session. In a torn-off window, the window's own card leaves the

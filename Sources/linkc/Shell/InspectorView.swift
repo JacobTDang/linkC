@@ -1,0 +1,150 @@
+import LinkCKit
+import SwiftUI
+
+/// Until `ShellLayout` owns the inspector's width.
+private enum InspectorWidth { static let value: CGFloat = 240 }
+
+/// The inspector: the selected session's status, context, usage, tasks and repo, or every agent's usage
+/// and the open tasks. Drawn from an `InspectorContent` alone.
+struct InspectorView: View {
+    let content: InspectorContent
+    let onOpen: (String) -> Void
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let header = content.header {
+                    HeaderBlock(header: header)
+                }
+                if let context = content.context {
+                    TUISectionHeader(title: "context")
+                    MeterLine(meter: context)
+                    if let cache = content.cache {
+                        Text(cache).foregroundStyle(Theme.textTertiary).padding(.horizontal, 6)
+                    }
+                }
+                TUISectionHeader(title: content.usageTitle)
+                // By position: a meter's id is its label, and two meters can share one.
+                ForEach(Array(content.usage.enumerated()), id: \.offset) { MeterLine(meter: $0.element) }
+                if !content.tasks.isEmpty {
+                    TUISectionHeader(title: content.tasksTitle)
+                    ForEach(content.tasks) { task in
+                        Line(status: task.status, title: task.title, trailing: task.detail,
+                             isSelected: false, action: task.openId.map { id in { onOpen(id) } })
+                    }
+                }
+                if !content.repo.isEmpty {
+                    TUISectionHeader(title: "in this repo", qualifier: "\(content.repo.count)")
+                    ForEach(content.repo) { row in
+                        Line(status: row.status, title: row.title, trailing: row.detail,
+                             isSelected: row.isSelected, action: { onOpen(row.id) })
+                    }
+                }
+            }
+            .font(Theme.mono())
+            .padding(.horizontal, 6)
+            .padding(.bottom, 10)
+        }
+        .frame(width: InspectorWidth.value)
+    }
+}
+
+private struct HeaderBlock: View {
+    let header: InspectorHeader
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 0) {
+                Text(header.status.glyph + " ").foregroundStyle(Theme.tone(header.status.tone))
+                Text(header.title).fontWeight(.semibold).foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 6)
+                Text(header.stateText)
+                    .foregroundStyle(header.status == .needsYou ? Theme.attention : Theme.textTertiary)
+                    .lineLimit(1)
+            }
+            Text(header.line).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.tail)
+            Text(header.folder).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.head)
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, 10)
+    }
+}
+
+/// A label, its meter and its words. A stale reading dims.
+private struct MeterLine: View {
+    let meter: InspectorMeter
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if !meter.label.isEmpty {
+                // A column wide enough for "context" with a cell to spare; a longer label keeps one.
+                Text(meter.label.padding(toLength: max(8, meter.label.count + 1), withPad: " ", startingAt: 0))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            if let percent = meter.percent {
+                TUIMeter(percent: percent, fill: meter.tone == .working ? Theme.working : Theme.ui)
+                Text(" ")
+            }
+            Text(meter.text)
+                .foregroundStyle(meter.tone.map(Theme.tone) ?? Theme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1)
+        .opacity(meter.isStale ? 0.5 : 1)
+        .help(meter.help)
+    }
+}
+
+/// A task or repo row: glyph, title, dim detail. A row with an action is a button.
+private struct Line: View {
+    let status: TUIStatus
+    let title: String
+    let trailing: String
+    let isSelected: Bool
+    let action: (() -> Void)?
+
+    @State private var hovering = false
+
+    var body: some View {
+        let row = HStack(spacing: 0) {
+            Text(status.glyph + " ").foregroundStyle(Theme.tone(status.tone))
+            Text(title).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 6)
+            Text(trailing).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.tail)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 1)
+        .tuiRow(selected: isSelected, hovering: hovering && action != nil)
+        .onHover { hovering = $0 }
+        if let action {
+            Button(action: action) { row }.buttonStyle(.plain)
+        } else {
+            row
+        }
+    }
+}
+
+/// The inspector with live data. Inbox files and terminal screens are not observable, so it also re-reads
+/// on the sidebar's signal and every 15 s while the panel shows.
+struct InspectorHost: View {
+    let model: AppModel
+    /// The session it follows; nil shows every agent.
+    let sessionId: String?
+    let inWindow: Bool
+    /// Runs after a row opens its session: the host's own overlay closes here.
+    var afterOpen: (() -> Void)? = nil
+
+    var body: some View {
+        let _ = model.sidebarSignal.signal
+        TimelineView(.periodic(from: .now, by: model.panelVisible || inWindow ? 15 : 3600)) { context in
+            InspectorView(content: model.inspectorContent(for: sessionId, now: context.date)) { id in
+                model.openInspectorRow(id, beside: sessionId, inWindow: inWindow)
+                afterOpen?()
+            }
+        }
+    }
+}
