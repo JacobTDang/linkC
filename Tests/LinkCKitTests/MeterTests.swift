@@ -15,6 +15,12 @@ final class MeterTests: XCTestCase {
         XCTAssertEqual(Meter.filledCells(percent: 99, cells: 8), 7)
     }
 
+    func testAOneCellMeterFillsOnAnyUse() {
+        XCTAssertEqual(Meter.filledCells(percent: 1, cells: 1), 1)
+        XCTAssertEqual(Meter.filledCells(percent: 0, cells: 1), 0)
+        XCTAssertEqual(Meter.filledCells(percent: 100, cells: 1), 1)
+    }
+
     func testOutOfRangePercentsClamp() {
         XCTAssertEqual(Meter.filledCells(percent: 150, cells: 8), 8)
         XCTAssertEqual(Meter.filledCells(percent: -5, cells: 8), 0)

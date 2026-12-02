@@ -48,6 +48,7 @@ enum Theme {
         case .ok: return ok
         case .error: return error
         case .dim: return textTertiary
+        case .secondary: return textSecondary
         }
     }
 

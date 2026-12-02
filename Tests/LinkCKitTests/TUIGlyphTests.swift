@@ -29,7 +29,7 @@ final class TUIGlyphTests: XCTestCase {
         XCTAssertEqual(TUIStatus.limited, TUIStatus("⊘", .working))
         XCTAssertEqual(TUIStatus.error, TUIStatus("×", .error))
         XCTAssertEqual(TUIStatus.running, TUIStatus("●", .ok))
-        XCTAssertEqual(TUIStatus.shell, TUIStatus("$", .dim))
+        XCTAssertEqual(TUIStatus.shell, TUIStatus("$", .secondary))
     }
 
     func testATerminalIsGreenWhileItRunsRedAfterAFailedExitAndDimAfterACleanOne() {

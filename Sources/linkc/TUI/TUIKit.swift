@@ -13,12 +13,15 @@ struct TUISectionHeader: View {
     var body: some View {
         HStack(spacing: 0) {
             if let isOpen {
-                Text(isOpen ? "▾ " : "▸ ").foregroundStyle(Theme.textTertiary)
+                Text((isOpen ? TUIGlyph.expanded : TUIGlyph.collapsed) + " ").foregroundStyle(Theme.textTertiary)
             }
             Text(title).foregroundStyle(Theme.textPrimary)
             Spacer(minLength: 8)
             if let qualifier {
-                Text(qualifier).foregroundStyle(qualifierTone).monospacedDigit()
+                Text(qualifier)
+                    .font(Theme.mono(Theme.smallSize))
+                    .foregroundStyle(qualifierTone)
+                    .monospacedDigit()
             }
         }
         .font(Theme.mono())
@@ -26,8 +29,19 @@ struct TUISectionHeader: View {
         .padding(.horizontal, 6)
         .padding(.top, 12)
         .padding(.bottom, 3)
-        .contentShape(Rectangle())
-        .onTapGesture { onToggle?() }
+        .tapping(onToggle)
+    }
+}
+
+private extension View {
+    /// Taps run `action`; with no action the view takes no taps.
+    @ViewBuilder
+    func tapping(_ action: (() -> Void)?) -> some View {
+        if let action {
+            contentShape(Rectangle()).onTapGesture(perform: action)
+        } else {
+            self
+        }
     }
 }
 
@@ -135,9 +149,9 @@ struct TUISpinner: View {
 
     var body: some View {
         if reduceMotion || !panelVisible {
-            Text("●").font(Theme.mono()).foregroundStyle(Theme.working)
+            Text(TUIStatus.working.glyph).font(Theme.mono()).foregroundStyle(Theme.working)
         } else {
-            TimelineView(.periodic(from: .now, by: TUIGlyph.spinnerInterval)) { context in
+            TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: TUIGlyph.spinnerInterval)) { context in
                 Text(TUIGlyph.spinner(at: context.date)).font(Theme.mono()).foregroundStyle(Theme.working)
             }
         }

@@ -12,6 +12,8 @@ public enum TUITone: Equatable, Sendable {
     case error
     /// Dim text: idle, starting, ended.
     case dim
+    /// Secondary text: a plain terminal's `$`.
+    case secondary
 }
 
 /// A status as the TUI shell draws it: one glyph in one tone.
@@ -32,7 +34,7 @@ public struct TUIStatus: Equatable, Sendable {
     public static let error = TUIStatus("×", .error)
     public static let running = TUIStatus("●", .ok)
     /// A plain terminal's own mark in the tree and the tabs.
-    public static let shell = TUIStatus("$", .dim)
+    public static let shell = TUIStatus("$", .secondary)
 }
 
 /// Which glyph each state of a session, terminal, card or task draws as.
@@ -85,6 +87,10 @@ public enum TUIGlyph {
         case .failed, .expired: return .error
         }
     }
+
+    /// A section header's open and closed marks.
+    public static let expanded = "▾"
+    public static let collapsed = "▸"
 
     public static let spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
     /// How long each spinner frame shows.
