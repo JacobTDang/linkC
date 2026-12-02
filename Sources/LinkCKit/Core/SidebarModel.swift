@@ -13,13 +13,18 @@ public struct SidebarSessionRow: Identifiable, Equatable, Sendable {
     public let title: String
     public let status: SessionRowStatus
     public let activity: ShownActivity?
+    public let model: String?
 
-    public init(id: String, agentKind: AgentKind, title: String, status: SessionRowStatus, activity: ShownActivity? = nil) {
+    public init(
+        id: String, agentKind: AgentKind, title: String, status: SessionRowStatus, activity: ShownActivity? = nil,
+        model: String? = nil
+    ) {
         self.id = id
         self.agentKind = agentKind
         self.title = title
         self.status = status
         self.activity = activity
+        self.model = model
     }
 }
 
@@ -114,7 +119,8 @@ public enum SidebarModel {
                 sessions: rows.map {
                     SidebarSessionRow(
                         id: $0.session.id, agentKind: $0.session.agentKind, title: $0.title, status: $0.status,
-                        activity: ShownActivity(activity: $0.activity, state: $0.session.state))
+                        activity: ShownActivity(activity: $0.activity, state: $0.session.state),
+                        model: $0.session.model)
                 },
                 terminals: terms
             )
