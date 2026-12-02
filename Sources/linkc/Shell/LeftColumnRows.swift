@@ -80,7 +80,7 @@ struct ProjectHeaderRow<Actions: View>: View {
         HStack(spacing: 0) {
             Button(action: onToggle) {
                 HStack(spacing: 0) {
-                    Text(isExpanded ? "▾ " : "▸ ").foregroundStyle(Theme.textTertiary)
+                    Text((isExpanded ? TUIGlyph.expanded : TUIGlyph.collapsed) + " ").foregroundStyle(Theme.textTertiary)
                     Text(name).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 6)
                 }
@@ -89,7 +89,7 @@ struct ProjectHeaderRow<Actions: View>: View {
             .buttonStyle(.plain)
             if hovering { actions() }
             if wantsYou > 0 {
-                Text(" ◉ \(wantsYou)").foregroundStyle(Theme.attention).monospacedDigit()
+                Text(" \(TUIStatus.needsYou.glyph) \(wantsYou)").foregroundStyle(Theme.attention).monospacedDigit()
             }
         }
         .font(Theme.mono())
@@ -113,6 +113,7 @@ struct AttentionRow: View {
             HStack(spacing: 0) {
                 Text(item.status.glyph + " ").foregroundStyle(Theme.tone(item.status.tone))
                 Text(item.title).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
+                    .layoutPriority(1)
                 Text(" · " + item.project).foregroundStyle(Theme.textTertiary).lineLimit(1)
                 Spacer(minLength: 6)
                 if let trailing = item.trailing {
@@ -130,22 +131,22 @@ struct AttentionRow: View {
     }
 }
 
-/// The column's foot: `+ new`, `↓ update` while a build waits, and the `≡ menu` of screens.
-struct LeftFooter<Menu: View>: View {
+/// The column's foot: the `+ new` launcher, `↓ update` while a build waits, and the `≡ menu` of screens.
+struct LeftFooter<New: View, Screens: View>: View {
     let hasUpdate: Bool
     let updateHelp: String
-    let onNew: () -> Void
     let onUpdate: () -> Void
-    @ViewBuilder let menu: () -> Menu
+    @ViewBuilder let newMenu: () -> New
+    @ViewBuilder let screensMenu: () -> Screens
 
     var body: some View {
         HStack(spacing: 10) {
-            TUITextButton(label: "+ new", tone: Theme.ui, help: "New session", action: onNew)
+            newMenu()
             Spacer(minLength: 4)
             if hasUpdate {
                 TUITextButton(label: "↓ update", tone: Theme.ui, help: updateHelp, action: onUpdate)
             }
-            menu()
+            screensMenu()
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)

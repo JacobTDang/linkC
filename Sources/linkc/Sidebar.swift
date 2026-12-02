@@ -173,9 +173,10 @@ struct Sidebar: View {
             LeftFooter(
                 hasUpdate: model.updateAvailable != nil,
                 updateHelp: model.updateAvailable.map { "Install & restart · build \($0.fromBuild) → \($0.toBuild)" } ?? "",
-                onNew: { model.open(.newSession) },
                 onUpdate: { model.installUpdate() }
             ) {
+                NewMenu(model: model)
+            } screensMenu: {
                 ScreensMenu(model: model)
             }
         }
@@ -187,6 +188,60 @@ struct Sidebar: View {
                 ProjectDashboardSheet(workspacePath: path, model: model) { inspectingWorkspace = nil }
             }
         }
+    }
+}
+
+/// `+ new`: the new-session screen, then a one-click launch for every agent and a plain terminal.
+private struct NewMenu: View {
+    let model: AppModel
+
+    private static let startable: [AgentKind] = [.claude, .agy, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .codex]
+    private static let continuable: [AgentKind] = [.claude, .agy, .cursor, .grok, .freebuff, .kilo, .opencode, .codex]
+    private static let resumable: [AgentKind] = [.claude, .agy, .cursor, .grok, .codex]
+
+    private static func name(_ kind: AgentKind) -> String {
+        switch kind {
+        case .agy: return "Antigravity (agy)"
+        case .cursor: return "Cursor Agent"
+        default: return kind.shortName
+        }
+    }
+
+    /// `agents` without the ones turned off in Settings > Providers.
+    private func enabled(_ agents: [AgentKind]) -> [AgentKind] {
+        agents.filter(model.preferences.agentModels.isEnabled)
+    }
+
+    var body: some View {
+        Menu {
+            Button("New session…") { model.open(.newSession) }
+            Divider()
+            Section("Autonomous Agent") {
+                ForEach(enabled(Self.startable), id: \.self) { kind in
+                    Button("New \(Self.name(kind)) session…") { model.newSession(agent: kind, mode: .new) }
+                }
+            }
+            Section("Terminal") {
+                Button("New terminal (zsh)…") { model.newShellTerminal() }
+            }
+            Divider()
+            Menu("Continue last…") {
+                ForEach(enabled(Self.continuable), id: \.self) { kind in
+                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .continueLast) }
+                }
+            }
+            Menu("Resume…") {
+                ForEach(enabled(Self.resumable), id: \.self) { kind in
+                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .resume) }
+                }
+            }
+        } label: {
+            Text("+ new").font(Theme.mono()).foregroundStyle(Theme.ui)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("New session")
     }
 }
 
@@ -228,7 +283,7 @@ private struct ProjectGroupView: View {
             ProjectHeaderRow(
                 name: project.name,
                 isExpanded: project.isExpanded,
-                wantsYou: project.sessions.filter { $0.status.isCoral }.count,
+                wantsYou: project.sessions.filter { $0.status.tone == .attention }.count,
                 help: (project.path as NSString).abbreviatingWithTildeInPath,
                 onToggle: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
             ) {
@@ -283,15 +338,15 @@ private struct SessionTreeRow: View {
     let row: SidebarSessionRow
     let branch: TreeBranch
     let model: AppModel
+    @Environment(\.panelVisible) private var panelVisible
 
     var body: some View {
         let isSelected = row.id == model.selectedId && model.boardProject == nil && model.appTab == nil
-        let session = model.sessions.first { $0.id == row.id }
-        let status = TUIGlyph.session(state: session?.state ?? .ready, tone: row.status.tone,
-                                      limited: row.status.text == "rate limited")
+        let status = TUIGlyph.session(state: row.state, tone: row.status.tone, limited: row.status.isRateLimited)
         // The action line is read from a terminal screen nothing publishes, so it is re-read once a second
-        // while the session works.
-        TimelineView(.periodic(from: .now, by: row.activity?.isWorking == true ? 1.0 : 3600.0)) { _ in
+        // while the session works and the panel is on screen.
+        let ticks = panelVisible && row.activity?.isWorking == true
+        TimelineView(.periodic(from: .now, by: ticks ? 1.0 : 3600.0)) { _ in
             TreeRow(branch: branch, status: status, title: row.title,
                     detail: SessionRowText.detail(model: row.model, activity: model.liveActivity(id: row.id)),
                     isSelected: isSelected,
@@ -351,7 +406,13 @@ private struct SessionStatusLabel: View {
         Text(text)
             .font(Theme.mono(Theme.smallSize))
             .monospacedDigit()
-            .foregroundStyle(status.tone == .error ? Theme.error : Theme.textTertiary)
+            .foregroundStyle(color)
+    }
+
+    /// A usage limit reads amber like work held up; any other error reads red.
+    private var color: Color {
+        if status.isRateLimited { return Theme.working }
+        return status.tone == .error ? Theme.error : Theme.textTertiary
     }
 }
 
@@ -378,11 +439,15 @@ private struct TerminalTreeRow: View {
                         TUITextButton(label: "×", help: "Dismiss") { model.dismissShell(row.id) }
                     }
                 }
-                let note = TUIGlyph.terminalNote(row.state)
-                if !note.isEmpty {
-                    Text(note).font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.tone(state.tone))
+                if isRunning {
+                    TUIGlyphView(status: state)
+                } else {
+                    // A failed exit shows the red `×` then its note; a clean one only the dim note.
+                    if state == .error { TUIGlyphView(status: state) }
+                    Text(TUIGlyph.terminalNote(row.state))
+                        .font(Theme.mono(Theme.smallSize))
+                        .foregroundStyle(Theme.tone(state.tone))
                 }
-                TUIGlyphView(status: state)
             }
         }
         .draggable(LinkCTerminalDrag(id: row.id))
@@ -452,8 +517,8 @@ private struct EarlierSectionView: View {
                 model.sidebarState.toggle(.earlier)
             }
             if isOpen {
-                ForEach(model.restorables) { session in
-                    EarlierRow(title: session.title, status: .idle,
+                ForEach(Array(model.restorables.enumerated()), id: \.element.id) { index, session in
+                    EarlierRow(branch: index == count - 1 ? .last : .middle, title: session.title, status: .idle,
                                note: session.endedLabel(now: Date()) ?? "",
                                help: "Restore \(session.agentKind.displayName) in \((session.cwd as NSString).abbreviatingWithTildeInPath)",
                                dismissHelp: "Dismiss",
@@ -465,9 +530,10 @@ private struct EarlierSectionView: View {
                             }
                         }
                 }
-                ForEach(model.restorableShells) { shell in
+                ForEach(Array(model.restorableShells.enumerated()), id: \.element.id) { index, shell in
                     let actions = RestorableShellActions(shell: shell, model: model)
-                    EarlierRow(title: shell.title, status: .shell, note: "", help: actions.restoreHelp,
+                    EarlierRow(branch: model.restorables.count + index == count - 1 ? .last : .middle,
+                               title: shell.title, status: .shell, note: "", help: actions.restoreHelp,
                                dismissHelp: actions.forgetHelp,
                                onRestore: actions.restore, onDismiss: actions.forget)
                 }
@@ -484,6 +550,7 @@ private struct EarlierSectionView: View {
 }
 
 private struct EarlierRow: View {
+    let branch: TreeBranch
     let title: String
     let status: TUIStatus
     let note: String
@@ -493,7 +560,7 @@ private struct EarlierRow: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        TreeRow(branch: .last, status: status, title: title, titleTone: Theme.textSecondary,
+        TreeRow(branch: branch, status: status, title: title, titleTone: Theme.textSecondary,
                 isSelected: false, help: help, action: onRestore) { hovering in
             HStack(spacing: 4) {
                 if !note.isEmpty {

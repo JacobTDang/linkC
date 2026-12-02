@@ -21,8 +21,16 @@ final class SessionAttentionTests: XCTestCase {
                        "a working row counts from the turn's start, not the last state change")
         XCTAssertEqual(status(.waitingPermission), SessionRowStatus(format: .age(prefix: "", since: t0), tone: .attention, marker: .pingDot, now: t240))
         XCTAssertEqual(status(.error), SessionRowStatus(format: .fixed("error"), tone: .error, marker: .none, now: t240))
-        XCTAssertEqual(status(.error, rateLimited: true), SessionRowStatus(format: .fixed("rate limited"), tone: .error, marker: .none, now: t240))
+        XCTAssertEqual(status(.error, rateLimited: true),
+                       SessionRowStatus(format: .fixed("rate limited"), tone: .error, marker: .none, now: t240, isRateLimited: true))
         XCTAssertEqual(status(.ended), SessionRowStatus(format: .fixed("ended"), tone: .quiet, marker: .none, now: t240))
+    }
+
+    func testARateLimitIsDataNotDisplayText() {
+        XCTAssertTrue(status(.error, rateLimited: true).isRateLimited)
+        XCTAssertFalse(status(.error).isRateLimited)
+        XCTAssertFalse(status(.working, rateLimited: true).isRateLimited, "only an error reads as a limit")
+        XCTAssertNotEqual(status(.error, rateLimited: true), status(.error), "a limit is not the same status as a plain error")
     }
 
     func testAFinishedTurnIsCoralUntilSeen() {

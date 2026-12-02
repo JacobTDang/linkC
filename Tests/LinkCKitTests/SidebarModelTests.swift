@@ -32,7 +32,8 @@ final class SidebarModelTests: XCTestCase {
         let a = projects.first { $0.path == "/p/a" }!
         XCTAssertEqual(a.sessions.map(\.id), ["1", "3"])
         XCTAssertEqual(a.sessions[0], SidebarSessionRow(
-            id: "1", agentKind: .agy, title: "title-1", status: SessionRowStatus(text: "text-1", tone: .quiet)))
+            id: "1", agentKind: .agy, title: "title-1", status: SessionRowStatus(text: "text-1", tone: .quiet),
+            state: .starting))
     }
 
     func testOneSessionsDotFollowsTheSameRule() {
@@ -202,5 +203,14 @@ final class SidebarModelTests: XCTestCase {
         let row = try XCTUnwrap(SidebarModel.projects(inputs: [input], order: [], expandOverrides: [:], selectedId: nil)
             .projects.first?.sessions.first)
         XCTAssertEqual(row.model, "claude-opus-5-5")
+    }
+
+    func testASessionRowCarriesItsState() throws {
+        let session = Session(id: "s1", cwd: "/repo", title: "Claude", state: .working, agentKind: .claude)
+        let input = SidebarModel.Input(session: session, title: "Claude",
+                                       status: SessionRowStatus(text: "1m", tone: .working), hasRunningSubagents: false)
+        let row = try XCTUnwrap(SidebarModel.projects(inputs: [input], order: [], expandOverrides: [:], selectedId: nil)
+            .projects.first?.sessions.first)
+        XCTAssertEqual(row.state, .working)
     }
 }

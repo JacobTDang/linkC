@@ -279,64 +279,6 @@ struct ChromeGlyph: View {
     }
 }
 
-/// The ✎ menu in the sidebar's brand row — 1-click launch for all supported autonomous agents
-/// and terminals.
-struct LauncherMenu: View {
-    let model: AppModel
-
-    private static let startable: [AgentKind] = [.claude, .agy, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .codex]
-    private static let continuable: [AgentKind] = [.claude, .agy, .cursor, .grok, .freebuff, .kilo, .opencode, .codex]
-    private static let resumable: [AgentKind] = [.claude, .agy, .cursor, .grok, .codex]
-
-    private static func name(_ kind: AgentKind) -> String {
-        switch kind {
-        case .agy: return "Antigravity (agy)"
-        case .cursor: return "Cursor Agent"
-        default: return kind.shortName
-        }
-    }
-
-    /// `agents` without the ones turned off in Settings > Providers.
-    private func enabled(_ agents: [AgentKind]) -> [AgentKind] {
-        agents.filter(model.preferences.agentModels.isEnabled)
-    }
-
-    @State private var hovering = false
-
-    var body: some View {
-        Menu {
-            Section("Autonomous Agent") {
-                ForEach(enabled(Self.startable), id: \.self) { kind in
-                    Button("New \(Self.name(kind)) session…") { model.newSession(agent: kind, mode: .new) }
-                }
-            }
-            Section("Terminal") {
-                Button("New terminal (zsh)…") { model.newShellTerminal() }
-            }
-            Divider()
-            Menu("Continue last…") {
-                ForEach(enabled(Self.continuable), id: \.self) { kind in
-                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .continueLast) }
-                }
-            }
-            Menu("Resume…") {
-                ForEach(enabled(Self.resumable), id: \.self) { kind in
-                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .resume) }
-                }
-            }
-            Divider()
-            Button("Quit linkC") { NSApplication.shared.terminate(nil) }
-        } label: {
-            ChromeGlyph(systemName: "square.and.pencil", hovering: hovering)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { hovering = $0 }
-        .help("New session, terminal, or quit")
-    }
-}
-
 // MARK: - Screen content helpers
 
 /// A quiet section label — the priority-queue headers share the EARLIER header's styling.
