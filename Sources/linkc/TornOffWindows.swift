@@ -97,7 +97,9 @@ private struct TornOffTerminal: View {
 @MainActor
 private func inspectorFits(paneWidth: CGFloat?, backingScale: CGFloat) -> Bool {
     guard let paneWidth else { return false }
-    return TerminalStyle.grid(backingScale: backingScale).columns(inViewWidth: paneWidth - 240 - 1 - 24) >= 80
+    // The pane is measured inside the terminal's own padding, which the shared rule counts itself.
+    return ShellLayout.inspectorFitsBeside(centerWidth: paneWidth + ShellLayout.centerPadding,
+                                           grid: TerminalStyle.grid(backingScale: backingScale))
 }
 
 /// A torn-off terminal's pane width, measured by the window's content, for the inspector toggle in the

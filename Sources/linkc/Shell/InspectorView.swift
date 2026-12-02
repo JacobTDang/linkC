@@ -1,9 +1,6 @@
 import LinkCKit
 import SwiftUI
 
-/// Until `ShellLayout` owns the inspector's width.
-private enum InspectorWidth { static let value: CGFloat = 240 }
-
 /// The inspector: the selected session's status, context, usage, tasks and repo, or every agent's usage
 /// and the open tasks. Drawn from an `InspectorContent` alone.
 struct InspectorView: View {
@@ -53,7 +50,7 @@ struct InspectorView: View {
             .padding(.horizontal, 6)
             .padding(.bottom, 10)
         }
-        .frame(width: InspectorWidth.value)
+        .frame(width: ShellLayout.inspectorWidth)
     }
 }
 

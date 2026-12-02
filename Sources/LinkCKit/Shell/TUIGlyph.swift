@@ -103,14 +103,3 @@ public enum TUIGlyph {
         return spinnerFrames[((step % count) + count) % count]
     }
 }
-
-/// One key hint. Task 8 moves this to `KeyHints.swift` with the press it stands for.
-public struct KeyHint: Equatable, Sendable {
-    public let keys: String
-    public let label: String
-
-    public init(keys: String, label: String) {
-        self.keys = keys
-        self.label = label
-    }
-}
