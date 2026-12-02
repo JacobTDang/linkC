@@ -1,27 +1,72 @@
+import AppKit
 import SwiftUI
 import LinkCKit
 
-/// Design tokens for the panel — one sheet of dark glass, no outlines. Content floats as soft
-/// fills of the same material; color appears only where state demands it. Every color and size
-/// in `PanelView` derives from here so the surface reads as one cohesive system.
+/// Design tokens for the TUI shell: one solid near-black surface, one raised step, hairline dividers,
+/// SF Mono only, and color only where state needs it. Every color, size and font a shell view uses
+/// comes from here.
 enum Theme {
-    // Text, on the dark glass.
-    static let textPrimary = Color.white.opacity(0.92)
-    static let textSecondary = Color.white.opacity(0.55)
-    static let textTertiary = Color.white.opacity(0.35)
+    // Surface.
+    /// The panel and every window: opaque, ~#0B0B0C.
+    static let surface = Color(red: 11 / 255, green: 11 / 255, blue: 12 / 255)
+    static let surfaceNS = NSColor(srgbRed: 11 / 255, green: 11 / 255, blue: 12 / 255, alpha: 1)
+    /// The one raised step, for blocks: the prompt, the selected row and tab (~#161618).
+    static let raised = Color(red: 22 / 255, green: 22 / 255, blue: 24 / 255)
+    /// The raised step under the pointer (~#1C1C1F).
+    static let raisedHover = Color(red: 28 / 255, green: 28 / 255, blue: 31 / 255)
+    /// Dividers (~#1F1F22).
+    static let hairline = Color(red: 31 / 255, green: 31 / 255, blue: 34 / 255)
 
-    /// Claude coral (~#D97757) — the single accent.
+    // Text, three tones.
+    static let textPrimary = Color(red: 228 / 255, green: 228 / 255, blue: 230 / 255)   // #E4E4E6
+    static let textSecondary = Color(red: 154 / 255, green: 154 / 255, blue: 160 / 255) // #9A9AA0
+    static let textTertiary = Color(red: 92 / 255, green: 92 / 255, blue: 99 / 255)     // #5C5C63
+
+    /// Periwinkle (~#7C9CF5): focus, selection, meters, the mode badge.
+    static let ui = Color(red: 124 / 255, green: 156 / 255, blue: 245 / 255)
+    /// Claude coral (~#D97757): needs you, and nothing else in the shell.
     static let accent = Color(red: 0.851, green: 0.467, blue: 0.341)
+    static let attention = accent
+    /// Amber (~#E5A84B): at work, a usage limit, a context near auto-compact.
+    static let working = Color(red: 229 / 255, green: 168 / 255, blue: 75 / 255)
+    /// Green (~#5EB59C): a live terminal.
+    static let ok = Color(red: 0.369, green: 0.710, blue: 0.612)
+    /// Red (~#D9534F): errors.
+    static let error = Color(red: 217 / 255, green: 83 / 255, blue: 79 / 255)
 
-    // Status colors.
-    static let statusRunning = Color(red: 0.369, green: 0.710, blue: 0.612) // ~#5EB59C
-    /// A session's working dot (project rows, split-pane headers): soft white, no glow.
-    static let statusWorking = Color.white.opacity(0.70)
-    static let statusError = Color(red: 0.85, green: 0.35, blue: 0.33)
-    /// Soft gold for a context hairline nearing auto-compact (~#E3C169).
-    static let contextWarn = Color(red: 0.89, green: 0.757, blue: 0.412)
+    // Kept names the screens (part 2) and the Board still read.
+    static let statusRunning = ok
+    static let statusWorking = textSecondary
+    static let statusError = error
+    static let contextWarn = working
 
-    /// Native brand colors for each AI agent kind.
+    /// The color of a TUI tone.
+    static func tone(_ tone: TUITone) -> Color {
+        switch tone {
+        case .attention: return attention
+        case .working: return working
+        case .ok: return ok
+        case .error: return error
+        case .dim: return textTertiary
+        }
+    }
+
+    // Type: SF Mono only.
+    static let bodySize: CGFloat = 12
+    static let smallSize: CGFloat = 11
+
+    static func mono(_ size: CGFloat = bodySize, weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
+    }
+
+    /// One character cell of the body font: what the hint bar measures how many hints fit by.
+    static let cellWidth: CGFloat = {
+        let font = NSFont.monospacedSystemFont(ofSize: bodySize, weight: .regular)
+        return font.advancement(forGlyph: font.glyph(withName: "W")).width
+    }()
+
+    /// Native brand colors for each AI agent kind. The shell draws agents by name; the Board and the
+    /// prompt bar's preview still color them.
     static func agentColor(_ agent: AgentKind) -> Color {
         switch agent {
         case .claude: return Color(red: 217/255, green: 119/255, blue: 87/255) // #D97757
@@ -37,47 +82,31 @@ enum Theme {
         }
     }
 
-    // Surfaces: the content plane. One flat translucent fill over the sheet — the model is
-    // Control Center, whose tiles are a single wash of light on the material with no
-    // gradient, no border and no shadow. Depth comes from the material behind them, not
-    // from painting depth onto each row; stacking a gradient, a rim stroke and a drop
-    // shadow on every row in a list is what makes a panel look busy at a glance.
-    /// A card's plane. Warm white, so the plane reads as a different shade from the neutral
-    /// sheet rather than as a grey box. State is one axis — how much light the tile holds.
+    /// A card's plane for the screens (part 2 replaces them): the flat raised step, coral when it needs you.
     static func cardSurface(needsYou: Bool, hovering: Bool) -> Color {
-        // Attention is the accent itself, flat, like a Control Center toggle that is on.
         if needsYou { return accent.opacity(hovering ? 0.22 : 0.16) }
-        return Color(red: 1.0, green: 0.94, blue: 0.88).opacity(hovering ? 0.10 : 0.055)
+        return hovering ? raisedHover : raised
     }
 
-    /// A barely-there wash behind bare chrome glyphs and restorable rows on hover.
-    static let hover = Color.white.opacity(0.07)
-    /// The inline error strip's tinted surface.
-    static let errorWash = statusError.opacity(0.12)
-
-    /// Content stops stretching past this — the reading-width cap for lists and screens.
+    static let hover = raisedHover
+    static let errorWash = error.opacity(0.12)
     static let contentMaxWidth: CGFloat = 560
 
-    // Corner radii.
-    static let panelRadius: CGFloat = 16
-    static let terminalRadius: CGFloat = 12
-    static let rowRadius: CGFloat = 12
+    // Square everywhere. The panel window alone keeps a corner radius, as its window shape.
+    static let panelRadius: CGFloat = 10
+    static let terminalRadius: CGFloat = 0
+    static let rowRadius: CGFloat = 0
 
-    /// Fixed height reserved for the card's 3-line output preview so cards never jitter as
-    /// output changes.
     static let previewHeight: CGFloat = 42
 
-    // The sidebar split: at least `splitBreakpoint` of panel width keeps the sidebar visible as
-    // a fixed column beside the right pane; below it, the sidebar and the right pane trade
-    // places, with a back button.
+    // Motion: views swap instantly; hover is a color step.
+    static let sectionSpring = Animation.linear(duration: 0)
+    static let hoverEase = Animation.linear(duration: 0)
+    static let viewSwap = Animation.linear(duration: 0)
+
+    // PanelView still reads these until the shell replaces its split.
     static let splitBreakpoint: CGFloat = 600
     static let sidebarWidth: CGFloat = 260
-
-    // Motion — one orchestrated system. Springs/slides are gated behind Reduce Motion at the call
-    // site (which swaps them for a crossfade); these are the tuned parameters everything shares.
-    static let sectionSpring = Animation.spring(response: 0.35, dampingFraction: 0.85)
-    static let hoverEase = Animation.easeOut(duration: 0.15)
-    static let viewSwap = Animation.easeInOut(duration: 0.2)
 
     // The board: a quiet dark canvas, a faint dot grid, and warm sticky notes.
     static let boardBackground = Color(red: 0.071, green: 0.071, blue: 0.078)
@@ -131,7 +160,7 @@ private struct PlaneCard: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(
-                RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
+                Rectangle()
                     .fill(Theme.cardSurface(needsYou: needsYou, hovering: hovering))
             )
     }

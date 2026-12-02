@@ -1,0 +1,156 @@
+import LinkCKit
+import SwiftUI
+
+/// A section header: a lowercase title in primary, an optional dim qualifier on the right. With
+/// `isOpen` set it shows `▾`/`▸` and the whole line toggles.
+struct TUISectionHeader: View {
+    let title: String
+    var qualifier: String? = nil
+    var qualifierTone: Color = Theme.textTertiary
+    var isOpen: Bool? = nil
+    var onToggle: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if let isOpen {
+                Text(isOpen ? "▾ " : "▸ ").foregroundStyle(Theme.textTertiary)
+            }
+            Text(title).foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: 8)
+            if let qualifier {
+                Text(qualifier).foregroundStyle(qualifierTone).monospacedDigit()
+            }
+        }
+        .font(Theme.mono())
+        .lineLimit(1)
+        .padding(.horizontal, 6)
+        .padding(.top, 12)
+        .padding(.bottom, 3)
+        .contentShape(Rectangle())
+        .onTapGesture { onToggle?() }
+    }
+}
+
+/// A status glyph in its tone.
+struct TUIGlyphView: View {
+    let status: TUIStatus
+
+    var body: some View {
+        Text(status.glyph)
+            .font(Theme.mono())
+            .foregroundStyle(Theme.tone(status.tone))
+    }
+}
+
+/// A meter of `cells` character cells, in the UI accent unless told otherwise.
+struct TUIMeter: View {
+    let percent: Int
+    var cells: Int = 8
+    var fill: Color = Theme.ui
+
+    var body: some View {
+        let bar = Meter.bar(percent: percent, cells: cells)
+        (Text(bar.filled).foregroundStyle(fill) + Text(bar.track).foregroundStyle(Theme.textTertiary))
+            .font(Theme.mono())
+            .fixedSize()
+            .accessibilityLabel("\(percent) percent")
+    }
+}
+
+/// A row's background: the raised step when selected or hovered, and a 2pt UI-accent edge on the left
+/// when selected.
+private struct TUIRowBackground: ViewModifier {
+    let isSelected: Bool
+    let hovering: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background(isSelected ? Theme.raised : (hovering ? Theme.raisedHover : Color.clear))
+            .overlay(alignment: .leading) {
+                if isSelected { Rectangle().fill(Theme.ui).frame(width: 2) }
+            }
+            .contentShape(Rectangle())
+    }
+}
+
+extension View {
+    func tuiRow(selected: Bool, hovering: Bool) -> some View {
+        modifier(TUIRowBackground(isSelected: selected, hovering: hovering))
+    }
+}
+
+/// A word that acts as a button: its tone, brighter under the pointer.
+struct TUITextButton: View {
+    let label: String
+    var tone: Color = Theme.textSecondary
+    let help: String
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(Theme.mono())
+                .foregroundStyle(hovering ? Theme.textPrimary : tone)
+                .padding(.horizontal, 3)
+                .background(hovering ? Theme.raisedHover : Color.clear)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
+/// The hint bar's mode badge: dark text on the UI accent.
+struct TUIBadge: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(Theme.mono(Theme.smallSize, weight: .semibold))
+            .foregroundStyle(Theme.surface)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Theme.ui)
+    }
+}
+
+/// One key hint: the keys in primary, what they do in dim.
+struct TUIKeyHintView: View {
+    let hint: KeyHint
+
+    var body: some View {
+        (Text(hint.keys).foregroundStyle(Theme.textPrimary) + Text(" " + hint.label).foregroundStyle(Theme.textTertiary))
+            .font(Theme.mono())
+            .fixedSize()
+    }
+}
+
+/// The braille spinner. It turns only while the panel is visible; under Reduce Motion it is a still `●`.
+struct TUISpinner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.panelVisible) private var panelVisible
+
+    var body: some View {
+        if reduceMotion || !panelVisible {
+            Text("●").font(Theme.mono()).foregroundStyle(Theme.working)
+        } else {
+            TimelineView(.periodic(from: .now, by: TUIGlyph.spinnerInterval)) { context in
+                Text(TUIGlyph.spinner(at: context.date)).font(Theme.mono()).foregroundStyle(Theme.working)
+            }
+        }
+    }
+}
+
+/// A 1pt divider.
+struct Hairline: View {
+    let axis: Axis
+
+    var body: some View {
+        Rectangle()
+            .fill(Theme.hairline)
+            .frame(width: axis == .vertical ? 1 : nil, height: axis == .horizontal ? 1 : nil)
+    }
+}

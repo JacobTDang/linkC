@@ -1,0 +1,110 @@
+import Foundation
+
+/// The color role a TUI glyph or line is drawn in. The app maps each role to one `Theme` color.
+public enum TUITone: Equatable, Sendable {
+    /// Coral: needs you.
+    case attention
+    /// Amber: at work, or held by a usage limit.
+    case working
+    /// Green: a live terminal.
+    case ok
+    /// Red: an error or a failed exit.
+    case error
+    /// Dim text: idle, starting, ended.
+    case dim
+}
+
+/// A status as the TUI shell draws it: one glyph in one tone.
+public struct TUIStatus: Equatable, Sendable {
+    public let glyph: String
+    public let tone: TUITone
+
+    public init(_ glyph: String, _ tone: TUITone) {
+        self.glyph = glyph
+        self.tone = tone
+    }
+
+    public static let needsYou = TUIStatus("◉", .attention)
+    public static let working = TUIStatus("●", .working)
+    public static let idle = TUIStatus("○", .dim)
+    public static let starting = TUIStatus("◌", .dim)
+    public static let limited = TUIStatus("⊘", .working)
+    public static let error = TUIStatus("×", .error)
+    public static let running = TUIStatus("●", .ok)
+    /// A plain terminal's own mark in the tree and the tabs.
+    public static let shell = TUIStatus("$", .dim)
+}
+
+/// Which glyph each state of a session, terminal, card or task draws as.
+public enum TUIGlyph {
+    /// A live session, by its row status's tone and its state. `limited`: its error is a usage limit.
+    public static func session(state: SessionState, tone: SessionRowStatus.Tone, limited: Bool) -> TUIStatus {
+        switch tone {
+        case .attention: return .needsYou
+        case .error: return limited ? .limited : .error
+        case .working: return .working
+        case .quiet: return state == .starting ? .starting : .idle
+        }
+    }
+
+    /// A plain terminal: green while it runs, red after a failed exit (or one with no code), dim after a
+    /// clean exit.
+    public static func terminal(_ state: ShellState) -> TUIStatus {
+        switch state {
+        case .running: return .running
+        case .exited(let code): return code == 0 ? .idle : .error
+        }
+    }
+
+    /// The words beside an ended terminal's glyph; none while it runs.
+    public static func terminalNote(_ state: ShellState) -> String {
+        switch state {
+        case .running: return ""
+        case .exited(0): return "exited"
+        case .exited(let code?): return "exit \(code)"
+        case .exited(nil): return "killed"
+        }
+    }
+
+    /// An agent card, by its look.
+    public static func card(_ look: AgentCardLook) -> TUIStatus {
+        if look.tint == .error { return .error }
+        if look.needsYou { return .needsYou }
+        if look.isWorking { return .working }
+        if look.glyph == "◌" { return .starting }
+        return .idle
+    }
+
+    /// A delegated task, by its state. A report waits on the delegator, so it wants you.
+    public static func task(_ state: TaskState) -> TUIStatus {
+        switch state {
+        case .gating, .queued, .delivered: return .starting
+        case .started: return .working
+        case .reported: return .needsYou
+        case .done, .cancelled: return .idle
+        case .failed, .expired: return .error
+        }
+    }
+
+    public static let spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    /// How long each spinner frame shows.
+    public static let spinnerInterval: TimeInterval = 0.12
+
+    /// The spinner's frame at `date`; every spinner on screen shows the same frame.
+    public static func spinner(at date: Date) -> String {
+        let step = Int((date.timeIntervalSinceReferenceDate / spinnerInterval).rounded(.down))
+        let count = spinnerFrames.count
+        return spinnerFrames[((step % count) + count) % count]
+    }
+}
+
+/// One key hint. Task 8 moves this to `KeyHints.swift` with the press it stands for.
+public struct KeyHint: Equatable, Sendable {
+    public let keys: String
+    public let label: String
+
+    public init(keys: String, label: String) {
+        self.keys = keys
+        self.label = label
+    }
+}
