@@ -111,7 +111,8 @@ attention     priority │                                                      
 The user's `«` collapse and `▐` toggle are remembered and win over width, except that the inspector
 never shows beside the terminal when that would leave the terminal under 80 columns; it overlays
 instead. The overlay is the inspector view on the panel background with a hairline left edge; `▐`, a
-click outside, or opening a row closes it. Esc stays with the agent.
+click outside, or opening a row closes it. Esc stays with the agent. The left column folds only while the
+tab row (and its `»`) is showing: on a screen or the launcher the tree stays.
 
 ## 3. Left column (240pt)
 
@@ -273,7 +274,8 @@ per-agent values are not migrated; the inspector starts on.
   narrow. Esc is listed only under `PROMPT`, where linkC owns it; elsewhere it belongs to the agent.
 - **Right side:** spinner and `n working` while any session works, `◉ n needs you` when any does, then
   `▐`, which toggles the inspector.
-- **Errors:** while `lastError` is set, it replaces the hints as a red `× message` with a dismiss `×`.
+- **Errors:** while `lastError` is set, it replaces the hints as a red `× message` with a dismiss `×`;
+  it shows for a few seconds, or until `×`.
   The panel no longer uses `ErrorBar`; the screens keep it, as one red `× message` line, until part 2.
 
 ## 7. Removed

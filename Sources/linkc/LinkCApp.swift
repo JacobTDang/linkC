@@ -448,11 +448,11 @@ final class AppModel {
             reloadConfiguredEndpoints()
             startHealthTimer()
             // Ship each bundled mod into Application Support before the rest of start continues;
-            // a failure is loud (log + notice + error bar) the same way an update-swap notice is.
+            // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)
             // The swap that installed this build ran with no app to tell: what it left for the
             // user (a failed install, or grants about to be lost) is posted now, and shown again
-            // in the error bar the next time the panel opens — the panel is hidden at launch.
+            // in the hint bar the next time the panel opens — the panel is hidden at launch.
             if let notice = UpdateSwap.takeNotice() {
                 coordinator.postLocalNotification(title: "linkC update", body: notice)
                 enqueueStartNotice(notice)
@@ -1159,7 +1159,7 @@ final class AppModel {
     /// `id` dragged onto `edge` of the terminal `target` in `project`: starts the project's
     /// split if `target` isn't in one, else adds `id` to it or moves it within, then shows the split.
     /// A terminal that isn't one of the project's, a ninth pane, or a drop outside a split that is showing is
-    /// refused and the error bar says why.
+    /// refused and the hint bar says why.
     /// A terminal dropped on itself does nothing. A split in a torn-off window is stored but not
     /// shown: the window already shows it, and the panel's selection stays.
     func dropTerminal(_ id: String, onto target: String, edge: SplitEdge, in project: String) {

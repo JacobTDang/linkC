@@ -58,7 +58,7 @@ extension AppModel {
 
     /// Opens `item` in its own window, centred on `point` (screen coordinates), or beside the panel when
     /// there is none. An item already in a window brings it forward instead. A terminal that has
-    /// ended, or a split with fewer than two running terminals, is refused and the error bar says why.
+    /// ended, or a split with fewer than two running terminals, is refused and the hint bar says why.
     func tearOff(_ item: TornOffItem, at point: CGPoint?) {
         let item = standardized(item)
         switch item {
@@ -130,7 +130,7 @@ extension AppModel {
     }
 
     /// Where a new window for `item` opens, on the screen holding `point` — or holding the panel when
-    /// there is no point. nil, with the error bar saying why, when there is nowhere to put it.
+    /// there is no point. nil, with the hint bar saying why, when there is nowhere to put it.
     private func newWindowFrame(for item: TornOffItem, at point: CGPoint?) -> TornOffFrame? {
         let size = item.defaultSize
         if let point, let screen = screen(holding: point) {

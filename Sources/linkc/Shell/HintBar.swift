@@ -2,7 +2,7 @@ import LinkCKit
 import SwiftUI
 
 /// The bottom bar: what has focus, linkC's keys for it, and on the right what is working, what needs
-/// you, and the inspector's toggle. An error takes the hints' place until dismissed.
+/// you, and the inspector's toggle. An error takes the hints' place for a few seconds, or until `×`.
 struct HintBarView: View {
     let badge: FocusBadge
     let hints: [KeyHint]
@@ -61,6 +61,9 @@ struct HintBarHost: View {
     let columns: ShellColumns
 
     var body: some View {
+        // Observable state re-renders this on its own; the signal covers what is not observable
+        // (inbox files, terminal screens), so the counts below stay current.
+        let _ = model.sidebarSignal.signal
         let badge = FocusBadge.of(promptFocused: model.promptBarFocused, screenOpen: model.activeScreen != nil,
                                   boardShowing: model.boardProject != nil, hasProject: model.currentProject != nil)
         HintBarView(

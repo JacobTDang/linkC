@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 extension View {
     /// Lets a linkC terminal be dropped on this terminal's edges to split with it. While a drag
     /// hovers, the half of the pane the drop would land on is outlined. The dragged terminal is only
-    /// known once it is dropped, so a drop that can't be honoured is reported then, in the error bar.
+    /// known once it is dropped, so a drop that can't be honoured is reported then, in the hint bar.
     /// `project` is the one the split would belong to: nil when the terminal dropped on has no project.
     func terminalDropTarget(model: AppModel, target: String?, project: String?) -> some View {
         modifier(TerminalDropTargetModifier(model: model, target: target, project: project))

@@ -20,7 +20,10 @@ struct PanelView: View {
                 GeometryReader { geo in
                     let columns = ShellLayout.columns(
                         width: geo.size.width, grid: TerminalStyle.grid(backingScale: displayScale),
-                        leftCollapsed: model.preferences.leftColumnCollapsed,
+                        // Only the tab row draws `»`, so the left column folds only while that row shows:
+                        // on a screen or the launcher the tree stays, and the saved preference is unchanged.
+                        leftCollapsed: model.preferences.leftColumnCollapsed && model.activeScreen == nil
+                            && model.currentProject != nil,
                         inspectorOn: model.preferences.showsInspector,
                         overlayOpen: model.inspectorOverlayOpen)
                     VStack(spacing: 0) {
@@ -50,7 +53,7 @@ struct PanelView: View {
                             if columns.inspector == .overlay {
                                 ZStack(alignment: .trailing) {
                                     // A click outside closes the overlay.
-                                    Color.black.opacity(0.001)
+                                    Color.clear.contentShape(Rectangle())
                                         .onTapGesture { model.inspectorOverlayOpen = false }
                                     HStack(spacing: 0) {
                                         Hairline(axis: .vertical)
@@ -64,6 +67,11 @@ struct PanelView: View {
                         HintBarHost(model: model, columns: columns)
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
+                    // Room beside the center again: the inspector shows there, so a stale overlay flag
+                    // must not reopen it over the center later.
+                    .onChange(of: columns.inspectorFits) { _, fits in
+                        if fits { model.inspectorOverlayOpen = false }
+                    }
                 }
             }
         }
@@ -91,7 +99,7 @@ private struct RightPane: View {
                 VStack(spacing: 0) {
                     if showsBack {
                         HStack {
-                            ChromeButton(systemName: "chevron.left", help: "Back") { model.goBack() }
+                            TUITextButton(label: "«", help: "Back") { model.goBack() }
                             Spacer()
                         }
                         .padding(.horizontal, 10)
