@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 
 /// What a torn-off window shows: one terminal on its own, or a project's whole Split grid. The window
-/// is a normal macOS window; this is its content, over the panel's glass.
+/// is a normal macOS window; this is its content, over the panel's solid surface.
 struct TornOffView: View {
     let model: AppModel
     let item: TornOffItem
@@ -14,7 +14,7 @@ struct TornOffView: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.colorScheme, .dark)
-            .tint(Theme.accent)
+            .tint(Theme.ui)
     }
 
     /// A grid brings its own drop targets. A single terminal gets none: a drop there would start a split
@@ -48,7 +48,6 @@ private struct TornOffTerminal: View {
                 // cycle model -> terminals -> session -> view -> this closure.
                 TerminalContainer(session: session, takesFocus: true,
                                   onClick: { [weak model] in Task { @MainActor in model?.acknowledge(id) } })
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
                 if host != item, let host {
                     WindowedNote(model: model, item: host)
                 }
@@ -95,7 +94,7 @@ private struct TornOffAgentsToggle: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.colorScheme, .dark)
-        .tint(Theme.accent)
+        .tint(Theme.ui)
     }
 }
 
@@ -229,36 +228,35 @@ final class TornOffWindows: NSObject, NSWindowDelegate {
         // "Prefer tabs: Always" would merge every torn-off window into one tabbed window.
         window.tabbingMode = .disallowed
         window.minSize = Self.minSize
-        // The panel's dark glass, even in Light Mode: the window must let it show through, and the
-        // title and traffic lights must read on it.
+        // The panel's solid surface, even in Light Mode; the title and traffic lights read on it.
         window.appearance = NSAppearance(named: .darkAqua)
-        window.isOpaque = false
-        window.backgroundColor = .clear
+        window.isOpaque = true
+        window.backgroundColor = Theme.surfaceNS
         // The saved frame, moved back onto a screen that is still there if its display was unplugged.
         let screens = NSScreen.screens.map(\.visibleFrame)
         window.setFrame(entry.frame.clamped(within: screens).rect, display: false)
 
-        let glass = NSVisualEffectView.linkCGlass()
+        let surface = SolidSurfaceView()
         let pane = TornOffPane()
         let hosting = NSHostingView(rootView: TornOffView(model: model, item: entry.item, pane: pane))
         // The window decides its size; the content only fills it.
         hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        glass.addSubview(hosting)
-        window.contentView = glass
-        // The glass runs under the transparent title bar; the content starts below it.
+        surface.addSubview(hosting)
+        window.contentView = surface
+        // The surface runs under the transparent title bar; the content starts below it.
         let top: NSLayoutYAxisAnchor
         if let guide = window.contentLayoutGuide as? NSLayoutGuide {
             top = guide.topAnchor
         } else {
             NSLog("[linkC] windows: no content layout guide for %@; the content may run under the title bar", String(describing: entry.item))
-            top = glass.topAnchor
+            top = surface.topAnchor
         }
         NSLayoutConstraint.activate([
             hosting.topAnchor.constraint(equalTo: top),
-            hosting.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
-            hosting.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
+            hosting.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+            hosting.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            hosting.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
         ])
 
         if case .terminal(let id) = entry.item {

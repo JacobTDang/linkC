@@ -5,9 +5,8 @@ import LinkCKit
 // MARK: - Panel
 
 /// The panel content: a sidebar of projects and sessions beside a right pane showing the
-/// selected terminal, an open screen, or the launcher. Draws no opaque background of its own —
-/// the frosted `NSVisualEffectView` behind it (set up in `StatusPanelController`) shows through
-/// as glass, and nothing inside is outlined: content floats as soft fills of the same material.
+/// selected terminal, an open screen, or the launcher, on the solid `Theme.surface` that
+/// `StatusPanelController`'s `SolidSurfaceView` also paints behind it.
 struct PanelView: View {
     let model: AppModel
 
@@ -56,10 +55,11 @@ struct PanelView: View {
             }
         }
         .frame(minWidth: 300, maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
+        .background(Theme.surface)
         .environment(\.colorScheme, .dark)
         // Stock controls (switches, pickers, spinners) inherit the system's blue accent
-        // otherwise — the panel is coral everywhere, including its toggles.
-        .tint(Theme.accent)
+        // otherwise — the panel's controls take the UI periwinkle.
+        .tint(Theme.ui)
         .environment(\.panelVisible, model.panelVisible)
     }
 }
@@ -196,7 +196,6 @@ private struct TerminalPane: View {
         let session = host == nil ? model.selectedTerminal : nil
         ZStack {
             TerminalContainer(session: session)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
             if let host {
                 WindowedNote(model: model, item: host)
             } else if session == nil {

@@ -167,7 +167,6 @@ private struct SplitCell: View {
             TerminalContainer(session: session, takesFocus: isFocused,
                               onFocus: { [weak model] in Task { @MainActor in model?.focusInSplit(id, in: project) } },
                               onClick: { [weak model] in Task { @MainActor in model?.pickSplitPane(id, in: project) } })
-                .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
                 .overlay {
                     // A window grid's pane hosted by the panel (nil) shows nothing: that only happens once
                     // the split has fewer than two live panes, and the next prune closes this window.

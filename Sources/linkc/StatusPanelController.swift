@@ -117,8 +117,8 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.minSize = panelMinSize
 
-        // Frosted-glass, rounded, chrome-free: a non-opaque panel whose content is a rounded
-        // NSVisualEffectView. Hiding the traffic lights (not just mini/zoom) keeps it clean while
+        // A clear window behind a rounded, opaque surface view: the window's shape is the view's.
+        // Hiding the traffic lights (not just mini/zoom) keeps it clean while
         // `.titled` + `canBecomeKey` still let the terminal take keystrokes.
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -126,19 +126,19 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true
 
-        let effect = NSVisualEffectView.linkCGlass()
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = Theme.panelRadius
-        effect.layer?.masksToBounds = true
-        effect.layer?.borderWidth = 1
-        effect.layer?.borderColor = NSColor(white: 1, alpha: 0.08).cgColor   // glass-edge hairline
+        // Solid, opaque near-black. The window keeps a corner radius as its shape; everything inside is square.
+        let surface = SolidSurfaceView()
+        surface.layer?.cornerRadius = Theme.panelRadius
+        surface.layer?.masksToBounds = true
+        surface.layer?.borderWidth = 1
+        surface.layer?.borderColor = NSColor(Theme.hairline).cgColor
 
         let hosting = PanelHostingView(rootView: PanelView(model: model))
         hosting.autoresizingMask = [.width, .height]
-        hosting.frame = effect.bounds
-        effect.addSubview(hosting)
+        hosting.frame = surface.bounds
+        surface.addSubview(hosting)
 
-        panel.contentView = effect
+        panel.contentView = surface
         panel.delegate = self
         self.panel = panel
 
@@ -483,18 +483,17 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
     }
 }
 
-extension NSVisualEffectView {
-    /// The dark frosted glass behind the panel and the torn-off windows.
-    static func linkCGlass() -> NSVisualEffectView {
-        let effect = NSVisualEffectView()
-        // .popover, not .hudWindow: the softer mid-grey dark glass (what dark-mode menus
-        // use) rather than the near-black HUD tint.
-        effect.material = .popover
-        effect.blendingMode = .behindWindow
-        effect.state = .active
-        effect.isEmphasized = true
-        effect.appearance = NSAppearance(named: .darkAqua)   // dark glass even in Light Mode
-        return effect
+/// The opaque near-black behind the panel and the torn-off windows.
+final class SolidSurfaceView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.surfaceNS.cgColor
+        appearance = NSAppearance(named: .darkAqua)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("SolidSurfaceView is built in code only")
     }
 }
 
