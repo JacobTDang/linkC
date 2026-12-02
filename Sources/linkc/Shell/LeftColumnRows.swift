@@ -111,13 +111,13 @@ struct AttentionRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                Text(item.status.glyph + " ").foregroundStyle(Theme.tone(item.status.tone))
+                Text(item.status.glyph + " ").foregroundStyle(Theme.tone(item.status.tone)).fixedSize()
                 Text(item.title).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
                     .layoutPriority(1)
                 Text(" · " + item.project).foregroundStyle(Theme.textTertiary).lineLimit(1)
                 Spacer(minLength: 6)
                 if let trailing = item.trailing {
-                    Text(trailing).foregroundStyle(Theme.textTertiary)
+                    Text(trailing).foregroundStyle(Theme.textTertiary).fixedSize()
                 }
             }
             .font(Theme.mono())
