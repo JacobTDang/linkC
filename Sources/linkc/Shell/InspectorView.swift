@@ -29,7 +29,7 @@ struct InspectorView: View {
                 if !content.tasks.isEmpty {
                     TUISectionHeader(title: content.tasksTitle)
                     ForEach(content.tasks) { task in
-                        Line(status: task.status, title: task.title, trailing: task.detail,
+                        Line(status: task.status, title: task.title, trailing: task.detail, keepsTrailing: true,
                              isSelected: false, action: task.openId.map { id in { onOpen(id) } })
                     }
                 }
@@ -112,6 +112,8 @@ private struct Line: View {
     let status: TUIStatus
     let title: String
     let trailing: String
+    /// A short trailing word that must stay whole (a task's `→ agy`); a long detail truncates first.
+    var keepsTrailing = false
     let isSelected: Bool
     let action: (() -> Void)?
 
@@ -119,11 +121,12 @@ private struct Line: View {
 
     var body: some View {
         let row = HStack(spacing: 0) {
-            Text(status.glyph + " ").foregroundStyle(Theme.tone(status.tone))
+            Text(status.glyph + " ").foregroundStyle(Theme.tone(status.tone)).fixedSize()
             Text(title).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
-                .layoutPriority(1)
+                .layoutPriority(keepsTrailing ? 0 : 1)
             Spacer(minLength: 6)
             Text(trailing).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.tail)
+                .fixedSize(horizontal: keepsTrailing, vertical: false)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 1)
