@@ -1,0 +1,184 @@
+import Foundation
+
+/// One line of the inspector with an optional meter: a usage window, an agent's figure, or the context.
+public struct InspectorMeter: Equatable, Sendable, Identifiable {
+    public var id: String { label }
+    public let label: String
+    /// nil draws no meter, only the text.
+    public let percent: Int?
+    public let text: String
+    /// The text's tone when it is not plain secondary text.
+    public let tone: TUITone?
+    public let isStale: Bool
+    public let help: String
+}
+
+/// A delegated task in the inspector.
+public struct InspectorTask: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let status: TUIStatus
+    public let title: String
+    /// `→ agy` for a task this session sent, `← claude` for one it holds; `project → agent` in the overview.
+    public let detail: String
+    /// The session a click goes to: the other side of the task, when there is one.
+    public let openId: String?
+}
+
+/// Another session of the selected session's repo.
+public struct InspectorRepoRow: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let status: TUIStatus
+    public let title: String
+    public let detail: String
+    public let isSelected: Bool
+}
+
+public struct InspectorHeader: Equatable, Sendable {
+    public let status: TUIStatus
+    public let title: String
+    public let stateText: String
+    /// `project · agent · model`.
+    public let line: String
+    public let folder: String
+}
+
+/// The inspector's sections, for the selected session or, with none, for every agent. Pure.
+public struct InspectorContent: Equatable, Sendable {
+    public let header: InspectorHeader?
+    public let context: InspectorMeter?
+    public let cache: String?
+    public let usageTitle: String
+    public let usage: [InspectorMeter]
+    public let tasksTitle: String
+    public let tasks: [InspectorTask]
+    public let repo: [InspectorRepoRow]
+
+    /// What the app knows of the selected session.
+    public struct SessionFacts: Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let agent: AgentKind
+        public let model: String?
+        public let project: String
+        public let folder: String
+        public let state: SessionState
+        public let tone: SessionRowStatus.Tone
+        public let limited: Bool
+        /// The row's state words ("idle 4m", "working 1m 12s").
+        public let stateText: String
+
+        public init(id: String, title: String, agent: AgentKind, model: String?, project: String, folder: String,
+                    state: SessionState, tone: SessionRowStatus.Tone, limited: Bool, stateText: String) {
+            self.id = id
+            self.title = title
+            self.agent = agent
+            self.model = model
+            self.project = project
+            self.folder = folder
+            self.state = state
+            self.tone = tone
+            self.limited = limited
+            self.stateText = stateText
+        }
+    }
+
+    /// An open task and the project whose inbox holds it.
+    public struct ProjectTask: Equatable, Sendable {
+        public let task: TaskRecord
+        public let project: String
+
+        public init(task: TaskRecord, project: String) {
+            self.task = task
+            self.project = project
+        }
+    }
+
+    /// The selected session. `contextFill` is 0–1; `limits` are its agent's plan windows; `cap` a limit
+    /// linkC watched happen; `tasks` its project's inbox tasks; `cards` its repo's agent cards.
+    public static func session(_ facts: SessionFacts, contextFill: Double?, cache: String?, limits: [KnownLimit],
+                               cap: AgentLimitStatus?, tasks: [TaskRecord], cards: [AgentCard], now: Date) -> InspectorContent {
+        let status = TUIGlyph.session(state: facts.state, tone: facts.tone, limited: facts.limited)
+        let named = facts.model.flatMap { $0.isEmpty ? nil : AgentCard.modelLabel($0) }
+        let header = InspectorHeader(
+            status: status, title: facts.title,
+            stateText: status == .needsYou ? "needs you" : facts.stateText,
+            line: [facts.project, facts.agent.rawValue, named].compactMap { $0 }.joined(separator: " · "),
+            folder: facts.folder)
+
+        let context = contextFill.map { fill -> InspectorMeter in
+            let percent = Int((fill * 100).rounded())
+            return InspectorMeter(label: "context", percent: percent, text: "\(percent)%",
+                                  tone: fill > 0.75 ? .working : nil, isStale: false, help: "")
+        }
+
+        var usage: [InspectorMeter] = []
+        if let cap, cap.cooldownExpiresAt > now {
+            usage.append(InspectorMeter(
+                label: "limit", percent: nil,
+                text: "⊘ limit · retry \(AgeFormat.compact(from: now, to: cap.cooldownExpiresAt))",
+                tone: .working, isStale: false, help: cap.reason))
+        }
+        usage += limits.map { limit in
+            let resets = limit.resets.flatMap(AgentCard.date).flatMap { $0 > now ? $0 : nil }
+            let wait = resets.map { date -> String in
+                let left = date.timeIntervalSince(now)
+                return left < 86_400 ? AgeFormat.compact(left) : AgeFormat.longSpan(left)
+            }
+            return InspectorMeter(
+                label: limit.label == "7d" ? "weekly" : limit.label, percent: limit.percent,
+                text: "\(limit.percent)%" + (wait.map { " · \($0)" } ?? ""),
+                tone: limit.percent >= 70 ? .working : nil, isStale: false, help: "")
+        }
+        if usage.isEmpty {
+            usage = [InspectorMeter(label: "", percent: nil, text: "— no usage data", tone: .dim, isStale: false,
+                                    help: "\(facts.agent.rawValue) reports no plan windows")]
+        }
+
+        let own = tasks.filter { $0.state.isOpen && ($0.assigneeSessionId == facts.id || $0.fromSessionId == facts.id) }
+            .sorted { $0.createdAt < $1.createdAt }
+            .map { task -> InspectorTask in
+                let sent = task.fromSessionId == facts.id
+                return InspectorTask(id: task.id, status: TUIGlyph.task(task.state), title: firstLine(task.prompt),
+                                     detail: sent ? "→ \(task.toAgent.rawValue)" : "← \(task.fromAgent.rawValue)",
+                                     openId: sent ? task.assigneeSessionId : task.fromSessionId)
+            }
+
+        let repo = cards.map { card in
+            InspectorRepoRow(id: card.id, status: TUIGlyph.card(card.look), title: card.title,
+                             // A card at work with nothing said yet summarises as "…"; its ● already says so.
+                             detail: [card.subtitle, card.summary].filter { !$0.isEmpty && $0 != "…" }
+                                 .joined(separator: " · "),
+                             isSelected: card.isSelected)
+        }
+
+        return InspectorContent(header: header, context: context, cache: cache,
+                                usageTitle: "usage · \(facts.agent.rawValue)", usage: usage,
+                                tasksTitle: "tasks \(own.count)", tasks: own, repo: repo)
+    }
+
+    /// No session selected: every agent's usage, then the open tasks across projects.
+    public static func overview(usage: UsageRows.Result, tasks: [ProjectTask], now: Date) -> InspectorContent {
+        let meters = usage.rows.map {
+            InspectorMeter(label: $0.agent.rawValue, percent: $0.percent, text: $0.text,
+                           tone: $0.isCoral ? .working : nil, isStale: $0.isStale, help: $0.help)
+        } + usage.unknown.map {
+            InspectorMeter(label: $0.agent.rawValue, percent: nil, text: "— no usage data", tone: .dim,
+                           isStale: false, help: $0.reason)
+        }
+        let open = tasks.filter { $0.task.state.isOpen }
+            .sorted { $0.task.createdAt < $1.task.createdAt }
+            .map {
+                InspectorTask(id: $0.task.id, status: TUIGlyph.task($0.task.state), title: firstLine($0.task.prompt),
+                              detail: "\($0.project) → \($0.task.toAgent.rawValue)", openId: $0.task.assigneeSessionId)
+            }
+        return InspectorContent(header: nil, context: nil, cache: nil, usageTitle: "usage", usage: meters,
+                                tasksTitle: "tasks \(open.count) open", tasks: open, repo: [])
+    }
+
+    /// A prompt's first non-empty line, at most 80 characters.
+    static func firstLine(_ text: String) -> String {
+        let line = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        return String(line.prefix(80))
+    }
+}

@@ -16,13 +16,17 @@ public struct UsageRow: Equatable, Sendable, Identifiable {
     /// gives the cap's reason, when it was seen, and notes that the retry is linkC's own wait,
     /// not the provider's reset.
     public let help: String
+    /// The row's figure as a whole percent: the figure window's, 100 for a full window, nil for a cap
+    /// linkC watched happen (which has no figure).
+    public let percent: Int?
 
-    public init(agent: AgentKind, text: String, isCoral: Bool, isStale: Bool, help: String) {
+    public init(agent: AgentKind, text: String, isCoral: Bool, isStale: Bool, help: String, percent: Int? = nil) {
         self.agent = agent
         self.text = text
         self.isCoral = isCoral
         self.isStale = isStale
         self.help = help
+        self.percent = percent
     }
 }
 
@@ -194,7 +198,8 @@ public enum UsageRows {
                     isCoral: true,
                     isStale: false,
                     help: help(usage, other: usage.windows.first { $0.label != hit.window.label },
-                               readingAge: readingAge, notice: nil, now: now)),
+                               readingAge: readingAge, notice: nil, now: now),
+                    percent: 100),
                 isLimitHit: true,
                 liveFigurePercent: liveFigurePercent)
         }
@@ -211,7 +216,8 @@ public enum UsageRows {
                 help: help(usage, other: usage.windows.first { $0.label != figureWindow.label },
                            readingAge: readingAge,
                            notice: windowRolled ? "window has since reset; this was the reading before it" : nil,
-                           now: now)),
+                           now: now),
+                percent: roundedPercent(percent)),
             isLimitHit: false,
             liveFigurePercent: liveFigurePercent)
     }

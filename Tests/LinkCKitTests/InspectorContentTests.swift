@@ -1,0 +1,147 @@
+import XCTest
+@testable import LinkCKit
+
+/// What the inspector shows: the selected session's status, context, usage, tasks and repo, or with no
+/// session, every agent's usage and the open tasks.
+final class InspectorContentTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_790_000_000)
+
+    private func facts(id: String = "s1", tone: SessionRowStatus.Tone = .quiet, state: SessionState = .ready,
+                       limited: Bool = false, model: String? = "claude-opus-5-5") -> InspectorContent.SessionFacts {
+        InspectorContent.SessionFacts(id: id, title: "Cursor continuation", agent: .claude, model: model,
+                                      project: "linkC", folder: "~/Projects/linkC", state: state, tone: tone,
+                                      limited: limited, stateText: "idle 4m")
+    }
+
+    private func task(_ id: String, from: String? = nil, assignee: String? = nil, state: TaskState = .started,
+                      prompt: String = "write the tests\nwith detail", to: AgentKind = .agy,
+                      minutesAgo: Double = 0) -> TaskRecord {
+        TaskRecord(id: id, fromAgent: .claude, fromSessionId: from, toAgent: to, assigneeSessionId: assignee,
+                   prompt: prompt, state: state, createdAt: now - minutesAgo * 60)
+    }
+
+    private func session(_ facts: InspectorContent.SessionFacts, contextFill: Double? = nil, cache: String? = nil,
+                         limits: [KnownLimit] = [], cap: AgentLimitStatus? = nil, tasks: [TaskRecord] = [],
+                         cards: [AgentCard] = []) -> InspectorContent {
+        InspectorContent.session(facts, contextFill: contextFill, cache: cache, limits: limits, cap: cap,
+                                 tasks: tasks, cards: cards, now: now)
+    }
+
+    func testTheHeaderNamesTheSessionAndWhereItRuns() throws {
+        let header = try XCTUnwrap(session(facts()).header)
+        XCTAssertEqual(header.title, "Cursor continuation")
+        XCTAssertEqual(header.status, .idle)
+        XCTAssertEqual(header.stateText, "idle 4m")
+        XCTAssertEqual(header.line, "linkC · claude · Opus 5.5")
+        XCTAssertEqual(header.folder, "~/Projects/linkC")
+    }
+
+    func testASessionThatWantsYouSaysSo() throws {
+        let header = try XCTUnwrap(session(facts(tone: .attention, state: .waitingPermission)).header)
+        XCTAssertEqual(header.status, .needsYou)
+        XCTAssertEqual(header.stateText, "needs you")
+    }
+
+    func testAHeaderWithoutAModelNamesTheAgentAlone() throws {
+        XCTAssertEqual(try XCTUnwrap(session(facts(model: nil)).header).line, "linkC · claude")
+    }
+
+    func testContextIsAMeterThatTurnsAmberPastThreeQuarters() throws {
+        let calm = try XCTUnwrap(session(facts(), contextFill: 0.2).context)
+        XCTAssertEqual(calm.percent, 20)
+        XCTAssertEqual(calm.text, "20%")
+        XCTAssertNil(calm.tone)
+        XCTAssertEqual(try XCTUnwrap(session(facts(), contextFill: 0.8).context).tone, .working)
+        XCTAssertNil(session(facts()).context, "no context reported, no section")
+    }
+
+    func testTheCacheClockIsCarriedThrough() {
+        XCTAssertEqual(session(facts(), cache: "◷ 3m").cache, "◷ 3m")
+    }
+
+    func testUsageIsTheAgentsWindowsWithTheirResets() {
+        let content = session(facts(), limits: [
+            KnownLimit(label: "5h", percent: 38, resets: (now + 4 * 3600).formatted(.iso8601)),
+            KnownLimit(label: "7d", percent: 12, resets: nil),
+        ])
+        XCTAssertEqual(content.usageTitle, "usage · claude")
+        XCTAssertEqual(content.usage.map(\.label), ["5h", "weekly"])
+        XCTAssertEqual(content.usage.map(\.percent), [38, 12])
+        XCTAssertEqual(content.usage.map(\.text), ["38% · 4h", "12%"])
+    }
+
+    func testAWindowPastSeventyPercentIsAmber() {
+        let content = session(facts(), limits: [KnownLimit(label: "5h", percent: 74, resets: nil)])
+        XCTAssertEqual(content.usage.first?.tone, .working)
+    }
+
+    func testALiveCapLeadsTheUsage() {
+        let cap = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 60,
+                                   cooldownExpiresAt: now + 2 * 3600)
+        let content = session(facts(), limits: [KnownLimit(label: "5h", percent: 100, resets: nil)], cap: cap)
+        XCTAssertEqual(content.usage.first?.text, "⊘ limit · retry 2h")
+        XCTAssertNil(content.usage.first?.percent)
+        XCTAssertEqual(content.usage.count, 2)
+    }
+
+    func testNoUsageDataSaysSo() {
+        let content = session(facts())
+        XCTAssertEqual(content.usage.map(\.text), ["— no usage data"])
+    }
+
+    func testTasksAreTheOpenOnesThisSessionHoldsOrSent() {
+        let content = session(facts(id: "s1"), tasks: [
+            task("sent", from: "s1", minutesAgo: 5),
+            task("held", assignee: "s1", minutesAgo: 9),
+            task("other", from: "s2", assignee: "s3"),
+            task("closed", from: "s1", state: .done),
+        ])
+        XCTAssertEqual(content.tasks.map(\.id), ["held", "sent"])
+        XCTAssertEqual(content.tasksTitle, "tasks 2")
+        XCTAssertEqual(content.tasks.map(\.title), ["write the tests", "write the tests"])
+        XCTAssertEqual(content.tasks.map(\.detail), ["← claude", "→ agy"])
+        XCTAssertEqual(content.tasks.map(\.status), [.working, .working])
+    }
+
+    func testATaskOpensTheOtherSide() {
+        let content = session(facts(id: "s1"), tasks: [task("sent", from: "s1", assignee: "w1"), task("held", from: "d1", assignee: "s1")])
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: content.tasks.map { ($0.id, $0.openId) }),
+                       ["sent": "w1", "held": "d1"])
+    }
+
+    func testTheOverviewListsEveryAgentsUsageThenOpenTasks() {
+        let usage = UsageRows.Result(
+            rows: [UsageRow(agent: .claude, text: "5% · resets 4h", isCoral: false, isStale: false, help: "", percent: 5)],
+            unknown: [UnknownUsage(agent: .agy, reason: "agy keeps its quota on the server")],
+            headline: "5%")
+        let content = InspectorContent.overview(usage: usage, tasks: [
+            .init(task: task("a", assignee: "w1", prompt: "bump deps", to: .codex, minutesAgo: 1), project: "rars-mcp"),
+            .init(task: task("b", state: .done), project: "linkC"),
+        ], now: now)
+        XCTAssertNil(content.header)
+        XCTAssertNil(content.context)
+        XCTAssertEqual(content.usageTitle, "usage")
+        XCTAssertEqual(content.usage.map(\.label), ["claude", "agy"])
+        XCTAssertEqual(content.usage.map(\.percent), [5, nil])
+        XCTAssertEqual(content.usage.map(\.text), ["5% · resets 4h", "— no usage data"])
+        XCTAssertEqual(content.usage.last?.help, "agy keeps its quota on the server")
+        XCTAssertEqual(content.tasks.map(\.id), ["a"])
+        XCTAssertEqual(content.tasks.first?.detail, "rars-mcp → codex")
+        XCTAssertEqual(content.tasksTitle, "tasks 1 open")
+        XCTAssertTrue(content.repo.isEmpty)
+    }
+
+    func testRepoRowsComeFromTheCardsInTheirOrder() throws {
+        let sessions = [
+            KnownProject.OpenSession(id: "a", agent: "agy", activity: .busy, title: "agy", state: "working", model: "gemini-4"),
+            KnownProject.OpenSession(id: "b", agent: "claude", activity: .idle, title: "Cursor continuation", state: "waitingPermission"),
+        ]
+        let column = AgentsColumn.build(projects: [KnownProject(path: "/r", sessions: sessions)], limits: [:],
+                                        roots: ["/r": .repo("/r")], selectedId: "b")
+        let content = session(facts(id: "b"), cards: column.cards)
+        XCTAssertEqual(content.repo.map(\.id), ["b", "a"])
+        XCTAssertEqual(content.repo.map(\.status), [.needsYou, .working])
+        XCTAssertEqual(content.repo.map(\.isSelected), [true, false])
+        XCTAssertEqual(content.repo.last?.detail, "gemini-4")
+    }
+}

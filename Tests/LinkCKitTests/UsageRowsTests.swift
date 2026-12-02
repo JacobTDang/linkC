@@ -234,4 +234,18 @@ final class UsageRowsTests: XCTestCase {
         XCTAssertEqual(row(result, .codex)?.text, "55% · resets 1d")
         XCTAssertEqual(row(result, .codex)?.help, "pro · read 2m ago")
     }
+
+    func testARowCarriesItsFigureAsAPercent() {
+        XCTAssertEqual(row(build(codex: reading(percent: 37.4)), .codex)?.percent, 37)
+    }
+
+    func testAFullWindowCarriesOneHundredPercent() {
+        let result = build(codex: reading(percent: 22, weekPercent: 100, weekResetsIn: 3 * 86_400))
+        XCTAssertEqual(row(result, .codex)?.percent, 100)
+    }
+
+    func testAWatchedCapHasNoPercent() {
+        let result = build(codex: reading(percent: 12), limits: [.codex: cap(.codex, clearsIn: 900)])
+        XCTAssertNil(row(result, .codex)?.percent)
+    }
 }
