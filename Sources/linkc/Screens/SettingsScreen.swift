@@ -215,20 +215,6 @@ struct SettingsScreen: View {
                     .padding(.horizontal, 4)
                     .padding(.top, 2)
 
-                    SectionHeader(title: "PANEL").padding(.top, 6)
-                    SettingRow(
-                        title: "Show plan usage",
-                        detail: "The 5h / 7d token footer under the session list."
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { model.preferences.showsUsageFooter },
-                            set: { model.preferences.showsUsageFooter = $0 }
-                        ))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .labelsHidden()
-                    }
-
                     SectionHeader(title: "WATCHED SERVICES").padding(.top, 6)
                     SettingRow(
                         title: "Health checks",

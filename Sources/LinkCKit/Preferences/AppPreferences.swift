@@ -53,7 +53,7 @@ public final class AppPreferences {
 
     private enum Keys {
         static let hotKey = "hotKeyPreset"
-        static let usageFooter = "showsUsageFooter"
+        static let leftColumnCollapsed = "leftColumnCollapsed"
         static let sharedBrowser = "sharedBrowserEnabled"
         static let linkCApps = "linkCApps"
         static let linkCAppsUnreadable = "linkCApps.unreadable"
@@ -67,8 +67,9 @@ public final class AppPreferences {
         didSet { defaults.set(hotKeyPreset.rawValue, forKey: Keys.hotKey) }
     }
 
-    public var showsUsageFooter: Bool {
-        didSet { defaults.set(showsUsageFooter, forKey: Keys.usageFooter) }
+    /// The left column is folded away (`«`); `»` brings it back. Remembered across launches.
+    public var leftColumnCollapsed: Bool {
+        didSet { defaults.set(leftColumnCollapsed, forKey: Keys.leftColumnCollapsed) }
     }
 
     public var sharedBrowserEnabled: Bool {
@@ -136,7 +137,7 @@ public final class AppPreferences {
         self.modelStore = modelStore
         self.hotKeyPreset = defaults.string(forKey: Keys.hotKey)
             .flatMap(HotKeyPreset.init(rawValue:)) ?? .none
-        self.showsUsageFooter = defaults.object(forKey: Keys.usageFooter) as? Bool ?? true
+        self.leftColumnCollapsed = defaults.bool(forKey: Keys.leftColumnCollapsed)
         self.sharedBrowserEnabled = defaults.object(forKey: Keys.sharedBrowser) as? Bool ?? true
         self.agentModels = modelStore.load()
         var apps: [LinkCAppSetting] = []

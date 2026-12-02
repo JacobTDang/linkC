@@ -234,6 +234,25 @@ extension AppModel {
         }
     }
 
+    /// The left column's attention list: every live session that wants you, needs you first.
+    func attentionItems(now: Date = Date()) -> [AttentionItem] {
+        let titles = sessionTitles
+        return AttentionList.build(sessions.map { session in
+            let limit = session.state == .error ? agentLimit(for: session) : nil
+            return AttentionList.Input(
+                id: session.id,
+                title: titles[session.id] ?? session.agentKind.shortName,
+                project: URL(fileURLWithPath: session.cwd).lastPathComponent,
+                state: session.state,
+                tone: rowStatus(session, now: now).tone,
+                limitRetry: limit.map { "retry \(AgeFormat.compact(from: now, to: $0.cooldownExpiresAt))" },
+                since: session.stateChangedAt)
+        })
+    }
+
+    /// Live sessions, for the `projects` header's qualifier.
+    var liveSessionCount: Int { sessions.count { $0.state != .ended } }
+
     /// The sidebar's Usage section: a row per agent that reports something, the rest listed with
     /// the reason they do not.
     func usageRows(now: Date = Date()) -> UsageRows.Result {

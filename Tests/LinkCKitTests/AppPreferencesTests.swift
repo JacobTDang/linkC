@@ -15,20 +15,24 @@ final class AppPreferencesTests: XCTestCase {
     func testDocumentedDefaults() {
         let prefs = AppPreferences(defaults: defaults)
         XCTAssertEqual(prefs.hotKeyPreset, .none)
-        XCTAssertTrue(prefs.showsUsageFooter)
         XCTAssertTrue(prefs.sharedBrowserEnabled)
     }
 
     func testRoundTripPersistence() {
         let prefs = AppPreferences(defaults: defaults)
         prefs.hotKeyPreset = .optionSpace
-        prefs.showsUsageFooter = false
         prefs.sharedBrowserEnabled = false
 
         let reloaded = AppPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.hotKeyPreset, .optionSpace)
-        XCTAssertFalse(reloaded.showsUsageFooter)
         XCTAssertFalse(reloaded.sharedBrowserEnabled)
+    }
+
+    func testTheLeftColumnStartsOpenAndRemembersBeingCollapsed() {
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertFalse(prefs.leftColumnCollapsed)
+        prefs.leftColumnCollapsed = true
+        XCTAssertTrue(AppPreferences(defaults: defaults).leftColumnCollapsed)
     }
 
     func testEveryPresetHasALabelAndConsistentKeycodes() {
