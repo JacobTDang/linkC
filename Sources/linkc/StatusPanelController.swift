@@ -308,7 +308,7 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
     /// ever widens — and only below the split's breakpoint, so a user who deliberately keeps
     /// the panel between the breakpoint and the target is left alone.
     private func ensureSplitWidth() {
-        guard panel.frame.width < Theme.splitBreakpoint else { return }
+        guard panel.frame.width < ShellLayout.stackBreakpoint else { return }
         var frame = panel.frame
         frame.origin.x = frame.maxX - splitTargetWidth
         frame.size.width = splitTargetWidth
@@ -346,7 +346,7 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
         var width = max(w > 0 ? w : defaultWidth, panelMinSize.width)
         // With a terminal open the pane splits into sidebar + terminal — a fresh present
         // starts wide enough for it. A user-dragged size wins when it's already wider.
-        if model.selectedId != nil, width < Theme.splitBreakpoint { width = splitTargetWidth }
+        if model.selectedId != nil, width < ShellLayout.stackBreakpoint { width = splitTargetWidth }
         return CGSize(
             width: width,
             height: max(h > 0 ? h : defaultHeight, panelMinSize.height)

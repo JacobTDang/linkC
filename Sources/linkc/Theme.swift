@@ -105,10 +105,6 @@ enum Theme {
     static let hoverEase = Animation.linear(duration: 0)
     static let viewSwap = Animation.linear(duration: 0)
 
-    // PanelView still reads these until the shell replaces its split.
-    static let splitBreakpoint: CGFloat = 600
-    static let sidebarWidth: CGFloat = 260
-
     // The board: a quiet dark canvas, a faint dot grid, and warm sticky notes.
     static let boardBackground = Color(red: 0.071, green: 0.071, blue: 0.078)
     static let boardDot = Color.white.opacity(0.075)

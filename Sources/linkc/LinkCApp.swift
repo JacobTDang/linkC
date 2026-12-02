@@ -209,7 +209,7 @@ final class AppModel {
     /// panel's sweep (`resolveRepoRoots`).
     let repoRoots = RepoRoots()
 
-    /// Surface a one-off failure in the panel's error bar (fail loud, stay standing).
+    /// Surface a one-off failure in the panel's hint bar (fail loud, stay standing).
     func surface(error message: String) { lastError = message }
     /// The prompt block's model: routes a typed task to an agent. Nil until start-up has a coordinator.
     private(set) var promptBar: PromptBar?
@@ -219,6 +219,19 @@ final class AppModel {
     var promptBarOpen = false
     /// The inspector shows as an overlay over the center, when it does not fit beside it.
     var inspectorOverlayOpen = false
+    /// `▐`: flips the saved preference where the inspector fits beside the center, else the overlay.
+    func toggleInspector(_ columns: ShellColumns) {
+        switch columns.toggle {
+        case .flipPreference:
+            preferences.showsInspector.toggle()
+            inspectorOverlayOpen = false
+        case .flipOverlay:
+            inspectorOverlayOpen.toggle()
+        }
+    }
+
+    /// The hint bar's × on an error.
+    func dismissError() { lastError = nil }
     /// The prompt field has the keyboard: the hint bar's badge reads PROMPT.
     var promptBarFocused = false
     /// ⌘K: open the prompt block and put the cursor in it. The flag is set only while a block can mount
@@ -280,9 +293,9 @@ final class AppModel {
         }
     }
 
-    /// Show a start-up notice in the error bar, or queue it until the panel opens. Appends when
+    /// Show a start-up notice in the hint bar, or queue it until the panel opens. Appends when
     /// another notice is already pending so a mod failure and an update-swap notice both surface
-    /// on ErrorBar's single line (joined with a middle dot).
+    /// the hint bar's single line (joined with a middle dot).
     private func enqueueStartNotice(_ message: String) {
         if panelVisible {
             lastError = StartNoticeText.joining(lastError, message)

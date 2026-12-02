@@ -110,8 +110,8 @@ attention     priority │                                                      
 
 The user's `«` collapse and `▐` toggle are remembered and win over width, except that the inspector
 never shows beside the terminal when that would leave the terminal under 80 columns; it overlays
-instead. The overlay is the inspector view on the panel background with a hairline left edge; Esc or a
-click outside closes it.
+instead. The overlay is the inspector view on the panel background with a hairline left edge; `▐`, a
+click outside, or opening a row closes it. Esc stays with the agent.
 
 ## 3. Left column (240pt)
 
@@ -263,7 +263,9 @@ per-agent values are not migrated; the inspector starts on.
 - **Badge:** what has focus: `TERM` (a terminal), `PROMPT` (the ⌘K bar), `BOARD` (a Board tab), or
   `SCREEN` (a screen). Periwinkle block, dark text.
 - **Hints:** linkC's shortcuts for that context, from one LinkCKit `KeyHints.for(_ context:)` table:
-  - `TERM` and `SCREEN`: `⌘K prompt`, `⌘1-9 tabs`, `⌃Tab next tab`.
+  - `TERM`: `⌘K prompt`, `⌘1-9 tabs`, `⌃Tab next tab`.
+  - `SCREEN`: none. Those keys are off while a screen is open: the tab strip's key monitor stops and
+    `⌘K` returns early.
   - `PROMPT`: `enter open`, `tab next agent`, `⇧tab previous`, `esc clear`.
   - `BOARD`: the Board's tool and edit keys.
   A test feeds every hint's key through `TabKeyMap` or `BoardKeyMap` and requires a command back, so a
@@ -272,7 +274,7 @@ per-agent values are not migrated; the inspector starts on.
 - **Right side:** spinner and `n working` while any session works, `◉ n needs you` when any does, then
   `▐`, which toggles the inspector.
 - **Errors:** while `lastError` is set, it replaces the hints as a red `× message` with a dismiss `×`.
-  `ErrorBar` is removed.
+  The panel no longer uses `ErrorBar`; the screens keep it, as one red `× message` line, until part 2.
 
 ## 7. Removed
 
@@ -286,7 +288,7 @@ per-agent values are not migrated; the inspector starts on.
   agents-column preference. The LinkCKit `AgentsColumn` model stays; the inspector uses it.
 - The sidebar's Usage, Servers and Cloud sections, its nav rows, and `SidebarFooter`'s usage label,
   with the "usage footer" setting.
-- `ErrorBar`.
+- `ErrorBar` in the panel. The screens keep a one-line form of it until part 2.
 - **Cloud:** `CloudSection` and its rows, `OracleService`, `SupabaseService`, `HealthMonitor`,
   `WatchedEndpointsStore` and the watch list, their tests, their polling in `AppModel`, and Settings'
   Watched services section. `SupabaseSchemaDump` stays (the Board's Import from Supabase uses it).

@@ -112,6 +112,11 @@ extension AppModel {
         sessions.count { rowStatus($0).isCoral }
     }
 
+    /// Sessions waiting on the user, errors excluded: the hint bar's "needs you" and the project headers' count.
+    var needsYouCount: Int {
+        sessions.count { rowStatus($0).tone == .attention }
+    }
+
     /// Running compose projects plus standalone containers, or nil when the Servers section hides.
     var serverSummary: Int? {
         let running = runningProjectsByPower.count + runningStandaloneByPower.count

@@ -4,54 +4,67 @@ import LinkCKit
 
 // MARK: - Panel
 
-/// The panel content: a sidebar of projects and sessions beside a right pane showing the
-/// selected terminal, an open screen, or the launcher, on the solid `Theme.surface` that
+/// The panel content: the left tree, the center (the selected terminal, an open screen, or the launcher)
+/// and the inspector, folded by width, over the hint bar, on the solid `Theme.surface` that
 /// `StatusPanelController`'s `SolidSurfaceView` also paints behind it.
 struct PanelView: View {
     let model: AppModel
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         Group {
             if let error = model.setupError {
                 SetupErrorView(message: error)
             } else {
-                VStack(spacing: 0) {
-                    // At or above the split breakpoint the sidebar is always there, beside the
-                    // right pane. Below it, the sidebar fills the panel and a session or screen
-                    // replaces it, with a back button.
-                    GeometryReader { geo in
-                        ZStack {
-                            if geo.size.width >= Theme.splitBreakpoint {
-                                HStack(spacing: 0) {
-                                    Sidebar(model: model, isSplit: true)
-                                        .frame(width: Theme.sidebarWidth)
-                                    Rectangle()
-                                        .fill(Color.white.opacity(0.05))
-                                        .frame(width: 1)
-                                    RightPane(model: model, showsBack: false, showsExpandLeft: false)
+                GeometryReader { geo in
+                    let columns = ShellLayout.columns(
+                        width: geo.size.width, grid: TerminalStyle.grid(backingScale: displayScale),
+                        leftCollapsed: model.preferences.leftColumnCollapsed,
+                        inspectorOn: model.preferences.showsInspector,
+                        overlayOpen: model.inspectorOverlayOpen)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            if columns.stacked {
+                                // One column at a time: a session, screen or tab replaces the tree, with «.
+                                if model.selectedId != nil || model.activeScreen != nil || model.boardProject != nil
+                                    || model.appTab != nil {
+                                    RightPane(model: model, showsBack: true, showsExpandLeft: false)
+                                } else {
+                                    Sidebar(model: model, isSplit: false)
                                 }
-                            } else if model.selectedId != nil || model.activeScreen != nil || model.boardProject != nil
-                                || model.appTab != nil {
-                                RightPane(model: model, showsBack: true, showsExpandLeft: false)
-                                    .transition(.opacity)
                             } else {
-                                Sidebar(model: model, isSplit: false)
-                                    .transition(.opacity)
+                                if columns.showsLeft {
+                                    Sidebar(model: model, isSplit: true)
+                                        .frame(width: ShellLayout.leftWidth)
+                                    Hairline(axis: .vertical)
+                                }
+                                RightPane(model: model, showsBack: false, showsExpandLeft: !columns.showsLeft)
+                            }
+                            if columns.inspector == .beside {
+                                Hairline(axis: .vertical)
+                                InspectorHost(model: model, sessionId: model.panelInspectorSessionId, inWindow: false)
                             }
                         }
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .animation(Theme.viewSwap, value: Pane(model))
+                        .overlay(alignment: .trailing) {
+                            if columns.inspector == .overlay {
+                                ZStack(alignment: .trailing) {
+                                    // A click outside closes the overlay.
+                                    Color.black.opacity(0.001)
+                                        .onTapGesture { model.inspectorOverlayOpen = false }
+                                    HStack(spacing: 0) {
+                                        Hairline(axis: .vertical)
+                                        InspectorHost(model: model, sessionId: model.panelInspectorSessionId, inWindow: false)
+                                            .background(Theme.surface)
+                                    }
+                                }
+                            }
+                        }
+                        Hairline(axis: .horizontal)
+                        HintBarHost(model: model, columns: columns)
                     }
-                    if let error = model.lastError {
-                        ErrorBar(message: error)
-                            .transition(reduceMotion
-                                ? .opacity
-                                : .move(edge: .bottom).combined(with: .opacity))
-                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
                 }
-                .animation(Theme.viewSwap, value: model.lastError)
             }
         }
         .frame(minWidth: 300, maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
@@ -61,20 +74,6 @@ struct PanelView: View {
         // otherwise — the panel's controls take the UI periwinkle.
         .tint(Theme.ui)
         .environment(\.panelVisible, model.panelVisible)
-    }
-}
-
-/// One Equatable discriminator for the pane-swap animation.
-private enum Pane: Equatable {
-    case terminal, board(String), split(String), app(String), screen(PanelScreen), launcher
-
-    @MainActor init(_ model: AppModel) {
-        if let screen = model.activeScreen { self = .screen(screen) }
-        else if let board = model.boardProject { self = .board(board) }
-        else if let split = model.splitProject { self = .split(split) }
-        else if let app = model.appTab { self = .app(app.id) }
-        else if model.selectedId != nil { self = .terminal }
-        else { self = .launcher }
     }
 }
 
@@ -103,7 +102,6 @@ private struct RightPane: View {
                 .background(alignment: .top) {
                     WindowDragHandle().ignoresSafeArea(edges: .top).frame(height: 36)
                 }
-                .transition(.opacity)
             } else if model.currentProject != nil {
                 VStack(spacing: 0) {
                     ProjectTabStrip(model: model, onBack: showsBack ? { model.goBack() } : nil,
@@ -138,14 +136,11 @@ private struct RightPane: View {
                                       onEscapeClose: { model.closePromptBar(returnFocus: true) })
                     }
                 }
-                .transition(.opacity)
             } else {
                 EmptyStateView(model: model)
-                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(Theme.viewSwap, value: Pane(model))
     }
 }
 
@@ -512,31 +507,21 @@ private struct SetupErrorView: View {
 
 // MARK: - Error bar
 
-/// A one-off action failure, surfaced as a soft red-washed strip floating above the bottom edge —
-/// loud enough to read, quiet enough to leave the panel intact.
+/// A one-off failure on a screen, as one line of red monospace: `× message`. The panel itself shows its
+/// errors in the hint bar.
 struct ErrorBar: View {
     let message: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 10))
-            Text(message)
-                .font(.system(size: 11))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(Theme.statusError)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
-                .fill(Theme.errorWash)
-        )
-        .padding(.horizontal, 12)
-        .padding(.bottom, 10)
+        Text("× " + message)
+            .font(Theme.mono(Theme.smallSize))
+            .foregroundStyle(Theme.error)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
     }
 }
 
