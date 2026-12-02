@@ -219,15 +219,29 @@ final class AppModel {
     var promptBarOpen = false
     /// The prompt field has the keyboard: the hint bar's badge reads PROMPT.
     var promptBarFocused = false
-    /// ⌘K: open the prompt block and put the cursor in it.
+    /// ⌘K: open the prompt block and put the cursor in it. The flag is set only while a block can mount
+    /// (the prompt model exists), so a block that mounts later never takes the keyboard on its own.
     func focusPromptBar() {
+        guard promptBar != nil else {
+            NSLog("[linkC] the prompt block is not available yet: start-up has not built it")
+            return
+        }
         promptBarOpen = true
         promptBarFocusRequests += 1
     }
-    /// Esc on an empty prompt, or the prompt losing the keyboard with nothing typed.
-    func closePromptBar() {
+    /// The prompt block closes: Esc on an empty field, the field losing the keyboard with nothing typed, or
+    /// the block leaving the screen. With `returnFocus` (Esc) the keyboard goes back to the selected
+    /// terminal on the next main-queue turn, when that terminal shows in the panel. Nothing else has
+    /// a view to give it to: the Board, a split, an app, or a terminal that lives in a window.
+    func closePromptBar(returnFocus: Bool = false) {
         promptBarOpen = false
         promptBarFocused = false
+        guard returnFocus else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let id = self.selectedId, self.host(of: id) == nil,
+                  let view = self.terminalSession(id)?.terminalView else { return }
+            view.window?.makeFirstResponder(view)
+        }
     }
 
     /// A subagent opened for reading from the tab row's subagents menu; it replaces the terminal until
@@ -884,26 +898,10 @@ final class AppModel {
     var projectTabs: [ProjectTab] {
         guard let project = currentProject else { return [] }
         let canonicalProject = ProjectTabs.standardized(project)
-        var activities: [String: String] = [:]
-        for session in sessions
-        where session.cwd == canonicalProject
-            && ShownActivity.applies(to: session.state) {
-            activities[session.id] = currentActivity(session)
-        }
         return ProjectTabs.tabs(
             project: canonicalProject, sessions: sessions, shells: shellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
-            activities: activities, openApps: sidebarState.openApps(in: canonicalProject),
+            openApps: sidebarState.openApps(in: canonicalProject),
             split: sidebarState.split(for: canonicalProject))
-    }
-
-    /// Whether the current project has a session mid-turn — computed directly, without building
-    /// every tab (and reading every tab's activity) just to test one Bool. Working only: a
-    /// permission wait's line doesn't change without an observable state change, so it needs no
-    /// timer either.
-    var projectHasWorkingSession: Bool {
-        guard let project = currentProject else { return false }
-        let canonicalProject = ProjectTabs.standardized(project)
-        return sessions.contains { $0.state == .working && $0.cwd == canonicalProject }
     }
 
     /// The tab showing: the project's Board or Split, an app tab, or the selected session or terminal.

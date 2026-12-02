@@ -18,6 +18,14 @@ public struct AgentRun: Equatable, Sendable, Identifiable {
     public var endedBySweep: Bool = false
 
     public var isRunning: Bool { endedAt == nil }
+
+    /// This run as one line of the subagents menu: a `●` while it runs, its type and description (or
+    /// "subagent" when it has neither), and its age, up to `now` while it runs.
+    public func menuTitle(now: Date = Date()) -> String {
+        let name = [type, description].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let marker = isRunning ? TUIStatus.working.glyph + " " : ""
+        return marker + (name.isEmpty ? "subagent" : name) + " · " + AgeFormat.compact(from: startedAt, to: endedAt ?? now)
+    }
 }
 
 /// Parses subagent activity out of session-transcript lines (decoded via the shared

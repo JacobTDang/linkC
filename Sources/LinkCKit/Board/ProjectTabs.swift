@@ -15,14 +15,12 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
     public let title: String
     /// Mid-turn: closing it asks first.
     public let isWorking: Bool
-    public let activity: ShownActivity?
 
-    public init(id: String, kind: Kind, title: String, isWorking: Bool, activity: ShownActivity? = nil) {
+    public init(id: String, kind: Kind, title: String, isWorking: Bool) {
         self.id = id
         self.kind = kind
         self.title = title
         self.isWorking = isWorking
-        self.activity = activity
     }
 }
 
@@ -51,13 +49,13 @@ public enum ProjectTabs {
     }
 
     /// The Board, then the Split when `split` holds two or more live terminals, then the project's agent sessions, then its terminals, then its open apps — each in the order they were opened. `titles` holds live
-    /// session titles, which win over the stored ones. `activities` holds each working or permission-waiting session's current action, keyed by session id.
+    /// session titles, which win over the stored ones.
     ///
     /// - Precondition: Each `Session.cwd` is canonicalized upon creation (`Session.init`), so comparing
     ///   `session.cwd == folder` avoids per-session path normalization syscalls on every tab evaluation.
     public static func tabs(
         project path: String, sessions: [Session], shells: [ShellRow], filed: [String: String] = [:], titles: [String: String],
-        activities: [String: String] = [:], openApps: [OpenApp] = [], split: ProjectSplit? = nil
+        openApps: [OpenApp] = [], split: ProjectSplit? = nil
     ) -> [ProjectTab] {
         let folder = standardized(path)
         var tabs = [ProjectTab(id: boardID(canonical: folder), kind: .board, title: "Board", isWorking: false)]
@@ -65,8 +63,7 @@ public enum ProjectTabs {
             tabs.append(ProjectTab(
                 id: session.id, kind: .agent(session.agentKind),
                 title: titles[session.id] ?? session.title,
-                isWorking: session.state.bucket == .active,
-                activity: ShownActivity(activity: activities[session.id], state: session.state)))
+                isWorking: session.state.bucket == .active))
         }
         for shell in shells {
             if TerminalFiling.project(forTerminal: shell.id, cwd: shell.cwd, filed: filed, projects: [folder]) == folder {

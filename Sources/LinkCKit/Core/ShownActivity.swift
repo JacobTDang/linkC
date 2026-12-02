@@ -1,6 +1,6 @@
 import Foundation
 
-/// What a session's tab or sidebar row reads in place of its name: its current action, while it
+/// What a session's sidebar row reads in place of its name: its current action, while it
 /// is working or waiting on a permission. Any other state, or no action to show, reads as the name.
 public struct ShownActivity: Equatable, Sendable {
     public let text: String

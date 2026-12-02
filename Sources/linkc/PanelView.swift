@@ -134,7 +134,8 @@ private struct RightPane: View {
                     if model.promptBarOpen, let bar = model.promptBar {
                         PromptBarView(bar: bar, project: model.currentProject, focusRequest: model.promptBarFocusRequests,
                                       onFocusChange: { model.promptBarFocused = $0 },
-                                      onClose: { model.closePromptBar() })
+                                      onClose: { model.closePromptBar() },
+                                      onEscapeClose: { model.closePromptBar(returnFocus: true) })
                     }
                 }
                 .transition(.opacity)

@@ -12,14 +12,16 @@ struct PromptBarView: View {
     let focusRequest: Int
     /// The field gained or lost the keyboard.
     let onFocusChange: (Bool) -> Void
-    /// Esc on an empty field, or the field losing the keyboard with nothing typed.
+    /// The block closes: the field lost the keyboard with nothing typed, or the block left the screen.
     let onClose: () -> Void
+    /// Esc on an empty field closes the block and gives the keyboard back to the terminal.
+    let onEscapeClose: () -> Void
 
     var body: some View {
         PromptBarField(
             text: $bar.text, line: bar.line, isOpening: bar.isOpening, focusRequest: focusRequest,
             onSubmit: { bar.submit() }, onTab: { bar.cycleAgent(backward: $0) != nil }, onEscape: { bar.clear() },
-            onFocusChange: onFocusChange, onClose: onClose)
+            onFocusChange: onFocusChange, onClose: onClose, onEscapeClose: onEscapeClose)
             .onChange(of: project) { _, _ in bar.projectChanged() }
     }
 }
@@ -37,6 +39,7 @@ struct PromptBarField: View {
     let onEscape: () -> Void
     let onFocusChange: (Bool) -> Void
     let onClose: () -> Void
+    let onEscapeClose: () -> Void
 
     @FocusState private var focused: Bool
     /// Whether the field had the keyboard when Enter started opening a pick.
@@ -59,11 +62,11 @@ struct PromptBarField: View {
                 // Both reach the field before its editor moves focus. Shift-Tab arrives as backtab (U+0019).
                 .onKeyPress(.tab) { onTab(false) ? .handled : .ignored }
                 .onKeyPress(KeyEquivalent("\u{19}")) { onTab(true) ? .handled : .ignored }
-                // The first Esc clears the bar; one on an empty bar closes it.
+                // The first Esc clears the bar; one on an empty bar closes it and returns the keyboard.
                 .onKeyPress(.escape) {
                     let wasEmpty = text.isEmpty
                     onEscape()
-                    if wasEmpty { onClose() }
+                    if wasEmpty { onEscapeClose() }
                     return .handled
                 }
             PromptBarPreviewLine(line: line, palette: .theme)
@@ -81,6 +84,13 @@ struct PromptBarField: View {
         .onChange(of: focused) { _, isFocused in
             onFocusChange(isFocused)
             if !isFocused && text.isEmpty && !isOpening { onClose() }
+        }
+        // The block's open and focused flags live in the model, so a block that leaves the screen (a screen
+        // opens, the layout swaps panes, the project closes) clears them. The next mount is then ⌘K's, and
+        // `.onAppear` takes the keyboard only for it. What was typed stays in the prompt model.
+        .onDisappear {
+            onFocusChange(false)
+            onClose()
         }
     }
 }

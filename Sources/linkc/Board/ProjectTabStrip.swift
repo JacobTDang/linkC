@@ -17,62 +17,55 @@ struct ProjectTabStrip: View {
     @State private var keys = TabKeys()
 
     var body: some View {
-        // A terminal-read action isn't observable, so the strip re-reads once a second while
-        // one of its sessions is working, and hourly (effectively never) otherwise — one
-        // `TimelineView`, same schedule type either way, so switching the interval never tears
-        // down the key monitor or the confirmation dialog below, which stay on this outer view.
-        let anyWorking = model.projectHasWorkingSession
-        TimelineView(.periodic(from: .now, by: anyWorking ? 1 : 3600)) { _ in
-            let tabs = model.projectTabs
-            let selected = model.selectedTabID
-            HStack(alignment: .center, spacing: 0) {
-                if let onBack {
-                    TUITextButton(label: "«", help: "Back", action: onBack)
-                } else if let onExpandLeft {
-                    TUITextButton(label: "»", help: "Show the project list", action: onExpandLeft)
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        ForEach(tabs) { tab in
-                            TabChip(tab: tab, status: model.tabStatus(tab.id), isSelected: tab.id == selected,
-                                    windowActions: windowActions(for: tab),
-                                    onSelect: { model.select(tab) },
-                                    onClose: tab.kind == .board ? nil : { requestClose(tab) })
-                        }
-                        Menu {
-                            ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
-                                Button("Add \(kind.displayName)") {
-                                    if let project = model.currentProject { model.spawnTeammate(in: project, agent: kind) }
-                                }
-                            }
-                            Divider()
-                            Button("New terminal") {
-                                if let project = model.currentProject { model.newTerminal(in: project) }
-                            }
-                            if let project = model.currentProject {
-                                AppsMenuSection(model: model, project: project)
-                            }
-                        } label: {
-                            Text(" + ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
-                        }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .help("Add an agent to this project")
-                    }
-                    .background(WindowDragHandle())
-                }
-                // A split pane dragged by its title row and dropped here leaves the split; anything else is
-                // declined, so a drag that means nothing here is left to whatever else would take it.
-                .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
-                    guard let project = model.splitProject, let drag = items.first, drag.fromPane,
-                          model.liveSplitMembers(in: project).contains(drag.id) else { return false }
-                    model.removeFromSplit(drag.id, in: project)
-                    return true
-                }
-                Spacer(minLength: 8)
-                TabRowHeader(model: model)
+        let tabs = model.projectTabs
+        let selected = model.selectedTabID
+        HStack(alignment: .center, spacing: 0) {
+            if let onBack {
+                TUITextButton(label: "«", help: "Back", action: onBack)
+            } else if let onExpandLeft {
+                TUITextButton(label: "»", help: "Show the project list", action: onExpandLeft)
             }
-            .frame(height: 36)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(tabs) { tab in
+                        TabChip(tab: tab, status: model.tabStatus(tab.id), isSelected: tab.id == selected,
+                                windowActions: windowActions(for: tab),
+                                onSelect: { model.select(tab) },
+                                onClose: tab.kind == .board ? nil : { requestClose(tab) })
+                    }
+                    Menu {
+                        ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
+                            Button("Add \(kind.displayName)") {
+                                if let project = model.currentProject { model.spawnTeammate(in: project, agent: kind) }
+                            }
+                        }
+                        Divider()
+                        Button("New terminal") {
+                            if let project = model.currentProject { model.newTerminal(in: project) }
+                        }
+                        if let project = model.currentProject {
+                            AppsMenuSection(model: model, project: project)
+                        }
+                    } label: {
+                        Text(" + ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("Add an agent to this project")
+                }
+                .background(WindowDragHandle())
+            }
+            // A split pane dragged by its title row and dropped here leaves the split; anything else is
+            // declined, so a drag that means nothing here is left to whatever else would take it.
+            .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
+                guard let project = model.splitProject, let drag = items.first, drag.fromPane,
+                      model.liveSplitMembers(in: project).contains(drag.id) else { return false }
+                model.removeFromSplit(drag.id, in: project)
+                return true
+            }
+            Spacer(minLength: 8)
+            TabRowHeader(model: model)
         }
+        .frame(height: 36)
         .padding(.horizontal, 8)
         .padding(.top, 4)
         .background(WindowDragHandle().ignoresSafeArea(edges: .top))
@@ -199,7 +192,7 @@ private struct TabChip: View {
         if let windowActions {
             // The source sits behind the chip: the label doesn't hit-test, so a press on it reaches the
             // source, and the × above stays a button.
-            content(labelHitTests: false, windowActions: windowActions)
+            face(labelHitTests: false, windowActions: windowActions)
                 .background {
                     DragOutSource(payload: dragPayload, onClick: onSelect,
                                   onDraggedOut: { windowActions.tearOff($0) }, toolTip: tab.title)
@@ -215,7 +208,7 @@ private struct TabChip: View {
                 .accessibilityAction(.default, onSelect)
                 .accessibilityAction(named: windowActions.toggleTitle, windowActions.toggle)
         } else {
-            content(labelHitTests: true, windowActions: nil)
+            face(labelHitTests: true, windowActions: nil)
                 .background(fill)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
@@ -223,33 +216,12 @@ private struct TabChip: View {
         }
     }
 
-    private func content(labelHitTests: Bool, windowActions: WindowActions?) -> some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 0) {
-                if let status {
-                    Text(status.glyph + " ").foregroundStyle(Theme.tone(status.tone))
-                } else if tab.kind == .terminal {
-                    Text("$ ").foregroundStyle(Theme.textTertiary)
-                }
-                Text(label).lineLimit(1).truncationMode(.tail)
-                if windowActions?.isTornOff == true {
-                    Text(" ⧉").foregroundStyle(Theme.textTertiary)
-                }
-            }
-            .allowsHitTesting(labelHitTests)
-            if let onClose {
-                Button(action: onClose) { Text(" ×").foregroundStyle(Theme.textTertiary) }
-                    .buttonStyle(.plain)
-                    .opacity(hovering ? 1 : 0)
-                    .help(tab.kind == .split ? "Close the split" : "Stop this session")
-            }
-        }
-        .font(Theme.mono())
-        .foregroundStyle(isSelected ? Theme.textPrimary : Theme.textSecondary)
-        .padding(.horizontal, 10)
-        .frame(maxWidth: 200)
-        .frame(height: 26)
-        .fixedSize(horizontal: true, vertical: false)
+    private func face(labelHitTests: Bool, windowActions: WindowActions?) -> some View {
+        TabChipFace(
+            label: label, status: status, showsShellMark: tab.kind == .terminal,
+            isTornOff: windowActions?.isTornOff == true, isSelected: isSelected, hovering: hovering,
+            labelHitTests: labelHitTests, onClose: onClose,
+            closeHelp: tab.kind == .split ? "Close the split" : "Stop this session")
     }
 
     /// The Board and Split read as words; a session or terminal by its title.
@@ -262,10 +234,7 @@ private struct TabChip: View {
     }
 
     private var fill: some View {
-        (isSelected ? Theme.raised : (hovering ? Theme.raisedHover : Color.clear))
-            .overlay(alignment: .bottom) {
-                if isSelected { Rectangle().fill(Theme.ui).frame(height: 2) }
-            }
+        TabChipFill(isSelected: isSelected, hovering: hovering)
     }
 
     /// A session or terminal chip carries what the panel's split edges, the strip and the sidebar
@@ -322,46 +291,31 @@ final class TabKeys {
 private struct TabRowHeader: View {
     let model: AppModel
 
-    /// One subagent in the menu: a `●` while it runs, its type and description, and its age.
-    private static func menuTitle(_ agent: AgentRun) -> String {
-        let name = [agent.type, agent.description].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        let age = AgeFormat.compact(from: agent.startedAt, to: agent.endedAt ?? Date())
-        return (agent.isRunning ? TUIStatus.working.glyph + " " : "") + name + " · " + age
-    }
-
     var body: some View {
         if model.boardProject == nil, model.splitProject == nil, model.appTab == nil, let id = model.selectedId {
             if let session = model.sessions.first(where: { $0.id == id }) {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text([URL(fileURLWithPath: session.cwd).lastPathComponent,
-                          session.model.map(AgentCard.modelLabel) ?? session.agentKind.rawValue].joined(separator: " · "))
-                        .foregroundStyle(Theme.textSecondary)
-                    HStack(spacing: 10) {
-                        let agents = model.visibleAgents(session.id)
-                        if !agents.isEmpty {
-                            Menu {
-                                ForEach(agents) { agent in
-                                    Button(Self.menuTitle(agent)) { model.readingAgent = agent }
-                                }
-                            } label: {
-                                Text(agents.count == 1 ? "1 subagent ▾" : "\(agents.count) subagents ▾")
-                                    .foregroundStyle(Theme.textSecondary)
+                let agents = model.visibleAgents(session.id)
+                SessionLineView(
+                    line: [URL(fileURLWithPath: session.cwd).lastPathComponent,
+                           session.model.map(AgentCard.modelLabel) ?? session.agentKind.rawValue].joined(separator: " · "),
+                    usage: model.selectedUsageLabel
+                ) {
+                    if !agents.isEmpty {
+                        Menu {
+                            ForEach(agents) { agent in
+                                Button(agent.menuTitle()) { model.readingAgent = agent }
                             }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        } label: {
+                            Text(agents.count == 1 ? "1 subagent ▾" : "\(agents.count) subagents ▾")
+                                .foregroundStyle(Theme.textSecondary)
                         }
-                        if let usage = model.selectedUsageLabel {
-                            Text(usage).foregroundStyle(Theme.textTertiary).monospacedDigit()
-                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     }
                 }
-                .font(Theme.mono(Theme.smallSize))
-                .lineLimit(1)
             } else if let shell = model.shellRows.first(where: { $0.id == id }) {
-                Text([model.currentProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "",
-                      URL(fileURLWithPath: shell.cwd).lastPathComponent].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(Theme.mono(Theme.smallSize))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
+                SessionLineView(line: [model.currentProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "",
+                                       URL(fileURLWithPath: shell.cwd).lastPathComponent]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
             }
         }
     }
