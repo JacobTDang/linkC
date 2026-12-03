@@ -10,6 +10,10 @@ struct SettingsScreen: View {
     @State private var launchAtLogin = false
     @State private var loginItemBusy = false
     @State private var errorText: String?
+    /// Where Graphify is, or nil when it is not installed. Read when the screen appears, like the
+    /// login item, not while drawing; `graphifyChecked` keeps "not found" off the first frame.
+    @State private var graphifyPath: String?
+    @State private var graphifyChecked = false
     @State private var addingDiscordProject: String?
     /// A decode error from a folder's own `.linkc/app.json`, surfaced once under the row
     /// `addApp()` just appended — keyed by folder so the right row seeds its error text from it
@@ -44,6 +48,19 @@ struct SettingsScreen: View {
                         Toggle("", isOn: Binding(
                             get: { model.preferences.sharedBrowserEnabled },
                             set: { model.preferences.sharedBrowserEnabled = $0 }
+                        ))
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .labelsHidden()
+                    }
+
+                    SettingRow(
+                        title: "Code graph (Graphify)",
+                        detail: graphifyChecked ? Graphify.settingsDetail(foundAt: graphifyPath) : ""
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { model.preferences.agentModels.codeGraphEnabled },
+                            set: { model.preferences.agentModels.setCodeGraphEnabled($0) }
                         ))
                         .toggleStyle(.switch)
                         .controlSize(.mini)
@@ -270,6 +287,8 @@ struct SettingsScreen: View {
         }
         .onAppear {
             launchAtLogin = LoginItem.isEnabled
+            graphifyPath = Graphify.resolve()
+            graphifyChecked = true
             if let refresher = model.coordinator?.modelListRefresher {
                 Task { await refresher.refreshNow() }
             }
