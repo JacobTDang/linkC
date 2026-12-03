@@ -48,10 +48,12 @@ final class RemoteControlTests: XCTestCase {
         XCTAssertEqual(dialog(enable: 1, number: 2, highlighted: 0).keysToEnable, [.number(2)])
     }
 
-    func testArrowsThenEnterAnswerADialogWithNoNumbers() {
-        XCTAssertEqual(dialog(number: nil, highlighted: 1).keysToEnable, [.up, .enter])
-        XCTAssertEqual(dialog(enable: 1, number: nil, highlighted: 0).keysToEnable, [.down, .enter])
-        XCTAssertEqual(dialog(enable: 2, number: nil, highlighted: 0).keysToEnable, [.down, .down, .enter])
+    /// Arrows and Enter in one burst would press Enter on whatever the arrows did not reach: with no digit to
+    /// select the option, no key is chosen.
+    func testNoKeysAreChosenForADialogWithNoNumbersWhoseOtherOptionIsHighlighted() {
+        XCTAssertNil(dialog(number: nil, highlighted: 1).keysToEnable)
+        XCTAssertNil(dialog(enable: 1, number: nil, highlighted: 0).keysToEnable)
+        XCTAssertNil(dialog(enable: 2, number: nil, highlighted: 0).keysToEnable)
     }
 
     /// Nothing says where the pointer is, so no key is chosen: pressing Enter might turn Remote Control down.
@@ -99,7 +101,6 @@ final class RemoteControlTests: XCTestCase {
     func testEachKeyIsWhatTheTerminalSends() {
         XCTAssertEqual(RemoteControlKey.enter.sequence, "\r")
         XCTAssertEqual(RemoteControlKey.escape.sequence, "\u{1b}")
-        XCTAssertEqual(RemoteControlKey.up.sequence, "\u{1b}[A")
         XCTAssertEqual(RemoteControlKey.down.sequence, "\u{1b}[B")
         XCTAssertEqual(RemoteControlKey.number(2).sequence, "2")
     }

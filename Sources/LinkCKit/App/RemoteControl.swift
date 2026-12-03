@@ -2,7 +2,7 @@ import Foundation
 
 /// A key linkC presses to answer Remote Control's dialog or to close its status panel.
 public enum RemoteControlKey: Equatable, Sendable {
-    case enter, escape, up, down
+    case enter, escape, down
     /// A digit, which selects the option numbered with it.
     case number(Int)
 
@@ -11,7 +11,6 @@ public enum RemoteControlKey: Equatable, Sendable {
         switch self {
         case .enter: "\r"
         case .escape: "\u{1b}"
-        case .up: "\u{1b}[A"
         case .down: "\u{1b}[B"
         case .number(let digit): String(digit)
         }
@@ -46,15 +45,12 @@ public enum RemoteControlOutcome: Equatable, Sendable {
 
 extension RemoteControlScreen.Dialog {
     /// The keys that choose "Enable Remote Control", or nil when the screen does not say enough to choose
-    /// them safely. Enter on the highlighted Enable option; else its number, which selects it at once; else
-    /// the arrow keys from the highlighted option, then Enter. Never Enter without knowing which option
-    /// is highlighted: it could be "Never mind".
+    /// them safely. Enter on the highlighted Enable option; else its number, which selects it at once. Never
+    /// Enter after other keys: with no digit to press, arrows and Enter sent together would answer whatever the
+    /// pointer lands on, which could be "Never mind".
     public var keysToEnable: [RemoteControlKey]? {
         if highlightedIndex == enableIndex { return [.enter] }
-        if let enableNumber { return [.number(enableNumber)] }
-        guard let highlightedIndex else { return nil }
-        let steps = enableIndex - highlightedIndex
-        return Array(repeating: steps < 0 ? .up : .down, count: abs(steps)) + [.enter]
+        return enableNumber.map { [.number($0)] }
     }
 }
 
