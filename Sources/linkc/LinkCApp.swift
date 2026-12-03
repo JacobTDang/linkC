@@ -170,6 +170,8 @@ final class AppModel {
             syncSweepVisibility()
             updateUsageTimer()
             if !panelVisible {
+                // The inspector laid over the center closes with the panel, so it does not reopen with it.
+                inspectorOverlayOpen = false
                 flushStateToDisk()
             } else if !oldValue {
                 if let notice = pendingStartNotice {
@@ -193,7 +195,7 @@ final class AppModel {
         UserDefaults.standard.set(boardProject, forKey: "LinkCLastBoardProject")
     }
 
-    /// Live usage state: per-session context/tokens/cost, plus the global plan window.
+    /// Live usage state: per-session context, tokens and cost.
     let usage = UsageTracker()
     /// linkC's own settings (hotkey preset, panel toggles) — UserDefaults-backed.
     let preferences = AppPreferences()
@@ -205,18 +207,66 @@ final class AppModel {
     private(set) var codexUsage: AgentUsage?
     /// The sidebar's non-observable inputs, published by `sampleSidebar()` only when they change.
     let sidebarSignal = SidebarSignalFeed()
-    /// The repo of each known project folder, for the agents column beside a terminal. Filled by the
+    /// The repo of each known project folder, for the inspector's repo list. Filled by the
     /// panel's sweep (`resolveRepoRoots`).
     let repoRoots = RepoRoots()
 
-    /// Surface a one-off failure in the panel's error bar (fail loud, stay standing).
+    /// Surface a one-off failure in the panel's hint bar (fail loud, stay standing).
     func surface(error message: String) { lastError = message }
-    /// The field under a project's tab strip that routes a typed task to an agent. Nil until start-up
-    /// has a coordinator.
+    /// The prompt block's model: routes a typed task to an agent. Nil until start-up has a coordinator.
     private(set) var promptBar: PromptBar?
     /// Bumped by ⌘K; the prompt bar takes the cursor on each change.
     private(set) var promptBarFocusRequests = 0
-    func focusPromptBar() { promptBarFocusRequests += 1 }
+    /// The ⌘K prompt block shows at the bottom of the center while open.
+    var promptBarOpen = false
+    /// The inspector shows as an overlay over the center, when it does not fit beside it.
+    var inspectorOverlayOpen = false
+    /// `▐`: flips the saved preference where the inspector fits beside the center, else the overlay.
+    func toggleInspector(_ columns: ShellColumns) {
+        switch columns.toggle {
+        case .flipPreference:
+            preferences.showsInspector.toggle()
+            inspectorOverlayOpen = false
+        case .flipOverlay:
+            inspectorOverlayOpen.toggle()
+        }
+    }
+
+    /// The hint bar's × on an error.
+    func dismissError() { lastError = nil }
+    /// The prompt field has the keyboard: the hint bar's badge reads PROMPT.
+    var promptBarFocused = false
+    /// ⌘K: open the prompt block and put the cursor in it. The flag is set only while a block can mount
+    /// (the prompt model exists, a project is open and no screen covers it), so a block that mounts later
+    /// never takes the keyboard on its own.
+    func focusPromptBar() {
+        guard promptBar != nil else {
+            NSLog("[linkC] the prompt block is not available yet: start-up has not built it")
+            return
+        }
+        // A ⌘K that lands while a screen fades in or the project fades out has no block to open.
+        guard activeScreen == nil, currentProject != nil else { return }
+        promptBarOpen = true
+        promptBarFocusRequests += 1
+    }
+    /// The prompt block closes: Esc on an empty field, the field losing the keyboard with nothing typed, or
+    /// the block leaving the screen. With `returnFocus` (Esc) the keyboard goes back to the selected
+    /// terminal on the next main-queue turn, when that terminal shows in the panel. Nothing else has
+    /// a view to give it to: the Board, a split, an app, or a terminal that lives in a window.
+    func closePromptBar(returnFocus: Bool = false) {
+        promptBarOpen = false
+        promptBarFocused = false
+        guard returnFocus else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let id = self.selectedId, self.host(of: id) == nil,
+                  let view = self.terminalSession(id)?.terminalView else { return }
+            view.window?.makeFirstResponder(view)
+        }
+    }
+
+    /// A subagent opened for reading from the tab row's subagents menu; it replaces the terminal until
+    /// dismissed, and goes when the selection changes.
+    var readingAgent: AgentRun?
 
     /// Copies `Resources/mods` into Application Support. No-op when this launch has no bundled
     /// mods folder (a bare `swift run`). Failures are logged and shown like other start-up notices.
@@ -245,9 +295,9 @@ final class AppModel {
         }
     }
 
-    /// Show a start-up notice in the error bar, or queue it until the panel opens. Appends when
+    /// Show a start-up notice in the hint bar, or queue it until the panel opens. Appends when
     /// another notice is already pending so a mod failure and an update-swap notice both surface
-    /// on ErrorBar's single line (joined with a middle dot).
+    /// the hint bar's single line (joined with a middle dot).
     private func enqueueStartNotice(_ message: String) {
         if panelVisible {
             lastError = StartNoticeText.joining(lastError, message)
@@ -258,11 +308,6 @@ final class AppModel {
     /// Refreshes usage while the panel is visible; hook events cover the rest of the time.
     @ObservationIgnored private var usageTimer: Timer?
     @ObservationIgnored private var refreshSchedule = RefreshSchedule.panel
-    /// Health checks run on their OWN timer, deliberately independent of `panelVisible`:
-    /// an outage that starts and ends while the panel is closed would otherwise never
-    /// notify, making the alert only ever restate a row the user is already looking at.
-    /// The cost is a few HTTP HEADs a minute — nothing like a polling loop.
-    @ObservationIgnored private var healthTimer: Timer?
     @ObservationIgnored private var cachedInboxes: [String: Inbox] = [:]
     @ObservationIgnored private var lastInboxFetch: [String: Date] = [:]
 
@@ -394,17 +439,12 @@ final class AppModel {
             }
             self.toolServers = ToolServerService()
             self.recents = RecentFoldersStore(directory: linkCSupport)
-            self.oracle = OracleService()
-            self.supabase = SupabaseService()
-            self.watchedEndpointsStore = WatchedEndpointsStore(directory: linkCSupport)
-            reloadConfiguredEndpoints()
-            startHealthTimer()
             // Ship each bundled mod into Application Support before the rest of start continues;
-            // a failure is loud (log + notice + error bar) the same way an update-swap notice is.
+            // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)
             // The swap that installed this build ran with no app to tell: what it left for the
             // user (a failed install, or grants about to be lost) is posted now, and shown again
-            // in the error bar the next time the panel opens — the panel is hidden at launch.
+            // in the hint bar the next time the panel opens — the panel is hidden at launch.
             if let notice = UpdateSwap.takeNotice() {
                 coordinator.postLocalNotification(title: "linkC update", body: notice)
                 enqueueStartNotice(notice)
@@ -426,129 +466,6 @@ final class AppModel {
     private(set) var toolServers: ToolServerService?
     /// Folders sessions/terminals were launched in — backs the empty state's one-tap chips.
     private(set) var recents: RecentFoldersStore?
-    /// Oracle compute through the user's own `oci` CLI — a permanent quiet no-op when
-    /// the CLI or its config is absent.
-    private(set) var oracle: OracleService?
-    /// Supabase projects through the user's own CLI — the second CLOUD provider.
-    private(set) var supabase: SupabaseService?
-    /// Liveness of the services worth watching — a VM being RUNNING says nothing about
-    /// whether the thing on it is answering.
-    let health = HealthMonitor()
-    private var watchedEndpointsStore: WatchedEndpointsStore?
-
-    var cloudInstances: [OracleInstance] { oracle?.instances ?? [] }
-    var cloudRegion: String? { oracle?.region }
-    var supabaseProjects: [SupabaseProject] { supabase?.projects ?? [] }
-
-    /// Everything being health-checked: each live Supabase project (URL derived from its
-    /// ref — no configuration) plus whatever the user listed in endpoints.json. A paused
-    /// project is skipped; the row already explains that state.
-    ///
-    /// The rule lives in WatchList (and is tested there): a Supabase listing too old to
-    /// trust stops driving probes, but never takes the user's own endpoints with it.
-    var watchedEndpoints: [WatchedEndpoint] {
-        // configuredEndpoints is the cache, not another disk read —
-        // reloadConfiguredEndpoints() is what refreshes it, once per health beat.
-        WatchList.endpoints(
-            supabaseProjects: supabaseProjects,
-            lastListedAt: supabase?.lastListedAt,
-            configured: configuredEndpoints
-        )
-    }
-
-    func serviceHealth(_ endpointId: String) -> HealthStatus? { health.status(of: endpointId) }
-    func supabaseHealth(_ project: SupabaseProject) -> HealthStatus? {
-        health.status(of: WatchList.supabaseEndpointId(project))
-    }
-    /// Endpoints from endpoints.json that aren't tied to a provider row — the mp3 server
-    /// and anything else the user named. Cached: this is read by the sidebar's body, and
-    /// re-parsing the file on every re-render (expand, hover, each 5s tick) would put a
-    /// synchronous disk read on the main thread. Refreshed on the health beat.
-    private(set) var configuredEndpoints: [WatchedEndpoint] = []
-
-    private func reloadConfiguredEndpoints() {
-        let next = watchedEndpointsStore?.load() ?? []
-        if next != configuredEndpoints { configuredEndpoints = next }
-    }
-    var endpointsConfigPath: String? { watchedEndpointsStore?.path }
-    /// Create the file on demand so "reveal" in Settings always lands somewhere real.
-    func revealEndpointsConfig() -> String? {
-        guard let store = watchedEndpointsStore else { return nil }
-        do {
-            let path = try store.ensureExists()
-            reloadConfiguredEndpoints()
-            lastError = nil
-            return path
-        } catch {
-            // Fail loud rather than send Finder to a path that was never written.
-            lastError = "Couldn't create endpoints.json: \(error.localizedDescription)"
-            return nil
-        }
-    }
-
-    /// The background health beat. Runs for the app's lifetime, not the panel's.
-    private func startHealthTimer() {
-        guard healthTimer == nil else { return }
-        checkHealth()
-        healthTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.checkHealth() }
-        }
-    }
-
-    /// Probe the watched services and announce anything that CHANGED.
-    private func checkHealth() {
-        reloadConfiguredEndpoints()
-        // The Supabase half of the watch list comes from the project listing, which the
-        // panel-gated refresh populates — with the panel closed the background beat would
-        // otherwise check nothing at all, which is exactly the outage window this timer
-        // exists to cover. refreshIfStale keeps it current on its own cadence.
-        if let supabase { Task { await supabase.refreshIfStale() } }
-        let endpoints = watchedEndpoints
-        // Emptying the watch list must clear stale readings rather than freeze them for
-        // the life of the process.
-        guard !endpoints.isEmpty else {
-            health.prune(to: [])
-            return
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            // check() prunes internally, against the list it actually probed.
-            let changes = await self.health.check(endpoints)
-            for change in changes {
-                self.coordinator?.notify(
-                    id: "health:\(change.endpointId)", title: change.title, body: change.body, tone: change.tone
-                )
-            }
-        }
-    }
-    /// The CLI is installed but not authenticated — an invitation, not a failure.
-    var supabaseNeedsLogin: Bool { supabase?.needsLogin ?? false }
-    /// Real cloud failures worth showing. Both providers can fail at once, so neither
-    /// hides behind the other.
-    var cloudErrors: [String] {
-        [oracle?.lastError, supabase?.lastError].compactMap { $0 }
-    }
-
-    /// A cloud instance's drill-in (IP, CPU), once its row has been expanded.
-    func cloudDetail(_ id: String) -> OracleDetail? { oracle?.detail(for: id) }
-
-    /// Fetch a drill-in on expand — never on the poll path. `force` is the row's own
-    /// refresh action; a plain expand reuses the cached figures.
-    func loadCloudDetail(_ id: String, force: Bool = false) {
-        guard let oracle else { return }
-        Task { await oracle.loadDetail(for: id, force: force) }
-    }
-
-    /// Cloud calls are slow and rate-limited — at most every ~120s while the panel is on screen,
-    /// never the local 15s loop.
-    private func refreshCloud() {
-        if let oracle, oracle.ociPath != nil {
-            Task { await oracle.refresh() }
-        }
-        if let supabase, supabase.cliPath != nil {
-            Task { await supabase.refresh() }
-        }
-    }
 
     /// Guards `refreshCodexUsage` against overlapping reads — the panel-open trigger and the
     /// 5-minute timer tick can otherwise land close enough together that a slow read (a large
@@ -736,15 +653,6 @@ final class AppModel {
 
     func forgetShell(_ shell: RestorableShell) { shells?.forget(shell) }
 
-    /// The sidebar's SERVERS section: compose projects with at least one live container,
-    /// then standalone running containers. Empty (and the section hidden) without docker.
-    var runningProjects: [ToolServerProject] {
-        toolServers?.projects.filter { $0.runningCount > 0 } ?? []
-    }
-    var runningStandalone: [ContainerInfo] {
-        toolServers?.standalone.filter { $0.state == .running } ?? []
-    }
-
     /// What linkC can see running for a project, reduced to what the system map is compared
     /// against: the containers of a compose project rooted at this folder, and the services of a
     /// stack linkC already knows for it. Nothing here runs a process — it reads what the tool
@@ -857,29 +765,21 @@ final class AppModel {
         return nil
     }
 
+    /// A tab's glyph: only for a session that needs you, errs, or works. nil draws no glyph.
+    func tabStatus(_ tabID: String) -> TUIStatus? {
+        guard let session = sessions.first(where: { $0.id == tabID }) else { return nil }
+        let status = rowStatus(session)
+        let glyph = TUIGlyph.session(state: session.state, tone: status.tone, limited: status.isRateLimited)
+        return glyph == .needsYou || glyph == .error || glyph == .working || glyph == .limited ? glyph : nil
+    }
+
     var projectTabs: [ProjectTab] {
         guard let project = currentProject else { return [] }
         let canonicalProject = ProjectTabs.standardized(project)
-        var activities: [String: String] = [:]
-        for session in sessions
-        where session.cwd == canonicalProject
-            && ShownActivity.applies(to: session.state) {
-            activities[session.id] = currentActivity(session)
-        }
         return ProjectTabs.tabs(
             project: canonicalProject, sessions: sessions, shells: shellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
-            activities: activities, openApps: sidebarState.openApps(in: canonicalProject),
+            openApps: sidebarState.openApps(in: canonicalProject),
             split: sidebarState.split(for: canonicalProject))
-    }
-
-    /// Whether the current project has a session mid-turn — computed directly, without building
-    /// every tab (and reading every tab's activity) just to test one Bool. Working only: a
-    /// permission wait's line doesn't change without an observable state change, so it needs no
-    /// timer either.
-    var projectHasWorkingSession: Bool {
-        guard let project = currentProject else { return false }
-        let canonicalProject = ProjectTabs.standardized(project)
-        return sessions.contains { $0.state == .working && $0.cwd == canonicalProject }
     }
 
     /// The tab showing: the project's Board or Split, an app tab, or the selected session or terminal.
@@ -1119,7 +1019,7 @@ final class AppModel {
     /// `id` dragged onto `edge` of the terminal `target` in `project`: starts the project's
     /// split if `target` isn't in one, else adds `id` to it or moves it within, then shows the split.
     /// A terminal that isn't one of the project's, a ninth pane, or a drop outside a split that is showing is
-    /// refused and the error bar says why.
+    /// refused and the hint bar says why.
     /// A terminal dropped on itself does nothing. A split in a torn-off window is stored but not
     /// shown: the window already shows it, and the panel's selection stays.
     func dropTerminal(_ id: String, onto target: String, edge: SplitEdge, in project: String) {
@@ -1178,6 +1078,7 @@ final class AppModel {
     }
 
     func select(_ tab: ProjectTab) {
+        readingAgent = nil
         switch tab.kind {
         case .board:
             if let project = currentProject { showBoard(project) }
@@ -1212,8 +1113,8 @@ final class AppModel {
         if let project, currentProject != project { showBoard(project) }
     }
 
-    /// Keep the SERVERS section honest while the panel shows: docker state changes
-    /// out-of-band, so poll gently — and only when docker exists at all.
+    /// Keep the Tool servers screen and the Board's discovered things honest while the panel
+    /// shows: docker state changes out-of-band, so poll gently — and only when docker exists at all.
     private func refreshServers() {
         guard let toolServers, toolServers.dockerPath != nil else { return }
         Task { await toolServers.refresh() }
@@ -1235,7 +1136,7 @@ final class AppModel {
 
     /// Swap in the fresh build: a detached helper waits for this process to exit, copies
     /// the dist bundle over the installed one, and relaunches it. Sessions land in
-    /// EARLIER for manual restore — same as any quit.
+    /// the earlier section for manual restore — same as any quit.
     func installUpdate() {
         guard let dist = Bundle.main.object(forInfoDictionaryKey: "LinkCSourceDist") as? String else { return }
         shells?.prepareForShutdown()
@@ -1258,36 +1159,6 @@ final class AppModel {
             NSApplication.shared.terminate(nil)
         } catch {
             lastError = "Couldn't start the update: \(error.localizedDescription)"
-        }
-    }
-
-    /// The Docker VM's host CPU — the tax no per-container stat can show.
-    var dockerVmCpu: Double? { toolServers?.vmCpu }
-
-    /// A container's last stats sample; nil before the first sweep lands.
-    func containerStats(_ id: String) -> ContainerStats? { toolServers?.statsById[id] }
-
-    /// A compose project's summed live CPU — the stack's total draw, for display.
-    func projectCpu(_ project: ToolServerProject) -> Double {
-        project.containers.reduce(0) { $0 + (containerStats($1.id)?.cpuValue ?? 0) }
-    }
-
-    /// A project's single hottest container — the warning signal. A four-container stack
-    /// idling at 30% each totals 120% without anything being hot; gold means one container
-    /// actually crossed a full core.
-    func projectHottest(_ project: ToolServerProject) -> Double {
-        project.containers.map { containerStats($0.id)?.cpuValue ?? 0 }.max() ?? 0
-    }
-
-    /// The SERVERS rows, hottest first — ranked here so every surface orders the same way
-    /// and the sort never re-derives a stack's total per comparison.
-    var runningProjectsByPower: [ToolServerProject] {
-        let cpu = Dictionary(uniqueKeysWithValues: runningProjects.map { ($0.id, projectCpu($0)) })
-        return runningProjects.sorted { (cpu[$0.id] ?? 0) > (cpu[$1.id] ?? 0) }
-    }
-    var runningStandaloneByPower: [ContainerInfo] {
-        runningStandalone.sorted {
-            (containerStats($0.id)?.cpuValue ?? 0) > (containerStats($1.id)?.cpuValue ?? 0)
         }
     }
 
@@ -1348,7 +1219,7 @@ final class AppModel {
 
     // MARK: - Usage
 
-    /// 0…1 context fill for a session's hairline bar; nil until its transcript has data.
+    /// 0…1 context fill for the inspector's context meter; nil until the session's transcript has data.
     func contextFill(_ id: String) -> Double? {
         usage.sessionUsage(id)?.contextFill
     }
@@ -1372,19 +1243,6 @@ final class AppModel {
         return "\(tokens) · \(UsageFormat.dollars(s.cost))"
     }
 
-    /// The sidebar's footer: `5h · 3.1M tok · resets ~2am · 7d · 41M`. Nil until the first scan.
-    var windowUsageLabel: String? {
-        guard let w = usage.window else { return nil }
-        var parts: [String] = []
-        if let reset = w.blockResetAt {
-            parts.append("5h · \(UsageFormat.tokens(w.blockTokens)) tok · resets \(UsageFormat.resetTime(reset))")
-        }
-        if w.weekTokens > 0 {
-            parts.append("7d · \(UsageFormat.tokens(w.weekTokens))")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: "  ·  ")
-    }
-
     private func runRefreshes(_ due: [PanelRefresh]) {
         for refresh in due {
             switch refresh {
@@ -1392,16 +1250,10 @@ final class AppModel {
                 usage.refreshAllSessions()
             case .servers:
                 refreshServers()
-            case .window:
-                usage.refreshWindow()
             case .updateCheck:
                 checkForUpdate()
-            case .cloud:
-                refreshCloud()
             case .codexUsage:
                 refreshCodexUsage()
-            case .health:
-                checkHealth()
             }
         }
     }
@@ -1409,11 +1261,11 @@ final class AppModel {
     private func updateUsageTimer() {
         if panelVisible, usageTimer == nil {
             // Showing the panel now runs only what has gone stale, and the first show runs everything.
-            runRefreshes(refreshSchedule.takeDue(at: Date(), showing: true))
+            runRefreshes(refreshSchedule.takeDue(at: Date()))
             usageTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.runRefreshes(self.refreshSchedule.takeDue(at: Date(), showing: false))
+                    self.runRefreshes(self.refreshSchedule.takeDue(at: Date()))
                 }
             }
         } else if !panelVisible {
@@ -1426,8 +1278,6 @@ final class AppModel {
         discord?.shutdown()
         LinkCAppProcess.stopAll(Array(appProcesses.values))
         appProcesses = [:]
-        healthTimer?.invalidate()
-        healthTimer = nil
         // Terminals are only sampled while the panel is visible or a torn-off window is open, so one that
         // changed folder or agent since then would be remembered as it was. Take the last look before
         // the snapshot below.
@@ -1512,6 +1362,7 @@ final class AppModel {
     /// opens the split holding `id`, when there is one — so a notification click gets the same
     /// treatment without going through this method at all.
     func focus(_ id: String) {
+        readingAgent = nil
         coordinator?.focusSession(id)
     }
 

@@ -38,7 +38,7 @@ public enum ClaudeRateLimits {
         return incomingAt >= currentAt ? incoming : current
     }
 
-    /// What the Usage section is given for Claude: the newest reading; failing that, why none
+    /// What the usage block is given for Claude: the newest reading; failing that, why none
     /// can come; failing that, nil — no reading yet.
     public static func usage(reading: AgentUsage?, userOwnsStatusLine: Bool) -> AgentUsage? {
         if let reading { return reading }
@@ -46,7 +46,7 @@ public enum ClaudeRateLimits {
     }
 
     /// The newest status-line body `HookServer` cached to disk, decoded with the file's own
-    /// mtime as `receivedAt` — the same figure the sidebar shows, read here by a process (like
+    /// mtime as `receivedAt` — the same figure the inspector shows, read here by a process (like
     /// `linkc-mcp`) with no access to the in-process `onStatusLine` callback that produced it.
     /// nil when nothing has ever been cached (the ordinary case before a session's first reply,
     /// never logged), or when the cache exists but fails to decode (logged: a stale format must
@@ -65,7 +65,7 @@ public enum ClaudeRateLimits {
     }
 
     /// What `MCPServer.defaultUsageReaders()` wires up for Claude: the cached status-line
-    /// reading when one exists — the same source the sidebar shows — falling back to
+    /// reading when one exists — the same source the inspector shows — falling back to
     /// `fallback` (the transcript-based reader) only when no status line has ever been cached.
     /// Every fallback window's label is marked so its token count is never mistaken for the
     /// status line's percentage — a structurally different figure from a different source.

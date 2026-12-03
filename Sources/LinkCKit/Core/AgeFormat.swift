@@ -16,9 +16,9 @@ public enum AgeFormat {
         compact(now.timeIntervalSince(start))
     }
 
-    /// Long spans, for things measured in days rather than minutes (a cloud box's uptime).
-    /// `compact` deliberately tops out at hours — a session "26h" old is meaningful — so
-    /// uptime gets its own scale rather than bending that one.
+    /// Long spans, for things measured in days rather than minutes (a usage window that
+    /// resets next week). `compact` deliberately tops out at hours — a session "26h" old is
+    /// meaningful — so long spans get their own scale rather than bending that one.
     public static func longSpan(_ seconds: TimeInterval) -> String {
         let s = max(0, Int(seconds))
         switch s {
@@ -30,10 +30,6 @@ public enum AgeFormat {
             let days = (s % (7 * 24 * 3600)) / (24 * 3600)
             return days == 0 ? "\(weeks)w" : "\(weeks)w \(days)d"
         }
-    }
-
-    public static func longSpan(from start: Date, to now: Date = Date()) -> String {
-        longSpan(now.timeIntervalSince(start))
     }
 
     /// Elapsed time for working indicators: "0s", "59s", "1m 00s", "3m 05s", "1h 00m", "1h 04m".

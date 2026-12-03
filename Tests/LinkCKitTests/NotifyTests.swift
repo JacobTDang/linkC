@@ -214,13 +214,6 @@ final class NotificationManagerEventTests: XCTestCase {
         XCTAssertEqual(box.events.map(\.tone), [.needsYou, .needsYou, .failed])
     }
 
-    func testAServiceAlertIsAnEventWithNoProject() {
-        let (manager, box) = make()
-        manager.postAlert(id: "alert:x", title: "api", body: "api is not responding", tone: .failed)
-        XCTAssertEqual(box.events, [LinkCEvent(kind: .service, tone: .failed, title: "api", body: "api is not responding",
-                                               project: nil, at: at)])
-    }
-
     func testADiscordOnlyEventIsNoMacNotification() {
         let sink = RecordingSink()
         let (manager, box) = make(sink)

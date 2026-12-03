@@ -56,7 +56,7 @@ struct EmptyHint: View {
 
 extension View {
     /// Content stops stretching at a reading width — at large panel sizes rows keep card
-    /// proportions and the glass breathes beside them instead of thinning every row.
+    /// proportions and the surface breathes beside them instead of thinning every row.
     func readingColumn() -> some View {
         frame(maxWidth: Theme.contentMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)

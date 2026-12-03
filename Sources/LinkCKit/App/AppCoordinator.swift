@@ -91,7 +91,7 @@ public final class AppCoordinator {
     /// Whether the latest Claude launch found a status line of the user's own, so linkC added none.
     private var claudeStatusLineIsUsers = false
 
-    /// What the sidebar's Usage section shows for Claude.
+    /// What the inspector's usage block shows for Claude.
     public var claudeUsage: AgentUsage? {
         ClaudeRateLimits.usage(reading: claudeRateLimits, userOwnsStatusLine: claudeStatusLineIsUsers)
     }
@@ -645,10 +645,8 @@ public final class AppCoordinator {
         hookServer.requiredToken = hookToken
         notifications.onActivate = { [weak self] id in
             Task { @MainActor in
-                // A health alert has no session to select — but clicking it must still
-                // bring linkC forward, which is the whole interaction. (An earlier guard
-                // returned here instead, so clicking a "not responding" banner did
-                // nothing at all.)
+                // An alert has no session to select — but clicking it must still
+                // bring linkC forward, which is the whole interaction.
                 guard !id.hasPrefix(Self.alertIdPrefix) else {
                     NSApp?.activate(ignoringOtherApps: true)
                     return
@@ -975,19 +973,6 @@ public final class AppCoordinator {
         case .ready, .waitingIdle, .finished, .error, .ended: return true
         case .starting, .working, .waitingPermission: return false
         }
-    }
-
-    /// Announce something that isn't a session — a watched service going down or coming
-    /// back. Routed through the same notification manager so authorization, the sink, and
-    /// click handling stay in one place.
-    public func notify(id: String, title: String, body: String, tone: LinkCEvent.Tone) {
-        // A unique request id per alert: UNNotificationRequest's identifier IS the
-        // dedupe key, so reusing one id per endpoint would make each new alert replace
-        // the last in Notification Center — a down→up→down flap would leave only its
-        // final state for someone who was away from the machine.
-        notifications.postAlert(
-            id: "\(Self.alertIdPrefix)\(id):\(UUID().uuidString)", title: title, body: body, tone: tone
-        )
     }
 
     /// A macOS notification linkC never forwards to Discord.

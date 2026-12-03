@@ -27,15 +27,6 @@ public final class ToolServerService {
     public private(set) var projects: [ToolServerProject] = []
     public private(set) var standalone: [ContainerInfo] = []
     public private(set) var images: [ImageInfo] = []
-    /// Last batch `docker stats` sweep, keyed by container id — the per-container power proxy.
-    public private(set) var statsById: [String: ContainerStats] = [:]
-    /// The in-flight follow-up sweep, exposed so tests (and any caller needing fresh figures
-    /// right now) can await it deterministically.
-    public private(set) var statsSweepTask: Task<Void, Never>?
-    private var isSweepingStats = false
-    /// Docker's VM tax — the Linux VM's host CPU, which no per-container stat can show.
-    /// Nil while the VM isn't running.
-    public private(set) var vmCpu: Double?
     public private(set) var isRefreshing = false
     /// The container id or project name with a CLI action in flight — its controls disable.
     public private(set) var busyTarget: String?
@@ -97,8 +88,8 @@ public final class ToolServerService {
             }
             lastError = nil
         } catch {
-            // The daemon is unreachable — stop here. Running images/stats against it would
-            // only burn timeouts and clobber this root-cause message with theirs.
+            // The daemon is unreachable — stop here. Running images against it would
+            // only burn a timeout and clobber this root-cause message with theirs.
             lastError = "Couldn't list containers: \(error.localizedDescription)"
             return
         }
@@ -110,44 +101,6 @@ public final class ToolServerService {
             images = DockerImages.parse(output)
         } catch {
             lastError = "Couldn't list images: \(error.localizedDescription)"
-        }
-        // The VM tax rides along every refresh: one host `ps`, attributed by parentage.
-        // It matters MOST when containers idle — that's when the VM is the whole cost.
-        do {
-            let output = try await runner.run(
-                "/bin/ps", args: ["-Ao", "pid=,ppid=,pcpu=,comm="], cwd: nil, timeout: Self.listTimeout
-            )
-            vmCpu = DockerVM.parse(output)
-        } catch {
-            vmCpu = nil   // a ps hiccup is not a docker error — hide the row, don't shout
-        }
-        // The power proxy rides behind refresh as a follow-up task: `docker stats
-        // --no-stream` blocks ~2s sampling, and neither container actions (which await
-        // refresh before re-enabling their controls) nor the manual refresh spinner
-        // should pay that. Results land when the sample does.
-        statsSweepTask = Task { await self.sweepStats() }
-    }
-
-    /// One batch stats sample of every running container. Skipped when nothing runs; one
-    /// sweep at a time (the 15s sidebar poll can lap a slow daemon).
-    private func sweepStats() async {
-        guard let dockerPath, !isSweepingStats else { return }
-        let anythingRunning = projects.contains { $0.runningCount > 0 }
-            || standalone.contains { $0.state == .running }
-        guard anythingRunning else {
-            statsById = [:]
-            return
-        }
-        isSweepingStats = true
-        defer { isSweepingStats = false }
-        do {
-            let output = try await runner.run(
-                dockerPath, args: ["stats", "--no-stream", "--format", "json"], cwd: nil, timeout: Self.listTimeout
-            )
-            statsById = DockerStats.parseAll(output)
-        } catch {
-            // Keep the last reading rather than blanking the column mid-hiccup.
-            lastError = "Couldn't sample container stats: \(error.localizedDescription)"
         }
     }
 

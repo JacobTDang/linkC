@@ -53,22 +53,22 @@ public final class AppPreferences {
 
     private enum Keys {
         static let hotKey = "hotKeyPreset"
-        static let usageFooter = "showsUsageFooter"
+        static let leftColumnCollapsed = "leftColumnCollapsed"
         static let sharedBrowser = "sharedBrowserEnabled"
         static let linkCApps = "linkCApps"
         static let linkCAppsUnreadable = "linkCApps.unreadable"
         static let discordProjects = "discordWebhookProjects"
         static let discordProjectsUnreadable = "discordWebhookProjects.unreadable"
-        static let agentsColumn = "agentsColumn"
-        static let agentsColumnUnreadable = "agentsColumn.unreadable"
+        static let showsInspector = "showsInspector"
     }
 
     public var hotKeyPreset: HotKeyPreset {
         didSet { defaults.set(hotKeyPreset.rawValue, forKey: Keys.hotKey) }
     }
 
-    public var showsUsageFooter: Bool {
-        didSet { defaults.set(showsUsageFooter, forKey: Keys.usageFooter) }
+    /// The left column is folded away (`«`); `»` brings it back. Remembered across launches.
+    public var leftColumnCollapsed: Bool {
+        didSet { defaults.set(leftColumnCollapsed, forKey: Keys.leftColumnCollapsed) }
     }
 
     public var sharedBrowserEnabled: Bool {
@@ -110,22 +110,10 @@ public final class AppPreferences {
         didSet { defaults.set(discordProjects, forKey: Keys.discordProjects) }
     }
 
-    /// The agents whose column of agent cards the user flipped from its default, by `AgentKind.rawValue`.
-    public private(set) var agentsColumnChoices: [String: Bool] {
-        didSet { defaults.set(agentsColumnChoices, forKey: Keys.agentsColumn) }
-    }
-
-    /// Whether the linkC agents column shows beside this agent's terminal. On by default for every
-    /// agent but Claude Code, whose terminal shows the same cards through the linkc-agents mod: linkC
-    /// ships the mod to ~/Library/Application Support/linkC/mods/linkc-agents (#98), and Claude Code
-    /// loads it from there through the user's CLAUDE_CODE_PLUGIN_DIRS.
-    public func showsAgentsColumn(for agent: AgentKind) -> Bool {
-        agentsColumnChoices[agent.rawValue] ?? (agent != .claude)
-    }
-
-    /// Flips the column for every session of this agent, and remembers it.
-    public func toggleAgentsColumn(for agent: AgentKind) {
-        agentsColumnChoices[agent.rawValue] = !showsAgentsColumn(for: agent)
+    /// The inspector beside the center. One switch for every agent; the old per-agent column choices
+    /// are not carried over.
+    public var showsInspector: Bool {
+        didSet { defaults.set(showsInspector, forKey: Keys.showsInspector) }
     }
 
     private let defaults: UserDefaults
@@ -136,7 +124,7 @@ public final class AppPreferences {
         self.modelStore = modelStore
         self.hotKeyPreset = defaults.string(forKey: Keys.hotKey)
             .flatMap(HotKeyPreset.init(rawValue:)) ?? .none
-        self.showsUsageFooter = defaults.object(forKey: Keys.usageFooter) as? Bool ?? true
+        self.leftColumnCollapsed = defaults.bool(forKey: Keys.leftColumnCollapsed)
         self.sharedBrowserEnabled = defaults.object(forKey: Keys.sharedBrowser) as? Bool ?? true
         self.agentModels = modelStore.load()
         var apps: [LinkCAppSetting] = []
@@ -159,13 +147,7 @@ public final class AppPreferences {
             NSLog("[linkC] the Discord project list is unreadable, starting with none")
         }
         self.discordProjects = storedProjects as? [String] ?? []
-        let storedColumn = defaults.object(forKey: Keys.agentsColumn)
-        if let storedColumn, !(storedColumn is [String: Bool]) {
-            // Kept aside under its own key; every agent reads its default until the column is flipped again.
-            defaults.set(storedColumn, forKey: Keys.agentsColumnUnreadable)
-            NSLog("[linkC] the agents column choices are unreadable, starting from the defaults")
-        }
-        self.agentsColumnChoices = storedColumn as? [String: Bool] ?? [:]
+        self.showsInspector = defaults.object(forKey: Keys.showsInspector) as? Bool ?? true
         self.linkCApps = apps
     }
 }

@@ -3,14 +3,15 @@ import LinkCKit
 
 /// The panel's look for a live terminal, shared by the single terminal and every split pane.
 enum TerminalStyle {
-    /// Restyle the terminal to the panel's tokens: SF Mono at 12.5 and a translucent background,
-    /// so the glass reads through the terminal. The font must be set first and the layer cleared
-    /// last: `setupOptions()` re-stamps an opaque layer background on font changes.
+    /// Restyle the terminal to the panel's tokens: SF Mono at 12.5 on the panel's own opaque
+    /// background, so the chrome and the agent's TUI read as one surface. The background goes on
+    /// after the font, because setting the font runs `setupOptions()`, which re-stamps the layer
+    /// background.
     @MainActor static func apply(to session: TerminalSession?) {
         guard let view = session?.terminalView else { return }
         view.font = font
-        view.nativeBackgroundColor = NSColor.black.withAlphaComponent(0.30)
-        view.layer?.backgroundColor = NSColor.clear.cgColor
+        view.nativeBackgroundColor = Theme.surfaceNS
+        view.layer?.backgroundColor = Theme.surfaceNS.cgColor
     }
 
     /// The terminal's grid on a screen of `backingScale` pixels per point, as SwiftTerm lays it out.

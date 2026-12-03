@@ -28,138 +28,6 @@ struct LinkCTerminalDrag: Transferable, Codable, Equatable, Sendable {
     }
 }
 
-/// The Codex-style sidebar: brand row, navigation, then Projects (sessions nested under each),
-/// Terminals, Servers, Cloud, Earlier, and a pinned footer. Plain rows, no cards.
-struct Sidebar: View {
-    let model: AppModel
-    /// Whether the sidebar sits beside a right pane (wide panel) rather than filling it alone
-    /// (narrow panel, session/screen replaces it). Only the split layout can show the launcher
-    /// beside an empty selection — in the narrow layout an empty selection means the sidebar
-    /// itself is on screen, not the launcher.
-    var isSplit: Bool
-
-    @State private var inspectingWorkspace: String?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            BrandRow(model: model)
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    NavSection(model: model, isSplit: isSplit)
-                    // Observable state re-renders this on its own; the signal covers what is not
-                    // observable (inbox files, terminal screens, the rate-limit clock).
-                    let _ = model.sidebarSignal.signal
-                    let sections = model.sidebarSections()
-                    ProjectsSection(projects: sections.projects, model: model) { inspectingWorkspace = $0 }
-                    if !sections.unfiled.isEmpty {
-                        TerminalsSidebarSection(unfiled: sections.unfiled, model: model)
-                    }
-                    if let running = model.serverSummary {
-                        CollapsibleSection(title: "Servers", trailing: "\(running) running",
-                                           section: .servers, state: model.sidebarState) {
-                            ServersSection(model: model)
-                        }
-                    }
-                    if let rows = model.cloudSummary {
-                        CollapsibleSection(title: "Cloud", trailing: "\(rows)",
-                                           section: .cloud, state: model.sidebarState) {
-                            CloudSection(model: model)
-                        }
-                    }
-                    UsageSection(model: model)
-                    if !model.restorables.isEmpty || !model.restorableShells.isEmpty {
-                        EarlierSidebarSection(model: model)
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
-            }
-            SidebarFooter(model: model)
-        }
-        .sheet(isPresented: Binding(
-            get: { inspectingWorkspace != nil },
-            set: { if !$0 { inspectingWorkspace = nil } }
-        )) {
-            if let path = inspectingWorkspace {
-                ProjectDashboardSheet(workspacePath: path, model: model) { inspectingWorkspace = nil }
-            }
-        }
-    }
-}
-
-// MARK: - Rows
-
-/// One plain sidebar row: a 16pt leading glyph, the title, trailing content. A soft pill marks the
-/// selected row; hover gets a fainter one. `trailing` receives the hover flag so rows can reveal
-/// their actions.
-struct SidebarRow<Leading: View, Trailing: View>: View {
-    let title: String
-    var titleColor: Color = Theme.textPrimary
-    var isSelected: Bool = false
-    var indent: CGFloat = 0
-    var help: String? = nil
-    /// Set while the row has an action line to show in place of its title.
-    var activity: ShownActivity? = nil
-    /// Reads that line now. The line is only ever what this returns: nil reads as the title.
-    var resolveActivity: (() -> String?)? = nil
-    let action: () -> Void
-    @ViewBuilder let leading: () -> Leading
-    @ViewBuilder let trailing: (_ hovering: Bool) -> Trailing
-
-    @State private var hovering = false
-
-    private var titleLabel: some View {
-        Text(title)
-            .font(.system(size: 13))
-            .foregroundStyle(titleColor)
-            .lineLimit(1)
-            .truncationMode(.tail)
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            // Only the glyph and title are the row's button. Hover controls in `trailing` sit
-            // beside it, never inside it, so clicking one can never also run the row's action.
-            Button(action: action) {
-                HStack(spacing: 8) {
-                    leading()
-                        .frame(width: 16)
-                    if let activity {
-                        // The terminal screen an action line is read from is not observable, so
-                        // this leaf re-reads it while the session works; nothing else re-renders.
-                        TimelineView(.periodic(from: .now, by: activity.isWorking ? 1.0 : 3600.0)) { _ in
-                            if let text = resolveActivity?() {
-                                ActivityLabel(text: text, isWorking: activity.isWorking, size: 12)
-                                    .foregroundStyle(Theme.textSecondary)
-                            } else {
-                                titleLabel
-                            }
-                        }
-                    } else {
-                        titleLabel
-                    }
-                    Spacer(minLength: 6)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            trailing(hovering)
-                .fixedSize()
-        }
-        .padding(.leading, 8 + indent)
-        .padding(.trailing, 8)
-        .frame(height: 28)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? Color.white.opacity(0.09) : (hovering ? Theme.hover : Color.clear))
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .onHover { hovering = $0 }
-        .animation(Theme.hoverEase, value: hovering)
-        .help(help ?? title)
-    }
-}
-
 /// A small hover action glyph inside a row.
 struct RowGlyph: View {
     let systemName: String
@@ -173,228 +41,8 @@ struct RowGlyph: View {
     }
 }
 
-/// A dim section label; when collapsible, a chevron and a tap to open or close it.
-private struct SectionLabel: View {
-    let title: String
-    var trailing: String? = nil
-    var collapsible = false
-    var isOpen = true
-    var onToggle: (() -> Void)? = nil
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if collapsible {
-                Image(systemName: isOpen ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
-            }
-            Text(title)
-            Spacer()
-            if let trailing {
-                Text(trailing).monospacedDigit()
-            }
-        }
-        .font(.system(size: 11.5))
-        .foregroundStyle(Theme.textTertiary)
-        .padding(.horizontal, 8)
-        .padding(.top, 14)
-        .padding(.bottom, 4)
-        .contentShape(Rectangle())
-        .onTapGesture { onToggle?() }
-    }
-}
-
-/// A section whose label opens and closes it; the open/closed state is remembered.
-private struct CollapsibleSection<Content: View>: View {
-    let title: String
-    let trailing: String?
-    let section: SidebarState.Section
-    let state: SidebarState
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SectionLabel(
-                title: title, trailing: trailing, collapsible: true,
-                isOpen: state.isOpen(section), onToggle: { state.toggle(section) })
-            if state.isOpen(section) {
-                content()
-            }
-        }
-    }
-}
-
-// MARK: - Brand and navigation
-
-private struct BrandRow: View {
-    let model: AppModel
-
-    var body: some View {
-        HStack {
-            Text("linkC")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .allowsHitTesting(false)
-            Spacer()
-            LauncherMenu(model: model)
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 10)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
-        .background(WindowDragHandle().ignoresSafeArea(edges: .top))
-    }
-}
-
-private struct NavRow: View {
-    let icon: String
-    let title: String
-    let isSelected: Bool
-    var indent: CGFloat = 0
-    let action: () -> Void
-
-    var body: some View {
-        SidebarRow(title: title, isSelected: isSelected, indent: indent, action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textSecondary)
-        } trailing: { _ in
-            EmptyView()
-        }
-    }
-}
-
-private struct NavSection: View {
-    let model: AppModel
-    let isSplit: Bool
-
-    var body: some View {
-        let screen = model.activeScreen
-        let showsLauncher = screen == .newSession || (isSplit && screen == nil && model.selectedId == nil)
-        VStack(alignment: .leading, spacing: 1) {
-            NavRow(icon: "plus", title: "New session", isSelected: showsLauncher) { model.open(.newSession) }
-            NavRow(icon: "bubble.left.and.text.bubble.right", title: "Activity", isSelected: screen == .activity) {
-                model.open(.activity)
-            }
-            NavRow(icon: "wand.and.stars", title: "Skills", isSelected: screen == .skills) { model.open(.skills) }
-            NavRow(icon: "server.rack", title: "MCP servers", isSelected: screen == .mcpServers) {
-                model.open(.mcpServers)
-            }
-            NavRow(icon: "ellipsis", title: "More", isSelected: false) { model.sidebarState.toggle(.more) }
-            if model.sidebarState.isOpen(.more) {
-                NavRow(icon: "shippingbox", title: "Tool servers", isSelected: screen == .toolServers, indent: 16) {
-                    model.open(.toolServers)
-                }
-                NavRow(icon: "terminal", title: "Terminals", isSelected: screen == .terminals, indent: 16) {
-                    model.open(.terminals)
-                }
-                NavRow(icon: "gearshape", title: "Settings", isSelected: screen == .settings, indent: 16) {
-                    model.open(.settings)
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Projects
-
-private struct ProjectsSection: View {
-    let projects: [SidebarProject]
-    let model: AppModel
-    let onInspect: (String) -> Void
-
-    var body: some View {
-        LazyVStack(alignment: .leading, spacing: 1) {
-            if !projects.isEmpty {
-                SectionLabel(title: "Projects")
-            }
-            ForEach(projects) { project in
-                ProjectRow(project: project, model: model) { onInspect(project.path) }
-                if project.isExpanded {
-                    ForEach(project.sessions) { row in
-                        SessionRow(
-                            row: row,
-                            isSelected: row.id == model.selectedId && model.boardProject == nil && model.appTab == nil,
-                            model: model)
-                    }
-                    ForEach(project.terminals) { row in
-                        ShellSidebarRow(row: row, isSelected: row.id == model.selectedId, model: model, indent: 18)
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct ProjectRow: View {
-    let project: SidebarProject
-    let model: AppModel
-    let onInspect: () -> Void
-
-    @State private var isTargeted = false
-
-    var body: some View {
-        SidebarRow(
-            title: project.name,
-            help: (project.path as NSString).abbreviatingWithTildeInPath,
-            action: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
-        ) {
-            Image(systemName: project.isExpanded ? "chevron.down" : "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(Theme.textTertiary)
-        } trailing: { hovering in
-            HStack(spacing: 6) {
-                if hovering {
-                    Menu {
-                        ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
-                            Button("Add \(kind.displayName)") { model.spawnTeammate(in: project.path, agent: kind) }
-                        }
-                        Divider()
-                        Button("New terminal") { model.newTerminal(in: project.path) }
-                        AppsMenuSection(model: model, project: project.path)
-                    } label: {
-                        RowGlyph(systemName: "plus")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("Add an agent to \(project.name)")
-                    Menu {
-                        Button("Blackboard & handoff") { onInspect() }
-                        Divider()
-                        Button("Stop all sessions") {
-                            for session in project.sessions { model.stop(session.id) }
-                        }
-                    } label: {
-                        RowGlyph(systemName: "ellipsis")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("More for \(project.name)")
-                }
-                StateDotView(dot: project.dot)
-            }
-        }
-        .overlay {
-            if isTargeted {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Theme.hover)
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(Theme.accent, lineWidth: 1)
-            }
-        }
-        .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
-            guard let id = droppedTerminalID(items, model: model) else { return false }
-            model.sidebarState.file(terminal: id, under: project.path)
-            return true
-        } isTargeted: { targeted in
-            isTargeted = targeted
-        }
-    }
-}
-
-/// The 6pt state dot beside a project in the sidebar, and beside a pane's title in a split: coral
-/// when something wants you, soft white while it works, an empty slot when idle.
+/// The 6pt state dot beside a pane's title in a split: coral when something wants you, soft white
+/// while it works, an empty slot when idle.
 struct StateDotView: View {
     let dot: ProjectDot
 
@@ -410,62 +58,6 @@ struct StateDotView: View {
             Circle()
                 .fill(Theme.accent)
                 .frame(width: 6, height: 6)
-        }
-    }
-}
-
-private struct SessionRow: View {
-    let row: SidebarSessionRow
-    let isSelected: Bool
-    let model: AppModel
-
-    var body: some View {
-        SidebarRow(
-            title: row.title,
-            isSelected: isSelected,
-            indent: 18,
-            help: "\(row.agentKind.displayName) — \(row.title)",
-            activity: row.activity,
-            resolveActivity: { model.liveActivity(id: row.id) },
-            action: { model.focus(row.id) }
-        ) {
-            AgentLogoView(agent: row.agentKind)
-                .foregroundStyle(Theme.textPrimary)
-        } trailing: { hovering in
-            HStack(spacing: 6) {
-                SessionStatusLabel(status: row.status)
-                if hovering {
-                    Button { model.stop(row.id) } label: { RowGlyph(systemName: "xmark") }
-                        .buttonStyle(.plain)
-                        .help("Stop this session")
-                }
-            }
-        }
-        .hairlineSweep(isWorking: row.status.tone == .working)
-        .draggable(LinkCTerminalDrag(id: row.id))
-        .contextMenu {
-            Menu("Hand off to") {
-                ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
-                    Menu(kind.displayName) {
-                        if kind != .cursor && kind != .freebuff {
-                            ForEach(ModelTier.resolutionOrder, id: \.self) { tier in
-                                let label: String = {
-                                    if let modelId = model.preferences.agentModels.model(for: kind, tier: tier), !modelId.isEmpty {
-                                        return "\(tier.label) (\(modelId))"
-                                    }
-                                    return tier.label
-                                }()
-                                Button(label) {
-                                    model.handoff(from: row.id, to: kind, tier: tier)
-                                }
-                            }
-                        }
-                        Button("Default") {
-                            model.handoff(from: row.id, to: kind, tier: nil)
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -489,51 +81,6 @@ private struct AgeTimelineSchedule: TimelineSchedule {
     }
 }
 
-private struct SessionStatusLabel: View {
-    let status: SessionRowStatus
-    @Environment(\.panelVisible) private var panelVisible
-
-    var body: some View {
-        HStack(spacing: 6) {
-            statusTextView
-            if status.marker != .none {
-                StatusDotView(marker: status.marker)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var statusTextView: some View {
-        switch status.format {
-        case .fixed(let text):
-            Text(text)
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(color(for: status.tone))
-        case .age(_, let since):
-            TimelineView(AgeTimelineSchedule(since: since)) { context in
-                Text(status.text(now: context.date))
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(color(for: status.tone))
-            }
-        case .elapsed(let since):
-            TimelineView(.periodic(from: since, by: panelVisible ? 1.0 : 3600.0)) { context in
-                Text(status.text(now: context.date))
-                    .font(.system(size: 11))
-                    .monospacedDigit()
-                    .foregroundStyle(color(for: status.tone))
-            }
-        }
-    }
-
-    private func color(for tone: SessionRowStatus.Tone) -> Color {
-        tone == .error ? Theme.statusError : Theme.textTertiary
-    }
-}
-
-// MARK: - Terminals
-
 /// The live terminal a sidebar drop carries, or nil — logged — when the payload is anything else.
 @MainActor private func droppedTerminalID(_ items: [LinkCTerminalDrag], model: AppModel) -> String? {
     guard let item = items.first else {
@@ -546,157 +93,6 @@ private struct SessionStatusLabel: View {
         return nil
     }
     return id
-}
-
-/// Only terminals that belong to no project — the section hides once every terminal is filed
-/// under one; "Move out of" on a filed row (below) is then the way back to unfiled.
-private struct TerminalsSidebarSection: View {
-    let unfiled: [ShellRow]
-    let model: AppModel
-
-    var body: some View {
-        LazyVStack(alignment: .leading, spacing: 1) {
-            SectionLabel(title: "Terminals")
-                .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
-                    guard let id = droppedTerminalID(items, model: model) else { return false }
-                    model.sidebarState.unfile(terminal: id)
-                    return true
-                }
-            ForEach(unfiled) { row in
-                ShellSidebarRow(row: row, isSelected: row.id == model.selectedId, model: model)
-            }
-        }
-    }
-}
-
-private struct ShellSidebarRow: View {
-    let row: ShellRow
-    let isSelected: Bool
-    let model: AppModel
-    var indent: CGFloat = 0
-
-    private var isRunning: Bool { row.state == .running }
-
-    private var dotColor: Color {
-        switch row.state {
-        case .running: return Theme.statusRunning
-        case .exited(let code): return code == 0 ? Theme.textTertiary : Theme.statusError
-        }
-    }
-
-    var body: some View {
-        SidebarRow(
-            title: row.title,
-            titleColor: isRunning ? Theme.textPrimary : Theme.textSecondary,
-            isSelected: isSelected,
-            indent: indent,
-            help: isRunning ? "Open \(row.title)" : "View \(row.title)'s last output",
-            action: { model.focus(row.id) }
-        ) {
-            Image(systemName: "terminal")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.textSecondary)
-        } trailing: { hovering in
-            HStack(spacing: 6) {
-                if hovering {
-                    if isRunning {
-                        Button { model.stopShell(row.id) } label: { RowGlyph(systemName: "xmark") }
-                            .buttonStyle(.plain)
-                            .help("Stop terminal")
-                    } else {
-                        Button { model.relaunchShell(row) } label: { RowGlyph(systemName: "arrow.clockwise") }
-                            .buttonStyle(.plain)
-                            .help("Open a fresh shell in this folder")
-                        Button { model.dismissShell(row.id) } label: { RowGlyph(systemName: "xmark") }
-                            .buttonStyle(.plain)
-                            .help("Dismiss")
-                    }
-                }
-                Circle().fill(dotColor).frame(width: 6, height: 6)
-            }
-        }
-        .draggable(LinkCTerminalDrag(id: row.id))
-        .contextMenu {
-            // Unfiling only does something when the folder rule wouldn't refile it right back:
-            // otherwise the terminal stays under `filed` by folder, and the menu item would
-            // visibly do nothing.
-            if let filed = model.sidebarState.terminalProjects[row.id],
-               filed != ProjectPath.canonical(row.cwd) {
-                let name = URL(fileURLWithPath: filed).lastPathComponent
-                Button("Move out of \(name)") {
-                    model.sidebarState.unfile(terminal: row.id)
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Earlier
-
-private struct EarlierSidebarSection: View {
-    let model: AppModel
-
-    var body: some View {
-        let count = model.restorables.count + model.restorableShells.count
-        CollapsibleSection(title: "Earlier", trailing: "\(count)", section: .earlier, state: model.sidebarState) {
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(model.restorables) { session in
-                    EarlierSessionRow(session: session, model: model)
-                }
-                ForEach(model.restorableShells) { shell in
-                    EarlierShellRow(shell: shell, model: model)
-                }
-                if model.restorables.count > 1 {
-                    Button { model.restoreAll() } label: {
-                        Text("Restore all")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.accent)
-                            .padding(.leading, 32)
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Restore every previous session")
-                }
-            }
-        }
-    }
-}
-
-private struct EarlierSessionRow: View {
-    let session: RestorableSession
-    let model: AppModel
-
-    var body: some View {
-        SidebarRow(
-            title: session.title,
-            titleColor: Theme.textSecondary,
-            help: "Restore \(session.agentKind.displayName) in \((session.cwd as NSString).abbreviatingWithTildeInPath)",
-            action: { model.restore(session) }
-        ) {
-            AgentLogoView(agent: session.agentKind)
-                .foregroundStyle(Theme.textPrimary)
-                .opacity(0.6)
-        } trailing: { hovering in
-            HStack(spacing: 6) {
-                if let ended = session.endedLabel(now: Date()) {
-                    Text(ended)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
-                }
-                if hovering {
-                    Button { model.dismiss(session) } label: { RowGlyph(systemName: "xmark") }
-                        .buttonStyle(.plain)
-                        .help("Dismiss")
-                }
-            }
-        }
-        .contextMenu {
-            ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
-                Button("Restore as \(kind.displayName)") { model.restore(session, as: kind) }
-            }
-        }
-    }
 }
 
 /// Shared actions and help text for a restorable shell, used across the Terminals screen and sidebar.
@@ -727,134 +123,450 @@ struct RestorableShellActions {
     }
 }
 
-private struct EarlierShellRow: View {
-    let shell: RestorableShell
+/// The left column: the project tree with each session's model and activity, unfiled terminals, the
+/// attention list, earlier sessions, and the footer. `isSplit`: it sits beside the center, so it can
+/// collapse (where `leftColumnCanFold` says it can); in a narrow panel it fills the panel instead.
+struct Sidebar: View {
     let model: AppModel
+    var isSplit: Bool
 
-    private var actions: RestorableShellActions {
-        RestorableShellActions(shell: shell, model: model)
-    }
+    @State private var inspectingWorkspace: String?
 
     var body: some View {
-        SidebarRow(
-            title: shell.title,
-            titleColor: Theme.textSecondary,
-            help: actions.restoreHelp,
-            action: actions.restore
-        ) {
-            Image(systemName: "terminal")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.textTertiary)
-        } trailing: { hovering in
-            if hovering {
-                Button(action: actions.forget) { RowGlyph(systemName: "xmark") }
-                    .buttonStyle(.plain)
-                    .help(actions.forgetHelp)
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text("linkC").font(Theme.mono(weight: .semibold)).foregroundStyle(Theme.textPrimary)
+                    .allowsHitTesting(false)
+                Spacer()
+                if isSplit, model.leftColumnCanFold {
+                    TUITextButton(label: "«", help: "Hide the project list") {
+                        model.preferences.leftColumnCollapsed = true
+                    }
+                }
             }
-        }
-    }
-}
-
-// MARK: - Usage
-
-/// What every agent has left. Re-reads its inputs every 30 s so the reset times count down;
-/// the figures themselves are refreshed by the app's own timers.
-private struct UsageSection: View {
-    let model: AppModel
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            let result = model.usageRows(now: context.date)
-            CollapsibleSection(
-                title: "Usage", trailing: result.headline, section: .usage, state: model.sidebarState
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
+            .background(WindowDragHandle().ignoresSafeArea(edges: .top))
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Observable state re-renders this on its own; the signal covers what is not
+                    // observable (inbox files, terminal screens, the rate-limit clock).
+                    let _ = model.sidebarSignal.signal
+                    let sections = model.sidebarSections()
+                    TUISectionHeader(title: "projects", qualifier: "\(model.liveSessionCount) live")
+                    ForEach(sections.projects) { project in
+                        ProjectGroupView(project: project, model: model) { inspectingWorkspace = project.path }
+                    }
+                    if !sections.unfiled.isEmpty {
+                        UnfiledTerminalsView(unfiled: sections.unfiled, model: model)
+                    }
+                    AttentionSectionView(items: model.attentionItems()) { model.focus($0) }
+                    if !model.restorables.isEmpty || !model.restorableShells.isEmpty {
+                        EarlierSectionView(model: model)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 8)
+            }
+            Hairline(axis: .horizontal)
+            LeftFooter(
+                hasUpdate: model.updateAvailable != nil,
+                updateHelp: model.updateAvailable.map { "Install & restart · build \($0.fromBuild) → \($0.toBuild)" } ?? "",
+                onUpdate: { model.installUpdate() }
             ) {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(result.rows) { row in
-                        UsageRowView(row: row)
-                    }
-                    if !result.unknown.isEmpty {
-                        Text(result.unknown.map { $0.agent.shortName }.joined(separator: ", ") + " — no usage data")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .help(result.unknown.map { "\($0.agent.shortName): \($0.reason)" }
-                                .joined(separator: "\n"))
-                    }
-                }
+                NewMenu(model: model)
+            } screensMenu: {
+                ScreensMenu(model: model)
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { inspectingWorkspace != nil },
+            set: { if !$0 { inspectingWorkspace = nil } }
+        )) {
+            if let path = inspectingWorkspace {
+                ProjectDashboardSheet(workspacePath: path, model: model) { inspectingWorkspace = nil }
             }
         }
     }
 }
 
-/// One agent's usage line: its mark, its name, and the figure. A stale reading dims rather than
-/// disappears — knowing the last reading, and that it is old, beats knowing nothing.
-private struct UsageRowView: View {
-    let row: UsageRow
+/// `+ new`: the new-session screen, then a one-click launch for every agent and a plain terminal.
+private struct NewMenu: View {
+    let model: AppModel
 
-    var body: some View {
-        HStack(spacing: 8) {
-            AgentLogoView(agent: row.agent)
-                .foregroundStyle(Theme.textPrimary)
-                .opacity(row.isStale ? 0.5 : 1)
-            Text(row.agent.shortName)
-                .font(.system(size: 12))
-                .foregroundStyle(row.isStale ? Theme.textTertiary : Theme.textSecondary)
-            Spacer(minLength: 6)
-            Text(row.text)
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(figureColor)
-                .lineLimit(1)
+    private static let startable: [AgentKind] = [.claude, .agy, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .codex]
+    private static let continuable: [AgentKind] = [.claude, .agy, .cursor, .grok, .freebuff, .kilo, .opencode, .codex]
+    private static let resumable: [AgentKind] = [.claude, .agy, .cursor, .grok, .codex]
+
+    private static func name(_ kind: AgentKind) -> String {
+        switch kind {
+        case .agy: return "Antigravity (agy)"
+        case .cursor: return "Cursor Agent"
+        default: return kind.shortName
         }
-        .padding(.horizontal, 8)
-        .frame(height: 24)
-        .help(row.help.isEmpty ? row.agent.displayName : row.help)
     }
 
-    private var figureColor: Color {
-        // Coral is only ever set on a live figure, so it never meets dimming.
-        if row.isCoral { return Theme.accent }
-        return row.isStale ? Theme.textTertiary.opacity(0.7) : Theme.textTertiary
+    /// `agents` without the ones turned off in Settings > Providers.
+    private func enabled(_ agents: [AgentKind]) -> [AgentKind] {
+        agents.filter(model.preferences.agentModels.isEnabled)
+    }
+
+    var body: some View {
+        Menu {
+            Button("New session…") { model.open(.newSession) }
+            Divider()
+            Section("Autonomous Agent") {
+                ForEach(enabled(Self.startable), id: \.self) { kind in
+                    Button("New \(Self.name(kind)) session…") { model.newSession(agent: kind, mode: .new) }
+                }
+            }
+            Section("Terminal") {
+                Button("New terminal (zsh)…") { model.newShellTerminal() }
+            }
+            Divider()
+            Menu("Continue last…") {
+                ForEach(enabled(Self.continuable), id: \.self) { kind in
+                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .continueLast) }
+                }
+            }
+            Menu("Resume…") {
+                ForEach(enabled(Self.resumable), id: \.self) { kind in
+                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .resume) }
+                }
+            }
+        } label: {
+            Text("+ new").font(Theme.mono()).foregroundStyle(Theme.ui)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("New session")
     }
 }
 
-// MARK: - Footer
-
-/// Plan usage on the left, and a round coral install button when a fresh build is waiting.
-private struct SidebarFooter: View {
+/// `≡ menu`: every screen, then Quit.
+private struct ScreensMenu: View {
     let model: AppModel
 
     var body: some View {
-        let usage = model.preferences.showsUsageFooter ? model.windowUsageLabel : nil
-        if usage != nil || model.updateAvailable != nil {
-            HStack(spacing: 8) {
-                if let usage {
-                    Text(usage)
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                if let update = model.updateAvailable {
-                    Button { model.installUpdate() } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(Theme.accent))
+        Menu {
+            Button("Activity") { model.open(.activity) }
+            Button("Skills") { model.open(.skills) }
+            Button("MCP servers") { model.open(.mcpServers) }
+            Button("Tool servers") { model.open(.toolServers) }
+            Button("Terminals") { model.open(.terminals) }
+            Button("Settings") { model.open(.settings) }
+            Divider()
+            Button("Quit linkC") { NSApplication.shared.terminate(nil) }
+        } label: {
+            Text("≡ menu").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Screens and Quit")
+    }
+}
+
+/// A project, then its sessions and filed terminals as a tree while it is open.
+private struct ProjectGroupView: View {
+    let project: SidebarProject
+    let model: AppModel
+    let onInspect: () -> Void
+
+    @State private var isTargeted = false
+
+    var body: some View {
+        let children = project.sessions.count + project.terminals.count
+        VStack(alignment: .leading, spacing: 0) {
+            ProjectHeaderRow(
+                name: project.name,
+                isExpanded: project.isExpanded,
+                wantsYou: project.sessions.filter { $0.status.tone == .attention }.count,
+                help: (project.path as NSString).abbreviatingWithTildeInPath,
+                onToggle: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
+            ) {
+                Menu {
+                    ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
+                        Button("Add \(kind.displayName)") { model.spawnTeammate(in: project.path, agent: kind) }
                     }
-                    .buttonStyle(.plain)
-                    .help("Install & restart · build \(update.fromBuild) → \(update.toBuild)")
+                    Divider()
+                    Button("New terminal") { model.newTerminal(in: project.path) }
+                    AppsMenuSection(model: model, project: project.path)
+                } label: {
+                    Text(" + ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("Add an agent to \(project.name)")
+                Menu {
+                    Button("Blackboard & handoff") { onInspect() }
+                    Divider()
+                    Button("Stop all sessions") {
+                        for session in project.sessions { model.stop(session.id) }
+                    }
+                } label: {
+                    Text(" … ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("More for \(project.name)")
+            }
+            .overlay {
+                if isTargeted { Rectangle().stroke(Theme.ui, lineWidth: 1) }
+            }
+            .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
+                guard let id = droppedTerminalID(items, model: model) else { return false }
+                model.sidebarState.file(terminal: id, under: project.path)
+                return true
+            } isTargeted: { isTargeted = $0 }
+            if project.isExpanded {
+                ForEach(Array(project.sessions.enumerated()), id: \.element.id) { index, row in
+                    SessionTreeRow(row: row, branch: index == children - 1 ? .last : .middle, model: model)
+                }
+                ForEach(Array(project.terminals.enumerated()), id: \.element.id) { index, row in
+                    TerminalTreeRow(row: row,
+                                    branch: project.sessions.count + index == children - 1 ? .last : .middle,
+                                    model: model)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .overlay(alignment: .top) {
-                Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1)
+        }
+    }
+}
+
+/// A live session in the tree.
+private struct SessionTreeRow: View {
+    let row: SidebarSessionRow
+    let branch: TreeBranch
+    let model: AppModel
+    @Environment(\.panelVisible) private var panelVisible
+
+    var body: some View {
+        let isSelected = model.treeRowIsSelected(row.id)
+        let status = TUIGlyph.session(state: row.state, tone: row.status.tone, limited: row.status.isRateLimited)
+        // The action line is read from a terminal screen nothing publishes, so it is re-read once a second
+        // while the session works and the panel is on screen.
+        let ticks = panelVisible && row.activity?.isWorking == true
+        TimelineView(.periodic(from: .now, by: ticks ? 1.0 : 3600.0)) { _ in
+            TreeRow(branch: branch, status: status, title: row.title,
+                    detail: SessionRowText.detail(model: row.model, activity: model.liveActivity(id: row.id)),
+                    isSelected: isSelected,
+                    help: "\(row.agentKind.displayName) — \(row.title)",
+                    action: { model.focus(row.id) }) { hovering in
+                HStack(spacing: 4) {
+                    SessionStatusLabel(status: row.status)
+                    if hovering {
+                        TUITextButton(label: "×", help: "Stop this session") { model.stop(row.id) }
+                    }
+                }
+            }
+        }
+        .draggable(LinkCTerminalDrag(id: row.id))
+        .contextMenu {
+            Menu("Hand off to") {
+                ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
+                    Menu(kind.displayName) {
+                        if kind != .cursor && kind != .freebuff {
+                            ForEach(ModelTier.resolutionOrder, id: \.self) { tier in
+                                let label: String = {
+                                    if let modelId = model.preferences.agentModels.model(for: kind, tier: tier), !modelId.isEmpty {
+                                        return "\(tier.label) (\(modelId))"
+                                    }
+                                    return tier.label
+                                }()
+                                Button(label) { model.handoff(from: row.id, to: kind, tier: tier) }
+                            }
+                        }
+                        Button("Default") { model.handoff(from: row.id, to: kind, tier: nil) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The state words on a session row's right: an age that ticks, or the turn's elapsed time.
+private struct SessionStatusLabel: View {
+    let status: SessionRowStatus
+    @Environment(\.panelVisible) private var panelVisible
+
+    var body: some View {
+        switch status.format {
+        case .fixed(let text):
+            label(text)
+        case .age(_, let since):
+            TimelineView(AgeTimelineSchedule(since: since)) { context in label(status.text(now: context.date)) }
+        case .elapsed(let since):
+            TimelineView(.periodic(from: since, by: panelVisible ? 1.0 : 3600.0)) { context in
+                label(status.text(now: context.date))
+            }
+        }
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.mono(Theme.smallSize))
+            .monospacedDigit()
+            .foregroundStyle(color)
+    }
+
+    /// A usage limit reads amber like work held up; any other error reads red.
+    private var color: Color {
+        if status.isRateLimited { return Theme.working }
+        return status.tone == .error ? Theme.error : Theme.textTertiary
+    }
+}
+
+/// A plain terminal in the tree, or among the unfiled ones.
+private struct TerminalTreeRow: View {
+    let row: ShellRow
+    let branch: TreeBranch
+    let model: AppModel
+
+    var body: some View {
+        let isRunning = row.state == .running
+        let state = TUIGlyph.terminal(row.state)
+        TreeRow(branch: branch, status: .shell, title: row.title,
+                titleTone: isRunning ? Theme.textPrimary : Theme.textSecondary,
+                isSelected: model.treeRowIsSelected(row.id),
+                help: isRunning ? "Open \(row.title)" : "View \(row.title)'s last output",
+                action: { model.focus(row.id) }) { hovering in
+            HStack(spacing: 4) {
+                if hovering {
+                    if isRunning {
+                        TUITextButton(label: "×", help: "Stop terminal") { model.stopShell(row.id) }
+                    } else {
+                        TUITextButton(label: "↻", help: "Open a fresh shell in this folder") { model.relaunchShell(row) }
+                        TUITextButton(label: "×", help: "Dismiss") { model.dismissShell(row.id) }
+                    }
+                }
+                if isRunning {
+                    TUIGlyphView(status: state)
+                } else {
+                    // A failed exit shows the red `×` then its note; a clean one only the dim note.
+                    if state == .error { TUIGlyphView(status: state) }
+                    Text(TUIGlyph.terminalNote(row.state))
+                        .font(Theme.mono(Theme.smallSize))
+                        .foregroundStyle(Theme.tone(state.tone))
+                }
+            }
+        }
+        .draggable(LinkCTerminalDrag(id: row.id))
+        .contextMenu {
+            // Unfiling only does something when the folder rule wouldn't refile it right back.
+            if let filed = model.sidebarState.terminalProjects[row.id], filed != ProjectPath.canonical(row.cwd) {
+                Button("Move out of \(URL(fileURLWithPath: filed).lastPathComponent)") {
+                    model.sidebarState.unfile(terminal: row.id)
+                }
+            }
+        }
+    }
+}
+
+/// Terminals no project owns. Dropping a filed terminal on the header unfiles it.
+private struct UnfiledTerminalsView: View {
+    let unfiled: [ShellRow]
+    let model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TUISectionHeader(title: "terminals")
+                .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
+                    guard let id = droppedTerminalID(items, model: model) else { return false }
+                    model.sidebarState.unfile(terminal: id)
+                    return true
+                }
+            ForEach(Array(unfiled.enumerated()), id: \.element.id) { index, row in
+                TerminalTreeRow(row: row, branch: index == unfiled.count - 1 ? .last : .middle, model: model)
+            }
+        }
+    }
+}
+
+/// What wants you, across projects. Always shown, so the column never jumps.
+private struct AttentionSectionView: View {
+    let items: [AttentionItem]
+    let onOpen: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TUISectionHeader(title: "attention", qualifier: "priority")
+            if items.isEmpty {
+                Text("all quiet")
+                    .font(Theme.mono())
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+            } else {
+                ForEach(items) { item in
+                    AttentionRow(item: item) { onOpen(item.id) }
+                }
+            }
+        }
+    }
+}
+
+/// Sessions and terminals that ended, collapsed until opened; a row restores on click.
+private struct EarlierSectionView: View {
+    let model: AppModel
+
+    var body: some View {
+        let count = model.restorables.count + model.restorableShells.count
+        let isOpen = model.sidebarState.isOpen(.earlier)
+        VStack(alignment: .leading, spacing: 0) {
+            TUISectionHeader(title: "earlier", qualifier: "\(count)", isOpen: isOpen) {
+                model.sidebarState.toggle(.earlier)
+            }
+            if isOpen {
+                ForEach(Array(model.restorables.enumerated()), id: \.element.id) { index, session in
+                    EarlierRow(branch: index == count - 1 ? .last : .middle, title: session.title, status: .idle,
+                               note: session.endedLabel(now: Date()) ?? "",
+                               help: "Restore \(session.agentKind.displayName) in \((session.cwd as NSString).abbreviatingWithTildeInPath)",
+                               dismissHelp: "Dismiss",
+                               onRestore: { model.restore(session) },
+                               onDismiss: { model.dismiss(session) })
+                        .contextMenu {
+                            ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
+                                Button("Restore as \(kind.displayName)") { model.restore(session, as: kind) }
+                            }
+                        }
+                }
+                ForEach(Array(model.restorableShells.enumerated()), id: \.element.id) { index, shell in
+                    let actions = RestorableShellActions(shell: shell, model: model)
+                    EarlierRow(branch: model.restorables.count + index == count - 1 ? .last : .middle,
+                               title: shell.title, status: .shell, note: "", help: actions.restoreHelp,
+                               dismissHelp: actions.forgetHelp,
+                               onRestore: actions.restore, onDismiss: actions.forget)
+                }
+                if model.restorables.count > 1 {
+                    TUITextButton(label: "restore all", tone: Theme.ui, help: "Restore every previous session") {
+                        model.restoreAll()
+                    }
+                    .padding(.leading, 14)
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+}
+
+private struct EarlierRow: View {
+    let branch: TreeBranch
+    let title: String
+    let status: TUIStatus
+    let note: String
+    let help: String
+    let dismissHelp: String
+    let onRestore: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        TreeRow(branch: branch, status: status, title: title, titleTone: Theme.textSecondary,
+                isSelected: false, help: help, action: onRestore) { hovering in
+            HStack(spacing: 4) {
+                if !note.isEmpty {
+                    Text(note).font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textTertiary)
+                }
+                if hovering { TUITextButton(label: "×", help: dismissHelp, action: onDismiss) }
             }
         }
     }

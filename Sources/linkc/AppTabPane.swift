@@ -21,7 +21,6 @@ struct AppTabPane: View {
             AppStartingView(name: app.name) { model.stopApp(app) }
         case .running(let url):
             AppWebView(model: model, key: app.id, url: url)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
                 .padding(.horizontal, 12)
                 .padding(.bottom, 12)
         case .failed(let reason):

@@ -11,17 +11,17 @@ import WebKit
 final class KeyFocusTests: XCTestCase {
     private let commandK = KeyPress(.character("k"), command: true)
 
-    /// A window laid out as linkC's panel is: a glass content view holding the SwiftUI hosting view,
+    /// A window laid out as linkC's panel is: a content view holding the SwiftUI hosting view,
     /// with `embedded` placed by SwiftUI as an app tab's web view or a session's terminal is.
     private func window<Content: View>(_ content: Content) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
             backing: .buffered, defer: true)
-        let glass = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         let hosting = NSHostingView(rootView: content.frame(width: 400, height: 300))
-        hosting.frame = glass.bounds
-        glass.addSubview(hosting)
-        window.contentView = glass
+        hosting.frame = container.bounds
+        container.addSubview(hosting)
+        window.contentView = container
         hosting.layoutSubtreeIfNeeded()
         return window
     }

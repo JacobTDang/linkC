@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 
 /// What a torn-off window shows: one terminal on its own, or a project's whole Split grid. The window
-/// is a normal macOS window; this is its content, over the panel's glass.
+/// is a normal macOS window; this is its content, over the panel's solid surface.
 struct TornOffView: View {
     let model: AppModel
     let item: TornOffItem
@@ -14,7 +14,7 @@ struct TornOffView: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .environment(\.colorScheme, .dark)
-            .tint(Theme.accent)
+            .tint(Theme.ui)
     }
 
     /// A grid brings its own drop targets. A single terminal gets none: a drop there would start a split
@@ -41,24 +41,48 @@ private struct TornOffTerminal: View {
     var body: some View {
         let host = model.host(of: id)
         let session = host == item ? model.terminalSession(id) : nil
-        let shownHere = session == nil ? nil : id
+        // The inspector is a session's: a plain shell has none, and no title-bar toggle to hide one.
+        let shownHere = session != nil && model.sessions.contains(where: { $0.id == id }) ? id : nil
+        let fits = inspectorFits(paneWidth: pane.width, backingScale: displayScale)
         HStack(spacing: 0) {
             ZStack {
                 // Reported from AppKit's mouse handling: hand it to the main actor. The weak model breaks the
                 // cycle model -> terminals -> session -> view -> this closure.
                 TerminalContainer(session: session, takesFocus: true,
                                   onClick: { [weak model] in Task { @MainActor in model?.acknowledge(id) } })
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
                 if host != item, let host {
                     WindowedNote(model: model, item: host)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            AgentsColumnHost(model: model, sessionId: shownHere,
-                             placement: model.agentsColumnPlacement(for: shownHere, paneWidth: pane.width, backingScale: displayScale),
-                             inWindow: true)
+            if shownHere != nil, model.preferences.showsInspector, fits {
+                Hairline(axis: .vertical)
+                InspectorHost(model: model, sessionId: shownHere, inWindow: true)
+            }
+        }
+        .overlay {
+            // Where the inspector does not fit beside the terminal, the title bar's toggle lays it over
+            // the terminal's trailing edge. A click on the terminal behind it closes it; Esc is the
+            // terminal's agent's, so it does not.
+            if shownHere != nil, !fits, pane.inspectorOverlayOpen {
+                ZStack(alignment: .trailing) {
+                    Theme.surface.opacity(0.001)
+                        .onTapGesture { pane.inspectorOverlayOpen = false }
+                    HStack(spacing: 0) {
+                        Hairline(axis: .vertical)
+                        InspectorHost(model: model, sessionId: shownHere, inWindow: true) {
+                            pane.inspectorOverlayOpen = false
+                        }
+                    }
+                    .background(Theme.surface)
+                }
+            }
         }
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { pane.width = $0 }
+        // Room beside the terminal again: the inspector shows there, not over it too.
+        .onChange(of: fits) { _, now in
+            if now { pane.inspectorOverlayOpen = false }
+        }
         .padding(.horizontal, 12)
         .padding(.top, 10)
         .padding(.bottom, 12)
@@ -68,17 +92,31 @@ private struct TornOffTerminal: View {
     }
 }
 
-/// A torn-off terminal's pane width, measured by the window's content, for the agents toggle in the
-/// window's title bar, which lies outside that content. nil until laid out.
+/// Whether the inspector fits beside a terminal in a pane `paneWidth` points wide, leaving the terminal
+/// 80 columns; false until the pane is measured. The one answer for the terminal and the title bar's
+/// toggle.
+@MainActor
+private func inspectorFits(paneWidth: CGFloat?, backingScale: CGFloat) -> Bool {
+    guard let paneWidth else { return false }
+    // The pane is measured inside the terminal's own padding, which the shared rule counts itself.
+    return ShellLayout.inspectorFitsBeside(centerWidth: paneWidth + ShellLayout.centerPadding,
+                                           grid: TerminalStyle.grid(backingScale: backingScale))
+}
+
+/// A torn-off terminal's pane width, measured by the window's content, for the inspector toggle in the
+/// window's title bar, which lies outside that content. nil until laid out. It also holds whether the
+/// inspector is open over the terminal, which the toggle sets and the terminal draws.
 @MainActor
 @Observable
 final class TornOffPane {
     var width: CGFloat?
+    var inspectorOverlayOpen = false
 }
 
-/// The agents toggle at the end of a torn-off terminal's title bar, as the panel has it in the header
-/// strip the window does not have. Shown while the window holds the terminal of a session.
-private struct TornOffAgentsToggle: View {
+/// The inspector toggle at the end of a torn-off terminal's title bar. Shown while the window holds the
+/// terminal of a session. Where the inspector fits beside the terminal it shows or hides it there; where
+/// it does not, it opens or closes the inspector over the terminal.
+private struct TornOffInspectorToggle: View {
     let model: AppModel
     let item: TornOffItem
     let id: String
@@ -88,14 +126,22 @@ private struct TornOffAgentsToggle: View {
 
     var body: some View {
         Group {
-            if model.host(of: id) == item, let session = model.sessions.first(where: { $0.id == id }),
-               let placement = model.agentsColumnPlacement(for: id, paneWidth: pane.width, backingScale: displayScale) {
-                AgentsColumnToggle(model: model, sessionId: id, agent: session.agentKind, placement: placement, inWindow: true)
+            if model.host(of: id) == item, model.sessions.contains(where: { $0.id == id }) {
+                let fits = inspectorFits(paneWidth: pane.width, backingScale: displayScale)
+                let lit = fits ? model.preferences.showsInspector : pane.inspectorOverlayOpen
+                TUITextButton(label: "▐", tone: lit ? Theme.ui : Theme.textTertiary,
+                              help: lit ? "Hide the inspector" : "Show the inspector") {
+                    if fits {
+                        model.preferences.showsInspector.toggle()
+                    } else {
+                        pane.inspectorOverlayOpen.toggle()
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.colorScheme, .dark)
-        .tint(Theme.accent)
+        .tint(Theme.ui)
     }
 }
 
@@ -229,40 +275,39 @@ final class TornOffWindows: NSObject, NSWindowDelegate {
         // "Prefer tabs: Always" would merge every torn-off window into one tabbed window.
         window.tabbingMode = .disallowed
         window.minSize = Self.minSize
-        // The panel's dark glass, even in Light Mode: the window must let it show through, and the
-        // title and traffic lights must read on it.
+        // The panel's solid surface, even in Light Mode; the title and traffic lights read on it.
         window.appearance = NSAppearance(named: .darkAqua)
-        window.isOpaque = false
-        window.backgroundColor = .clear
+        window.isOpaque = true
+        window.backgroundColor = Theme.surfaceNS
         // The saved frame, moved back onto a screen that is still there if its display was unplugged.
         let screens = NSScreen.screens.map(\.visibleFrame)
         window.setFrame(entry.frame.clamped(within: screens).rect, display: false)
 
-        let glass = NSVisualEffectView.linkCGlass()
+        let surface = SolidSurfaceView()
         let pane = TornOffPane()
         let hosting = NSHostingView(rootView: TornOffView(model: model, item: entry.item, pane: pane))
         // The window decides its size; the content only fills it.
         hosting.sizingOptions = []
         hosting.translatesAutoresizingMaskIntoConstraints = false
-        glass.addSubview(hosting)
-        window.contentView = glass
-        // The glass runs under the transparent title bar; the content starts below it.
+        surface.addSubview(hosting)
+        window.contentView = surface
+        // The surface runs under the transparent title bar; the content starts below it.
         let top: NSLayoutYAxisAnchor
         if let guide = window.contentLayoutGuide as? NSLayoutGuide {
             top = guide.topAnchor
         } else {
             NSLog("[linkC] windows: no content layout guide for %@; the content may run under the title bar", String(describing: entry.item))
-            top = glass.topAnchor
+            top = surface.topAnchor
         }
         NSLayoutConstraint.activate([
             hosting.topAnchor.constraint(equalTo: top),
-            hosting.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
-            hosting.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
-            hosting.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
+            hosting.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+            hosting.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            hosting.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
         ])
 
         if case .terminal(let id) = entry.item {
-            window.addTitlebarAccessoryViewController(agentsToggle(id: id, item: entry.item, pane: pane))
+            window.addTitlebarAccessoryViewController(inspectorToggle(id: id, item: entry.item, pane: pane))
         }
 
         window.delegate = self
@@ -270,9 +315,9 @@ final class TornOffWindows: NSObject, NSWindowDelegate {
         return window
     }
 
-    /// The agents toggle for the trailing end of a terminal window's title bar.
-    private func agentsToggle(id: String, item: TornOffItem, pane: TornOffPane) -> NSTitlebarAccessoryViewController {
-        let hosting = NSHostingView(rootView: TornOffAgentsToggle(model: model, item: item, id: id, pane: pane))
+    /// The inspector toggle for the trailing end of a terminal window's title bar.
+    private func inspectorToggle(id: String, item: TornOffItem, pane: TornOffPane) -> NSTitlebarAccessoryViewController {
+        let hosting = NSHostingView(rootView: TornOffInspectorToggle(model: model, item: item, id: id, pane: pane))
         // The title bar sets the height; the width holds the button and its margin.
         hosting.sizingOptions = []
         hosting.frame = NSRect(x: 0, y: 0, width: 34, height: 28)

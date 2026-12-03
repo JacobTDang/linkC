@@ -4,77 +4,83 @@ import LinkCKit
 
 // MARK: - Panel
 
-/// The panel content: a sidebar of projects and sessions beside a right pane showing the
-/// selected terminal, an open screen, or the launcher. Draws no opaque background of its own —
-/// the frosted `NSVisualEffectView` behind it (set up in `StatusPanelController`) shows through
-/// as glass, and nothing inside is outlined: content floats as soft fills of the same material.
+/// The panel content: the left tree, the center (the selected terminal, an open screen, or the launcher)
+/// and the inspector, folded by width, over the hint bar, on the solid `Theme.surface` that
+/// `StatusPanelController`'s `SolidSurfaceView` also paints behind it.
 struct PanelView: View {
     let model: AppModel
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         Group {
             if let error = model.setupError {
                 SetupErrorView(message: error)
             } else {
-                VStack(spacing: 0) {
-                    // At or above the split breakpoint the sidebar is always there, beside the
-                    // right pane. Below it, the sidebar fills the panel and a session or screen
-                    // replaces it, with a back button.
-                    GeometryReader { geo in
-                        ZStack {
-                            if geo.size.width >= Theme.splitBreakpoint {
-                                HStack(spacing: 0) {
-                                    Sidebar(model: model, isSplit: true)
-                                        .frame(width: Theme.sidebarWidth)
-                                    Rectangle()
-                                        .fill(Color.white.opacity(0.05))
-                                        .frame(width: 1)
-                                    RightPane(model: model, showsBack: false)
+                GeometryReader { geo in
+                    let columns = ShellLayout.columns(
+                        width: geo.size.width, grid: TerminalStyle.grid(backingScale: displayScale),
+                        // Only the tab row draws `»`, so the left column folds only while that row shows:
+                        // on a screen or the launcher the tree stays, and the saved preference is unchanged.
+                        leftCollapsed: model.preferences.leftColumnCollapsed && model.leftColumnCanFold,
+                        inspectorOn: model.preferences.showsInspector,
+                        overlayOpen: model.inspectorOverlayOpen)
+                    VStack(spacing: 0) {
+                        HStack(spacing: 0) {
+                            if columns.stacked {
+                                // One column at a time: a session, screen or tab replaces the tree, with «.
+                                if model.selectedId != nil || model.activeScreen != nil || model.boardProject != nil
+                                    || model.appTab != nil {
+                                    RightPane(model: model, showsBack: true, showsExpandLeft: false)
+                                } else {
+                                    Sidebar(model: model, isSplit: false)
                                 }
-                            } else if model.selectedId != nil || model.activeScreen != nil || model.boardProject != nil
-                                || model.appTab != nil {
-                                RightPane(model: model, showsBack: true)
-                                    .transition(.opacity)
                             } else {
-                                Sidebar(model: model, isSplit: false)
-                                    .transition(.opacity)
+                                if columns.showsLeft {
+                                    Sidebar(model: model, isSplit: true)
+                                        .frame(width: ShellLayout.leftWidth)
+                                    Hairline(axis: .vertical)
+                                }
+                                RightPane(model: model, showsBack: false, showsExpandLeft: !columns.showsLeft)
+                            }
+                            if columns.inspector == .beside {
+                                Hairline(axis: .vertical)
+                                InspectorHost(model: model, sessionId: model.panelInspectorSessionId, inWindow: false)
                             }
                         }
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .animation(Theme.viewSwap, value: Pane(model))
+                        .overlay(alignment: .trailing) {
+                            if columns.inspector == .overlay {
+                                ZStack(alignment: .trailing) {
+                                    // A click outside closes the overlay.
+                                    Color.clear.contentShape(Rectangle())
+                                        .onTapGesture { model.inspectorOverlayOpen = false }
+                                    HStack(spacing: 0) {
+                                        Hairline(axis: .vertical)
+                                        InspectorHost(model: model, sessionId: model.panelInspectorSessionId, inWindow: false)
+                                            .background(Theme.surface)
+                                    }
+                                }
+                            }
+                        }
+                        Hairline(axis: .horizontal)
+                        HintBarHost(model: model, columns: columns)
                     }
-                    if let error = model.lastError {
-                        ErrorBar(message: error)
-                            .transition(reduceMotion
-                                ? .opacity
-                                : .move(edge: .bottom).combined(with: .opacity))
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    // Room beside the center again: the inspector shows there, so a stale overlay flag
+                    // must not reopen it over the center later.
+                    .onChange(of: columns.inspectorFits) { _, fits in
+                        if fits { model.inspectorOverlayOpen = false }
                     }
                 }
-                .animation(Theme.viewSwap, value: model.lastError)
             }
         }
         .frame(minWidth: 300, maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
+        .background(Theme.surface)
         .environment(\.colorScheme, .dark)
         // Stock controls (switches, pickers, spinners) inherit the system's blue accent
-        // otherwise — the panel is coral everywhere, including its toggles.
-        .tint(Theme.accent)
+        // otherwise — the panel's controls take the UI periwinkle.
+        .tint(Theme.ui)
         .environment(\.panelVisible, model.panelVisible)
-    }
-}
-
-/// One Equatable discriminator for the pane-swap animation.
-private enum Pane: Equatable {
-    case terminal, board(String), split(String), app(String), screen(PanelScreen), launcher
-
-    @MainActor init(_ model: AppModel) {
-        if let screen = model.activeScreen { self = .screen(screen) }
-        else if let board = model.boardProject { self = .board(board) }
-        else if let split = model.splitProject { self = .split(split) }
-        else if let app = model.appTab { self = .app(app.id) }
-        else if model.selectedId != nil { self = .terminal }
-        else { self = .launcher }
     }
 }
 
@@ -83,6 +89,8 @@ private enum Pane: Equatable {
 private struct RightPane: View {
     let model: AppModel
     let showsBack: Bool
+    /// The left column is collapsed: the tab row offers `»` to bring it back.
+    let showsExpandLeft: Bool
 
     var body: some View {
         ZStack {
@@ -90,7 +98,7 @@ private struct RightPane: View {
                 VStack(spacing: 0) {
                     if showsBack {
                         HStack {
-                            ChromeButton(systemName: "chevron.left", help: "Back") { model.goBack() }
+                            TUITextButton(label: "«", help: "Back") { model.goBack() }
                             Spacer()
                         }
                         .padding(.horizontal, 10)
@@ -101,89 +109,68 @@ private struct RightPane: View {
                 .background(alignment: .top) {
                     WindowDragHandle().ignoresSafeArea(edges: .top).frame(height: 36)
                 }
-                .transition(.opacity)
             } else if model.currentProject != nil {
                 VStack(spacing: 0) {
-                    ProjectTabStrip(model: model, onBack: showsBack ? { model.goBack() } : nil)
-                    if let bar = model.promptBar {
-                        PromptBarView(bar: bar, project: model.currentProject, focusRequest: model.promptBarFocusRequests)
-                            .padding(.horizontal, 12)
-                            .padding(.top, 8)
+                    ProjectTabStrip(model: model, onBack: showsBack ? { model.goBack() } : nil,
+                                    onExpandLeft: showsExpandLeft ? { model.preferences.leftColumnCollapsed = false } : nil)
+                    if let id = model.selectedId, let session = model.sessions.first(where: { $0.id == id }),
+                       model.boardProject == nil, model.splitProject == nil, model.appTab == nil,
+                       let collisions = model.swarm(for: session.cwd)?.collisions, !collisions.isEmpty {
+                        CollisionBanner(collisions: collisions)
                     }
-                    if let split = model.splitProject {
-                        if model.tornOff.contains(.split(split)) {
-                            WindowedNote(model: model, item: .split(split))
+                    Group {
+                        if let split = model.splitProject {
+                            if model.tornOff.contains(.split(split)) {
+                                WindowedNote(model: model, item: .split(split))
+                            } else {
+                                SplitPane(model: model, project: split, host: nil)
+                                    .id(split)
+                            }
+                        } else if let board = model.boardProject {
+                            BoardPane(model: model, path: board)
+                                .id(board)
+                        } else if let app = model.appTab {
+                            AppTabPane(model: model, app: app)
+                                .id(app.id)
                         } else {
-                            SplitPane(model: model, project: split, host: nil)
-                                .id(split)
+                            TerminalPane(model: model)
                         }
-                    } else if let board = model.boardProject {
-                        BoardPane(model: model, path: board)
-                            .id(board)
-                    } else if let app = model.appTab {
-                        AppTabPane(model: model, app: app)
-                            .id(app.id)
-                    } else {
-                        TerminalPane(model: model, onBack: nil)
+                    }
+                    if model.promptBarOpen, let bar = model.promptBar {
+                        PromptBarView(bar: bar, project: model.currentProject, focusRequest: model.promptBarFocusRequests,
+                                      onFocusChange: { model.promptBarFocused = $0 },
+                                      onClose: { model.closePromptBar() },
+                                      onEscapeClose: { model.closePromptBar(returnFocus: true) })
                     }
                 }
-                .transition(.opacity)
             } else {
                 EmptyStateView(model: model)
-                    .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(Theme.viewSwap, value: Pane(model))
     }
 }
 
-/// The open terminal under its header strip. The agent reader swaps in for the terminal until
-/// dismissed.
+/// The open terminal. A subagent opened for reading swaps in for it until dismissed.
 private struct TerminalPane: View {
     let model: AppModel
-    let onBack: (() -> Void)?
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
-    /// An agent opened for reading — replaces the terminal until dismissed.
-    @State private var readerAgent: AgentRun?
-    /// The pane's width, which the terminal and the agents column share; nil until laid out.
-    @State private var paneWidth: CGFloat?
 
     var body: some View {
-        // The agent cards go with the terminal only while it shows here, not while a window holds it.
-        let shownHere = model.selectedId.flatMap { model.host(of: $0) == nil ? $0 : nil }
-        let placement = model.agentsColumnPlacement(for: shownHere, paneWidth: paneWidth, backingScale: displayScale)
-        VStack(alignment: .leading, spacing: 8) {
-            if let id = model.selectedId, let session = model.sessions.first(where: { $0.id == id }) {
-                SessionHeaderStrip(model: model, session: session, columnPlacement: placement, onBack: onBack) { readerAgent = $0 }
-            } else if let id = model.selectedId, let shell = model.shellRows.first(where: { $0.id == id }) {
-                ShellHeaderStrip(row: shell, onBack: onBack)
-            }
-            HStack(spacing: 0) {
-                ZStack {
-                    if let readerAgent {
-                        AgentReaderView(agent: currentAgent(readerAgent)) { self.readerAgent = nil }
-                            .transition(reduceMotion
-                                ? .opacity
-                                : .move(edge: .trailing).combined(with: .opacity))
-                    } else {
-                        terminal
-                            .transition(.opacity)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(Theme.viewSwap, value: readerAgent?.id)
-                AgentsColumnHost(model: model, sessionId: shownHere, placement: placement, inWindow: false)
+        ZStack {
+            if let reading = model.readingAgent {
+                AgentReaderView(agent: currentAgent(reading)) { model.readingAgent = nil }
+            } else {
+                terminal
             }
         }
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { paneWidth = $0 }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
         .onChange(of: model.selectedId, initial: true) { _, _ in
-            readerAgent = nil
+            // A selection that did not come through `focus` or `select` (a notification, a session ending)
+            // also ends the reading.
+            model.readingAgent = nil
             TerminalStyle.apply(to: model.selectedTerminal)
         }
     }
@@ -196,7 +183,6 @@ private struct TerminalPane: View {
         let session = host == nil ? model.selectedTerminal : nil
         ZStack {
             TerminalContainer(session: session)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
             if let host {
                 WindowedNote(model: model, item: host)
             } else if session == nil {
@@ -243,7 +229,7 @@ private struct ScreenHost: View {
     }
 }
 
-// MARK: - Chrome buttons and launcher
+// MARK: - Chrome buttons
 
 /// A bare chrome glyph button — no box, no border. Hover raises it with a soft circular wash.
 struct ChromeButton: View {
@@ -263,8 +249,7 @@ struct ChromeButton: View {
     }
 }
 
-/// Shared rendering for chrome glyphs — used by plain buttons and the launcher `Menu` label,
-/// which manages its own hover state.
+/// The chrome glyph drawn inside `ChromeButton`, which owns the hover state.
 struct ChromeGlyph: View {
     let systemName: String
     let hovering: Bool
@@ -280,67 +265,9 @@ struct ChromeGlyph: View {
     }
 }
 
-/// The ✎ menu in the sidebar's brand row — 1-click launch for all supported autonomous agents
-/// and terminals.
-struct LauncherMenu: View {
-    let model: AppModel
-
-    private static let startable: [AgentKind] = [.claude, .agy, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .codex]
-    private static let continuable: [AgentKind] = [.claude, .agy, .cursor, .grok, .freebuff, .kilo, .opencode, .codex]
-    private static let resumable: [AgentKind] = [.claude, .agy, .cursor, .grok, .codex]
-
-    private static func name(_ kind: AgentKind) -> String {
-        switch kind {
-        case .agy: return "Antigravity (agy)"
-        case .cursor: return "Cursor Agent"
-        default: return kind.shortName
-        }
-    }
-
-    /// `agents` without the ones turned off in Settings > Providers.
-    private func enabled(_ agents: [AgentKind]) -> [AgentKind] {
-        agents.filter(model.preferences.agentModels.isEnabled)
-    }
-
-    @State private var hovering = false
-
-    var body: some View {
-        Menu {
-            Section("Autonomous Agent") {
-                ForEach(enabled(Self.startable), id: \.self) { kind in
-                    Button("New \(Self.name(kind)) session…") { model.newSession(agent: kind, mode: .new) }
-                }
-            }
-            Section("Terminal") {
-                Button("New terminal (zsh)…") { model.newShellTerminal() }
-            }
-            Divider()
-            Menu("Continue last…") {
-                ForEach(enabled(Self.continuable), id: \.self) { kind in
-                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .continueLast) }
-                }
-            }
-            Menu("Resume…") {
-                ForEach(enabled(Self.resumable), id: \.self) { kind in
-                    Button(Self.name(kind)) { model.newSession(agent: kind, mode: .resume) }
-                }
-            }
-            Divider()
-            Button("Quit linkC") { NSApplication.shared.terminate(nil) }
-        } label: {
-            ChromeGlyph(systemName: "square.and.pencil", hovering: hovering)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { hovering = $0 }
-        .help("New session, terminal, or quit")
-    }
-}
-
 // MARK: - Screen content helpers
 
-/// A quiet section label — the priority-queue headers share the EARLIER header's styling.
+/// A quiet uppercase section label for the screens.
 struct SectionHeader: View {
     let title: String
 
@@ -586,31 +513,21 @@ private struct SetupErrorView: View {
 
 // MARK: - Error bar
 
-/// A one-off action failure, surfaced as a soft red-washed strip floating above the bottom edge —
-/// loud enough to read, quiet enough to leave the panel intact.
+/// A one-off failure on a screen, as one line of red monospace: `× message`. The panel itself shows its
+/// errors in the hint bar.
 struct ErrorBar: View {
     let message: String
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 10))
-            Text(message)
-                .font(.system(size: 11))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(Theme.statusError)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
-                .fill(Theme.errorWash)
-        )
-        .padding(.horizontal, 12)
-        .padding(.bottom, 10)
+        Text("× " + message)
+            .font(Theme.mono(Theme.smallSize))
+            .foregroundStyle(Theme.error)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
     }
 }
 

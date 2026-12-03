@@ -215,40 +215,10 @@ struct SettingsScreen: View {
                     .padding(.horizontal, 4)
                     .padding(.top, 2)
 
-                    SectionHeader(title: "PANEL").padding(.top, 6)
-                    SettingRow(
-                        title: "Show plan usage",
-                        detail: "The 5h / 7d token footer under the session list."
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { model.preferences.showsUsageFooter },
-                            set: { model.preferences.showsUsageFooter = $0 }
-                        ))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .labelsHidden()
-                    }
-
-                    SectionHeader(title: "WATCHED SERVICES").padding(.top, 6)
-                    SettingRow(
-                        title: "Health checks",
-                        detail: "Supabase projects are checked automatically. Add anything "
-                            + "else — a web app behind a domain — to endpoints.json as "
-                            + #"[{"label": "…", "url": "https://…"}]."#
-                    ) {
-                        QuietLink("reveal", size: 11) {
-                            if let path = model.revealEndpointsConfig() {
-                                NSWorkspace.shared.activateFileViewerSelecting(
-                                    [URL(fileURLWithPath: path)]
-                                )
-                            }
-                        }
-                    }
-
                     SectionHeader(title: "DISCORD").padding(.top, 6)
                     Text(
                         "linkC posts its events to Discord: an agent finishing or needing you, tasks, closed "
-                            + "workers, rate limits and watched services. A project with its own webhook posts "
+                            + "workers and rate limits. A project with its own webhook posts "
                             + "there, its subfolders and worktrees too; everything else goes to the default. "
                             + "Webhook URLs stay in your Keychain. "
                             + "Name each webhook \u{201C}linkC\u{201D} in Discord: its posts show that name."

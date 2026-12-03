@@ -2,15 +2,13 @@ import Foundation
 
 /// Something that happened in linkC that the user may want to hear about away from the Mac: what
 /// linkC posts to Discord (spec 2026-11-05 §2). `project` is the canonical folder it belongs to,
-/// nil for an event that belongs to no project (a watched service).
+/// nil for an event that belongs to no project.
 public struct LinkCEvent: Equatable, Sendable {
     public enum Kind: String, Equatable, Sendable {
         /// An agent finished, needs permission, is waiting for input, or ended with an error.
         case sessionState
         /// Any other alert linkC shows as a macOS notification.
         case alert
-        /// A watched service went down or came back.
-        case service
         /// A task became delivered, done, failed, expired or cancelled. Discord only.
         case task
         /// linkC closed a worker. Discord only.

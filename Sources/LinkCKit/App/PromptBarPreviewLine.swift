@@ -40,7 +40,7 @@ public struct PromptBarPreviewLine: View {
 
     public var body: some View {
         content
-            .font(.system(size: 11))
+            .font(.system(size: 11, design: .monospaced))
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity, minHeight: Self.height, maxHeight: Self.height, alignment: .leading)

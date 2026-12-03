@@ -89,3 +89,17 @@ public struct URLSessionWebhookTransport: WebhookTransport {
         return WebhookResponse(status: http.statusCode, headers: headers, body: data)
     }
 }
+
+/// Refuses to follow redirects: a 3xx from a webhook URL is the answer, and chasing its
+/// Location header would send the post (and the webhook's token) to a host the user never named.
+final class RedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}

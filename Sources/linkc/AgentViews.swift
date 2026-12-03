@@ -1,46 +1,6 @@
 import SwiftUI
 import LinkCKit
 
-/// One agent in the header strip's subagents popover: type badge, its own description, age,
-/// spinner or done-tick.
-struct AgentLine: View {
-    let agent: AgentRun
-
-    var body: some View {
-        HStack(spacing: 7) {
-            if let type = agent.type {
-                Text(type.uppercased())
-                    .font(.system(size: 8, weight: .bold))
-                    .tracking(0.5)
-                    .foregroundStyle(Theme.textTertiary)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1.5)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.06)))
-            }
-            Text(agent.description)
-                .font(.system(size: 10.5))
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
-            Spacer(minLength: 6)
-            Text(AgeFormat.compact(from: agent.startedAt, to: agent.endedAt ?? Date()))
-                .font(.system(size: 9.5))
-                .monospacedDigit()
-                .foregroundStyle(Theme.textTertiary)
-            if agent.isRunning {
-                ProgressView()
-                    .controlSize(.mini)
-                    .scaleEffect(0.7)
-            } else {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(Theme.statusRunning)
-            }
-        }
-        .padding(.leading, 15)  // room for the type badge, so a row without one still aligns
-    }
-}
-
-
 /// An agent's report, readable in place — the skill-reader pattern: local back, selectable
 /// monospaced body. A still-running agent shows its identity and age instead of a body.
 struct AgentReaderView: View {

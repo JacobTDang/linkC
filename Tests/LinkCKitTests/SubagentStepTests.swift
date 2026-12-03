@@ -42,7 +42,7 @@ final class SubagentStepTests: XCTestCase {
     }
 
     private func tracker() -> UsageTracker {
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "S1", transcriptPath: transcript.path)
         return tracker
     }
@@ -163,7 +163,7 @@ final class SubagentStepTests: XCTestCase {
     private func trackerWithATornMetaFile(said: Said) throws -> UsageTracker {
         try write([spawn("toolu_A", "Survey")], to: transcript)
         try write([#"{"agentType":"Explo"#], to: subagents.appendingPathComponent("agent-aaa.meta.json"))
-        let tracker = UsageTracker(projectsDir: dir, log: { said.append($0) })
+        let tracker = UsageTracker(log: { said.append($0) })
         tracker.bind(sessionId: "S1", transcriptPath: transcript.path)
         return tracker
     }

@@ -149,15 +149,6 @@ public final class NotificationManager {
             project: ProjectPath.canonical(session.cwd), at: timestamp))
     }
 
-    /// Post an alert that isn't about a session (a watched service changing state). No
-    /// dedupe here on purpose: the caller only reports genuine CHANGES, so coalescing
-    /// would swallow a real down→up→down flap.
-    public func postAlert(id: String, title: String, body: String, tone: LinkCEvent.Tone) {
-        sink.deliver(id: id, title: title, body: body)
-        onEvent?(LinkCEvent(kind: .service, tone: tone, title: Self.eventTitle(title), body: body,
-                            project: nil, at: now()))
-    }
-
     /// Post a generic alert notification with an auto-generated identifier. `project` is the folder it
     /// concerns, which routes its Discord post; nil when it concerns none.
     public func post(title: String, body: String, project: String?, tone: LinkCEvent.Tone = .needsYou) {

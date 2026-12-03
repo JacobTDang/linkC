@@ -106,7 +106,7 @@ final class ActivityTrackerTests: XCTestCase {
         let line = #"{"type":"assistant","isSidechain":false,"timestamp":"2026-08-18T04:00:00Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"swift test"}}]}}"#
         try (line + "\n").write(to: transcript, atomically: true, encoding: .utf8)
 
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "S1", transcriptPath: transcript.path)
         tracker.refreshSession("S1")
         XCTAssertEqual(tracker.sessionActivity("S1"), "$ swift test")
@@ -130,7 +130,7 @@ final class ActivityTrackerTests: XCTestCase {
         """
         try (lines + "\n").write(to: transcript, atomically: true, encoding: .utf8)
 
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "S1", transcriptPath: transcript.path)
         tracker.refreshSession("S1")
         XCTAssertNotNil(tracker.sessionActivity("S1"))

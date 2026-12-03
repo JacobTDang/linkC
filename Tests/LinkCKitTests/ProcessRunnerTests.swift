@@ -72,7 +72,7 @@ final class ProcessRunnerStderrTests: XCTestCase {
         }
     }
 
-    /// Advisory banners (the oci CLI emits one on every call) must not bury the reason a
+    /// Advisory banners (some CLIs emit one on every call) must not bury the reason a
     /// command actually failed.
     func testAdvisoryWarningsAreTrimmedFromTheReason() async {
         let runner = LiveProcessRunner()

@@ -17,6 +17,20 @@ extension AppModel {
         return id
     }
 
+    /// Whether the left column can fold away beside the center: only the tab row draws the `»` that brings
+    /// it back, and the tab row shows only when no screen is open and a project is. On a screen or the
+    /// launcher the tree stays, and the saved fold is left as it was. The column's `«` and the panel's layout
+    /// both read this, so the button is drawn exactly where it works.
+    var leftColumnCanFold: Bool {
+        activeScreen == nil && currentProject != nil
+    }
+
+    /// Whether the tree highlights the row for terminal `id`: it is the selection, and the Board or an app
+    /// tab is not covering it. The session rows and the terminal rows share this one answer.
+    func treeRowIsSelected(_ id: String) -> Bool {
+        id == selectedId && boardProject == nil && appTab == nil
+    }
+
     /// Every live session's row title, keyed by session id.
     var sessionTitles: [String: String] {
         SessionTitles.resolve(
@@ -112,16 +126,9 @@ extension AppModel {
         sessions.count { rowStatus($0).isCoral }
     }
 
-    /// Running compose projects plus standalone containers, or nil when the Servers section hides.
-    var serverSummary: Int? {
-        let running = runningProjectsByPower.count + runningStandaloneByPower.count
-        return (running > 0 || dockerVmCpu != nil) ? running : nil
-    }
-
-    /// Oracle, Supabase, and watched rows, or nil when the Cloud section hides.
-    var cloudSummary: Int? {
-        let rows = cloudInstances.count + supabaseProjects.count + configuredEndpoints.count
-        return (rows > 0 || supabaseNeedsLogin || !cloudErrors.isEmpty) ? rows : nil
+    /// Sessions waiting on the user, errors excluded: the hint bar's "needs you" and the project headers' count.
+    var needsYouCount: Int {
+        sessions.count { rowStatus($0).tone == .attention }
     }
 
     /// Once a second while the panel is visible or a torn-off window is open (`syncSweepVisibility()`),
@@ -234,7 +241,26 @@ extension AppModel {
         }
     }
 
-    /// The sidebar's Usage section: a row per agent that reports something, the rest listed with
+    /// The left column's attention list: every live session that wants you, needs you first.
+    func attentionItems(now: Date = Date()) -> [AttentionItem] {
+        let titles = sessionTitles
+        return AttentionList.build(sessions.map { session in
+            let limit = session.state == .error ? agentLimit(for: session) : nil
+            return AttentionList.Input(
+                id: session.id,
+                title: titles[session.id] ?? session.agentKind.shortName,
+                project: URL(fileURLWithPath: session.cwd).lastPathComponent,
+                state: session.state,
+                tone: rowStatus(session, now: now).tone,
+                limitRetry: limit.map { "retry \(AgeFormat.compact(from: now, to: $0.cooldownExpiresAt))" },
+                since: session.stateChangedAt)
+        })
+    }
+
+    /// Live sessions, for the `projects` header's qualifier.
+    var liveSessionCount: Int { sessions.count { $0.state != .ended } }
+
+    /// The inspector's usage block: a row per agent that reports something, the rest listed with
     /// the reason they do not.
     func usageRows(now: Date = Date()) -> UsageRows.Result {
         UsageRows.build(claude: coordinator?.claudeUsage, codex: codexUsage, limits: agentLimits,

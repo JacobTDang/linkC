@@ -18,27 +18,31 @@ public struct SessionRowStatus: Equatable, Sendable {
     public let tone: Tone
     public let marker: Marker
     public let text: String
+    /// An error that is a usage limit, not a failure. The words are display text, so views read this.
+    public let isRateLimited: Bool
 
     public var isCoral: Bool { tone == .attention || tone == .error }
 
-    public init(format: Format, tone: Tone, marker: Marker = .none, now: Date = Date()) {
+    public init(format: Format, tone: Tone, marker: Marker = .none, now: Date = Date(), isRateLimited: Bool = false) {
         self.format = format
         self.tone = tone
         self.marker = marker
+        self.isRateLimited = isRateLimited
         self.text = Self.formatText(format: format, now: now)
     }
 
-    public init(text: String, tone: Tone, marker: Marker = .none) {
+    public init(text: String, tone: Tone, marker: Marker = .none, isRateLimited: Bool = false) {
         self.format = .fixed(text)
         self.tone = tone
         self.marker = marker
+        self.isRateLimited = isRateLimited
         self.text = text
     }
 
     /// `text` is derived from `format` and the clock, so it stays out of the comparison: an age
     /// label that nothing happened to is the same status every second.
     public static func == (lhs: SessionRowStatus, rhs: SessionRowStatus) -> Bool {
-        lhs.format == rhs.format && lhs.tone == rhs.tone && lhs.marker == rhs.marker
+        lhs.format == rhs.format && lhs.tone == rhs.tone && lhs.marker == rhs.marker && lhs.isRateLimited == rhs.isRateLimited
     }
 
     public func text(now: Date) -> String {
@@ -124,7 +128,9 @@ public final class SessionAttention {
                 ? SessionRowStatus(format: .age(prefix: "", since: stateChangedAt), tone: .quiet, marker: .none, now: now)
                 : SessionRowStatus(format: .age(prefix: "", since: stateChangedAt), tone: .attention, marker: .dot, now: now)
         case .error:
-            return SessionRowStatus(format: .fixed(rateLimited ? "rate limited" : "error"), tone: .error, marker: .none, now: now)
+            return SessionRowStatus(
+                format: .fixed(rateLimited ? "rate limited" : "error"), tone: .error, marker: .none, now: now,
+                isRateLimited: rateLimited)
         case .ended:
             return SessionRowStatus(format: .fixed("ended"), tone: .quiet, marker: .none, now: now)
         }

@@ -59,7 +59,7 @@ public final class HookServer: @unchecked Sendable {
 
     /// Where the newest Claude status-line body this process has seen is cached to disk, so
     /// `linkc-mcp` — a separate process per workspace, with no access to this server's
-    /// in-memory `onStatusLine` callback — can read the same `rate_limits` figures the sidebar
+    /// in-memory `onStatusLine` callback — can read the same `rate_limits` figures the inspector
     /// shows instead of a structurally different (and much slower) transcript scan. The app passes
     /// `defaultStatusLineCacheURL()`; there is no default here, so a test cannot reach the real
     /// file by leaving the argument out.

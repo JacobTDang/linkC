@@ -26,9 +26,9 @@ final class AgentsColumnTests: XCTestCase {
         KnownProject.OpenSession(id: id, agent: agent, activity: .idle, title: nil, state: state)
     }
 
-    private func column(_ sessions: [KnownProject.OpenSession], selected: String? = nil, in path: String = "/repo",
-                        limits: [String: [KnownLimit]] = [:]) -> AgentsColumn {
-        AgentsColumn.build(projects: [KnownProject(path: path, sessions: sessions)], limits: limits,
+    private func column(_ sessions: [KnownProject.OpenSession], selected: String? = nil,
+                        in path: String = "/repo") -> AgentsColumn {
+        AgentsColumn.build(projects: [KnownProject(path: path, sessions: sessions)],
                            roots: [path: .repo(path)], selectedId: selected ?? sessions[0].id)
     }
 
@@ -58,7 +58,7 @@ final class AgentsColumnTests: XCTestCase {
             "/repo-two": .repo("/repo-two"),
         ]
 
-        let column = AgentsColumn.build(projects: projects, limits: [:], roots: roots, selectedId: "B")
+        let column = AgentsColumn.build(projects: projects, roots: roots, selectedId: "B")
 
         let shown = Dictionary(uniqueKeysWithValues: column.cards.map { ($0.id, $0.worktree) })
         XCTAssertEqual(shown, ["A": "", "B": "fix", "C": "feat", "D": "far-away"])
@@ -76,7 +76,7 @@ final class AgentsColumnTests: XCTestCase {
             KnownProject(path: "/repo-two", sessions: [session("D")]),
         ]
 
-        let column = AgentsColumn.build(projects: projects, limits: [:], roots: ["/repo": .repo("/repo")], selectedId: "A")
+        let column = AgentsColumn.build(projects: projects, roots: ["/repo": .repo("/repo")], selectedId: "A")
 
         XCTAssertEqual(column.cards.map(\.id).sorted(), ["A", "B"])
         XCTAssertEqual(column.cards.first { $0.id == "B" }?.worktree, "Sources")
@@ -90,7 +90,7 @@ final class AgentsColumnTests: XCTestCase {
         ]
         let roots: [String: RepoRoots.Root] = ["/plain": .repo("/plain"), "/plain-too": .repo("/plain-too")]
 
-        let column = AgentsColumn.build(projects: projects, limits: [:], roots: roots, selectedId: "A")
+        let column = AgentsColumn.build(projects: projects, roots: roots, selectedId: "A")
 
         XCTAssertEqual(column.cards.map(\.id).sorted(), ["A", "B"])
         XCTAssertEqual(column.cards.map(\.worktree), ["", ""])
@@ -99,7 +99,7 @@ final class AgentsColumnTests: XCTestCase {
     func testAGitFailureSaysWhyInPlaceOfTheCards() {
         let projects = [KnownProject(path: "/repo", sessions: [session("A")])]
 
-        let column = AgentsColumn.build(projects: projects, limits: [:], roots: ["/repo": .failed("git cannot read the repo of /repo: dubious ownership")],
+        let column = AgentsColumn.build(projects: projects, roots: ["/repo": .failed("git cannot read the repo of /repo: dubious ownership")],
                                         selectedId: "A")
 
         XCTAssertEqual(column.problem, "git cannot read the repo of /repo: dubious ownership")
@@ -109,7 +109,7 @@ final class AgentsColumnTests: XCTestCase {
     func testUntilGitAnswersTheColumnWaitsRatherThanSayingTheRepoIsEmpty() {
         let projects = [KnownProject(path: "/repo", sessions: [session("A")])]
 
-        let column = AgentsColumn.build(projects: projects, limits: [:], roots: [:], selectedId: "A")
+        let column = AgentsColumn.build(projects: projects, roots: [:], selectedId: "A")
 
         XCTAssertTrue(column.isPending)
         XCTAssertEqual(column.cards, [])
@@ -119,7 +119,7 @@ final class AgentsColumnTests: XCTestCase {
     func testASessionNotPublishedYetWaitsToo() {
         let projects = [KnownProject(path: "/repo", sessions: [session("A")])]
 
-        let column = AgentsColumn.build(projects: projects, limits: [:], roots: ["/repo": .repo("/repo")], selectedId: "NEW")
+        let column = AgentsColumn.build(projects: projects, roots: ["/repo": .repo("/repo")], selectedId: "NEW")
 
         XCTAssertTrue(column.isPending)
         XCTAssertEqual(column.cards, [])
@@ -150,23 +150,6 @@ final class AgentsColumnTests: XCTestCase {
         let ids = column([session("A", title: "Codex"), untitled("B", agent: "codex")]).cards.map(\.id)
 
         XCTAssertEqual(ids, ["B", "A"])
-    }
-
-    func testTheHeaderCountsWhatNeedsYouAndEveryCard() {
-        let sessions = [
-            session("1", state: "waitingPermission"),
-            session("2", state: "error"),
-            session("3", state: "waitingIdle"),
-            session("4", state: "working"),
-            session("5", state: "ready"),
-        ]
-
-        let column = column(sessions)
-
-        XCTAssertEqual(column.needsYou, 3)
-        XCTAssertEqual(column.needsYouLabel, "3 need you")
-        XCTAssertEqual(column.countLabel, "5")
-        XCTAssertNil(self.column([session("1", state: "ready")]).needsYouLabel)
     }
 
     func testOnlyTheSelectedSessionsCardIsMarked() {
@@ -205,18 +188,18 @@ final class AgentsColumnTests: XCTestCase {
         XCTAssertEqual(card.subtitle, "")
     }
 
-    func testTheCacheClockRoundsDownAndMarksAGuessTheLastMinuteAndACold() throws {
+    func testTheCacheClockRoundsDownAndMarksAGuessAndACold() throws {
         let label = { (left: TimeInterval, estimate: Bool?) throws -> AgentCacheLabel? in
             try self.card(self.session("A", cacheExpiresAt: self.iso(self.now + left), cacheEstimate: estimate)).cache(at: self.now)
         }
 
-        XCTAssertEqual(try label(41 * 60 + 59, nil), AgentCacheLabel(text: "◷ 41m", tint: .muted))
-        XCTAssertEqual(try label(30 * 60 + 5, true), AgentCacheLabel(text: "◷ ~30m", tint: .muted))
-        XCTAssertEqual(try label(5 * 60, nil), AgentCacheLabel(text: "◷ 5m", tint: .soon))
-        XCTAssertEqual(try label(59, nil), AgentCacheLabel(text: "◷ <1m", tint: .soon))
-        XCTAssertEqual(try label(0, nil), AgentCacheLabel(text: "◷ cold", tint: .cold))
-        XCTAssertEqual(try label(-600, true), AgentCacheLabel(text: "◷ cold", tint: .cold))
-        XCTAssertEqual(try label(90 * 60, nil), AgentCacheLabel(text: "◷ 1h", tint: .muted))
+        XCTAssertEqual(try label(41 * 60 + 59, nil), AgentCacheLabel(text: "◷ 41m"))
+        XCTAssertEqual(try label(30 * 60 + 5, true), AgentCacheLabel(text: "◷ ~30m"))
+        XCTAssertEqual(try label(5 * 60, nil), AgentCacheLabel(text: "◷ 5m"))
+        XCTAssertEqual(try label(59, nil), AgentCacheLabel(text: "◷ <1m"))
+        XCTAssertEqual(try label(0, nil), AgentCacheLabel(text: "◷ cold"))
+        XCTAssertEqual(try label(-600, true), AgentCacheLabel(text: "◷ cold"))
+        XCTAssertEqual(try label(90 * 60, nil), AgentCacheLabel(text: "◷ 1h"))
         XCTAssertNil(try card(session("A")).cache(at: now))
     }
 
@@ -227,14 +210,6 @@ final class AgentsColumnTests: XCTestCase {
         XCTAssertEqual(column.cards.count, 2)
         XCTAssertEqual(column.problem, #"session A's cache time "soon" is not a time"#)
         XCTAssertNil(column.cards.first { $0.id == "A" }?.cache(at: now))
-    }
-
-    func testTheAgeReadsInMinutesHoursOrDays() throws {
-        XCTAssertEqual(try card(session("A", since: now - 30)).age(at: now), "now")
-        XCTAssertEqual(try card(session("A", since: now - 12 * 60 - 59)).age(at: now), "12m")
-        XCTAssertEqual(try card(session("A", since: now - 3 * 3600)).age(at: now), "3h")
-        XCTAssertEqual(try card(session("A", since: now - 2 * 86_400)).age(at: now), "2d")
-        XCTAssertEqual(try card(session("A")).age(at: now), "")
     }
 
     // MARK: - The second line
@@ -258,12 +233,13 @@ final class AgentsColumnTests: XCTestCase {
             : [KnownProject(path: "/repo", sessions: [anchor]), KnownProject(path: path, sessions: [session])]
         var roots: [String: RepoRoots.Root] = ["/repo": .repo("/repo")]
         roots[path] = .repo("/repo")
-        let card = try XCTUnwrap(AgentsColumn.build(projects: projects, limits: [:], roots: roots, selectedId: "ANCHOR")
+        let card = try XCTUnwrap(AgentsColumn.build(projects: projects, roots: roots, selectedId: "ANCHOR")
             .cards.first { $0.id == session.id })
-        return Line(card.look.glyph, card.detail, working: card.isWorking)
+        let detail = [card.summary, card.worktree].filter { !$0.isEmpty }.joined(separator: " ")
+        return Line(card.look.glyph, detail, working: card.look.isWorking)
     }
 
-    func testAWorkingCardShowsItsActionOrItsSubagentsAndShimmers() throws {
+    func testAWorkingCardShowsItsActionOrItsSubagents() throws {
         let fix = "/repo/.worktrees/fix"
         XCTAssertEqual(try line(session("A", state: "working", action: "Running the suite"), in: fix), Line("●", "Running the suite fix", working: true))
         XCTAssertEqual(try line(session("A", state: "working", action: "Running the suite", subagents: 2)), Line("●", "Running the suite · 2 subagents", working: true))
@@ -271,8 +247,8 @@ final class AgentsColumnTests: XCTestCase {
         XCTAssertEqual(try line(session("A", state: "working"), in: fix), Line("●", "fix", working: true))
     }
 
-    /// The dot and the shimmer already say it works: never the word for the state, never an empty line.
-    func testAWorkingCardWithNothingToTellYetShimmersOnAnEllipsis() throws {
+    /// The dot already says it works: never the word for the state, never an empty line.
+    func testAWorkingCardWithNothingToTellYetShowsAnEllipsis() throws {
         XCTAssertEqual(try line(session("A", state: "working")), Line("●", "…", working: true))
     }
 
@@ -283,7 +259,7 @@ final class AgentsColumnTests: XCTestCase {
     }
 
     /// A permission wait or an error still comes first, subagents or not.
-    func testWhatNeedsYouReadsAsItsStateAndDoesNotShimmer() throws {
+    func testWhatNeedsYouReadsAsItsStateAndIsNotWorking() throws {
         XCTAssertEqual(try line(session("A", state: "waitingPermission")), Line("!", "needs permission", working: false))
         XCTAssertEqual(try line(session("A", state: "waitingPermission", action: "Edit Foo.swift")), Line("!", "Edit Foo.swift", working: false))
         XCTAssertEqual(try line(session("A", state: "waitingPermission", subagents: 2)), Line("!", "needs permission", working: false))
@@ -307,7 +283,7 @@ final class AgentsColumnTests: XCTestCase {
                 session("C", state: "waitingPermission"),
             ]),
         ]
-        let cards = AgentsColumn.build(projects: projects, limits: [:], roots: ["/repo": .repo("/repo"), "/repo/.worktrees/fix": .repo("/repo")],
+        let cards = AgentsColumn.build(projects: projects, roots: ["/repo": .repo("/repo"), "/repo/.worktrees/fix": .repo("/repo")],
                                        selectedId: "ANCHOR").cards
         let summary = { (id: String) in cards.first { $0.id == id }.map { "\($0.summary) | \($0.worktree)" } }
 
@@ -363,71 +339,6 @@ final class AgentsColumnTests: XCTestCase {
         XCTAssertEqual(try tint("starting"), .attention)
     }
 
-    // MARK: - Context and plan limits
-
-    /// How full the context is, beside the model: orange from 80%.
-    func testACardShowsHowFullItsContextIsInOrangeFromEightyPercent() throws {
-        XCTAssertEqual(try card(session("A", contextPercent: 41)).context, AgentMeterLabel(text: "41%", tint: .muted))
-        XCTAssertEqual(try card(session("A", contextPercent: 79)).context, AgentMeterLabel(text: "79%", tint: .muted))
-        XCTAssertEqual(try card(session("A", contextPercent: 80)).context, AgentMeterLabel(text: "80%", tint: .warn))
-        XCTAssertEqual(try card(session("A", contextPercent: 100)).context, AgentMeterLabel(text: "100%", tint: .warn))
-        XCTAssertNil(try card(session("A")).context)
-    }
-
-    /// The card's agent's tightest plan limit, once it reaches 70%: orange, red from 90%. A tie keeps
-    /// the first the agent lists.
-    func testACardShowsItsAgentsTightestPlanLimitOnceItReachesSeventyPercent() {
-        let limits: [String: [KnownLimit]] = [
-            "codex": [KnownLimit(label: "5h", percent: 72, resets: nil), KnownLimit(label: "7d", percent: 91, resets: "2030-01-01T00:00:00Z")],
-            "claude": [KnownLimit(label: "5h", percent: 40, resets: nil)],
-            "agy": [KnownLimit(label: "5h", percent: 70, resets: nil), KnownLimit(label: "7d", percent: 69, resets: nil)],
-            "opencode": [KnownLimit(label: "5h", percent: 89, resets: nil), KnownLimit(label: "7d", percent: 89, resets: nil)],
-            "kilo": [KnownLimit(label: "7d", percent: 90, resets: nil)],
-        ]
-        let sessions = ["codex", "claude", "agy", "opencode", "kilo", "cursor"].map { session($0, agent: $0) }
-        let cards = column(sessions, limits: limits).cards
-        let limit = { (id: String) in cards.first { $0.id == id }?.limit }
-
-        XCTAssertEqual(limit("codex"), AgentMeterLabel(text: "7d 91%", tint: .critical))
-        XCTAssertNil(limit("claude"))
-        XCTAssertEqual(limit("agy"), AgentMeterLabel(text: "5h 70%", tint: .warn))
-        XCTAssertEqual(limit("opencode"), AgentMeterLabel(text: "5h 89%", tint: .warn))
-        XCTAssertEqual(limit("kilo"), AgentMeterLabel(text: "7d 90%", tint: .critical))
-        XCTAssertNil(limit("cursor"), "an agent that reports no limits shows none")
-    }
-
-    // MARK: - Redraws
-
-    /// The labels that tick (ages, cache clocks) redraw at the moment their text changes, not a minute late.
-    func testTheColumnRedrawsWhenTheNextLabelChanges() throws {
-        let column = column([
-            session("A", since: now - 30, cacheExpiresAt: iso(now + 125)),
-            session("B", since: now - 50),
-        ])
-
-        // A's clock drops to 1m in 5 s, before B's age turns "1m" at 10 s.
-        let first = try XCTUnwrap(column.nextRedraw(after: now))
-        XCTAssertEqual(first.timeIntervalSince(now), 5, accuracy: 0.01)
-        let a = try XCTUnwrap(column.cards.first { $0.id == "A" })
-        XCTAssertEqual(a.cache(at: now)?.text, "◷ 2m")
-        XCTAssertEqual(a.cache(at: first)?.text, "◷ 1m")
-
-        let second = try XCTUnwrap(column.nextRedraw(after: first))
-        XCTAssertEqual(second.timeIntervalSince(now), 10, accuracy: 0.01)
-        let b = try XCTUnwrap(column.cards.first { $0.id == "B" })
-        XCTAssertEqual(b.age(at: second), "1m")
-    }
-
-    func testACacheGoesColdOnTime() throws {
-        let column = column([session("A", cacheExpiresAt: iso(now + 20))])
-
-        let next = try XCTUnwrap(column.nextRedraw(after: now))
-
-        XCTAssertEqual(next.timeIntervalSince(now), 20, accuracy: 0.01)
-        XCTAssertEqual(column.cards[0].cache(at: next)?.text, "◷ cold")
-        XCTAssertNil(column.nextRedraw(after: next), "nothing on a cold card ticks any more")
-    }
-
     // MARK: - Width
 
     /// SF Mono 12.5's "W" as SwiftTerm measures it, on a Retina screen, beside the 17pt scroller
@@ -446,38 +357,6 @@ final class AgentsColumnTests: XCTestCase {
         // The pixel grid depends on the screen: 7.3pt is 7.5pt on a Retina screen and 8pt on any other.
         XCTAssertEqual(TerminalGrid(fontCellWidth: 7.3, backingScale: 2, scrollerWidth: 17).cellWidth, 7.5)
         XCTAssertEqual(TerminalGrid(fontCellWidth: 7.3, backingScale: 1, scrollerWidth: 17).cellWidth, 8)
-    }
-
-    /// The column gives way when it would leave the terminal under 80 columns.
-    func testTheColumnHidesWhenItWouldLeaveTheTerminalUnderEightyColumns() {
-        let room = AgentsColumnLayout.width + AgentsColumnLayout.gap + 17 + 80 * 8
-
-        XCTAssertEqual(room, 901)
-        XCTAssertTrue(AgentsColumnLayout.fits(paneWidth: room, grid: sfMono))
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: room - 0.5, grid: sfMono))
-        // Where 80 cells of the font's own advance would have let the column in, it leaves 75 columns.
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: 80 * 7.72705078125 + AgentsColumnLayout.width + AgentsColumnLayout.gap,
-                                               grid: sfMono))
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: 0, grid: sfMono))
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: 2_000, grid: TerminalGrid(fontCellWidth: 0, backingScale: 2, scrollerWidth: 17)),
-                       "no cell width yet: no room to judge")
-        XCTAssertFalse(AgentsColumnLayout.fits(paneWidth: 2_000, grid: TerminalGrid(fontCellWidth: 7.7, backingScale: 0, scrollerWidth: 17)),
-                       "no screen yet: no pixel grid to judge by")
-    }
-
-    /// Where the column fits it shows beside the terminal, or not, as its toggle says. Where it does
-    /// not, the toggle opens the same cards in a popover, whichever way the column is set.
-    func testWhereTheColumnDoesNotFitItsToggleOpensAPopover() {
-        let place = { (width: CGFloat, isOn: Bool) in AgentsColumnLayout.placement(paneWidth: width, grid: self.sfMono, isOn: isOn) }
-
-        XCTAssertEqual(place(901, true), .beside)
-        XCTAssertEqual(place(901, false), .hidden)
-        XCTAssertEqual(place(900, true), .popover)
-        XCTAssertEqual(place(900, false), .popover)
-        // The panel opens 760pt wide, leaving its terminal pane about 476pt; a torn-off terminal opens
-        // 720pt wide, its pane 696pt.
-        XCTAssertEqual(place(476, true), .popover)
-        XCTAssertEqual(place(696, true), .popover)
     }
 
     // MARK: - Opening a card

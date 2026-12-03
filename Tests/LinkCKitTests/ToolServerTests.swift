@@ -130,26 +130,6 @@ final class DockerStatsTests: XCTestCase {
     func testGarbageIsNil() {
         XCTAssertNil(DockerStats.parse("no json"))
     }
-
-    /// The batch sweep — one line per running container, keyed by id — is the sidebar's
-    /// power proxy. Garbage lines are skipped alone; cpuValue turns "188.85%" numeric.
-    func testParseAllKeysByIdAndSkipsGarbage() {
-        let output = """
-        {"ID":"abc123","Name":"firecrawl-playwright-service-1","CPUPerc":"188.85%","MemUsage":"1.2GiB / 8GiB"}
-        not json
-        {"ID":"def456","Name":"firecrawl-rabbitmq-1","CPUPerc":"48.73%","MemUsage":"200MiB / 8GiB"}
-        """
-        let stats = DockerStats.parseAll(output)
-        XCTAssertEqual(stats.count, 2)
-        XCTAssertEqual(stats["abc123"]?.cpu, "188.85%")
-        XCTAssertEqual(stats["abc123"]?.cpuValue ?? 0, 188.85, accuracy: 0.01)
-        XCTAssertEqual(stats["def456"]?.memory, "200MiB / 8GiB")
-        XCTAssertEqual(stats["def456"]?.cpuValue ?? 0, 48.73, accuracy: 0.01)
-    }
-
-    func testCpuValueToleratesUnparseable() {
-        XCTAssertEqual(ContainerStats(cpu: "--", memory: "").cpuValue, 0)
-    }
 }
 
 /// `docker images --format json`: newline-delimited; dangling = `<none>` repository.
@@ -250,43 +230,5 @@ final class DockerLocatorTests: XCTestCase {
 
     func testNoDockerIsNilNotAGuess() {
         XCTAssertNil(DockerLocator.resolve(candidates: ["/a", "/b"], isExecutable: { _ in false }))
-    }
-}
-
-/// The VM tax: Docker's Linux VM burns host CPU even with every container idle. The
-/// parser attributes `com.apple.Virtualization.VirtualMachine` processes to Docker by
-/// parentage (child of com.docker.backend) — another hypervisor's VM must not count.
-final class DockerVMTests: XCTestCase {
-
-    func testSumsDockerOwnedVMsOnly() {
-        let ps = """
-          500     1  0.2 /Applications/Docker.app/Contents/MacOS/com.docker.backend
-          612   500  8.5 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
-          700     1 22.0 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
-          801     1  1.0 /Applications/UTM.app/Contents/MacOS/UTM
-        """
-        XCTAssertEqual(DockerVM.parse(ps) ?? -1, 8.5, accuracy: 0.01,
-                       "only the backend-parented VM counts; the orphan VM belongs to someone else")
-    }
-
-    func testNoDockerVMIsNil() {
-        let ps = """
-          801     1  1.0 /Applications/UTM.app/Contents/MacOS/UTM
-          900     1  0.1 /sbin/launchd
-        """
-        XCTAssertNil(DockerVM.parse(ps))
-
-        // Backend alive but VM not yet booted (Docker starting): still nil, not 0.
-        let starting = "  500     1  0.2 /Applications/Docker.app/Contents/MacOS/com.docker.backend"
-        XCTAssertNil(DockerVM.parse(starting))
-    }
-
-    func testGarbageLinesAreSkippedAlone() {
-        let ps = """
-        not a ps line at all
-          500     1  0.2 /Applications/Docker.app/Contents/MacOS/com.docker.backend
-          612   500  4.25 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
-        """
-        XCTAssertEqual(DockerVM.parse(ps) ?? -1, 4.25, accuracy: 0.01)
     }
 }

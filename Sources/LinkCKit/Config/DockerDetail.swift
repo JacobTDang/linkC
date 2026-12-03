@@ -112,44 +112,21 @@ public enum DockerInspect {
 public struct ContainerStats: Equatable, Sendable {
     public let cpu: String
     public let memory: String
-
-    /// Numeric CPU for sorting and thresholds — "188.85%" → 188.85; unparseable → 0.
-    public var cpuValue: Double {
-        Double(cpu.replacingOccurrences(of: "%", with: "")) ?? 0
-    }
 }
 
 public enum DockerStats {
+    /// One `docker stats` JSON line → its figures; nil when it isn't one.
     public static func parse(_ line: String) -> ContainerStats? {
-        decodeLine(line)?.stats
-    }
-
-    /// The batch sweep: every running container's one-shot figures keyed by container id,
-    /// one JSON line each. Garbage lines (and lines with no id) are skipped alone.
-    public static func parseAll(_ output: String) -> [String: ContainerStats] {
-        var byId: [String: ContainerStats] = [:]
-        for line in output.split(separator: "\n") {
-            guard let decoded = decodeLine(String(line)), let id = decoded.id else { continue }
-            byId[id] = decoded.stats
-        }
-        return byId
-    }
-
-    /// One `docker stats` JSON line → its figures (and the container id when present) —
-    /// the single decode-and-validate path both entry points share.
-    private static func decodeLine(_ line: String) -> (id: String?, stats: ContainerStats)? {
         guard let data = line.data(using: .utf8),
               let raw = try? JSONDecoder().decode(RawStats.self, from: data),
               let cpu = raw.cpuPerc, let memory = raw.memUsage else { return nil }
-        return (raw.id, ContainerStats(cpu: cpu, memory: memory))
+        return ContainerStats(cpu: cpu, memory: memory)
     }
 
     private struct RawStats: Decodable {
-        let id: String?
         let cpuPerc: String?
         let memUsage: String?
         enum CodingKeys: String, CodingKey {
-            case id = "ID"
             case cpuPerc = "CPUPerc"
             case memUsage = "MemUsage"
         }
@@ -198,27 +175,5 @@ public enum DockerImages {
             case size = "Size"
             case createdSince = "CreatedSince"
         }
-    }
-}
-
-/// The VM tax: Docker Desktop's Linux VM burns host CPU even with every container idle —
-/// per-container stats can never show it, which is exactly why the panel must. Input is
-/// `ps -Ao pid=,ppid=,pcpu=,comm=` output; the VM is attributed to Docker by parentage
-/// (a `com.apple.Virtualization.VirtualMachine` child of `com.docker.backend`), so another
-/// hypervisor's VM never counts. Nil when Docker's VM isn't running at all.
-public enum DockerVM {
-    public static func parse(_ psOutput: String) -> Double? {
-        struct Row { let pid: String; let ppid: String; let pcpu: Double; let comm: String }
-        let rows: [Row] = psOutput.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
-            guard parts.count == 4, let pcpu = Double(parts[2]) else { return nil }
-            return Row(pid: String(parts[0]), ppid: String(parts[1]), pcpu: pcpu, comm: String(parts[3]))
-        }
-        let backendPids = Set(rows.filter { $0.comm.hasSuffix("com.docker.backend") }.map(\.pid))
-        let vms = rows.filter {
-            $0.comm.hasSuffix("com.apple.Virtualization.VirtualMachine") && backendPids.contains($0.ppid)
-        }
-        guard !vms.isEmpty else { return nil }
-        return vms.reduce(0) { $0 + $1.pcpu }
     }
 }

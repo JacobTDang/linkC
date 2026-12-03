@@ -523,7 +523,7 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         try "".write(to: transcript, atomically: true, encoding: .utf8)
 
         let coordinator = makeCoordinator(sink: RecordingSink(), settingsDir: dir, manifestDir: dir)
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         coordinator.usageTracker = tracker
         _ = coordinator.store.create(cwd: "/tmp", title: "api", id: "L1")
 
@@ -584,7 +584,7 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         try (staleSpawn + "\n").write(to: transcript, atomically: true, encoding: .utf8)
 
         let coordinator = makeCoordinator(sink: RecordingSink(), settingsDir: dir, manifestDir: dir)
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         coordinator.usageTracker = tracker
         _ = coordinator.store.create(cwd: "/tmp", title: "api", id: "L1")
 

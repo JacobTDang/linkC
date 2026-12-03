@@ -23,10 +23,14 @@ corner of whichever display you last used it on, and you can drag its top edge t
 corner to resize it. To open it from the keyboard, pick a shortcut in **Settings > Shortcut**:
 ⌥ Space, ⌃⌥ Space, ⇧⌘ L or ⌥⌘ C.
 
-The sidebar groups sessions and terminals by project, with sections for **Projects**,
-**Terminals**, **Servers**, **Cloud**, **Usage** and **Earlier**. Start an agent from a project's
-**+** menu — **New session**, **Continue last** and **Resume…** all read the agent's own history,
-so they find sessions you started outside linkC too. Right-click a live session and choose
+The sidebar groups sessions and terminals by project, with sections for **Projects**, **Terminals**,
+**Attention** and **Earlier**. **Attention** lists, across every project, the sessions that need
+you, then errors, then usage limits; click a row to go to that session. At the foot of the sidebar,
+**+ new** opens the New session screen and starts an agent: **New session…**, **Continue last…**
+and **Resume…** all read the agent's own history, so they find sessions you started outside linkC
+too. **≡ menu** opens the screens — Activity, Skills, MCP servers, Tool servers, Terminals and
+Settings. **↓ update** appears beside them while a newer build waits. Hover a project and use its
+**+** to add another agent, a terminal or an app to it. Right-click a live session and choose
 **Hand off to** to pass its work to another agent: pick an agent, then one of its model tiers
 (labelled with its configured model) or **Default**. linkC opens a new session in the same folder on
 that model, writes a handoff memo to `.linkc/handoffs/<new session id>.md` (goal, git status summary
@@ -36,28 +40,34 @@ to start it again. Quitting linkC asks first if anything is still running, and q
 
 ![A Claude Code session in its terminal, next to the project sidebar](docs/images/session.png)
 
-Beside a session's terminal, the **linkC agents** column lists every session in that session's
-repo, its worktrees included, as cards: the agent's colour, the title and model, how full the
-context is, the agent's tightest plan limit from 70%, when the prompt cache goes cold, what the
-session is doing (with its first running subagent and that one's step), and for how long. What
-needs you sorts first; click a card to go to that session. The column is on for every agent except
-Claude Code, which shows the same cards through the [linkc-agents mod](mods/linkc-agents). The
-button at the right of the session's header line (in a torn-off window, at the right of its title
-bar) turns it on or off for that agent. Where the column would leave the terminal narrower than 80
-columns, the same button opens the cards in a popover instead.
+The inspector sits beside the terminal. With a session selected it shows that session's status;
+its **context**, how full it is and when the prompt cache goes cold; its agent's **usage**, one
+meter per plan window; its **tasks**; and **in this repo**, the agent cards of every session in that
+session's repo, its worktrees included, one line each with what needs you first. Click a row to go
+to that session.
+With no session selected it shows every agent's usage and the open tasks across your projects.
+Claude Code shows the same cards through the [linkc-agents mod](mods/linkc-agents). **▐** at the
+right of the hint bar turns the inspector on or off. In a panel too narrow to leave the terminal
+80 columns beside it, **▐** opens the inspector over the terminal's right edge instead.
+
+The hint bar along the bottom names what has the keyboard (**TERM**, **PROMPT**, **BOARD** or
+**SCREEN**) and lists linkC's shortcuts for it, dropping hints from the right when the panel is
+narrow. At its right it counts the sessions that are working and those that need you, and an error
+replaces the hints for a few seconds, or until you dismiss it.
 
 ### Projects and terminals
 
 Each project has a tab strip: the Board first, then a tab per session and terminal (⌘1 for the
 Board, ⌘2–⌘9 for the rest). Open a plain terminal with **New terminal** in the **+** menu.
 
-Under the tab strip, the prompt bar (⌘K) takes a task typed once. As you type, it shows the agent,
-model and effort the router picks for it, and why: the same router as `linkc_delegate_task` with no
-`to`. Tab moves the pick to the next agent that could take the task (Shift-Tab to the previous one),
-Enter opens your own session of it in the project with the task as its opening prompt, and Esc
-clears. If Enter finds the pick changed, as when OpenCode's or Kilo's own CLI turns its model down
-and another agent is free, nothing opens yet: the bar shows the new pick and why, and a second Enter
-opens it. In an app tab's web page, ⌘K stays with the page.
+At the bottom of the center, the prompt bar opens with ⌘K and takes a task typed once. As you type,
+it shows the agent, model and effort the router picks for it, and why: the same router as
+`linkc_delegate_task` with no `to`. Tab moves the pick to the next agent that could take the task
+(Shift-Tab to the previous one), Enter opens your own session of it in the project with the task as
+its opening prompt, and Esc clears the bar; Esc on an empty bar closes it. If Enter finds the pick
+changed, as when OpenCode's or Kilo's own CLI turns its model down and another agent is free,
+nothing opens yet: the bar shows the new pick and why, and a second Enter opens it. In an app tab's
+web page, ⌘K stays with the page.
 
 A terminal takes its name from its current folder — `~` at home, `Sources` after `cd Sources` —
 unless it's running a command like `docker logs`, in which case it keeps that name. An unfiled
@@ -253,7 +263,7 @@ linkC can post its events to a Discord channel, so you can follow your agents fr
 - an agent finishing, needing permission or input, or ending with an error;
 - a task delivered, done, failed, expired or cancelled;
 - a worker closing;
-- rate limits, and watched services going down or coming back.
+- rate limits.
 
 In Settings > Discord, paste a channel's webhook URL (Discord: channel settings > Integrations > Webhooks)
 as the default. A project can have its own webhook: its events, and those of its subfolders and worktrees, go
@@ -266,10 +276,11 @@ posting, and linkC tells you so.
 
 ### Usage and limits
 
-The **Usage** section shows what each agent has left, including its 5-hour and 7-day windows
-where the agent reports one. linkC reads Claude Code's 5-hour and 7-day limits from the status line it adds to each Claude
-Code session, and Codex usage from session files under `~/.codex/sessions` — none of it leaves
-your machine. Cursor Agent, Grok, OpenCode and Antigravity don't keep local usage records, so linkC can
+The inspector shows what each agent has left, including its 5-hour and 7-day windows where the
+agent reports one: its **usage** block covers the selected session's agent, or every agent when
+no session is selected. linkC reads Claude Code's 5-hour and 7-day limits from the status line it
+adds to each Claude Code session, and Codex usage from session files under `~/.codex/sessions` —
+none of it leaves your machine. Cursor Agent, Grok, OpenCode and Antigravity don't keep local usage records, so linkC can
 only show a limit for them once the limit message actually appears in the terminal.
 Antigravity's quota comes in two pools, Gemini and Claude/GPT, and linkC limits only the pool that
 ran out: with the Gemini pool spent, agy can still run Claude Opus or Sonnet. Your own agy sessions
@@ -293,6 +304,8 @@ is active, and that session's tab is selected. Click a notification to jump to i
 
 ### Other screens
 
+The sidebar's **≡ menu** opens these:
+
 - **Activity** — a timeline of agent events, with a summary per agent.
 - **Skills** — the skills installed for your agents.
 - **MCP servers** — your agents' global and project MCP servers, with connection status.
@@ -301,10 +314,9 @@ is active, and that session's tab is selected. Click a notification to jump to i
 
 - **Tool servers** — your Docker containers and Compose projects: start, stop, restart, and open
   their logs in a terminal.
-- **Settings** — launch at login, the keyboard shortcut, per-tier models and effort, the usage footer,
-  watched endpoints, and Discord webhooks.
-- **Servers** (sidebar) — your running Docker servers.
-- **Cloud** (sidebar) — your Oracle Cloud instances, Supabase projects, and watched endpoints.
+- **Terminals** — your plain shells, running or exited, with a preview of each.
+- **Settings** — launch at login, the shared browser, the keyboard shortcut, which agents are on,
+  per-tier models and effort, apps, and Discord webhooks.
 
 ## Supported agents
 
@@ -328,7 +340,7 @@ is active, and that session's tab is selected. Click a notification to jump to i
   (`opencode`). linkC can only start an agent whose command is installed. Grok needs Cursor Agent
   and a Cursor plan that includes Grok 4.7; it uses Cursor's existing login. OpenCode's free models
   need no account.
-- Optional: Docker for the **Servers** section, and the `oci` CLI for Oracle Cloud.
+- Optional: Docker for the **Tool servers** screen.
 
 ## Install and run
 
@@ -374,7 +386,7 @@ that names itself kitty, Ghostty or iTerm2.
 ### Updating a running copy
 
 Run `./build-app.sh` without `--install` to build `dist.noindex/linkC.app` only. Once that build
-is newer than the running app, the sidebar footer shows an update button — click it to install
+is newer than the running app, the sidebar's foot shows **↓ update** — click it to install
 and restart linkC, then restart your sessions from **Earlier**.
 
 ### Signing
@@ -445,7 +457,7 @@ swift test                                     # run the unit and integration te
 | `Sources/LinkCKit/Apps` | App tabs: the app manifest, the app catalog, the app process and the record of running apps. |
 | `Sources/LinkCKit/Blackboard` | The shared state of a project: the inbox, tasks, messages, notes and handoffs. |
 | `Sources/LinkCKit/Board` | The Board model: edits, merges, layout, arrow routing, component kinds and logos. |
-| `Sources/LinkCKit/Config` | Integrations: Docker, Oracle Cloud, Supabase, MCP server health, skills and watched endpoints. |
+| `Sources/LinkCKit/Config` | Integrations: Docker, MCP server health and skills. |
 | `Sources/LinkCKit/Discord` | Discord: events, webhook URLs in the Keychain, the paced queue and the message cards. |
 | `Sources/LinkCKit/Core` | Domain models, agent kinds, model tiers, the session store and project grouping. |
 | `Sources/LinkCKit/Git` | The Git commands for verified tasks. |
@@ -453,11 +465,14 @@ swift test                                     # run the unit and integration te
 | `Sources/LinkCKit/MCP` | The MCP protocol, the `linkc-multiplier` tools and their registration. |
 | `Sources/LinkCKit/Notify` | The focus rule and the notification delivery. |
 | `Sources/LinkCKit/Preferences` | App preferences, the panel display choice and the sidebar state. |
+| `Sources/LinkCKit/Shell` | The shell's logic: which columns fit, key hints, the attention list, the inspector's content and the status glyphs. |
 | `Sources/LinkCKit/Terminal` | Embedded terminals, dev shells and process inspection. |
 | `Sources/LinkCKit/Usage` | The usage readers for each agent, and the usage formats. |
 | `Sources/LinkCKit/Verification` | The test runner for verified tasks. |
 | `Sources/linkc` | The menu-bar app: the status item, the panel, the sidebar and the keyboard shortcut. |
 | `Sources/linkc/Board` | The Board canvas, its tools and the project tab strip. |
+| `Sources/linkc/Shell` | The shell's views: the sidebar and tab rows, the inspector and the hint bar. |
+| `Sources/linkc/TUI` | The shared terminal-style pieces: section headers, meters, key hints and the spinner. |
 | `Sources/linkc/Screens` | The Activity, Skills, MCP servers, Tool servers, Terminals and Settings screens. |
 | `Sources/linkc-mcp` | The `linkc-mcp` executable. |
 | `Tests/LinkCKitTests` | The unit and integration tests. |

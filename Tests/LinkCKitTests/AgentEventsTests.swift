@@ -190,7 +190,7 @@ final class AgentSweepTrackerTests: XCTestCase {
         """
         try (spawn + "\n").write(to: transcript, atomically: true, encoding: .utf8)
 
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "S1", transcriptPath: transcript.path)
         tracker.refreshSession("S1")
         XCTAssertTrue(tracker.sessionAgents("S1").contains(where: \.isRunning))
@@ -243,5 +243,28 @@ final class StateAgeTests: XCTestCase {
         // The same state arriving again must NOT reset the clock.
         (session, _) = SessionReducer.apply(event, to: session, now: t1)
         XCTAssertEqual(session.stateChangedAt, t0, "re-asserted state keeps the original timestamp")
+    }
+
+    // MARK: - The subagents menu's titles
+
+    func testMenuTitleNamesTheTypeAndDescriptionAndAgesAFinishedRun() {
+        let start = Date(timeIntervalSince1970: 1_784_692_800)
+        var run = AgentRun(id: "t", description: "Search docs", type: "Explore", startedAt: start)
+        run.endedAt = start.addingTimeInterval(125)
+        XCTAssertEqual(run.menuTitle(now: start.addingTimeInterval(900)), "Explore · Search docs · 2m")
+    }
+
+    func testMenuTitleMarksARunningRunAndAgesItToNow() {
+        let start = Date(timeIntervalSince1970: 1_784_692_800)
+        let run = AgentRun(id: "t", description: "Search docs", type: nil, startedAt: start)
+        XCTAssertEqual(run.menuTitle(now: start.addingTimeInterval(30)), "● Search docs · 30s")
+    }
+
+    func testMenuTitleCallsARunWithNoTypeAndNoDescriptionASubagent() {
+        let start = Date(timeIntervalSince1970: 1_784_692_800)
+        var run = AgentRun(id: "t", description: "", type: nil, startedAt: start)
+        run.endedAt = start.addingTimeInterval(120)
+        XCTAssertEqual(run.menuTitle(now: start.addingTimeInterval(500)), "subagent · 2m")
+        XCTAssertEqual(AgentRun(id: "u", description: "", type: "", startedAt: start).menuTitle(now: start), "● subagent · 0s")
     }
 }
