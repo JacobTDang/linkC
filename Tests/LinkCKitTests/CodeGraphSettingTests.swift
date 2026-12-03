@@ -55,4 +55,24 @@ final class CodeGraphSettingTests: XCTestCase {
         try #"{"models":{},"codeGraph":"yes"}"#.write(toFile: store.path, atomically: true, encoding: .utf8)
         guard case .failure = store.save(.seeded) else { return XCTFail("a file that cannot be read was overwritten") }
     }
+
+    /// A value of the wrong type is that setting's problem alone: the model tiers around it are kept.
+    func testAValueThatIsNotTrueOrFalseKeepsTheModelTiersAndReadsAsOff() throws {
+        let store = AgentModelStore(directory: dir)
+        try #"{"models":{"codex":{"light":"x-light","standard":"x-standard","deep":"x-deep"}},"defaultTiers":{"codex":"deep"},"codeGraph":"yes"}"#
+            .write(toFile: store.path, atomically: true, encoding: .utf8)
+        let loaded = store.load()
+        XCTAssertEqual(loaded.model(for: .codex, tier: .standard), "x-standard")
+        XCTAssertEqual(loaded.model(for: .codex, tier: .deep), "x-deep")
+        XCTAssertEqual(loaded.defaultTiers["codex"], "deep")
+        XCTAssertFalse(loaded.codeGraphEnabled)
+    }
+
+    func testTheRefusalNamesTheKeyThatCannotBeRead() throws {
+        let store = AgentModelStore(directory: dir)
+        try #"{"models":{},"codeGraph":"yes"}"#.write(toFile: store.path, atomically: true, encoding: .utf8)
+        guard case .failure(let refusal) = store.save(.seeded) else { return XCTFail("the file was overwritten") }
+        XCTAssertTrue(refusal.description.contains("\"codeGraph\" is not true or false"), refusal.description)
+        XCTAssertEqual(try String(contentsOfFile: store.path, encoding: .utf8), #"{"models":{},"codeGraph":"yes"}"#)
+    }
 }

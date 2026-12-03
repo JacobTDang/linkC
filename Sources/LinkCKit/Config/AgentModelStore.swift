@@ -54,8 +54,13 @@ public struct AgentModelStore: Sendable {
             return .seeded
         }
         do {
+            let parsed = try parseLenient(data)
+            if let problem = parsed.codeGraphProblem {
+                // Loud, and that setting's alone: the model tiers in the same file are still good.
+                NSLog("linkC: models.json at %@ — %@, so Code graph is off", fileURL.path, problem)
+            }
             // A file saved before an agent existed still gives that agent its seeded tiers.
-            return try parseLenient(data).settings.fillingInAgents(from: .seeded)
+            return parsed.settings.fillingInAgents(from: .seeded)
         } catch {
             NSLog("linkC: models.json at %@ is corrupt, using the seeded mapping — %@",
                   fileURL.path, String(describing: error))
@@ -111,7 +116,10 @@ public struct AgentModelStore: Sendable {
             return .failure(.unreadable(String(describing: error)))
         }
         do {
-            return .success(try parseLenient(data).extras)
+            let parsed = try parseLenient(data)
+            // Writing would replace a value this build cannot read, so it is refused like any other.
+            if let problem = parsed.codeGraphProblem { return .failure(.unreadable(problem)) }
+            return .success(parsed.extras)
         } catch let refusal as AgentModelStoreRefusal {
             return .failure(refusal)
         } catch {
@@ -121,8 +129,11 @@ public struct AgentModelStore: Sendable {
 
     /// Parses `data` as the lenient `models.json` schema. `"models"`/`"defaultTiers"`/`"efforts"`
     /// missing entirely takes an empty default rather than failing the whole file; either present
-    /// with the wrong shape, or `data` not being valid JSON at all, throws `AgentModelStoreRefusal`.
-    private func parseLenient(_ data: Data) throws -> (settings: AgentModelSettings, extras: [String: JSONValue]) {
+    /// with the wrong shape, or `data` not being valid JSON at all, throws `AgentModelStoreRefusal`. A `"codeGraph"`
+    /// that is not true or false does not: it is that one setting's problem, returned as `codeGraphProblem` with the
+    /// setting off, so the model tiers around it are kept.
+    private func parseLenient(_ data: Data) throws
+        -> (settings: AgentModelSettings, extras: [String: JSONValue], codeGraphProblem: String?) {
         var top: [String: JSONValue]
         do {
             top = try JSONDecoder().decode([String: JSONValue].self, from: data)
@@ -164,16 +175,18 @@ public struct AgentModelStore: Sendable {
             disabledAgents = Set(decoded)
         }
         var codeGraphEnabled = false
+        var codeGraphProblem: String?
         if let value = top.removeValue(forKey: Self.codeGraphKey) {
-            guard case .bool(let decoded) = value else {
-                throw AgentModelStoreRefusal.unreadable("\"codeGraph\" is not true or false")
+            if case .bool(let decoded) = value {
+                codeGraphEnabled = decoded
+            } else {
+                codeGraphProblem = "\"codeGraph\" is not true or false"
             }
-            codeGraphEnabled = decoded
         }
         let settings = AgentModelSettings(
             models: models, defaultTiers: defaultTiers, efforts: efforts, disabledAgents: disabledAgents,
             codeGraphEnabled: codeGraphEnabled)
-        return (settings, top)
+        return (settings, top, codeGraphProblem)
     }
 
     /// Each stored effort as a `ReasoningEffort`. One this build does not know, a typo or the wrong

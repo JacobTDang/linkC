@@ -96,6 +96,23 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertNil(prefs.modelsSaveRefusal)
     }
 
+    /// The Code graph row shows `modelsSaveRefusal`: turning it on must surface why the file would not take it.
+    func testTurningCodeGraphOnWhenModelsJsonCannotTakeItSetsARefusal() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-prefs-code-graph-refusal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AgentModelStore(directory: dir)
+        try Data(#"{"models":{"codex":{"standard":"x-standard"}},"codeGraph":"yes"}"#.utf8).write(to: URL(fileURLWithPath: store.path))
+
+        let prefs = AppPreferences(defaults: defaults, modelStore: store)
+        XCTAssertEqual(prefs.agentModels.model(for: .codex, tier: .standard), "x-standard", "the tiers survive the bad key")
+        XCTAssertFalse(prefs.agentModels.codeGraphEnabled)
+
+        prefs.agentModels.setCodeGraphEnabled(true)
+        let refusal = try XCTUnwrap(prefs.modelsSaveRefusal)
+        XCTAssertTrue(refusal.contains("\"codeGraph\" is not true or false"), refusal)
+    }
+
     func testAnUnreadableAppsListIsKeptRatherThanLost() {
         let garbage = Data("not json".utf8)
         defaults.set(garbage, forKey: "linkCApps")

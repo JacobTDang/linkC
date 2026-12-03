@@ -20,6 +20,17 @@ struct SettingsScreen: View {
     /// the moment it's created.
     @State private var addedWithDecodeError: [String: String] = [:]
 
+    /// Why `models.json` refused the last change to the model tiers or the Code graph setting; nothing when it took it.
+    @ViewBuilder private var modelsSaveRefusalNote: some View {
+        if let modelsSaveRefusal = model.preferences.modelsSaveRefusal {
+            Text(modelsSaveRefusal)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.contextWarn)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader(title: "Settings") { EmptyView() }
@@ -66,6 +77,7 @@ struct SettingsScreen: View {
                         .controlSize(.mini)
                         .labelsHidden()
                     }
+                    modelsSaveRefusalNote
 
                     SectionHeader(title: "SHORTCUT").padding(.top, 6)
                     SettingRow(
@@ -195,13 +207,7 @@ struct SettingsScreen: View {
                             }
                         }
                     }
-                    if let modelsSaveRefusal = model.preferences.modelsSaveRefusal {
-                        Text(modelsSaveRefusal)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.contextWarn)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 4)
-                    }
+                    modelsSaveRefusalNote
 
                     SectionHeader(title: "APPS").padding(.top, 6)
                     Text(
