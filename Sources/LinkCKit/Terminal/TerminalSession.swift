@@ -268,7 +268,7 @@ public final class TerminalSession {
     static let pasteSettleMilliseconds = 300
 
     enum InputStep: Equatable {
-        case text(String), pasteStart, pasteEnd, wait(milliseconds: Int), submit
+        case text(String), pasteStart, pasteEnd, wait(milliseconds: Int), submit, keys(String)
     }
 
     static func inputPlan(for text: String, negotiatedPaste: Bool) -> [InputStep] {
@@ -283,6 +283,17 @@ public final class TerminalSession {
                     .wait(milliseconds: pasteSettleMilliseconds), .submit]
         }
         return [.text(trimmed), .wait(milliseconds: pasteSettleMilliseconds), .submit]
+    }
+
+    /// Where `keyPlan` pauses between two keys.
+    static let keyGapMilliseconds = 50
+
+    /// Each key on its own, with a gap before the next: no settle and no Return, since a key answers a
+    /// dialog and a Return after it would land on whatever the dialog shows next.
+    static func keyPlan(for keys: [String]) -> [InputStep] {
+        keys.enumerated().flatMap { index, key -> [InputStep] in
+            index == 0 ? [.keys(key)] : [.wait(milliseconds: keyGapMilliseconds), .keys(key)]
+        }
     }
 
     private static let bracketedPasteStart: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x30, 0x7e]
@@ -319,11 +330,28 @@ public final class TerminalSession {
         if case .text(let raw) = plan.first, raw.contains("\n") {
             NSLog("linkC: session %@ has not negotiated bracketed paste; sending raw multi-line text", id)
         }
+        queue(plan)
+        return true
+    }
+
+    private func queue(_ plan: [InputStep]) {
         let previous = runningPlan
         runningPlan = Task { @MainActor in
             await previous?.value
             await self.executeInputPlan(plan)
         }
+    }
+
+    /// Presses `keys` in the child, one after another, with no Return added: an answer to a dialog, not a
+    /// message. Queued behind whatever this session is already sending, like `sendInput`. Returns whether
+    /// the child was alive and the keys were queued to it.
+    @discardableResult
+    public func sendKeys(_ keys: [String]) -> Bool {
+        guard liveness.withLock({ $0 }) else {
+            NSLog("linkC: session %@ dropped keys — child process is not running", id)
+            return false
+        }
+        queue(Self.keyPlan(for: keys))
         return true
     }
 
@@ -359,6 +387,7 @@ public final class TerminalSession {
             case .pasteStart: view.send(data: Self.bracketedPasteStart[...])
             case .pasteEnd: view.send(data: Self.bracketedPasteEnd[...])
             case .submit: view.send(txt: "\r")
+            case .keys(let sequence): view.send(txt: sequence)
             case .wait: preconditionFailure("wait must be executed asynchronously")
             }
         }

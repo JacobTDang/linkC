@@ -1,0 +1,430 @@
+import XCTest
+import os
+@testable import LinkCKit
+
+private final class RemoteControlTestClock: Sendable {
+    private let box: OSAllocatedUnfairLock<Date>
+    /// Starts a little after now: a terminal's paste-ready time is the real clock's, and a session counts as
+    /// settled only once the coordinator's clock is past it. Not far after, or linkC would take an answer written
+    /// in real time for one nobody collected.
+    init() { box = OSAllocatedUnfairLock(initialState: Date().addingTimeInterval(30)) }
+    func advance(_ seconds: TimeInterval) { box.withLock { $0 = $0.addingTimeInterval(seconds) } }
+    func now() -> Date { box.withLock { $0 } }
+}
+
+private final class RemoteControlNoticeSink: NotificationSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _deliveries: [(title: String, body: String)] = []
+    var deliveries: [(title: String, body: String)] {
+        lock.lock(); defer { lock.unlock() }; return _deliveries
+    }
+    func deliver(id: String, title: String, body: String) {
+        lock.lock(); _deliveries.append((title, body)); lock.unlock()
+    }
+}
+
+/// Turning Remote Control on in the sessions linkC runs: a request from `linkc_remote_control`, each session typed
+/// into once it is idle, the dialog answered from what its screen shows, and the answer written back. The agent
+/// CLI is a stand-in that records every byte typed to it; the screen it would draw is drawn by the test.
+@MainActor
+final class AppCoordinatorRemoteControlTests: XCTestCase {
+    nonisolated(unsafe) private var tempDir: URL!
+    private let clock = RemoteControlTestClock()
+    private let sink = RemoteControlNoticeSink()
+
+    override func setUpWithError() throws {
+        tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-rc-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    private var requests: OpenRequestStore { OpenRequestStore(directory: tempDir.appendingPathComponent("remote-control-requests")) }
+    private var folder: String { ProjectPath.canonical(tempDir.path) }
+    private var projectName: String { URL(fileURLWithPath: folder).lastPathComponent }
+
+    private func makeCoordinator() -> AppCoordinator {
+        // Every agent's stand-in records the raw bytes typed to it, one file per session, and draws nothing.
+        let agents = tempDir.appendingPathComponent("agents")
+        try? FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        let script = agents.appendingPathComponent("agent")
+        try? """
+            #!/bin/sh
+            stty raw -echo 2>/dev/null
+            printf '\\033[?2004h'
+            exec /usr/bin/tee "\(tempDir.path)/input-$LINKC_SESSION" > /dev/null
+
+            """.write(to: script, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let settingsDir = tempDir.appendingPathComponent("settings")
+        try? FileManager.default.createDirectory(at: settingsDir, withIntermediateDirectories: true)
+        let clock = clock
+        return AppCoordinator(
+            terminals: TerminalSessionManager(),
+            hookServer: HookServer.forTesting(),
+            notifications: NotificationManager(sink: sink, now: { Date() }),
+            claudePath: script.path,
+            settingsDir: settingsDir,
+            userSettingsURL: tempDir.appendingPathComponent("user-settings.json"),
+            manifestDir: tempDir.appendingPathComponent("manifest"),
+            agentPathResolver: { _ in script.path },
+            modelSettings: { .seeded },
+            modelLists: TestModelLists.none,
+            deliverySettle: 0,
+            injectionGap: 0,
+            now: { clock.now() },
+            remoteControlRequests: requests,
+            isWatching: { _ in false }
+        )
+    }
+
+    private func stopAll(_ coordinator: AppCoordinator) {
+        coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+        coordinator.shutdown()
+    }
+
+    private func waitUntil(_ predicate: @MainActor () -> Bool) async throws -> Bool {
+        for _ in 0..<200 {
+            if predicate() { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return predicate()
+    }
+
+    /// A running session of `agent`, idle, on a stand-in that has negotiated paste.
+    private func openSession(_ coordinator: AppCoordinator, agent: AgentKind = .claude, state: SessionState = .ready) async throws -> (Session, TerminalSession) {
+        let session = try coordinator.newSession(cwd: folder, agent: agent, select: false)
+        let terminal = try XCTUnwrap(coordinator.terminals.session(id: session.id))
+        terminal.terminalView.getTerminal().resize(cols: 120, rows: 40)
+        let negotiated = try await waitUntil { terminal.acceptsPaste }
+        XCTAssertTrue(negotiated, "the stand-in never negotiated paste")
+        coordinator.store.updateState(id: session.id, to: state)
+        return (session, terminal)
+    }
+
+    private func draw(_ fixture: String, on terminal: TerminalSession) throws {
+        terminal.terminalView.feed(text: try CodexScreenFixture.terminalInput("claude-remote-control-\(fixture)"))
+    }
+
+    private func drawIdle(on terminal: TerminalSession) {
+        terminal.terminalView.feed(text: ScreenFixture.terminalInput(spinnerSeconds: nil))
+    }
+
+    /// Every byte the stand-in for `session` has been typed so far.
+    private func typed(_ session: Session) -> String {
+        (try? String(contentsOfFile: "\(tempDir.path)/input-\(session.id)", encoding: .utf8)) ?? ""
+    }
+
+    private func ask(createdAt: Date? = nil) throws -> OpenRequest {
+        let request = OpenRequest(agent: .claude, folder: folder, prompt: nil, tier: nil, task: nil, createdAt: createdAt ?? clock.now())
+        try requests.submit(request)
+        return request
+    }
+
+    private func answer(to request: OpenRequest) throws -> OpenResult? {
+        try requests.result(for: request.id)
+    }
+
+    // MARK: - The whole run
+
+    /// The first run: idle, so the command is typed; the dialog comes up and is answered once it has been
+    /// on screen a second; the footer then says active, and the answer goes back.
+    func testAnIdleSessionIsTypedItsNameAnswersTheDialogAndConnects() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        let request = try ask()
+
+        coordinator.handleRemoteControl()
+
+        let command = "/remote-control \(projectName)"
+        let typedCommand = try await waitUntil { typed(session) == command + "\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+        XCTAssertNil(try answer(to: request), "the session has not said anything yet")
+        XCTAssertTrue(coordinator.recentlyInjectedTexts(sessionId: session.id).contains(command),
+                      "recorded, so linkC's own echo is not read as the agent's banner")
+
+        try draw("dialog", on: terminal)
+        coordinator.handleRemoteControl()
+        clock.advance(0.5)
+        coordinator.handleRemoteControl()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(typed(session), command + "\r", "the dialog has not been on screen for a second yet")
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+        let answered = try await waitUntil { typed(session) == command + "\r\r" }
+        XCTAssertTrue(answered, "typed: \(typed(session).debugDescription)")
+
+        try draw("connected", on: terminal)
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertTrue(result.ok)
+        XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): connected")
+        XCTAssertTrue(coordinator.remoteControl.isEmpty)
+        XCTAssertTrue(sink.deliveries.isEmpty, "nothing failed, so nobody is told")
+        XCTAssertTrue(requests.pending().isEmpty)
+    }
+
+    /// With Never mind highlighted, the number selects Enable; Enter would have turned Remote Control down.
+    func testTheDialogsAnswerFollowsTheHighlight() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        _ = try ask()
+        coordinator.handleRemoteControl()
+        let command = "/remote-control \(projectName)"
+        let typedCommand = try await waitUntil { typed(session) == command + "\r" }
+        XCTAssertTrue(typedCommand)
+
+        try draw("dialog-never-mind-highlighted", on: terminal)
+        coordinator.handleRemoteControl()
+        clock.advance(1.5)
+        coordinator.handleRemoteControl()
+
+        let answered = try await waitUntil { typed(session) == command + "\r1" }
+        XCTAssertTrue(answered, "typed: \(typed(session).debugDescription)")
+    }
+
+    func testASessionAlreadyConnectedGetsNothingTyped() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        try draw("connected", on: terminal)
+        let request = try ask()
+
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertTrue(result.ok)
+        XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): already connected")
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(typed(session), "")
+    }
+
+    func testAFailureIsAnsweredAndTheUserIsToldToo() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        let request = try ask()
+        coordinator.handleRemoteControl()
+        let typedCommand = try await waitUntil { !typed(session).isEmpty }
+        XCTAssertTrue(typedCommand)
+
+        try draw("failed", on: terminal)
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.message, """
+            1 Claude Code session is open in linkC.
+            \(projectName): failed: Remote Control requires a claude.ai subscription.
+            """)
+        let notice = try XCTUnwrap(sink.deliveries.first)
+        XCTAssertEqual(notice.title, "linkC: Remote Control did not turn on")
+        XCTAssertEqual(notice.body, "\(projectName): Remote Control requires a claude.ai subscription.")
+    }
+
+    func testASessionIsNamedByItsSidebarTitle() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        coordinator.sessionTitles = { [id = session.id] in [id: "Fix the relay"] }
+        drawIdle(on: terminal)
+        _ = try ask()
+
+        coordinator.handleRemoteControl()
+
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName) · Fix the relay\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    // MARK: - Which sessions
+
+    func testOnlyRunningClaudeSessionsAreTypedInto() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (claude, claudeTerminal) = try await openSession(coordinator)
+        let (codex, codexTerminal) = try await openSession(coordinator, agent: .codex)
+        let (ended, endedTerminal) = try await openSession(coordinator, state: .ended)
+        for terminal in [claudeTerminal, codexTerminal, endedTerminal] { drawIdle(on: terminal) }
+        let request = try ask()
+
+        coordinator.handleRemoteControl()
+
+        let typedCommand = try await waitUntil { !typed(claude).isEmpty }
+        XCTAssertTrue(typedCommand)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(typed(codex), "")
+        XCTAssertEqual(typed(ended), "")
+        XCTAssertEqual(coordinator.remoteControl.runs.keys.sorted(), [claude.id])
+        _ = request
+    }
+
+    func testNoClaudeSessionIsAnsweredAtOnce() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        _ = try await openSession(coordinator, agent: .codex)
+        let request = try ask()
+
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertTrue(result.ok)
+        XCTAssertEqual(result.message, "No Claude Code session is open in linkC.")
+    }
+
+    // MARK: - Busy sessions
+
+    /// A session still working is never typed into. The answer does not wait for it: it says the session is
+    /// in progress, and linkC goes on, typing once it is idle.
+    func testABusySessionIsAnsweredInProgressAndTypedIntoOnceIdle() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator, state: .working)
+        drawIdle(on: terminal)
+        let request = try ask()
+
+        coordinator.handleRemoteControl()
+        clock.advance(RemoteControl.answerWithin - 1)
+        coordinator.handleRemoteControl()
+        XCTAssertNil(try answer(to: request), "the answer waits for its deadline")
+        clock.advance(2)
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertTrue(result.ok, "in progress is not a failure")
+        XCTAssertEqual(result.message, """
+            1 Claude Code session is open in linkC.
+            \(projectName): still in progress; linkC keeps working on it and tells you if it fails
+            """)
+        XCTAssertEqual(typed(session), "")
+        XCTAssertFalse(coordinator.remoteControl.isEmpty, "linkC is still on it")
+
+        coordinator.store.updateState(id: session.id, to: .finished)
+        coordinator.handleRemoteControl()
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    func testASessionThatStaysBusyFailsLoudlyAfterTheOpeningPromptsWait() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator, state: .working)
+        drawIdle(on: terminal)
+        let request = try ask()
+        coordinator.handleRemoteControl()
+        clock.advance(RemoteControl.answerWithin + 1)
+        coordinator.handleRemoteControl()
+        XCTAssertNotNil(try answer(to: request))
+
+        clock.advance(AppCoordinator.pasteNegotiationTimeout)
+        coordinator.handleRemoteControl()
+
+        XCTAssertEqual(typed(session), "")
+        let notice = try XCTUnwrap(sink.deliveries.first)
+        XCTAssertEqual(notice.title, "linkC: Remote Control did not turn on")
+        XCTAssertEqual(notice.body, "\(projectName): still busy after 2 minutes")
+        XCTAssertTrue(coordinator.remoteControl.isEmpty)
+    }
+
+    /// A session that ends before it is typed into is a failure, said once.
+    func testASessionThatEndsFirstFailsAndIsReported() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator, state: .working)
+        drawIdle(on: terminal)
+        let request = try ask()
+        coordinator.handleRemoteControl()
+        coordinator.store.updateState(id: session.id, to: .ended)
+
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): failed: its session ended before Remote Control was on")
+        XCTAssertEqual(sink.deliveries.count, 1)
+        coordinator.handleRemoteControl()
+        XCTAssertEqual(sink.deliveries.count, 1, "told once")
+    }
+
+    // MARK: - Requests
+
+    /// A session already being turned on is not typed into a second time by another request: the new request
+    /// waits for the same run.
+    func testASecondRequestJoinsTheRunInProgress() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        let first = try ask()
+        coordinator.handleRemoteControl()
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand)
+
+        let second = try ask()
+        coordinator.handleRemoteControl()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(typed(session), "/remote-control \(projectName)\r", "typed once")
+
+        try draw("connected", on: terminal)
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+        for request in [first, second] {
+            XCTAssertEqual(try answer(to: request)?.message, "1 Claude Code session is open in linkC.\n\(projectName): connected")
+        }
+    }
+
+    func testARequestFromBeforeLinkCWasRunningIsRefused() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        let request = try ask(createdAt: clock.now().addingTimeInterval(-120))
+
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertFalse(result.ok)
+        XCTAssertTrue(result.message.contains("120 seconds old"), result.message)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(typed(session), "")
+    }
+
+    func testAnAnswerNobodyCollectedIsClearedAsRequestsAreAnswered() throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let old = try ask()
+        try requests.answer(old.id, with: .refused("no"))
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-600)],
+            ofItemAtPath: requests.directory.appendingPathComponent("\(old.id).result.json").path)
+        let fresh = try ask()
+
+        coordinator.handleRemoteControl()
+
+        XCTAssertNil(try answer(to: old), "the uncollected answer is cleared")
+        XCTAssertNotNil(try answer(to: fresh))
+    }
+
+    /// The sweep runs it: a request left in the folder is acted on by an ordinary pass.
+    func testASweepPassActsOnARequest() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        _ = try ask()
+
+        await coordinator.runSweepTickForTests()
+
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+}

@@ -531,6 +531,44 @@ extension TerminalSessionTests {
                         "the second delivery must wait for the first plan's submit, never interleave")
     }
 
+    /// A dialog is answered with bare keys: a digit or an arrow must not be followed by the Return a message gets.
+    func testAKeyPlanSendsEachKeyAloneWithAGapBetween() {
+        XCTAssertEqual(TerminalSession.keyPlan(for: ["\r"]), [.keys("\r")])
+        XCTAssertEqual(TerminalSession.keyPlan(for: ["\u{1b}[B", "\r"]),
+                       [.keys("\u{1b}[B"), .wait(milliseconds: TerminalSession.keyGapMilliseconds), .keys("\r")])
+        XCTAssertEqual(TerminalSession.keyPlan(for: []), [])
+    }
+
+    func testKeysReachTheChildAsTheyAreAndQueueBehindWhatIsAlreadyBeingSent() async throws {
+        let capture = FileManager.default.temporaryDirectory
+            .appendingPathComponent("terminal-keys-\(UUID().uuidString)")
+        let session = TerminalSession(id: "keys", cwd: FileManager.default.currentDirectoryPath, title: "cat")
+        try session.start(executable: "/bin/sh",
+                           args: ["-c", "stty raw -echo; printf '\\033[?2004h'; exec /usr/bin/tee '\(capture.path)'"],
+                           env: [:])
+        defer {
+            session.terminate()
+            try? FileManager.default.removeItem(at: capture)
+        }
+        for _ in 0..<100 {
+            if session.acceptsPaste { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session.acceptsPaste)
+
+        XCTAssertTrue(session.sendInput("text"))
+        XCTAssertTrue(session.sendKeys(["2", "\u{1b}[B"]))
+
+        try await Task.sleep(for: .milliseconds(TerminalSession.pasteSettleMilliseconds + 800))
+        XCTAssertEqual(try String(contentsOf: capture, encoding: .utf8), "text\r2\u{1b}[B",
+                       "the keys wait for the message's Return, and no Return follows them")
+    }
+
+    func testKeysSentToAnUnstartedSessionAreRefused() {
+        let session = TerminalSession(id: "keys-unstarted", cwd: "/tmp", title: "unstarted")
+        XCTAssertFalse(session.sendKeys(["\r"]))
+    }
+
     func testSendInputBeforeStartIsSafeNoOp() {
         let session = TerminalSession(id: "test-unstarted", cwd: "/tmp", title: "unstarted")
         // Calling sendInput on an unstarted session must be a safe no-op.

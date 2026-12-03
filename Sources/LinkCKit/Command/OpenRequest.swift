@@ -93,6 +93,13 @@ public struct OpenRequestStore: Sendable {
             .appendingPathComponent("handoff-requests", isDirectory: true))
     }
 
+    /// The folder `linkc_remote_control` leaves its requests in. A linkC that predates Remote Control never
+    /// reads it, so the request goes unanswered and the agent is told linkC may need updating.
+    public static var remoteControlApplicationSupport: OpenRequestStore {
+        OpenRequestStore(directory: applicationSupport.directory.deletingLastPathComponent()
+            .appendingPathComponent("remote-control-requests", isDirectory: true))
+    }
+
     private static let resultSuffix = ".result.json"
 
     private func requestURL(_ id: String) -> URL { directory.appendingPathComponent("\(id).json", isDirectory: false) }

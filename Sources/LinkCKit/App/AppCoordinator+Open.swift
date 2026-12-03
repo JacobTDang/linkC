@@ -70,7 +70,7 @@ extension AppCoordinator {
         requests.removeStaleResults(olderThan: Self.openAnswerMaxAge, now: now())
     }
 
-    private func write(_ result: OpenResult, to request: OpenRequest, in requests: OpenRequestStore) {
+    func write(_ result: OpenResult, to request: OpenRequest, in requests: OpenRequestStore) {
         do {
             try requests.answer(request.id, with: result)
         } catch {
@@ -79,7 +79,7 @@ extension AppCoordinator {
     }
 
     /// Why `request` is too old to act on, or nil while it is fresh.
-    private func staleRefusal(_ request: OpenRequest) -> OpenResult? {
+    func staleRefusal(_ request: OpenRequest) -> OpenResult? {
         let age = now().timeIntervalSince(request.createdAt)
         guard age > Self.openRequestMaxAge else { return nil }
         return .refused("the request is \(Int(age)) seconds old (linkC was not running to see it in time); run the command again")
@@ -171,6 +171,14 @@ extension AppCoordinator {
         return .opened(sessionId: session.id, message: "Opened \(request.agent.displayName) in a linkC window (\(name)).")
     }
 
+    /// Whether text may be typed into `session` now: idle, paste negotiated and settled, outside the
+    /// injection gap. What an opening prompt and a task brief wait for.
+    func isReadyForTyping(_ session: Session, terminal: TerminalSession) -> Bool {
+        let settled = terminal.acceptsPaste
+            && (terminal.pasteReadySince.map { now().timeIntervalSince($0) >= deliverySettle } ?? false)
+        return isIdle(session.state) && injectionGapElapsed(sessionId: session.id) && settled
+    }
+
     /// Types each waiting prompt into its session once the agent is ready for it: idle, paste negotiated
     /// and settled, outside the injection gap. The same readiness a task brief waits for. A prompt is also
     /// dropped, and the user told, when they type into the agent's ready composer first. A prompt whose
@@ -184,9 +192,7 @@ extension AppCoordinator {
                 NSLog("[linkC] the linkc prompt for %@ was not typed: its session ended first", id)
                 continue
             }
-            let settled = terminal.acceptsPaste
-                && (terminal.pasteReadySince.map { now().timeIntervalSince($0) >= deliverySettle } ?? false)
-            guard isIdle(session.state), injectionGapElapsed(sessionId: id), settled else {
+            guard isReadyForTyping(session, terminal: terminal) else {
                 if now().timeIntervalSince(prompt.since) > Self.pasteNegotiationTimeout {
                     openingPrompts[id] = nil
                     NSLog("[linkC] the linkc prompt for %@ was not typed: %@ was not ready for it within %.0fs",

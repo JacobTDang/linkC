@@ -332,10 +332,16 @@ public final class AppCoordinator {
     let openRequests: OpenRequestStore?
     /// Where `linkc_handoff` leaves its requests; nil turns handoff requests off.
     let handoffRequests: OpenRequestStore?
+    /// Where `linkc_remote_control` leaves its requests; nil turns Remote Control requests off.
+    let remoteControlRequests: OpenRequestStore?
+    /// What Remote Control is being turned on in, and the requests waiting for it (`AppCoordinator+RemoteControl.swift`).
+    var remoteControl = RemoteControlWork()
     /// Wakes a pass when the `linkc` command leaves a request.
     private var openRequestWatcher: FolderWatcher?
     /// Wakes a pass when `linkc_handoff` leaves a request.
     private var handoffRequestWatcher: FolderWatcher?
+    /// Wakes a pass when `linkc_remote_control` leaves a request.
+    private var remoteControlRequestWatcher: FolderWatcher?
     /// Prompts the `linkc` command asked for, by session id, waiting for their agent to be ready (`typeOpeningPrompts`).
     var openingPrompts: [String: OpeningPrompt] = [:]
     /// What the last relay pass found in each workspace, so choosing the next interval reads
@@ -388,6 +394,7 @@ public final class AppCoordinator {
         sidebarProjects: @escaping @MainActor @Sendable () -> [String] = { [] },
         openRequests: OpenRequestStore? = nil,
         handoffRequests: OpenRequestStore? = nil,
+        remoteControlRequests: OpenRequestStore? = nil,
         openCodeModels: @escaping OpenCodeModelLister = { folder in
             try await Task.detached {
                 try MCPServer.listOpenCodeModels(in: folder, timeout: AppCoordinator.openCodeModelListingTimeout)
@@ -435,6 +442,7 @@ public final class AppCoordinator {
         self.sidebarProjects = sidebarProjects
         self.openRequests = openRequests
         self.handoffRequests = handoffRequests
+        self.remoteControlRequests = remoteControlRequests
         self.openCodeModels = openCodeModels
         self.kiloModels = kiloModels
         self.openCodeConversations = openCodeConversations
@@ -597,6 +605,7 @@ public final class AppCoordinator {
             sidebarProjects: sidebarProjects,
             openRequests: .applicationSupport,
             handoffRequests: .handoffApplicationSupport,
+            remoteControlRequests: .remoteControlApplicationSupport,
             openCodeConversations: .live(timeout: AppCoordinator.openCodeModelListingTimeout),
             isWatching: isWatching
         )
@@ -713,6 +722,17 @@ public final class AppCoordinator {
                       handoffRequests.directory.path, String(describing: error))
             }
         }
+        if let remoteControlRequests {
+            do {
+                try remoteControlRequests.prepare()
+                remoteControlRequestWatcher = try FolderWatcher(directory: remoteControlRequests.directory) { [weak self] in
+                    Task { @MainActor in self?.sweepTicker?.wake() }
+                }
+            } catch {
+                NSLog("[linkC] the Remote Control request folder %@ can't be watched; requests are read on each sweep — %@",
+                      remoteControlRequests.directory.path, String(describing: error))
+            }
+        }
         // The ticker sleeps before its first pass. A folder where only an MCP server runs, or a sidebar
         // project with no session yet, may already hold tasks queued while linkC was not running, and the
         // `linkc` command may have left a request (it can be what launched linkC): serve them now, not an
@@ -722,7 +742,8 @@ public final class AppCoordinator {
             || !mcpWorkspaces().isEmpty
             || !sidebarProjects().isEmpty
             || openRequests.map({ !$0.pending().isEmpty }) == true
-            || handoffRequests.map({ !$0.pending().isEmpty }) == true {
+            || handoffRequests.map({ !$0.pending().isEmpty }) == true
+            || remoteControlRequests.map({ !$0.pending().isEmpty }) == true {
             ticker.wake()
         }
         if let modelListRefresher {
@@ -752,7 +773,7 @@ public final class AppCoordinator {
         TickCadence.interval(
             panelVisible: panelVisible,
             sessionStates: store.sessions.map(\.state),
-            hasRelayWork: !relayWork.isEmpty || !openingPrompts.isEmpty
+            hasRelayWork: !relayWork.isEmpty || !openingPrompts.isEmpty || !remoteControl.isEmpty
         )
     }
 
@@ -802,6 +823,7 @@ public final class AppCoordinator {
         }
         handleOpenRequests()
         typeOpeningPrompts()
+        handleRemoteControl()
         if let sharedBrowser { Task { await sharedBrowser.trackTabs() } }
         if panelVisible { await panelSweep?() }
     }
