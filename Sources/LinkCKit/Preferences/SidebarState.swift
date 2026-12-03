@@ -8,6 +8,8 @@ import Observation
 @Observable
 public final class SidebarState {
     public enum Section: String, Codable, CaseIterable, Sendable {
+        // `servers`, `cloud` and `usage` no longer have a section, but saved state may still name them:
+        // removing a case would fail the whole decode and reset every open section.
         case more, servers, cloud, usage, earlier
     }
 
