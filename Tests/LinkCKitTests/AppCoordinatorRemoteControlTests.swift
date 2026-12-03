@@ -29,10 +29,13 @@ private final class RemoteControlNoticeSink: NotificationSink, @unchecked Sendab
 @MainActor
 final class AppCoordinatorRemoteControlTests: XCTestCase {
     nonisolated(unsafe) private var tempDir: URL!
-    private let clock = RemoteControlTestClock()
+    /// Made as each test starts, not when XCTest makes the test objects: those are all made before the first test
+    /// runs, so in a slow suite a clock made then is behind the real clock by the time a late test reads it.
+    nonisolated(unsafe) private var clock: RemoteControlTestClock!
     private let sink = RemoteControlNoticeSink()
 
     override func setUpWithError() throws {
+        clock = RemoteControlTestClock()
         tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-rc-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     }
@@ -60,7 +63,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let settingsDir = tempDir.appendingPathComponent("settings")
         try? FileManager.default.createDirectory(at: settingsDir, withIntermediateDirectories: true)
-        let clock = clock
+        let clock: RemoteControlTestClock = clock
         return AppCoordinator(
             terminals: TerminalSessionManager(),
             hookServer: HookServer.forTesting(),
@@ -86,7 +89,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
     }
 
     private func waitUntil(_ predicate: @MainActor () -> Bool) async throws -> Bool {
-        for _ in 0..<200 {
+        for _ in 0..<TestWait.polls {
             if predicate() { return true }
             try await Task.sleep(for: .milliseconds(20))
         }
