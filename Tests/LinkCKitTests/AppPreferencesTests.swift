@@ -109,7 +109,7 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(prefs.agentModels.model(for: .codex, tier: .standard), "x-standard", "the tiers survive the bad key")
         XCTAssertFalse(prefs.agentModels.codeGraphEnabled)
         let problem = try XCTUnwrap(prefs.codeGraphProblem, "shown before anything is saved")
-        XCTAssertTrue(problem.contains("\"codeGraph\" is not true or false"), problem)
+        XCTAssertTrue(problem.contains("\"codeGraph\" is \"yes\", not true or false"), problem)
         XCTAssertNil(prefs.modelsSaveRefusal)
 
         prefs.agentModels.setCodeGraphEnabled(true)

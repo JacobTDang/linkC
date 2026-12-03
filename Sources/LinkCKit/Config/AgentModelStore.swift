@@ -190,13 +190,21 @@ public struct AgentModelStore: Sendable {
             if case .bool(let decoded) = value {
                 codeGraphEnabled = decoded
             } else {
-                codeGraphProblem = "\"codeGraph\" is not true or false"
+                codeGraphProblem = "\"codeGraph\" is \(Self.shown(value)), not true or false"
             }
         }
         let settings = AgentModelSettings(
             models: models, defaultTiers: defaultTiers, efforts: efforts, disabledAgents: disabledAgents,
             codeGraphEnabled: codeGraphEnabled)
         return (settings, top, codeGraphProblem)
+    }
+
+    /// `value` as JSON, cut to 40 characters, to name it in a message.
+    private static func shown(_ value: JSONValue) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let json = (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "a value that cannot be shown"
+        return json.count > 40 ? json.prefix(40) + "…" : json
     }
 
     /// Each stored effort as a `ReasoningEffort`. One this build does not know, a typo or the wrong
