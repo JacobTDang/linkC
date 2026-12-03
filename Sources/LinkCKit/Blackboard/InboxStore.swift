@@ -519,6 +519,17 @@ public final class InboxStore: Sendable {
         return stored
     }
 
+    /// What `createTask` refuses in a task's own text, with nothing stored: a prompt that begins with a frame
+    /// marker, and a `context` or `outputFormat` that does or is past its cap. A caller that would start an
+    /// agent for the task asks first, so a brief that cannot be recorded starts nothing. Returns the two fields
+    /// as they are stored.
+    public static func checkedBrief(
+        prompt: String, isQuestion: Bool = false, context: String?, outputFormat: String?
+    ) throws -> (context: String?, outputFormat: String?) {
+        guard !LinkCFrame.beginsWithMarker(prompt) else { throw InboxError.framedBody(field: isQuestion ? "question" : "prompt") }
+        return (try briefField(context, field: "context"), try briefField(outputFormat, field: "output_format"))
+    }
+
     /// Creates a task with an exclusive lease on `files`. A task with a verification starts in
     /// `gating`; linkC delivers it only after confirming its tests fail at base. Given the gate
     /// it already passed (a rerouted copy), it starts `queued` and keeps that gate. Refuses when
@@ -546,9 +557,8 @@ public final class InboxStore: Sendable {
         timeout: TimeInterval = 5.0
     ) throws -> TaskRecord {
         guard hop <= 2 else { throw InboxError.hopLimit(hop) }
-        guard !LinkCFrame.beginsWithMarker(prompt) else { throw InboxError.framedBody(field: isQuestion ? "question" : "prompt") }
-        let context = try Self.briefField(context, field: "context")
-        let outputFormat = try Self.briefField(outputFormat, field: "output_format")
+        let (context, outputFormat) = try Self.checkedBrief(prompt: prompt, isQuestion: isQuestion, context: context,
+                                                            outputFormat: outputFormat)
         if let reason = verification?.validationError { throw InboxError.invalidVerification(reason) }
         if let gate {
             guard let verification else { throw InboxError.invalidVerification("a gate needs a verification") }

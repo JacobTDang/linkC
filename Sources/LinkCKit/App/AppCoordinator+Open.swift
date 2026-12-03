@@ -121,6 +121,15 @@ extension AppCoordinator {
         if request.task != nil, request.prompt == nil {
             return .refused("a task needs a prompt")
         }
+        // The task's text is checked before an agent is started for it: recording it below would refuse the
+        // same text, but only after the session was opened, and opening a session is not free.
+        if request.task != nil, let prompt = request.prompt {
+            do {
+                _ = try InboxStore.checkedBrief(prompt: prompt, context: request.context, outputFormat: request.outputFormat)
+            } catch {
+                return .refused("the task could not be recorded: \(error.localizedDescription)")
+            }
+        }
         let tier: ModelTier?
         if let requested = request.tier {
             guard request.agent != .freebuff else {
