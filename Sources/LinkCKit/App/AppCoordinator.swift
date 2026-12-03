@@ -207,6 +207,10 @@ public final class AppCoordinator {
     /// `dispatchMessages` to the ids still `.queued` in that workspace's inbox, so a notice that
     /// is later delivered or expires is forgotten rather than tracked for the app's whole lifetime.
     var undeliveredNoticesReported: [String: Set<String>] = [:]
+    /// Messages already logged as held back until their session accepts paste, by message id, keyed by
+    /// workspace: the log says it once, not once a tick. Pruned by `dispatchMessages` like
+    /// `undeliveredNoticesReported`.
+    var messagesHeldForPaste: [String: Set<String>] = [:]
     /// Per workspace, the queued tasks whose delegator was told that a limit holds them, and the end
     /// the notice named. A task stays marked only while it is held, so one pass says it once and the
     /// next says nothing, until the end it was told moves.

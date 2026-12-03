@@ -841,6 +841,10 @@ extension AppCoordinator {
         if undeliveredNoticesReported[norm]?.isEmpty == true {
             undeliveredNoticesReported.removeValue(forKey: norm)
         }
+        messagesHeldForPaste[norm]?.formIntersection(stillQueued)
+        if messagesHeldForPaste[norm]?.isEmpty == true {
+            messagesHeldForPaste.removeValue(forKey: norm)
+        }
         forgetOpenCodeRefusals(in: norm, of: .message, keeping: stillQueued)
 
         guard !pending.isEmpty else { return false }
@@ -1012,6 +1016,15 @@ extension AppCoordinator {
                     NSLog("[linkC relay] dispatchMessages: session %@ child exited — leaving queued", sessionId)
                     break
                 }
+                // A batch of several lines goes out as one bracketed paste, as a task's brief does: to an agent
+                // that has not negotiated paste each line would be submitted on its own (and Claude can swallow
+                // the Return). Checked before the mark, so a held message stays queued and the next pass retries
+                // it; the messages behind it wait too, so none is delivered out of order.
+                let batchText = (batch + [message]).map(\.prompt).joined(separator: "\n")
+                if batchText.contains("\n"), !pasteSettled(sessionId: sessionId) {
+                    holdForPaste(message, session: group.session, workspacePath: norm, inboxStore: inboxStore)
+                    break
+                }
                 do {
                     try inboxStore.markMessageDelivered(id: message.id, timeout: Self.relayLockTimeout)
                 } catch {
@@ -1032,6 +1045,18 @@ extension AppCoordinator {
             injectMessageBatch(batch, into: group.session)
         }
         return false
+    }
+
+    /// Keeps `message` queued because `session` has not accepted bracketed paste yet. A message cannot be
+    /// failed for that: a completion line or a note would be lost, and the session may negotiate paste at
+    /// any time. It is logged once, and, like any message that cannot land, the user is told once when it has
+    /// waited five minutes.
+    private func holdForPaste(_ message: PendingMessage, session: Session, workspacePath: String, inboxStore: InboxStore) {
+        if messagesHeldForPaste[workspacePath, default: []].insert(message.id).inserted {
+            NSLog("[linkC relay] dispatchMessages: message %@ has several lines and %@ session %@ has not accepted bracketed paste — leaving queued",
+                  message.id, session.agentKind.displayName, session.id)
+        }
+        noteUndeliveredNotice(message, workspacePath: workspacePath, inboxStore: inboxStore)
     }
 
     /// Fails `message`, addressed to `addressee`, which has ended or left the workspace, and tells the
