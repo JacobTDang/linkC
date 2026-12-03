@@ -48,4 +48,11 @@ final class AgentUsageTests: XCTestCase {
                                  unavailableReason: "agy writes no local session records")
         XCTAssertTrue(unknown.isStale, "no observation at all must never read as fresh")
     }
+
+    func testAnUnavailableReadingIsAFailedReadOnlyWhenSaidSo() {
+        XCTAssertFalse(AgentUsage.unavailable(.codex, reason: "no session records found").readFailed)
+        XCTAssertTrue(AgentUsage.unavailable(.codex, reason: "record could not be read", failed: true).readFailed)
+        XCTAssertFalse(AgentUsage(agent: .codex, windows: [], planType: nil, observedAt: nil,
+                                  unavailableReason: "no session records found").readFailed)
+    }
 }

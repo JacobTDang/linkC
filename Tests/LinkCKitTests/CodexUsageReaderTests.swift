@@ -77,6 +77,27 @@ final class CodexUsageReaderTests: XCTestCase {
         XCTAssertEqual(noLimits.unavailableReason, "no rate-limit record in the 5 newest sessions")
     }
 
+    /// A rate-limit record the reader cannot decode is a failed read, which the usage list shows as an
+    /// error. A missing directory, no records, or no rate-limit record is only nothing to show.
+    func testOnlyAnUnreadableRecordIsAFailedRead() throws {
+        XCTAssertFalse(CodexUsageReader(sessionsDirectory: dir.appendingPathComponent("nope")).read().readFailed)
+        XCTAssertFalse(CodexUsageReader(sessionsDirectory: dir).read().readFailed)
+
+        try write("rollout-a.jsonl", ["{\"type\":\"other\"}"], modified: Date())
+        XCTAssertFalse(CodexUsageReader(sessionsDirectory: dir).read().readFailed)
+
+        try write("rollout-b.jsonl", ["{\"payload\":{\"rate_limits\":\"not a record\"}}"], modified: Date())
+        let malformed = CodexUsageReader(sessionsDirectory: dir).read()
+        XCTAssertTrue(malformed.readFailed)
+        XCTAssertEqual(malformed.unavailableReason, "rate-limit record could not be read")
+        XCTAssertTrue(malformed.windows.isEmpty)
+    }
+
+    func testAReadableRecordIsNotAFailedRead() throws {
+        try write("rollout-a.jsonl", [record], modified: Date())
+        XCTAssertFalse(CodexUsageReader(sessionsDirectory: dir).read().readFailed)
+    }
+
     func testARecordNearTheTailBoundaryIsStillFound() throws {
         let filler = String(repeating: "{\"type\":\"filler\"}\n", count: 4000)
         try write("rollout-big.jsonl", [filler, record], modified: Date())

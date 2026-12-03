@@ -41,7 +41,7 @@ public struct CodexUsageReader: Sendable {
             case .found(let rateLimits):
                 return usage(from: rateLimits, observedAt: modified)
             case .malformed:
-                return unavailable("rate-limit record could not be read")
+                return unavailable("rate-limit record could not be read", failed: true)
             case .notFound:
                 continue
             }
@@ -239,8 +239,8 @@ public struct CodexUsageReader: Sendable {
         }
     }
 
-    private func unavailable(_ reason: String) -> AgentUsage {
-        AgentUsage(agent: .codex, windows: [], planType: nil, observedAt: nil, unavailableReason: reason)
+    private func unavailable(_ reason: String, failed: Bool = false) -> AgentUsage {
+        .unavailable(.codex, reason: reason, failed: failed)
     }
 
     // MARK: - Wire shapes
