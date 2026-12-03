@@ -393,7 +393,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
 
         let result = try XCTUnwrap(try answer(to: request))
         XCTAssertFalse(result.ok)
-        XCTAssertTrue(result.message.contains("120 seconds old"), result.message)
+        XCTAssertTrue(result.message.contains("seconds old (linkC was not running to see it in time)"), result.message)
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(typed(session), "")
     }

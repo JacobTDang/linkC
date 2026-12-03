@@ -33,8 +33,8 @@ final class RemoteControlTests: XCTestCase {
 
     // MARK: - Keys
 
-    private func dialog(enable: Int = 0, number: Int? = 1, highlighted: Int?, count: Int = 2) -> RemoteControlScreen.Dialog {
-        .init(enableIndex: enable, enableNumber: number, highlightedIndex: highlighted, optionCount: count)
+    private func dialog(enable: Int = 0, number: Int? = 1, highlighted: Int?) -> RemoteControlScreen.Dialog {
+        .init(enableIndex: enable, enableNumber: number, highlightedIndex: highlighted)
     }
 
     func testEnterAnswersADialogWhoseEnableOptionIsHighlighted() {
@@ -51,7 +51,7 @@ final class RemoteControlTests: XCTestCase {
     func testArrowsThenEnterAnswerADialogWithNoNumbers() {
         XCTAssertEqual(dialog(number: nil, highlighted: 1).keysToEnable, [.up, .enter])
         XCTAssertEqual(dialog(enable: 1, number: nil, highlighted: 0).keysToEnable, [.down, .enter])
-        XCTAssertEqual(dialog(enable: 2, number: nil, highlighted: 0, count: 3).keysToEnable, [.down, .down, .enter])
+        XCTAssertEqual(dialog(enable: 2, number: nil, highlighted: 0).keysToEnable, [.down, .down, .enter])
     }
 
     /// Nothing says where the pointer is, so no key is chosen: pressing Enter might turn Remote Control down.
@@ -136,8 +136,8 @@ final class RemoteControlTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
     private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
     private let sessionName = "linkC · Claude"
-    private let enabled = RemoteControlScreen.Reading.dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 0, optionCount: 2))
-    private let neverMindHighlighted = RemoteControlScreen.Reading.dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 1, optionCount: 2))
+    private let enabled = RemoteControlScreen.Reading.dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 0))
+    private let neverMindHighlighted = RemoteControlScreen.Reading.dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 1))
 
     private func newRun(baseline: RemoteControlScreen.Reading = .nothing) -> RemoteControlRun {
         RemoteControlRun(name: sessionName, startedAt: start, baseline: baseline)
@@ -254,7 +254,7 @@ final class RemoteControlTests: XCTestCase {
 
     func testADialogWhoseHighlightCannotBeReadFailsWithoutPressingAnything() {
         var run = newRun()
-        let unreadable = RemoteControlScreen.Reading.dialog(.init(enableIndex: 0, enableNumber: nil, highlightedIndex: nil, optionCount: 2))
+        let unreadable = RemoteControlScreen.Reading.dialog(.init(enableIndex: 0, enableNumber: nil, highlightedIndex: nil))
         _ = run.advance(reading: .nothing, isReadyToType: true, now: at(0))
         _ = run.advance(reading: unreadable, isReadyToType: true, now: at(2))
         XCTAssertEqual(run.advance(reading: unreadable, isReadyToType: true, now: at(3)), .none)

@@ -31,13 +31,11 @@ public enum RemoteControlScreen {
         public let enableNumber: Int?
         /// The option the pointer is on; nil when no option has one.
         public let highlightedIndex: Int?
-        public let optionCount: Int
 
-        public init(enableIndex: Int, enableNumber: Int?, highlightedIndex: Int?, optionCount: Int) {
+        public init(enableIndex: Int, enableNumber: Int?, highlightedIndex: Int?) {
             self.enableIndex = enableIndex
             self.enableNumber = enableNumber
             self.highlightedIndex = highlightedIndex
-            self.optionCount = optionCount
         }
     }
 
@@ -128,8 +126,7 @@ public enum RemoteControlScreen {
         return Dialog(
             enableIndex: ordered.firstIndex(of: enable) ?? 0,
             enableNumber: options[enable].number,
-            highlightedIndex: ordered.firstIndex { options[$0].hasPointer },
-            optionCount: ordered.count)
+            highlightedIndex: ordered.firstIndex { options[$0].hasPointer })
     }
 
     private static func isStatusPanel(_ texts: [String]) -> Bool {

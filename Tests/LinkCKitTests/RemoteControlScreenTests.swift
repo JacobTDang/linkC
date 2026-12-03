@@ -89,12 +89,12 @@ final class RemoteControlScreenTests: XCTestCase {
 
     func testTheDialogWithEnableHighlightedIsRead() throws {
         XCTAssertEqual(RemoteControlScreen.read(try screen("dialog")),
-                       .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 0, optionCount: 2)))
+                       .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 0)))
     }
 
     func testTheDialogWithNeverMindHighlightedIsRead() throws {
         XCTAssertEqual(RemoteControlScreen.read(try screen("dialog-never-mind-highlighted")),
-                       .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 1, optionCount: 2)))
+                       .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 1)))
     }
 
     /// A dialog that does not number its options is answered with the arrow keys, so which row carries
@@ -102,17 +102,17 @@ final class RemoteControlScreenTests: XCTestCase {
     func testADialogWithNoNumbersIsRead() {
         let rows = ["  Enable Remote Control?", "  ❯ Enable Remote Control", "    Never mind", "  Enter to confirm"]
         XCTAssertEqual(RemoteControlScreen.read(rows),
-                       .dialog(.init(enableIndex: 0, enableNumber: nil, highlightedIndex: 0, optionCount: 2)))
+                       .dialog(.init(enableIndex: 0, enableNumber: nil, highlightedIndex: 0)))
         let other = ["  Enable Remote Control?", "    Enable Remote Control", "  ❯ Never mind", "  Enter to confirm"]
         XCTAssertEqual(RemoteControlScreen.read(other),
-                       .dialog(.init(enableIndex: 0, enableNumber: nil, highlightedIndex: 1, optionCount: 2)))
+                       .dialog(.init(enableIndex: 0, enableNumber: nil, highlightedIndex: 1)))
     }
 
     /// With no pointer on either row nothing says which option is highlighted. The reading says so, rather than guess.
     func testADialogWithNoPointerHasNoHighlight() {
         let rows = ["  Enable Remote Control?", "  1. Enable Remote Control", "  2. Never mind", "  Enter to confirm"]
         XCTAssertEqual(RemoteControlScreen.read(rows),
-                       .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: nil, optionCount: 2)))
+                       .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: nil)))
     }
 
     /// The same two rows printed in the conversation, above a live input box, are not a dialog.
@@ -143,7 +143,7 @@ final class RemoteControlScreenTests: XCTestCase {
     func testTheDialogIsNotAStatusPanelAndTheReverse() throws {
         XCTAssertNotEqual(RemoteControlScreen.read(try screen("dialog")), .statusPanel)
         XCTAssertNotEqual(RemoteControlScreen.read(try screen("status-panel")),
-                          .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 0, optionCount: 2)))
+                          .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 0)))
     }
 
     func testTheWordsDisconnectAndRemoteControlInTheTranscriptAreNotAStatusPanel() {
