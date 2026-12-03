@@ -396,7 +396,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         let (codex, codexTerminal) = try await openSession(coordinator, agent: .codex)
         let (ended, endedTerminal) = try await openSession(coordinator, state: .ended)
         for terminal in [claudeTerminal, codexTerminal, endedTerminal] { drawIdle(on: terminal) }
-        let request = try ask()
+        _ = try ask()
 
         coordinator.handleRemoteControl()
 
@@ -406,7 +406,6 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         XCTAssertEqual(typed(codex), "")
         XCTAssertEqual(typed(ended), "")
         XCTAssertEqual(coordinator.remoteControl.runs.keys.sorted(), [claude.id])
-        _ = request
     }
 
     func testNoClaudeSessionIsAnsweredAtOnce() async throws {
@@ -476,8 +475,9 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         XCTAssertTrue(coordinator.remoteControl.isEmpty)
     }
 
-    /// A session that ends before it is typed into is a failure, said once.
-    func testASessionThatEndsFirstFailsAndIsReported() async throws {
+    /// A session that ends before it is typed into, or the user closes, is not a failure to tell the user about:
+    /// the answer says it was closed and nothing else is said.
+    func testASessionThatEndsFirstIsReportedClosedWithNoNotice() async throws {
         let coordinator = makeCoordinator()
         defer { stopAll(coordinator) }
         let (session, terminal) = try await openSession(coordinator, state: .working)
@@ -490,10 +490,30 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
 
         let result = try XCTUnwrap(try answer(to: request))
         XCTAssertFalse(result.ok)
-        XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): failed: its session ended before Remote Control was on")
-        XCTAssertEqual(sink.deliveries.count, 1)
+        XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): failed: session closed")
+        XCTAssertTrue(sink.deliveries.isEmpty)
+        XCTAssertTrue(coordinator.remoteControl.isEmpty)
+    }
+
+    func testASessionTheUserClosesMidRunIsReportedClosedWithNoNotice() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        let request = try ask()
         coordinator.handleRemoteControl()
-        XCTAssertEqual(sink.deliveries.count, 1, "told once")
+        let typedCommand = try await waitUntil { !typed(session).isEmpty }
+        XCTAssertTrue(typedCommand)
+
+        coordinator.stopSession(session.id)
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertFalse(result.ok)
+        XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): failed: session closed")
+        XCTAssertTrue(sink.deliveries.isEmpty)
+        coordinator.handleRemoteControl()
+        XCTAssertTrue(sink.deliveries.isEmpty)
     }
 
     // MARK: - Requests
@@ -521,6 +541,38 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         for request in [first, second] {
             XCTAssertEqual(try answer(to: request)?.message, "1 Claude Code session is open in linkC.\n\(projectName): connected")
         }
+    }
+
+    /// A run that is done is still what an unanswered request reports: a request arriving before that one is
+    /// answered keeps the run, instead of starting another whose result would replace it.
+    func testANewRequestKeepsTheFinishedRunAnUnansweredRequestStillReferences() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (first, firstTerminal) = try await openSession(coordinator)
+        let (_, busyTerminal) = try await openSession(coordinator, state: .working)
+        drawIdle(on: firstTerminal)
+        drawIdle(on: busyTerminal)
+        let early = try ask()
+        coordinator.handleRemoteControl()
+        let typedCommand = try await waitUntil { typed(first) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand)
+        try draw("connected", on: firstTerminal)
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+        let finished = try XCTUnwrap(coordinator.remoteControl.runs[first.id])
+        XCTAssertEqual(finished.outcome, .connected)
+        XCTAssertNil(try answer(to: early), "the other session is still busy")
+
+        _ = try ask()
+        coordinator.handleRemoteControl()
+
+        XCTAssertEqual(coordinator.remoteControl.runs[first.id], finished, "the run is kept, not replaced")
+        clock.advance(RemoteControl.answerWithin)
+        coordinator.handleRemoteControl()
+        let message = try XCTUnwrap(try answer(to: early)).message
+        XCTAssertTrue(message.contains("\(projectName): connected"), message)
+        XCTAssertFalse(message.contains("already connected"), message)
+        XCTAssertEqual(typed(first), "/remote-control \(projectName)\r", "typed once")
     }
 
     func testARequestFromBeforeLinkCWasRunningIsRefused() async throws {
@@ -567,5 +619,16 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
 
         let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
         XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    /// Like the open and handoff folders, the request folder is watched while linkC runs and not after it quits.
+    func testShuttingDownStopsWatchingTheRequestFolder() throws {
+        let coordinator = makeCoordinator()
+        try coordinator.start()
+        XCTAssertNotNil(coordinator.remoteControlRequestWatcher, "watched while linkC runs")
+
+        coordinator.shutdown()
+
+        XCTAssertNil(coordinator.remoteControlRequestWatcher)
     }
 }

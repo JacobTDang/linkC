@@ -331,8 +331,6 @@ final class RemoteControlTests: XCTestCase {
         XCTAssertEqual(run.advance(reading: enabled, isReadyToType: true, now: at(3)), .press([.enter]))
     }
 
-    // MARK: The panel, the wait and a failure left from before
-
     // MARK: The panel a connected session opens
 
     /// With the pill a bare `/rc` the check before typing misses a live connection, so the panel is where

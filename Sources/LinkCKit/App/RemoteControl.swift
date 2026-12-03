@@ -83,11 +83,13 @@ public enum RemoteControl {
     public static let dialogAnswers = 2
     /// How long a failure that was already on screen before the command was typed is taken for an old one.
     public static let staleFailureGrace: TimeInterval = 5
-    /// How long linkC holds a request open before it answers with what is known, so the answer lands
-    /// inside `answerTimeout`.
-    public static let answerWithin: TimeInterval = 25
+    /// How long linkC holds a request open before it answers with what is known: the wait of the handoff tool,
+    /// which leaves `answerTimeout` ten seconds for a sweep that runs late.
+    public static let answerWithin: TimeInterval = 20
     /// How long the tool waits for linkC's answer.
     public static let answerTimeout: TimeInterval = 30
+    /// Why a run ends when its session is gone, closed by the user or ended on its own.
+    public static let sessionClosed = "session closed"
 
     /// The name a session shows on the other device: its project, then its title when it has one. The name
     /// is pasted into a composer on one line, so a title that spans lines or pads itself is kept to one, and

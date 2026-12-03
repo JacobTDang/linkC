@@ -172,15 +172,11 @@ hand off work and share context with each other:
 | `linkc_get_models`, `linkc_switch_model` | List the models each agent offers (with the tier using each, agy's quota pool and the active limits), or change one. With `task_id`, `linkc_switch_model` changes the worker holding that task. |
 | `linkc_get_usage_status` | Show the usage each agent has left. |
 
-`linkc_remote_control` types `/remote-control <project> · <session title>` into each running Claude Code
-session once it is idle, and accepts the one-time "Enable Remote Control" dialog the first time. It reaches only
-the sessions linkC runs in its own terminals, not Claude Code started anywhere else. The tool returns one line
-per session; a session still busy when the call returns is listed as in progress, linkC types into it once it
-is idle, and any failure also appears as a notification. linkC reads each session's screen for the result: the
-`/remote-control is active` line in the conversation, or the `/rc` pill in the footer. A session whose screen
-already shows it connected is left alone. When the screen does not say (a compact footer draws just `rc`), the
-command opens the panel a connected session shows, and linkC closes it with Escape and reports the session as
-already connected.
+`linkc_remote_control` types `/remote-control <project> · <session title>` into each running Claude Code session
+once it is idle, and accepts the first-run "Enable Remote Control" dialog for you. It reaches only the Claude Code
+sessions linkC runs in its own terminals, not Claude Code started anywhere else. The tool returns one line per
+session. A session still busy when the call returns is listed as in progress; a failure is in the result, or a
+notification if it comes after.
 
 linkC delivers tasks and messages by typing them into the receiving agent's terminal — every
 message queued for one agent goes in as a single paste. A task can carry a model tier (light,

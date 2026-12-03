@@ -341,7 +341,7 @@ public final class AppCoordinator {
     /// Wakes a pass when `linkc_handoff` leaves a request.
     private var handoffRequestWatcher: FolderWatcher?
     /// Wakes a pass when `linkc_remote_control` leaves a request.
-    private var remoteControlRequestWatcher: FolderWatcher?
+    private(set) var remoteControlRequestWatcher: FolderWatcher?
     /// Prompts the `linkc` command asked for, by session id, waiting for their agent to be ready (`typeOpeningPrompts`).
     var openingPrompts: [String: OpeningPrompt] = [:]
     /// What the last relay pass found in each workspace, so choosing the next interval reads
@@ -904,6 +904,8 @@ public final class AppCoordinator {
         openRequestWatcher = nil
         handoffRequestWatcher?.stop()
         handoffRequestWatcher = nil
+        remoteControlRequestWatcher?.stop()
+        remoteControlRequestWatcher = nil
         modelListRefresher?.stop()
         hookServer.stop()
         statusLines.sweep()

@@ -84,7 +84,10 @@ final class MCPServerRemoteControlTests: XCTestCase {
         XCTAssertEqual(srv.remoteControlRequests.directory, OpenRequestStore.remoteControlApplicationSupport.directory)
         XCTAssertNotEqual(srv.remoteControlRequests.directory, srv.handoffRequests.directory)
         XCTAssertEqual(srv.remoteControlAnswerWait.timeout, RemoteControl.answerTimeout)
-        XCTAssertGreaterThan(RemoteControl.answerTimeout, RemoteControl.answerWithin, "linkC answers before the tool gives up")
+        XCTAssertEqual(RemoteControl.answerWithin, 20, "the wait of the handoff tool and the linkc command")
+        XCTAssertEqual(RemoteControl.answerTimeout, 30)
+        XCTAssertGreaterThanOrEqual(RemoteControl.answerTimeout - RemoteControl.answerWithin, 10,
+                                    "a sweep late by seconds still answers before the tool gives up")
     }
 
     func testTheAnswerIsReturnedAsTheToolResult() throws {

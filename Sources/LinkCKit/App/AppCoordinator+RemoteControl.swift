@@ -46,9 +46,11 @@ extension AppCoordinator {
             }
             let targets = RemoteControl.targets(among: store.sessions)
             let titles = sessionTitles?() ?? [:]
+            let reported = Set(remoteControl.answers.flatMap(\.sessionIds))
             for session in targets {
                 // A session already being turned on is not typed into again: this request waits for the same run.
-                if let running = remoteControl.runs[session.id], running.outcome == nil { continue }
+                // A run an unanswered request still reports is kept too, done or not: a new run would change what it says.
+                if let running = remoteControl.runs[session.id], running.outcome == nil || reported.contains(session.id) { continue }
                 let baseline = terminals.session(id: session.id).map { RemoteControlScreen.read($0.screenSnapshot().rows) } ?? .nothing
                 remoteControl.runs[session.id] = RemoteControlRun(
                     name: RemoteControl.name(cwd: session.cwd, title: titles[session.id]), startedAt: now(), baseline: baseline)
@@ -66,32 +68,32 @@ extension AppCoordinator {
         }
     }
 
-    /// One look at a session: reads its screen, does what the run says, and tells the user if the run failed.
+    /// One look at a session: reads its screen, does what the run says, and tells the user if the run failed. A
+    /// session that is gone ends its run with no notice: whoever closed it knows.
     private func advance(_ run: inout RemoteControlRun, sessionId id: String) {
-        let session = store.session(id: id)
-        if let session, session.state != .ended, let terminal = terminals.session(id: id) {
-            let reading = RemoteControlScreen.read(terminal.screenSnapshot().rows)
-            switch run.advance(reading: reading, isReadyToType: isReadyForTyping(session, terminal: terminal), now: now()) {
-            case .none:
-                break
-            case .type(let command):
-                if terminals.sendInput(sessionId: id, text: command) {
-                    recordInjection(sessionId: id, text: command)
-                } else {
-                    run.fail("the command did not reach its terminal")
-                }
-            case .press(let keys):
-                if !terminal.sendKeys(keys.map(\.sequence)) {
-                    NSLog("[linkC] the keys for Remote Control's dialog did not reach %@'s terminal", id)
-                    run.fail("the keys did not reach its terminal")
-                }
+        guard let session = store.session(id: id), session.state != .ended, let terminal = terminals.session(id: id) else {
+            run.fail(RemoteControl.sessionClosed)
+            return
+        }
+        let reading = RemoteControlScreen.read(terminal.screenSnapshot().rows)
+        switch run.advance(reading: reading, isReadyToType: isReadyForTyping(session, terminal: terminal), now: now()) {
+        case .none:
+            break
+        case .type(let command):
+            if terminals.sendInput(sessionId: id, text: command) {
+                recordInjection(sessionId: id, text: command)
+            } else {
+                run.fail("the command did not reach its terminal")
             }
-        } else {
-            run.fail("its session ended before Remote Control was on")
+        case .press(let keys):
+            if !terminal.sendKeys(keys.map(\.sequence)) {
+                NSLog("[linkC] the keys for Remote Control's dialog did not reach %@'s terminal", id)
+                run.fail("the keys did not reach its terminal")
+            }
         }
         if case .failed(let reason) = run.outcome {
             NSLog("[linkC] Remote Control did not turn on in %@ — %@", run.name, reason)
-            notifications.post(title: "linkC: Remote Control did not turn on", body: "\(run.name): \(reason)", project: session?.cwd)
+            notifications.post(title: "linkC: Remote Control did not turn on", body: "\(run.name): \(reason)", project: session.cwd)
         }
     }
 
