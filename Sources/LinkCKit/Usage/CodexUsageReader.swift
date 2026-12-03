@@ -202,7 +202,8 @@ public struct CodexUsageReader: Sendable {
                 _ = try ReportedPercent.whole(window.usedPercent)
             } catch {
                 return AgentUsage(agent: .codex, windows: [], planType: rateLimits.planType, observedAt: observedAt,
-                                  unavailableReason: "the newest rate-limit record cannot be read — \(error.localizedDescription)")
+                                  unavailableReason: "the newest rate-limit record cannot be read — \(error.localizedDescription)",
+                                  readFailed: true)
             }
         }
         var windows: [UsageWindow] = []

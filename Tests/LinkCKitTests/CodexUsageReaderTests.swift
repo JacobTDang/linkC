@@ -55,6 +55,23 @@ final class CodexUsageReaderTests: XCTestCase {
                        usage.unavailableReason ?? "no reason")
     }
 
+    /// A record whose figure is out of range is a record linkC could not read, so it is a failed read
+    /// the usage list shows as an error, whichever window carries the figure.
+    func testARecordWithAnOutOfRangeFigureIsAFailedRead() throws {
+        let figures = [("\"used_percent\":23.0", "\"used_percent\":1e30"),
+                       ("\"used_percent\":39.0", "\"used_percent\":250.0")]
+        for (original, replacement) in figures {
+            try write("rollout-a.jsonl", [record.replacingOccurrences(of: original, with: replacement)], modified: Date())
+
+            let usage = CodexUsageReader(sessionsDirectory: dir).read()
+
+            XCTAssertTrue(usage.readFailed, replacement)
+            XCTAssertTrue(usage.windows.isEmpty, replacement)
+            XCTAssertEqual(usage.unavailableReason?.hasPrefix("the newest rate-limit record cannot be read — "), true,
+                           usage.unavailableReason ?? "no reason")
+        }
+    }
+
     func testEachFailureModeNamesItself() throws {
         let missing = CodexUsageReader(sessionsDirectory: dir.appendingPathComponent("nope")).read()
         XCTAssertNotNil(missing.unavailableReason)
