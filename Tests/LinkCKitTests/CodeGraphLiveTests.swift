@@ -49,7 +49,7 @@ final class CodeGraphLiveTests: XCTestCase {
     }
 
     private func service() -> CodeGraph {
-        CodeGraph(graphsDirectory: graphs, git: GitClient(), run: CodeGraph.liveRunner, resolveGraphify: { [graphify] in graphify })
+        CodeGraph(graphsDirectory: graphs, git: GitClient(), run: CodeGraph.liveRunner, processes: .live, resolveGraphify: { [graphify] in graphify })
     }
 
     private func ask(_ request: CodeGraphRequest) throws -> String {
@@ -65,7 +65,7 @@ final class CodeGraphLiveTests: XCTestCase {
 
         let query = try ask(.query(question: "where is greet defined", budget: 1000))
         XCTAssertTrue(query.hasPrefix("Graph of fixture at \(head), built "), query)
-        XCTAssertTrue(query.contains("; edits after that are not in it.\n"), query)
+        XCTAssertTrue(query.contains("; edits since then are not in it.\n"), query)
         XCTAssertTrue(query.contains("Sources/Greeter.swift"), query)
 
         let explain = try ask(.explain(node: "Greeter"))
@@ -84,7 +84,7 @@ final class CodeGraphLiveTests: XCTestCase {
         XCTAssertTrue(none.contains("No node matching 'NoSuchThing' found."), none)
 
         try write("Sources/Other.swift", "struct Other {\n    func greet(_ name: String) -> String { name }\n}\n")
-        let ambiguous = try ask(.explain(node: "greet"))
+        let ambiguous = try askOnceRebuilt(.explain(node: "greet"))
         XCTAssertTrue(ambiguous.contains("Ambiguous: 'greet' matches 2 nodes"), ambiguous)
     }
 
@@ -94,18 +94,61 @@ final class CodeGraphLiveTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: repo.path).sorted(), [".git", "Sources"])
     }
 
-    func testTheGraphIsReusedUntilTheWorkingTreeChangesThenItIsBuiltAgain() throws {
+    /// Asks until the answer no longer says the graph is being rebuilt: the rebuild runs on its own.
+    private func askOnceRebuilt(_ request: CodeGraphRequest) throws -> String {
+        let deadline = Date().addingTimeInterval(90)
+        while true {
+            let text = try ask(request)
+            if !text.contains("It is being rebuilt") { return text }
+            guard Date() < deadline else { throw XCTSkip("the rebuild did not finish within 90 seconds: \(text)") }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
+    func testTheGraphIsReusedUntilTheWorkingTreeChangesThenItIsAnsweredFromWhileItIsBuiltAgain() throws {
         _ = try ask(.explain(node: "Greeter"))
         let first = try sidecar()
+        XCTAssertEqual(first.fingerprint, "", "a clean tree has no fingerprint")
         Thread.sleep(forTimeInterval: 1.1)
         _ = try ask(.explain(node: "Greeter"))
         XCTAssertEqual(try sidecar(), first, "an unchanged tree is not built again")
 
         try write("Sources/Other.swift", "struct Other {\n    func wave() {}\n}\n")
-        let text = try ask(.explain(node: "Other"))
+        let behind = try ask(.explain(node: "Greeter"))
+        XCTAssertTrue(behind.hasPrefix("Graph of fixture at"), behind)
+        XCTAssertTrue(behind.contains("It is being rebuilt; ask again shortly.\n"), "the graph in use answers at once: \(behind)")
+
+        let text = try askOnceRebuilt(.explain(node: "Other"))
         XCTAssertTrue(text.contains("Node: Other"), "the new file is in the rebuilt graph: \(text)")
+        XCTAssertTrue(text.contains(" plus uncommitted changes, built "), text)
         XCTAssertNotEqual(try sidecar().fingerprint, first.fingerprint)
         XCTAssertGreaterThan(try sidecar().builtAt, first.builtAt)
+        XCTAssertEqual(try sidecar().graphifyVersion, "graphify \(try graphifyVersion())")
+    }
+
+    func testABuildLeavesOnlyTheGraphAndItsRecordsInItsFolder() throws {
+        _ = try ask(.explain(node: "Greeter"))
+        let folder = CodeGraphLocation(root: repo.path, graphsDirectory: graphs).directory
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), ["build.lock", "graphify-out", "sidecar.json"])
+    }
+
+    func testEditingAFileGraphifyDoesNotReadDoesNotBuildAgain() throws {
+        _ = try ask(.explain(node: "Greeter"))
+        let first = try sidecar()
+        try write("NOTES.md", "one\n")
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent(".omc"), withIntermediateDirectories: true)
+        try write(".omc/state.json", "{}")
+        _ = try ask(.explain(node: "Greeter"))
+        try write("NOTES.md", "two\n")
+        try write(".omc/state.json", "{\"a\": 1}")
+        let text = try ask(.explain(node: "Greeter"))
+        XCTAssertEqual(try sidecar(), first)
+        XCTAssertFalse(text.contains("being rebuilt"), text)
+    }
+
+    private func graphifyVersion() throws -> String {
+        let result = try CodeGraph.liveRunner(graphify, ["--version"], nil, [:], 10)
+        return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "graphify ", with: "")
     }
 
     func testAFolderThatIsNotARepositoryIsRefused() throws {

@@ -54,10 +54,15 @@ final class CodeGraphRequestTests: XCTestCase {
     }
 
     func testABudgetThatIsNotAPositiveWholeNumberIsRefused() {
-        let budgets: [Any] = [0, -5, 2.5, "10"]
+        let budgets: [Any] = [0, -5, 8001, 100_000, 2.5, "10"]
         for budget in budgets {
-            XCTAssertEqual(refusal(["question": "q", "budget": budget]), "budget must be a whole number of tokens above 0", "\(budget)")
+            XCTAssertEqual(refusal(["question": "q", "budget": budget]), "budget must be a whole number of tokens from 1 to 8000", "\(budget)")
         }
+    }
+
+    func testTheBudgetRangeIsOneToEightThousand() throws {
+        XCTAssertEqual(try CodeGraphRequest.parse(["question": "q", "budget": 1]), .query(question: "q", budget: 1))
+        XCTAssertEqual(try CodeGraphRequest.parse(["question": "q", "budget": 8000]), .query(question: "q", budget: 8000))
     }
 
     /// Graphify reads an argument that starts with a dash as an option: `--graph` would point it at another file.

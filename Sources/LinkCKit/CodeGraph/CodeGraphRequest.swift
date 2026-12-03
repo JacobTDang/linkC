@@ -64,10 +64,14 @@ public enum CodeGraphRequest: Equatable, Sendable {
         return value
     }
 
+    /// The most tokens a `query` answer may ask for. Graphify honours any number, and a large one returns an answer
+    /// far larger than a session wants to read.
+    public static let budgetRange = 1...8000
+
     private static func budget(in arguments: [String: Any]) throws -> Int? {
         guard let raw = arguments["budget"] else { return nil }
-        guard let budget = raw as? Int, budget > 0 else {
-            throw LinkCError.server("budget must be a whole number of tokens above 0")
+        guard let budget = raw as? Int, budgetRange.contains(budget) else {
+            throw LinkCError.server("budget must be a whole number of tokens from \(budgetRange.lowerBound) to \(budgetRange.upperBound)")
         }
         return budget
     }

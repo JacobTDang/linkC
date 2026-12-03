@@ -7,6 +7,7 @@ extension MCPServer {
     /// found. Both are read on every list: the setting comes from `models.json`, which the app rewrites.
     func codeGraphToolDefinitions() -> [[String: Any]] {
         guard modelSettings().codeGraphEnabled, codeGraph.resolveGraphify() != nil else { return [] }
+        let budgets = CodeGraphRequest.budgetRange
         return [[
             "name": Self.codeGraphToolName,
             "description": "Use this BEFORE grepping or reading files to find where something is defined, what calls it, how two parts connect, or what a change affects; then read only the files it names. It can miss some callers, so confirm with a search before changing a signature.",
@@ -22,7 +23,7 @@ extension MCPServer {
                     "node": ["type": "string", "description": "For explain and affected: a function, type or file name."],
                     "from": ["type": "string", "description": "For path: where the route starts."],
                     "to": ["type": "string", "description": "For path: where the route ends."],
-                    "budget": ["type": "integer", "description": "For query: the most tokens the answer may use (default 2000)."]
+                    "budget": ["type": "integer", "description": "For query: the most tokens the answer may use, \(budgets.lowerBound) to \(budgets.upperBound) (default 2000)."]
                 ]
             ]
         ]]

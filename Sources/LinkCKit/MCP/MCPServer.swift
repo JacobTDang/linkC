@@ -247,7 +247,8 @@ public final class MCPServer: Sendable {
     public static let readOnlyTools: Set<String> = [
         "linkc_get_project_context", "linkc_check_conflicts", "linkc_get_inbox",
         "linkc_get_task", "linkc_get_models", "linkc_get_usage_status", "linkc_get_board",
-        "linkc_list_projects", "linkc_code_graph"
+        "linkc_list_projects",
+        "linkc_code_graph"
     ]
 
     /// Tools whose `agent` argument is a target/filter rather than the caller's identity.

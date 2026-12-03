@@ -257,11 +257,17 @@ It is off by default. linkC does not install Graphify: run `uv tool install "gra
 with tree-sitter on your Mac: no API key, and nothing leaves it.
 
 Graphs are kept in `~/Library/Caches/linkC/graphs/`, one folder per project folder (each worktree has its
-own), and nothing is written into the repository. A call builds the graph when it is missing or the commit or
-working tree has changed since, and a call made while a build runs waits for it. A build that fails is an
-error, never an answer from the old graph. The project must be in a git repository. Every answer starts with
-the commit the graph covers and how old it is: edits made after that are not in it, and it can miss some
-callers, so confirm with a search before changing a signature.
+own), and nothing is written into the repository. A graph is built by a background process at a low
+priority, so a call never holds the session up for a whole build. With no graph yet, a call waits for the
+build up to 20 seconds, then says the graph is still being built and the agent searches meanwhile. A graph
+that is behind the commit or working tree answers at once, its first line saying it is being rebuilt. The
+working tree counts only files Graphify reads: code files, and nothing under a dot-folder such as `.omc` or
+`.claude`. A build that fails is reported once, as an error with Graphify's own output, and the next call starts
+another. The project must be in a git repository. An answer is cut at 12,000 characters, with a last line
+saying how much was left out, and `budget` is 1 to 8000 tokens. Every answer starts with the commit the graph
+covers, whether it includes uncommitted changes, and how old it is: edits made after that are not in it, and
+it can miss some callers, so confirm with a search before changing a signature. Graphs of project folders
+that no longer exist are deleted when a new build starts.
 
 ### Opening an agent from a terminal
 

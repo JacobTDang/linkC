@@ -1,8 +1,7 @@
 import XCTest
 @testable import LinkCKit
 
-/// A scripted Graphify: records each command and answers `extract` and the questions from fields. `extract`
-/// writes the graph file where `--out` says, as Graphify does.
+/// A scripted Graphify: records each command and answers `--version` and the questions from fields.
 final class FakeGraphify: @unchecked Sendable {
     struct Call: Equatable {
         let executable: String
@@ -14,37 +13,113 @@ final class FakeGraphify: @unchecked Sendable {
 
     private let lock = NSLock()
     private var recorded: [Call] = []
-    var extractResult = ProcessResult(status: 0, stdout: "", stderr: "")
-    var extractDelay: TimeInterval = 0
-    var writesGraph = true
-    var extractError: Error?
+    var versionResult = ProcessResult(status: 0, stdout: "graphify 0.9.125\n", stderr: "")
     var queryResult = ProcessResult(status: 0, stdout: "NODE greet\n", stderr: "")
 
     var calls: [Call] { lock.withLock { recorded } }
-    var extracts: [Call] { calls.filter { $0.arguments.first == "extract" } }
-    var queries: [Call] { calls.filter { $0.arguments.first != "extract" } }
+    var queries: [Call] { calls.filter { $0.arguments.first != "--version" } }
 
     func run(_ executable: String, _ arguments: [String], _ cwd: URL?, _ environment: [String: String], _ timeout: TimeInterval) throws -> ProcessResult {
         lock.withLock { recorded.append(Call(executable: executable, arguments: arguments, cwd: cwd, environment: environment, timeout: timeout)) }
-        guard arguments.first == "extract" else { return queryResult }
-        if let extractError { throw extractError }
-        if extractDelay > 0 { Thread.sleep(forTimeInterval: extractDelay) }
-        if writesGraph, let out = arguments.firstIndex(of: "--out").map({ arguments[$0 + 1] }) {
-            let graph = URL(fileURLWithPath: out).appendingPathComponent("graphify-out/graph.json")
-            try FileManager.default.createDirectory(at: graph.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try "{}".write(to: graph, atomically: true, encoding: .utf8)
+        return arguments == ["--version"] ? versionResult : queryResult
+    }
+}
+
+/// The detached builds, played from a test: each one starts as a process that is running, and ends the way the
+/// test says, writing what Graphify and the shell around it write into the build's folder.
+final class FakeBuilds: @unchecked Sendable {
+    enum Ending {
+        case succeeds
+        case fails(status: Int32, stdout: String, stderr: String)
+        case succeedsWithoutAGraph
+        case diesWithoutAStatus
+    }
+
+    private let lock = NSLock()
+    private var startedBuilds: [CodeGraphBuild] = []
+    private var running: [pid_t: CodeGraphBuild] = [:]
+    private var terminatedPids: [pid_t] = []
+    /// How a build ends the moment it starts; nil leaves it running until `finish`.
+    var endsAtOnce: Ending? = .succeeds
+
+    var started: [CodeGraphBuild] { lock.withLock { startedBuilds } }
+    var terminated: [pid_t] { lock.withLock { terminatedPids } }
+    /// The pid the build started `index`th was given.
+    func pid(ofBuild index: Int) -> pid_t { 4000 + pid_t(index) }
+
+    var processes: CodeGraphProcesses {
+        CodeGraphProcesses(
+            start: { try self.start($0) }, isRunning: { pid in self.lock.withLock { self.running[pid] != nil } },
+            terminate: { pid in self.lock.withLock { self.running[pid] = nil; self.terminatedPids.append(pid) } })
+    }
+
+    private func start(_ build: CodeGraphBuild) throws -> pid_t {
+        let pid = lock.withLock { () -> pid_t in
+            startedBuilds.append(build)
+            let pid = self.pid(ofBuild: startedBuilds.count - 1)
+            running[pid] = build
+            return pid
         }
-        return extractResult
+        if let ending = endsAtOnce { try end(pid, ending) }
+        return pid
+    }
+
+    /// Ends the build started longest ago that is still running.
+    func finish(_ ending: Ending = .succeeds) throws {
+        guard let pid = lock.withLock({ running.keys.min() }) else { return XCTFail("no build is running") }
+        try end(pid, ending)
+    }
+
+    /// `finish`, for a build that may already be over.
+    func finishIfRunning(_ ending: Ending = .succeeds) {
+        guard let pid = lock.withLock({ running.keys.min() }) else { return }
+        try? end(pid, ending)
+    }
+
+    private func end(_ pid: pid_t, _ ending: Ending) throws {
+        let (build, index) = lock.withLock { () -> (CodeGraphBuild, Int) in
+            let build = running.removeValue(forKey: pid)!
+            return (build, Int(pid - 4000) + 1)
+        }
+        func exit(_ status: Int32) throws { try "\(status)\n".write(to: build.exitFile, atomically: true, encoding: .utf8) }
+        switch ending {
+        case .succeeds:
+            try FileManager.default.createDirectory(at: build.output, withIntermediateDirectories: true)
+            try "{\"build\": \(index)}".write(to: build.graph, atomically: true, encoding: .utf8)
+            try exit(0)
+        case .fails(let status, let stdout, let stderr):
+            try stdout.write(to: build.stdoutFile, atomically: true, encoding: .utf8)
+            try stderr.write(to: build.stderrFile, atomically: true, encoding: .utf8)
+            try exit(status)
+        case .succeedsWithoutAGraph:
+            try exit(0)
+        case .diesWithoutAStatus:
+            break
+        }
     }
 }
 
 private final class Clock: @unchecked Sendable {
     private let lock = NSLock()
     private var current: Date
+    private var naps: [TimeInterval] = []
+    /// Runs after each sleep, so a test can have a build end while a call waits.
+    var whileWaiting: (@Sendable (Int) -> Void)?
+
     init(_ date: Date) { current = date }
     var now: Date {
         get { lock.withLock { current } }
         set { lock.withLock { current = newValue } }
+    }
+    var slept: [TimeInterval] { lock.withLock { naps } }
+
+    func sleep(_ seconds: TimeInterval) {
+        let count = lock.withLock { () -> Int in
+            current = current.addingTimeInterval(seconds)
+            naps.append(seconds)
+            return naps.count
+        }
+        whileWaiting?(count)
     }
 }
 
@@ -53,8 +128,10 @@ final class CodeGraphServiceTests: XCTestCase {
     private var root: URL!
     private var graphs: URL!
     private let head = "13d50ffaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    private let otherHead = "9999999bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     private let graphify = "/fake/graphify"
     private var fake: FakeGraphify!
+    private var builds: FakeBuilds!
     private var clock: Clock!
 
     override func setUpWithError() throws {
@@ -64,6 +141,7 @@ final class CodeGraphServiceTests: XCTestCase {
         try FileManager.default.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
         try "a".write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
         fake = FakeGraphify()
+        builds = FakeBuilds()
         clock = Clock(Date(timeIntervalSince1970: 1_000_000))
     }
 
@@ -71,12 +149,22 @@ final class CodeGraphServiceTests: XCTestCase {
         try? FileManager.default.removeItem(at: temp)
     }
 
-    private func codeGraph(git: ScriptedGit, buildTimeout: TimeInterval = 300) -> CodeGraph {
+    /// A call waits up to 20 seconds for a build, polling once a second on the test's clock.
+    private func codeGraph(git: ScriptedGit, buildWait: TimeInterval = 20, pollInterval: TimeInterval = 1, realSleep: Bool = false) -> CodeGraph {
         let fake = self.fake!
         let clock = self.clock!
+        let processes = builds.processes
+        var now: @Sendable () -> Date = { clock.now }
+        var sleep: @Sendable (TimeInterval) -> Void = { clock.sleep($0) }
+        if realSleep {
+            now = { Date() }
+            sleep = { Thread.sleep(forTimeInterval: $0) }
+        }
+        let (finalNow, finalSleep) = (now, sleep)
+        let run: CodeGraph.Runner = { try fake.run($0, $1, $2, $3, $4) }
         return CodeGraph(
-            graphsDirectory: graphs, git: git, run: { try fake.run($0, $1, $2, $3, $4) },
-            resolveGraphify: { "/fake/graphify" }, now: { clock.now }, buildTimeout: buildTimeout, queryTimeout: 60)
+            graphsDirectory: graphs, git: git, run: run, processes: processes, resolveGraphify: { "/fake/graphify" },
+            now: finalNow, buildTimeout: 300, queryTimeout: 60, buildWait: buildWait, pollInterval: pollInterval, sleep: finalSleep)
     }
 
     private func location() -> CodeGraphLocation { CodeGraphLocation(root: root.path, graphsDirectory: graphs) }
@@ -85,36 +173,70 @@ final class CodeGraphServiceTests: XCTestCase {
         try service.answer(request, root: root.path, graphify: graphify)
     }
 
+    /// The build started `index`th; a failure, not a crash, when there was none.
+    private func started(_ index: Int) throws -> CodeGraphBuild {
+        try XCTUnwrap(builds.started.indices.contains(index) ? builds.started[index] : nil, "build \(index) was never started")
+    }
+
+    private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+    private func graphInUse() throws -> String { try String(contentsOf: location().graph, encoding: .utf8) }
+
+    /// A first call starts a build and finds it over at its first poll, a second after it started.
+    private let headerAfterOnePoll = "Graph of money-printer at 13d50ff, built 1s ago; edits since then are not in it."
+    private let rebuilding = " It is being rebuilt; ask again shortly."
+
     // MARK: - Building
 
-    func testTheFirstCallBuildsTheGraphThenAsksIt() throws {
+    func testTheFirstCallStartsADetachedBuildWaitsForItAndAsksTheGraph() throws {
         let service = codeGraph(git: ScriptedGit(heads: [head]))
         let text = try ask(service, .query(question: "where is greet", budget: nil))
 
-        let folder = location().directory
-        XCTAssertEqual(fake.calls.map(\.arguments), [
-            ["extract", root.path, "--code-only", "--out", folder.path],
-            ["query", "where is greet", "--graph", location().graph.path]
-        ])
-        let build = try XCTUnwrap(fake.extracts.first)
-        XCTAssertEqual(build.executable, graphify)
-        XCTAssertEqual(build.environment, ["GRAPHIFY_BACKEND": "none"])
-        XCTAssertEqual(build.cwd, folder)
-        XCTAssertEqual(build.timeout, 300)
-        let query = try XCTUnwrap(fake.queries.first)
-        XCTAssertEqual(query.environment, [:])
-        XCTAssertEqual(query.cwd, folder)
-        XCTAssertEqual(query.timeout, 60)
-        XCTAssertEqual(text, "Graph of money-printer at 13d50ff, built 0s ago; edits after that are not in it.\nNODE greet")
+        let build = try XCTUnwrap(builds.started.first)
+        XCTAssertEqual(builds.started.count, 1)
+        XCTAssertEqual(build.graphify, graphify)
+        XCTAssertEqual(build.root, root.path)
+        XCTAssertEqual(build.staging.deletingLastPathComponent(), location().directory)
+        XCTAssertTrue(build.staging.lastPathComponent.hasPrefix("build-"), build.staging.path)
+        XCTAssertNil(build.seed, "a first build has nothing to start from")
+
+        let question = try XCTUnwrap(fake.queries.first)
+        XCTAssertEqual(fake.queries.count, 1)
+        XCTAssertEqual(question.executable, graphify)
+        XCTAssertEqual(question.arguments, ["query", "where is greet", "--graph", location().graph.path])
+        XCTAssertEqual(question.environment, [:])
+        XCTAssertEqual(question.cwd, location().directory)
+        XCTAssertEqual(question.timeout, 60)
+        XCTAssertEqual(text, "\(headerAfterOnePoll)\nNODE greet")
+        XCTAssertEqual(try graphInUse(), "{\"build\": 1}")
+        XCTAssertFalse(exists(build.staging), "the build's folder is gone once its graph is in place")
+        XCTAssertFalse(exists(location().buildRecord))
     }
 
-    func testTheSidecarRecordsTheRootTheHeadTheWorkingTreeAndWhenItWasBuilt() throws {
+    func testTheSidecarRecordsTheRootTheHeadTheWorkingTreeWhenItWasBuiltAndGraphifysVersion() throws {
         _ = try ask(codeGraph(git: ScriptedGit(heads: [head], statuses: [" M a.swift"])))
         let sidecar = try XCTUnwrap(try CodeGraphSidecar.read(at: location().sidecar))
         XCTAssertEqual(sidecar.root, root.path)
         XCTAssertEqual(sidecar.head, head)
-        XCTAssertEqual(sidecar.builtAt, clock.now)
+        XCTAssertEqual(sidecar.builtAt, Date(timeIntervalSince1970: 1_000_000), "when the build started")
         XCTAssertEqual(sidecar.fingerprint.count, 64)
+        XCTAssertEqual(sidecar.graphifyVersion, "graphify 0.9.125")
+    }
+
+    func testTheBuildRecordNamesTheProcessAndWhatItBuildsFromWhileItRuns() throws {
+        builds.endsAtOnce = nil
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [" M a.swift"]), buildWait: 0)
+        _ = try ask(service)
+        let record = try XCTUnwrap(try CodeGraphBuildRecord.read(at: location().buildRecord))
+        let build = try XCTUnwrap(builds.started.first)
+        XCTAssertEqual(record.pid, builds.pid(ofBuild: 0))
+        XCTAssertEqual(record.pgid, record.pid)
+        XCTAssertEqual(record.root, root.path)
+        XCTAssertEqual(record.head, head)
+        XCTAssertEqual(record.fingerprint.count, 64)
+        XCTAssertEqual(record.graphifyVersion, "graphify 0.9.125")
+        XCTAssertEqual(record.startedAt, clock.now)
+        XCTAssertEqual(location().directory.appendingPathComponent(record.staging), build.staging)
     }
 
     func testNothingIsWrittenIntoTheProject() throws {
@@ -126,33 +248,104 @@ final class CodeGraphServiceTests: XCTestCase {
     func testAFreshGraphIsAskedWithoutABuildAndTheHeaderSaysHowOldItIs() throws {
         let service = codeGraph(git: ScriptedGit(heads: [head]))
         _ = try ask(service)
+        let slept = clock.slept
         clock.now = clock.now.addingTimeInterval(240)
         let text = try ask(service)
 
-        XCTAssertEqual(fake.extracts.count, 1)
+        XCTAssertEqual(builds.started.count, 1)
         XCTAssertEqual(fake.queries.count, 2)
-        XCTAssertTrue(text.hasPrefix("Graph of money-printer at 13d50ff, built 4m ago;"), text)
+        XCTAssertEqual(text, "Graph of money-printer at 13d50ff, built 4m ago; edits since then are not in it.\nNODE greet")
+        XCTAssertEqual(clock.slept, slept, "a fresh graph is not waited for")
     }
 
-    func testANewHeadRebuildsTheGraph() throws {
-        let git = ScriptedGit(heads: [head, head, "9999999bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
-        let service = codeGraph(git: git)
+    func testTheFirstLineSaysWhenTheGraphIncludesUncommittedChanges() throws {
+        let text = try ask(codeGraph(git: ScriptedGit(heads: [head], statuses: [" M a.swift"])))
+        XCTAssertTrue(text.hasPrefix("Graph of money-printer at 13d50ff plus uncommitted changes, built 1s ago; edits since then are not in it.\n"), text)
+    }
+
+    // MARK: - Waiting for a build
+
+    func testACallWaitsForARunningBuildAndAnswersWhenItEnds() throws {
+        builds.endsAtOnce = nil
+        clock.whileWaiting = { [builds] count in if count == 3 { try? builds!.finish() } }
+        let text = try ask(codeGraph(git: ScriptedGit(heads: [head])))
+        XCTAssertEqual(clock.slept, [1, 1, 1])
+        XCTAssertEqual(text, "Graph of money-printer at 13d50ff, built 3s ago; edits since then are not in it.\nNODE greet")
+    }
+
+    func testACallStillWaitingAfterTheAnswerTimeoutSaysTheGraphIsBeingBuiltAndIsNotAnError() throws {
+        builds.endsAtOnce = nil
+        let text = try ask(codeGraph(git: ScriptedGit(heads: [head])))
+        XCTAssertEqual(LinkCCommand.answerTimeout, 20)
+        XCTAssertEqual(clock.slept.reduce(0, +), 20)
+        XCTAssertEqual(text, "The code graph for money-printer is being built (started 20s ago). Use search for now and call again shortly.")
+        XCTAssertEqual(fake.queries.count, 0)
+    }
+
+    func testARunningBuildIsNeverStartedTwice() throws {
+        builds.endsAtOnce = nil
+        let service = codeGraph(git: ScriptedGit(heads: [head]), buildWait: 2)
         _ = try ask(service)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 1)
+        XCTAssertEqual(builds.started.count, 1)
+
+        try builds.finish()
         let text = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 2)
-        XCTAssertTrue(text.hasPrefix("Graph of money-printer at 9999999, built 0s ago;"), text)
+        XCTAssertEqual(builds.started.count, 1)
+        XCTAssertTrue(text.hasSuffix("\nNODE greet"), text)
+    }
+
+    // MARK: - A graph behind the working tree
+
+    func testAStaleGraphAnswersAtOnceAndSaysItIsBeingRebuilt() throws {
+        let service = codeGraph(git: ScriptedGit(heads: [head, otherHead]))
+        _ = try ask(service)
+        builds.endsAtOnce = nil
+
+        let slept = clock.slept
+        let text = try ask(service)
+        XCTAssertEqual(text, "\(headerAfterOnePoll)\(rebuilding)\nNODE greet")
+        XCTAssertEqual(clock.slept, slept, "an answer from the graph in use is not held up by the rebuild")
+        XCTAssertEqual(builds.started.count, 2)
+        XCTAssertEqual((try started(1)).seed, location().output, "a rebuild starts from the graph in use")
+        XCTAssertEqual(try graphInUse(), "{\"build\": 1}", "the graph in use is not touched while the build runs")
+        XCTAssertTrue(exists(location().buildRecord))
+    }
+
+    func testARebuildThatIsAlreadyRunningIsNotStartedAgainAndTheStaleGraphStillAnswers() throws {
+        let service = codeGraph(git: ScriptedGit(heads: [head, otherHead]))
+        _ = try ask(service)
+        builds.endsAtOnce = nil
+        _ = try ask(service)
+        let text = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
+        XCTAssertTrue(text.contains(rebuilding), text)
+    }
+
+    func testAFinishedRebuildIsSwappedIntoPlaceByTheNextCall() throws {
+        let service = codeGraph(git: ScriptedGit(heads: [head, otherHead]))
+        _ = try ask(service)
+        builds.endsAtOnce = nil
+        _ = try ask(service)
+        let staging = (try started(1)).staging
+        try builds.finish()
+
+        let text = try ask(service)
+        XCTAssertEqual(text, "Graph of money-printer at 9999999, built 0s ago; edits since then are not in it.\nNODE greet")
+        XCTAssertEqual(builds.started.count, 2)
+        XCTAssertEqual(try graphInUse(), "{\"build\": 2}")
+        XCTAssertFalse(exists(staging))
+        XCTAssertFalse(exists(location().buildRecord))
+        XCTAssertEqual(try CodeGraphSidecar.read(at: location().sidecar)?.head, otherHead)
     }
 
     func testANewlyModifiedFileRebuildsTheGraph() throws {
-        let git = ScriptedGit(heads: [head], statuses: ["", "", " M a.swift"])
-        let service = codeGraph(git: git)
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: ["", "", " M a.swift"]))
         _ = try ask(service)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 1)
+        XCTAssertEqual(builds.started.count, 1)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 2)
+        XCTAssertEqual(builds.started.count, 2)
     }
 
     /// The status of an already modified file does not change when it is edited again, so its size and time do the telling.
@@ -160,18 +353,20 @@ final class CodeGraphServiceTests: XCTestCase {
         let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [" M a.swift"]))
         _ = try ask(service)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 1)
+        XCTAssertEqual(builds.started.count, 1)
 
         try "a longer line".write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 2)
+        XCTAssertEqual(builds.started.count, 2)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2, "the rebuild is in place and the tree is as it was built")
 
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 42)],
                                               ofItemAtPath: root.appendingPathComponent("a.swift").path)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 3)
+        XCTAssertEqual(builds.started.count, 3)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 3)
+        XCTAssertEqual(builds.started.count, 3)
     }
 
     /// Git lists a new folder as one `?? folder/` line, however many files it holds and whichever is edited.
@@ -182,7 +377,7 @@ final class CodeGraphServiceTests: XCTestCase {
         let service = codeGraph(git: ScriptedGit(heads: [head], statuses: ["?? Feature/"]))
         _ = try ask(service)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 1)
+        XCTAssertEqual(builds.started.count, 1)
 
         // In place, so the folder's own modification time stays as it was.
         let file = try FileHandle(forWritingTo: folder.appendingPathComponent("x.swift"))
@@ -190,14 +385,56 @@ final class CodeGraphServiceTests: XCTestCase {
         try file.write(contentsOf: Data("a longer line".utf8))
         try file.close()
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 2)
+        XCTAssertEqual(builds.started.count, 2)
+    }
+
+    func testEditingAnUntrackedCodeFileRebuildsTheGraph() throws {
+        try "a".write(to: root.appendingPathComponent("new.swift"), atomically: true, encoding: .utf8)
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: ["?? new.swift"]))
+        _ = try ask(service)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 1)
+        try "a longer line".write(to: root.appendingPathComponent("new.swift"), atomically: true, encoding: .utf8)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
+    }
+
+    /// A tool that rewrites its own files all day (a hook's state folder, a notes file) must not make every call a rebuild.
+    func testRewritingAFileGraphifyDoesNotIndexCausesNoRebuild() throws {
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".omc"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Feature/.cache"), withIntermediateDirectories: true)
+        let rewritten = [root.appendingPathComponent("notes.md"), root.appendingPathComponent(".omc/state.json"),
+                         root.appendingPathComponent("Feature/data.txt"), root.appendingPathComponent("Feature/.cache/x.swift")]
+        for file in rewritten { try "one".write(to: file, atomically: true, encoding: .utf8) }
+        let status = "?? notes.md\n?? .omc/\n?? Feature/\n M .claude/settings.json"
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [status]))
+        let first = try ask(service)
+        XCTAssertFalse(first.contains("uncommitted"), "nothing graphify reads is uncommitted: \(first)")
+
+        for file in rewritten { try "a longer rewrite".write(to: file, atomically: true, encoding: .utf8) }
+        let again = try ask(service)
+        XCTAssertEqual(builds.started.count, 1)
+        XCTAssertEqual(try CodeGraphSidecar.read(at: location().sidecar)?.fingerprint, "")
+        XCTAssertFalse(again.contains("uncommitted"), again)
     }
 
     func testAModifiedFileThatWasDeletedIsStampedAsMissingNotAnError() throws {
         let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [" D gone.swift"]))
         _ = try ask(service)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 1)
+        XCTAssertEqual(builds.started.count, 1)
+    }
+
+    func testAFileWithANonAsciiNameIsStampedFromItsRealPath() throws {
+        let file = root.appendingPathComponent("café.swift")
+        try "a".write(to: file, atomically: true, encoding: .utf8)
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [" M café.swift"]))
+        _ = try ask(service)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 1)
+        try "a longer line".write(to: file, atomically: true, encoding: .utf8)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2, "an edit shows only if the stamp read the file, not a \"missing\" one")
     }
 
     /// `git status --porcelain` names files from the repository's top, whatever folder it runs in.
@@ -208,36 +445,221 @@ final class CodeGraphServiceTests: XCTestCase {
         let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [" M pkg/b.swift"]))
         _ = try service.answer(.explain(node: "b"), root: package.path, graphify: graphify)
         _ = try service.answer(.explain(node: "b"), root: package.path, graphify: graphify)
-        XCTAssertEqual(fake.extracts.count, 1)
+        XCTAssertEqual(builds.started.count, 1)
 
         try "a longer line".write(to: package.appendingPathComponent("b.swift"), atomically: true, encoding: .utf8)
         _ = try service.answer(.explain(node: "b"), root: package.path, graphify: graphify)
-        XCTAssertEqual(fake.extracts.count, 2)
+        XCTAssertEqual(builds.started.count, 2)
     }
 
-    func testAGraphWhoseSidecarCannotBeReadIsBuiltAgain() throws {
+    // MARK: - A graph that cannot be used
+
+    func testAGraphWhoseSidecarCannotBeReadIsBuiltAgainFromNothing() throws {
         let service = codeGraph(git: ScriptedGit(heads: [head]))
         _ = try ask(service)
         try "not json".write(to: location().sidecar, atomically: true, encoding: .utf8)
         _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 2)
+        XCTAssertEqual(builds.started.count, 2)
+        XCTAssertNil((try started(1)).seed, "nothing vouches for the graph in use, so nothing starts from it")
         XCTAssertNotNil(try CodeGraphSidecar.read(at: location().sidecar))
     }
 
-    func testTwoCallersAtOnceBuildTheGraphOnceAndBothAreAnswered() throws {
-        fake.extractDelay = 0.3
+    func testAGraphBuiltByAnotherGraphifyVersionIsRebuiltNotAnsweredFrom() throws {
         let service = codeGraph(git: ScriptedGit(heads: [head]))
-        let outcomes = LockedBox<[Result<String, any Error>]>([])
-        let lock = NSLock()
-        let (rootPath, graphifyPath) = (root.path, graphify)
-        DispatchQueue.concurrentPerform(iterations: 2) { _ in
-            let outcome = Result { try service.answer(.explain(node: "greet"), root: rootPath, graphify: graphifyPath) }
-            lock.withLock { outcomes.value.append(outcome) }
+        _ = try ask(service)
+        fake.versionResult = ProcessResult(status: 0, stdout: "graphify 0.9.126\n", stderr: "")
+
+        let text = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
+        XCTAssertNil((try started(1)).seed)
+        XCTAssertEqual(try graphInUse(), "{\"build\": 2}")
+        XCTAssertEqual(try CodeGraphSidecar.read(at: location().sidecar)?.graphifyVersion, "graphify 0.9.126")
+        XCTAssertEqual(text, "\(headerAfterOnePoll)\nNODE greet")
+    }
+
+    func testAVersionGraphifyCannotReportIsAnErrorAndNothingStarts() {
+        fake.versionResult = ProcessResult(status: 1, stdout: "", stderr: "error: boom\n")
+        XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
+            XCTAssertEqual($0.localizedDescription, "could not read the Graphify version: `/fake/graphify --version` exited 1: error: boom")
         }
-        XCTAssertEqual(outcomes.value.count, 2)
-        for outcome in outcomes.value { XCTAssertNoThrow(try outcome.get()) }
-        XCTAssertEqual(fake.extracts.count, 1)
-        XCTAssertEqual(fake.queries.count, 2)
+        XCTAssertEqual(builds.started.count, 0)
+    }
+
+    func testAGraphThatCannotBeLoadedLosesItsRecordSoTheNextCallBuildsAgain() throws {
+        let service = codeGraph(git: ScriptedGit(heads: [head]))
+        _ = try ask(service)
+        fake.queryResult = ProcessResult(status: 1, stdout: "", stderr: "error: could not load graph: bad json\n")
+        XCTAssertThrowsError(try ask(service)) {
+            XCTAssertTrue($0.localizedDescription.hasSuffix("exited 1: error: could not load graph: bad json"), $0.localizedDescription)
+        }
+        XCTAssertFalse(exists(location().sidecar))
+
+        fake.queryResult = ProcessResult(status: 0, stdout: "NODE greet\n", stderr: "")
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
+    }
+
+    func testAnyOtherFailureToAnswerKeepsTheRecord() throws {
+        let service = codeGraph(git: ScriptedGit(heads: [head]))
+        _ = try ask(service)
+        fake.queryResult = ProcessResult(status: 1, stdout: "", stderr: "error: something else\n")
+        XCTAssertThrowsError(try ask(service))
+        XCTAssertTrue(exists(location().sidecar))
+    }
+
+    // MARK: - A build that goes wrong
+
+    func testABuildThatFailsIsAnErrorNamingTheCommandAndStderrAndNoGraphIsAsked() throws {
+        builds.endsAtOnce = .fails(status: 1, stdout: "scanning...\n", stderr: "error: path not found: /x\n")
+        XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
+            let message = $0.localizedDescription
+            XCTAssertTrue(message.hasPrefix("could not build the code graph: `GRAPHIFY_BACKEND=none /fake/graphify extract \(root.path) --code-only --out "), message)
+            XCTAssertTrue(message.hasSuffix(" exited 1: error: path not found: /x"), message)
+        }
+        XCTAssertEqual(fake.queries.count, 0)
+        XCTAssertFalse(exists((try started(0)).staging))
+        XCTAssertFalse(exists(location().buildRecord))
+    }
+
+    func testABuildThatFailsWithNothingOnStderrReportsTheTailOfStdout() {
+        builds.endsAtOnce = .fails(status: 1, stdout: "step 1\nTraceback (most recent call last):\nValueError: boom\n", stderr: "")
+        XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
+            XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: step 1 Traceback (most recent call last): ValueError: boom"), $0.localizedDescription)
+        }
+    }
+
+    /// The graph in use is not overwritten by a build, so a failed rebuild leaves it as it was: the next call tries again.
+    func testAFailedRebuildIsReportedOnceAndLeavesTheEarlierGraphToTheNextCall() throws {
+        let service = codeGraph(git: ScriptedGit(heads: [head, otherHead]))
+        _ = try ask(service)
+        builds.endsAtOnce = nil
+        _ = try ask(service)
+        try builds.finish(.fails(status: 1, stdout: "", stderr: "boom"))
+
+        XCTAssertThrowsError(try ask(service)) {
+            XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: boom"), $0.localizedDescription)
+        }
+        XCTAssertEqual(try graphInUse(), "{\"build\": 1}")
+        XCTAssertEqual(builds.started.count, 2)
+
+        let text = try ask(service)
+        XCTAssertEqual(builds.started.count, 3, "the next call starts another build")
+        XCTAssertTrue(text.contains(rebuilding), text)
+    }
+
+    func testABuildThatExitsCleanlyButWritesNoGraphIsAnError() {
+        builds.endsAtOnce = .succeedsWithoutAGraph
+        XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
+            XCTAssertTrue($0.localizedDescription.contains("wrote no graph"), $0.localizedDescription)
+        }
+        XCTAssertFalse(exists(location().buildRecord))
+    }
+
+    func testABuildWhoseProcessIsGoneWithoutAStatusIsAnErrorAndIsCleanedUp() throws {
+        builds.endsAtOnce = nil
+        let service = codeGraph(git: ScriptedGit(heads: [head]), buildWait: 0)
+        _ = try ask(service)
+        let staging = (try started(0)).staging
+        try builds.finish(.diesWithoutAStatus)
+
+        XCTAssertThrowsError(try ask(service)) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("could not build the code graph: `GRAPHIFY_BACKEND=none /fake/graphify extract"), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.hasSuffix("stopped before it finished"), $0.localizedDescription)
+        }
+        XCTAssertFalse(exists(staging))
+        XCTAssertFalse(exists(location().buildRecord))
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2, "the next call starts a build of its own")
+    }
+
+    func testABuildThatRunsPastTheBuildTimeoutIsStoppedAndIsAnError() throws {
+        builds.endsAtOnce = nil
+        let service = codeGraph(git: ScriptedGit(heads: [head]), buildWait: 0)
+        _ = try ask(service)
+        clock.now = clock.now.addingTimeInterval(301)
+
+        XCTAssertThrowsError(try ask(service)) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("could not build the code graph: `GRAPHIFY_BACKEND=none /fake/graphify extract"), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.hasSuffix("did not finish within 300 seconds"), $0.localizedDescription)
+        }
+        XCTAssertEqual(builds.terminated, [builds.pid(ofBuild: 0)])
+        XCTAssertFalse(exists(location().buildRecord))
+    }
+
+    func testAnAbandonedBuildFolderIsRemovedWhenABuildStarts() throws {
+        let abandoned = location().directory.appendingPathComponent("build-left-behind", isDirectory: true)
+        try FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: true)
+        try "x".write(to: abandoned.appendingPathComponent("stdout.log"), atomically: true, encoding: .utf8)
+        _ = try ask(codeGraph(git: ScriptedGit(heads: [head])))
+        XCTAssertFalse(exists(abandoned))
+    }
+
+    // MARK: - Pruning
+
+    private func record(_ name: String, root recorded: String?) throws -> URL {
+        let folder = graphs.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let recorded {
+            try CodeGraphSidecar(root: recorded, head: "a", fingerprint: "", builtAt: Date(), graphifyVersion: "graphify 0.9.125")
+                .write(to: folder.appendingPathComponent("sidecar.json"))
+        }
+        return folder
+    }
+
+    func testStartingABuildRemovesTheGraphsOfRootsThatNoLongerExist() throws {
+        let gone = try record("gone", root: temp.appendingPathComponent("deleted-checkout").path)
+        let kept = try record("kept", root: temp.path)
+        let unrecorded = try record("unrecorded", root: nil)
+        try "x".write(to: graphs.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+
+        _ = try ask(codeGraph(git: ScriptedGit(heads: [head])))
+        XCTAssertFalse(exists(gone))
+        XCTAssertTrue(exists(kept))
+        XCTAssertTrue(exists(unrecorded), "a folder with no record may be one being made")
+        XCTAssertTrue(exists(graphs.appendingPathComponent("note.txt")))
+        XCTAssertTrue(exists(location().directory))
+    }
+
+    func testNothingIsPrunedByACallThatStartsNoBuild() throws {
+        let service = codeGraph(git: ScriptedGit(heads: [head]))
+        _ = try ask(service)
+        let gone = try record("gone", root: temp.appendingPathComponent("deleted-checkout").path)
+        _ = try ask(service)
+        XCTAssertTrue(exists(gone))
+    }
+
+    // MARK: - Answers
+
+    func testALongAnswerIsCutAndSaysSo() throws {
+        fake.queryResult = ProcessResult(status: 0, stdout: (1...3000).map { "line \($0)" }.joined(separator: "\n"), stderr: "")
+        let text = try ask(codeGraph(git: ScriptedGit(heads: [head])))
+        let answer = text.dropFirst(headerAfterOnePoll.count + 1)
+        XCTAssertTrue(answer.contains("… truncated: "), String(answer.suffix(200)))
+        XCTAssertLessThanOrEqual(answer.count, CodeGraph.outputLimit + 200)
+    }
+
+    func testAQuestionGraphifyFailsOnIsAnErrorWithItsStderr() {
+        fake.queryResult = ProcessResult(status: 1, stdout: "", stderr: "error: something else")
+        XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
+            XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: error: something else"), $0.localizedDescription)
+        }
+    }
+
+    func testAnAmbiguousNameComesBackAsTheAnswer() throws {
+        fake.queryResult = ProcessResult(status: 3, stdout: "Ambiguous: 'greet' matches 2 nodes in different files.\n", stderr: "")
+        let text = try ask(codeGraph(git: ScriptedGit(heads: [head])))
+        XCTAssertTrue(text.hasSuffix("\nAmbiguous: 'greet' matches 2 nodes in different files."), text)
+    }
+
+    /// A call waits for a build as long as the `linkc` command waits for linkC's answer.
+    func testTheLiveServiceWaitsForABuildAsLongAsTheLinkcCommandWaitsForAnAnswer() {
+        XCTAssertEqual(CodeGraph.live.buildWait, LinkCCommand.answerTimeout)
+    }
+
+    func testTheLiveRunnerGivesAQuestionNullAsItsStandardInput() throws {
+        let result = try CodeGraph.liveRunner(
+            "/bin/sh", ["-c", "if test /dev/fd/0 -ef /dev/null; then echo null; else echo other; fi"], nil, [:], 5)
+        XCTAssertEqual(result.stdout, "null\n")
     }
 
     // MARK: - What cannot be answered
@@ -249,59 +671,7 @@ final class CodeGraphServiceTests: XCTestCase {
             XCTAssertEqual($0.localizedDescription, "linkc_code_graph needs a git repository, and \(loose.path) is not in one")
         }
         XCTAssertEqual(fake.calls, [])
-    }
-
-    func testABuildThatFailsIsAnErrorNamingTheCommandAndStderrAndNoGraphIsAsked() throws {
-        fake.extractResult = ProcessResult(status: 1, stdout: "", stderr: "error: path not found: /x\n")
-        let service = codeGraph(git: ScriptedGit(heads: [head]))
-        XCTAssertThrowsError(try ask(service)) {
-            let message = $0.localizedDescription
-            XCTAssertTrue(message.hasPrefix("could not build the code graph: `GRAPHIFY_BACKEND=none /fake/graphify extract \(root.path) --code-only --out "), message)
-            XCTAssertTrue(message.hasSuffix(" exited 1: error: path not found: /x"), message)
-        }
-        XCTAssertEqual(fake.queries.count, 0)
-    }
-
-    /// An earlier graph must not answer for a build that failed: the failed build removes the record that vouched for it.
-    func testAFailedRebuildNeverAnswersFromTheEarlierGraph() throws {
-        let service = codeGraph(git: ScriptedGit(heads: [head, "9999999bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]))
-        _ = try ask(service)
-        fake.extractResult = ProcessResult(status: 1, stdout: "", stderr: "boom")
-        XCTAssertThrowsError(try ask(service))
-        XCTAssertEqual(fake.queries.count, 1, "only the first call's question was asked")
-
-        fake.extractResult = ProcessResult(status: 0, stdout: "", stderr: "")
-        _ = try ask(service)
-        XCTAssertEqual(fake.extracts.count, 3, "the next call builds again")
-    }
-
-    func testABuildThatExitsCleanlyButWritesNoGraphIsAnError() {
-        fake.writesGraph = false
-        XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
-            XCTAssertTrue($0.localizedDescription.contains("wrote no graph"), $0.localizedDescription)
-        }
-    }
-
-    func testABuildThatTimesOutNamesTheCommandAndTheTime() {
-        fake.extractError = ProcessRunnerError.timedOut(seconds: 300)
-        XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
-            let message = $0.localizedDescription
-            XCTAssertTrue(message.hasPrefix("could not build the code graph: `GRAPHIFY_BACKEND=none /fake/graphify extract"), message)
-            XCTAssertTrue(message.hasSuffix("did not finish within 300 seconds"), message)
-        }
-    }
-
-    func testAQuestionGraphifyFailsOnIsAnErrorWithItsStderr() {
-        fake.queryResult = ProcessResult(status: 1, stdout: "", stderr: "error: could not load graph")
-        XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
-            XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: error: could not load graph"), $0.localizedDescription)
-        }
-    }
-
-    func testAnAmbiguousNameComesBackAsTheAnswer() throws {
-        fake.queryResult = ProcessResult(status: 3, stdout: "Ambiguous: 'greet' matches 2 nodes in different files.\n", stderr: "")
-        let text = try ask(codeGraph(git: ScriptedGit(heads: [head])))
-        XCTAssertTrue(text.hasSuffix("\nAmbiguous: 'greet' matches 2 nodes in different files."), text)
+        XCTAssertEqual(builds.started.count, 0)
     }
 
     func testAGitFailureIsAnErrorNotABuildFromNothing() {
@@ -311,5 +681,25 @@ final class CodeGraphServiceTests: XCTestCase {
             XCTAssertTrue($0.localizedDescription.contains("ambiguous argument 'HEAD'"), $0.localizedDescription)
         }
         XCTAssertEqual(fake.calls, [])
+        XCTAssertEqual(builds.started.count, 0)
+    }
+
+    // MARK: - Callers at once
+
+    func testTwoCallersAtOnceStartOneBuildAndBothAreAnswered() throws {
+        builds.endsAtOnce = nil
+        let service = codeGraph(git: ScriptedGit(heads: [head]), pollInterval: 0.02, realSleep: true)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { [builds] in builds!.finishIfRunning() }
+        let outcomes = LockedBox<[Result<String, any Error>]>([])
+        let lock = NSLock()
+        let (rootPath, graphifyPath) = (root.path, graphify)
+        DispatchQueue.concurrentPerform(iterations: 2) { _ in
+            let outcome = Result { try service.answer(.explain(node: "greet"), root: rootPath, graphify: graphifyPath) }
+            lock.withLock { outcomes.value.append(outcome) }
+        }
+        XCTAssertEqual(outcomes.value.count, 2)
+        for outcome in outcomes.value { XCTAssertNoThrow(try outcome.get()) }
+        XCTAssertEqual(builds.started.count, 1)
+        XCTAssertEqual(fake.queries.count, 2)
     }
 }

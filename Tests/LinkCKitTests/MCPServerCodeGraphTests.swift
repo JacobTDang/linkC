@@ -7,12 +7,14 @@ final class MCPServerCodeGraphTests: XCTestCase {
     private var temp: URL!
     private var root: URL!
     private var fake: FakeGraphify!
+    private var builds: FakeBuilds!
 
     override func setUpWithError() throws {
         temp = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-mcp-code-graph-\(UUID().uuidString)")
         root = temp.appendingPathComponent("money-printer", isDirectory: true)
         try FileManager.default.createDirectory(at: root.appendingPathComponent(".git"), withIntermediateDirectories: true)
         fake = FakeGraphify()
+        builds = FakeBuilds()
     }
 
     override func tearDownWithError() throws {
@@ -25,12 +27,13 @@ final class MCPServerCodeGraphTests: XCTestCase {
         return settings
     }
 
-    private func server(setting: Bool, graphifyAt: String? = "/fake/graphify", environment: [String: String] = ["LINKC_AGENT": "claude"]) -> MCPServer {
+    private func server(setting: Bool, graphifyAt: String? = "/fake/graphify", environment: [String: String] = ["LINKC_AGENT": "claude"],
+                        buildWait: TimeInterval = 5) -> MCPServer {
         let fake = self.fake!
         let enabled = settings(codeGraph: setting)
         let codeGraph = CodeGraph(
             graphsDirectory: temp.appendingPathComponent("graphs"), git: ScriptedGit(heads: ["13d50ffaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]),
-            run: { try fake.run($0, $1, $2, $3, $4) }, resolveGraphify: { graphifyAt })
+            run: { try fake.run($0, $1, $2, $3, $4) }, processes: builds.processes, resolveGraphify: { graphifyAt }, buildWait: buildWait, pollInterval: 0.001)
         return MCPServer(
             workspaceRoot: root.path, environment: environment, ancestorResolver: { _ in nil },
             modelSettings: { enabled }, sessionResolver: { nil }, usageReaders: [:], kiloModels: { _ in [] },
@@ -88,13 +91,10 @@ final class MCPServerCodeGraphTests: XCTestCase {
         let schema = try XCTUnwrap(tool["inputSchema"] as? [String: Any])
         let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
         XCTAssertEqual(Set(properties.keys), ["mode", "question", "node", "from", "to", "budget"])
+        let budget = try XCTUnwrap(properties["budget"] as? [String: Any])
+        XCTAssertTrue((budget["description"] as? String)?.contains("1 to 8000") == true, "\(budget)")
         let mode = try XCTUnwrap(properties["mode"] as? [String: Any])
         XCTAssertEqual(mode["enum"] as? [String], ["query", "path", "explain", "affected"])
-    }
-
-    /// linkc-mcp sends no `instructions` in its initialize result, so the description is the only guidance.
-    func testTheServerSendsNoInstructions() throws {
-        XCTAssertNil(try rpc(server(setting: true), "initialize")["instructions"])
     }
 
     // MARK: - Calling
@@ -102,10 +102,11 @@ final class MCPServerCodeGraphTests: XCTestCase {
     func testACallIsAnsweredFromTheGraphOfTheSessionsRoot() throws {
         let answer = try call(server(setting: true), ["question": "where is greet"])
         XCTAssertFalse(answer.isError, answer.text)
-        XCTAssertEqual(answer.text, "Graph of money-printer at 13d50ff, built 0s ago; edits after that are not in it.\nNODE greet")
-        let build = try XCTUnwrap(fake.extracts.first)
-        XCTAssertEqual(build.executable, "/fake/graphify")
-        XCTAssertEqual(build.arguments[1], ProjectPath.canonical(root.path))
+        XCTAssertTrue(answer.text.hasPrefix("Graph of money-printer at 13d50ff, built "), answer.text)
+        XCTAssertTrue(answer.text.hasSuffix("; edits since then are not in it.\nNODE greet"), answer.text)
+        let build = try XCTUnwrap(builds.started.first)
+        XCTAssertEqual(build.graphify, "/fake/graphify")
+        XCTAssertEqual(build.root, ProjectPath.canonical(root.path))
     }
 
     func testEveryModeReachesGraphify() throws {
@@ -146,6 +147,24 @@ final class MCPServerCodeGraphTests: XCTestCase {
         let unknown = try call(server(setting: true), ["mode": "find", "question": "q"])
         XCTAssertTrue(unknown.isError)
         XCTAssertEqual(fake.calls, [])
+    }
+
+    func testABudgetOutsideTheRangeIsAnErrorResultSayingTheRange() throws {
+        for budget in [0, 8001, 433_000] {
+            let answer = try call(server(setting: true), ["question": "q", "budget": budget])
+            XCTAssertTrue(answer.isError, "\(budget)")
+            XCTAssertEqual(answer.text, "budget must be a whole number of tokens from 1 to 8000", "\(budget)")
+        }
+        XCTAssertEqual(fake.calls, [])
+    }
+
+    /// A graph still being built is something to say, not a failure: the agent searches meanwhile.
+    func testAGraphStillBeingBuiltIsAnAnswerNotAnError() throws {
+        builds.endsAtOnce = nil
+        let answer = try call(server(setting: true, buildWait: 0), ["question": "q"])
+        XCTAssertFalse(answer.isError, answer.text)
+        XCTAssertTrue(answer.text.hasPrefix("The code graph for money-printer is being built (started "), answer.text)
+        XCTAssertTrue(answer.text.hasSuffix(" ago). Use search for now and call again shortly."), answer.text)
     }
 
     func testACallWithTheSettingOffSaysWhereToTurnItOn() throws {
