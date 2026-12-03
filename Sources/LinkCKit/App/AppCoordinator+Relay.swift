@@ -36,7 +36,7 @@ extension AppCoordinator {
     /// "undelivered for 60m". Two minutes is generous next to the real negotiation window
     /// (`defaultDeliverySettle`'s doc: true readiness lands within ~2s) — anything still waiting
     /// this long genuinely never will.
-    static let pasteNegotiationTimeout: TimeInterval = 2 * 60
+    nonisolated static let pasteNegotiationTimeout: TimeInterval = 2 * 60
 
     /// One relay tick for `workspacePath`: expire, start verification, then deliver only if no
     /// run holds this checkout. A verification owns HEAD and the tree while it runs.

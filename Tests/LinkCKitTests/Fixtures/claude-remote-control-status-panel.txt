@@ -1,0 +1,19 @@
+ ▐▛███▜▌   Claude Code v2.1.281
+▝▜█████▛▘  ~/Projects/linkC
+  ▘▘ ▝▝
+
+> /remote-control linkC · Claude
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Remote Control                                                                               │
+│                                                                                              │
+│ Connected: https://claude.ai/code/session_01ExampleExampleExample                            │
+│                                                                                              │
+│ █▀▀▀▀▀█ ▄▀▄ █▀▀▀▀▀█                                                                          │
+│ █ ███ █ ▀█▄ █ ███ █                                                                          │
+│ █▄▄▄▄▄█ █▀▄ █▄▄▄▄▄█                                                                          │
+│                                                                                              │
+│ ❯ 1. Disconnect this session                                                                 │
+│   2. Back                                                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+  Enter to select · Esc to close
