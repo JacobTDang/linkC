@@ -68,10 +68,10 @@ final class TUIGlyphTests: XCTestCase {
 
     func testTheSpinnerStepsThroughItsFramesAndWraps() {
         let start = Date(timeIntervalSinceReferenceDate: 0)
-        XCTAssertEqual(TUIGlyph.spinner(at: start), "⠋")
-        XCTAssertEqual(TUIGlyph.spinner(at: start + TUIGlyph.spinnerInterval * 1.5), "⠙")
+        XCTAssertEqual(TUIGlyph.spinner(at: start), "⣾")
+        XCTAssertEqual(TUIGlyph.spinner(at: start + TUIGlyph.spinnerInterval * 1.5), "⣽")
         let lap = TUIGlyph.spinnerInterval * Double(TUIGlyph.spinnerFrames.count)
-        XCTAssertEqual(TUIGlyph.spinner(at: start + lap + 0.01), "⠋")
-        XCTAssertEqual(TUIGlyph.spinnerFrames.count, 10)
+        XCTAssertEqual(TUIGlyph.spinner(at: start + lap + 0.01), "⣾")
+        XCTAssertEqual(TUIGlyph.spinnerFrames.count, 8)
     }
 }
