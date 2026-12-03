@@ -435,10 +435,11 @@ final class TaskBriefTests: XCTestCase {
 
     // MARK: - The tools
 
+    /// Every agent counts as installed, so auto-routing never depends on which CLIs the machine running the tests has.
     private func server(as agent: AgentKind = .claude) -> MCPServer {
         MCPServer(workspaceRoot: tempDir.path, environment: ["LINKC_AGENT": agent.rawValue],
                   ancestorResolver: { _ in nil }, modelSettings: { .seeded }, sessionResolver: { nil }, usageReaders: [:],
-                  kiloModels: { _ in [] }, modelLists: TestModelLists.none)
+                  isAgentInstalled: { _ in true }, kiloModels: { _ in [] }, modelLists: TestModelLists.none)
     }
 
     func testDelegateTaskAcceptsAndStoresContextAndOutputFormat() throws {

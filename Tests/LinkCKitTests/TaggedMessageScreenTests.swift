@@ -2,7 +2,7 @@ import XCTest
 @testable import LinkCKit
 
 /// What an agent's terminal shows once linkC has pasted a tagged message into it: a brief with its blocks, and a
-/// completion with a `<report>` block. The frames are in `Fixtures/composed-*.txt`, read the way the once-a-second
+/// completion with a `<report>` block. The frames are in `Fixtures/*-composed-*.txt`, read the way the once-a-second
 /// sweep reads them. Unlike the captured fixtures, they were composed by hand in the layout of the captured Codex
 /// and OpenCode frames, not captured from a live terminal. The first test ties each one to the text linkC composes,
 /// so a change to that text is a change to them.
@@ -52,37 +52,37 @@ final class TaggedMessageScreenTests: XCTestCase {
     }
 
     func testTheFixturesShowTheTextLinkCComposes() throws {
-        let codex = try shownMessage("composed-codex-0.159-working-tagged-brief") { $0.hasPrefix("• ") }
+        let codex = try shownMessage("codex-0.159-composed-working-tagged-brief") { $0.hasPrefix("• ") }
         XCTAssertEqual(codex, compact(codexBrief))
-        let finished = try shownMessage("composed-codex-0.159-turn-finished-completion-with-report") { $0.hasPrefix("• ") }
+        let finished = try shownMessage("codex-0.159-composed-turn-finished-completion-with-report") { $0.hasPrefix("• ") }
         XCTAssertEqual(finished, compact(completion))
-        let openCode = try shownMessage("composed-opencode-2.2.5-working-tagged-brief") { $0.hasPrefix("I'll start") }
+        let openCode = try shownMessage("opencode-2.2.5-composed-working-tagged-brief") { $0.hasPrefix("I'll start") }
         XCTAssertEqual(openCode, compact(openCodeBrief))
     }
 
     /// A brief with blocks fills the input echo for thirty rows; the status row under it still says a turn runs.
     func testACodexTurnThatBeganWithATaggedBriefReadsAsWorking() throws {
-        XCTAssertEqual(TerminalPreview.liveActivity(from: try rows("composed-codex-0.159-working-tagged-brief"), agent: .codex), "Working")
+        XCTAssertEqual(TerminalPreview.liveActivity(from: try rows("codex-0.159-composed-working-tagged-brief"), agent: .codex), "Working")
     }
 
     func testAnOpenCodeTurnThatBeganWithATaggedBriefReadsAsWorking() throws {
-        XCTAssertEqual(TerminalPreview.liveActivity(from: try rows("composed-opencode-2.2.5-working-tagged-brief"), agent: .opencode), "Working")
+        XCTAssertEqual(TerminalPreview.liveActivity(from: try rows("opencode-2.2.5-composed-working-tagged-brief"), agent: .opencode), "Working")
     }
 
     /// A delegator that has read a completion with a report, and answered it, is done.
     func testACodexTurnThatEndedAfterACompletionWithAReportReadsAsNotWorking() throws {
-        XCTAssertNil(TerminalPreview.liveActivity(from: try rows("composed-codex-0.159-turn-finished-completion-with-report"), agent: .codex))
+        XCTAssertNil(TerminalPreview.liveActivity(from: try rows("codex-0.159-composed-turn-finished-completion-with-report"), agent: .codex))
     }
 
     /// The summary of a report, like a brief's context, may quote what a limit banner says. On the screen the text is
     /// there to be read as a limit, and only what linkC itself typed is set aside, wherever the terminal wrapped it.
     func testAQuotedLimitPhraseIsReadAsALimitOnlyWhenLinkCDidNotTypeIt() throws {
-        let brief = try rows("composed-codex-0.159-working-tagged-brief").joined(separator: "\n")
+        let brief = try rows("codex-0.159-composed-working-tagged-brief").joined(separator: "\n")
         XCTAssertEqual(LimitDetector.detectLimit(inOutput: brief, agent: .codex)?.matchedPattern, "You've reached your usage limit",
                        "the fixture does show the phrase")
         XCTAssertNil(LimitDetector.detectLimit(inOutput: brief, agent: .codex, ignoringInjected: [codexBrief]))
 
-        let reply = try rows("composed-codex-0.159-turn-finished-completion-with-report").joined(separator: "\n")
+        let reply = try rows("codex-0.159-composed-turn-finished-completion-with-report").joined(separator: "\n")
         XCTAssertEqual(LimitDetector.detectLimit(inOutput: reply, agent: .codex)?.matchedPattern, "429 Too Many Requests",
                        "wrapped over two rows on the screen")
         XCTAssertNil(LimitDetector.detectLimit(inOutput: reply, agent: .codex, ignoringInjected: [completion]))
