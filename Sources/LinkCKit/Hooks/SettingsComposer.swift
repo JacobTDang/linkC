@@ -125,9 +125,11 @@ public enum SettingsComposer {
     /// The same writer, then the user's own status-line command run on the same input, so their
     /// status line looks and works as it does without linkC: the line the writer read goes to
     /// `userCommand` as its stdin, and its stdout and stderr are the CLI's. The command is on lines
-    /// of its own so one that ends in a `# comment` or a `&` cannot reach the closing brace.
+    /// of its own so one that ends in a `# comment` or a `&` cannot reach the closing brace. The
+    /// `printf` that feeds it has its stderr discarded: a command that ends without reading its input
+    /// breaks that pipe, and the shell's "Broken pipe" is not the user's to see in their status line.
     static func statusLineCommand(writingTo file: URL, thenRunning userCommand: String) -> String {
-        statusLineCommand(writingTo: file) + #"; printf '%s\n' "$l" | {"# + "\n" + userCommand + "\n}"
+        statusLineCommand(writingTo: file) + #"; { printf '%s\n' "$l"; } 2>/dev/null | {"# + "\n" + userCommand + "\n}"
     }
 
     /// `text` as one single-quoted shell word, whatever it contains.

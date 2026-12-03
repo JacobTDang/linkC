@@ -250,6 +250,22 @@ final class StatusLineCommandLiveTests: XCTestCase {
         XCTAssertEqual(try written(), report)
     }
 
+    /// A user command that never reads its input and ends at once closes the pipe the line is written
+    /// into. With SIGPIPE ignored, as a CLI may start its status line, that write fails with "Broken
+    /// pipe", and that message must not reach the status line. The line is bigger than a pipe holds, so
+    /// the write is still going when the user's command has gone.
+    func testABrokenPipeToACommandThatNeverReadsItsInputIsSilent() throws {
+        let big = #"{"pad":""# + String(repeating: "x", count: 300_000) + #""}"# + "\n"
+        for shell in shells {
+            try Data().write(to: file)
+            let result = try run("trap '' PIPE\n" + (try passedThrough("true")), shell: shell, stdin: Data(big.utf8))
+
+            XCTAssertEqual(result.stderr, "", shell)
+            XCTAssertEqual(result.stdout, "", shell)
+            XCTAssertEqual(try written(), big, "\(shell): the report is still delivered")
+        }
+    }
+
     /// Nothing on stdin is no report, with the user's command or without: the last one stays.
     func testNothingOnStdinLeavesTheLastReportAloneWithTheUsersCommandToo() throws {
         let command = try passedThrough("cat")

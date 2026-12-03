@@ -322,7 +322,7 @@ final class SettingsComposerTests: XCTestCase {
     /// What a launch gets when a layer sets its own status line: linkC's writer, then the user's
     /// command, fed the same line, in a group of its own on lines of its own.
     private func passedThrough(_ userCommand: String) -> String {
-        SettingsComposer.statusLineCommand(writingTo: statusFile) + #"; printf '%s\n' "$l" | {"# + "\n" + userCommand + "\n}"
+        SettingsComposer.statusLineCommand(writingTo: statusFile) + #"; { printf '%s\n' "$l"; } 2>/dev/null | {"# + "\n" + userCommand + "\n}"
     }
 
     /// Golden: the CLI's status JSON goes into the session's file first, then the user's own command
@@ -334,7 +334,7 @@ final class SettingsComposerTests: XCTestCase {
         XCTAssertEqual(statusLine["type"] as? String, "command")
         XCTAssertEqual(statusLine["padding"] as? Int, 2)
         XCTAssertEqual(statusLine["command"] as? String, #"""
-            { IFS= read -r l; [ -z "$l" ] || printf '%s\n' "$l" >'/Users/x/Library/Application Support/linkC/status-lines/S1.line'; } 2>/dev/null; printf '%s\n' "$l" | {
+            { IFS= read -r l; [ -z "$l" ] || printf '%s\n' "$l" >'/Users/x/Library/Application Support/linkC/status-lines/S1.line'; } 2>/dev/null; { printf '%s\n' "$l"; } 2>/dev/null | {
             X
             }
             """#)
