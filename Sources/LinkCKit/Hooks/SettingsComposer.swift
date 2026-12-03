@@ -43,14 +43,16 @@ public enum SettingsComposer {
     /// which Claude applies itself — sets its own status line, linkC's runs it too: the status
     /// line the user sees is theirs. A status line with a blank command is the user's choice of
     /// none, so linkC's silent one is added, as when no layer sets one. Throws when the status
-    /// line that wins has no command at all.
+    /// line that wins has no command at all, and names the settings file it is in when `files` says
+    /// where each layer was read from.
     public static func compose(
         userSettings: Data?, projectSettings: Data?, projectLocalSettings: Data? = nil,
-        port: UInt16, token: String, statusLineFile: URL
+        port: UInt16, token: String, statusLineFile: URL,
+        files: (user: URL, project: URL, projectLocal: URL)? = nil
     ) throws -> Data {
-        let user = try decodeLayer("user", userSettings)
-        let project = try decodeLayer("project", projectSettings)
-        let projectLocal = try decodeLayer("project local", projectLocalSettings)
+        let user = try decodeLayer("user", userSettings, file: files?.user)
+        let project = try decodeLayer("project", projectSettings, file: files?.project)
+        let projectLocal = try decodeLayer("project local", projectLocalSettings, file: files?.projectLocal)
 
         // Merge everything EXCEPT hooks with last-writer-wins (project over user). The
         // `hooks` object is special-cased: a generic deep merge would let the project's
@@ -142,7 +144,8 @@ public enum SettingsComposer {
         for layer in layers {
             guard let value = layer.settings["statusLine"], !(value is NSNull) else { continue }
             guard let statusLine = value as? [String: Any], let command = statusLine["command"] as? String else {
-                throw LinkCError.parse("the \(layer.label) settings' statusLine has no command")
+                throw LinkCError.parse(
+                    "the \(layer.label) settings' statusLine has no command" + (layer.file.map { " (\($0.path))" } ?? ""))
             }
             return command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : (statusLine, command)
         }
@@ -176,17 +179,18 @@ public enum SettingsComposer {
 
     // MARK: - Settings decoding
 
-    /// One settings file's object, with the name it goes by in an error message.
-    private typealias Layer = (label: String, settings: [String: Any])
+    /// One settings file's object, with the name it goes by in an error message and the file it was read
+    /// from, when known.
+    private typealias Layer = (label: String, file: URL?, settings: [String: Any])
 
     /// nil/empty settings blobs are treated as `{}` — nothing to preserve, nothing to fail on.
-    private static func decodeLayer(_ label: String, _ data: Data?) throws -> Layer {
-        guard let data, !data.isEmpty else { return (label, [:]) }
+    private static func decodeLayer(_ label: String, _ data: Data?, file: URL?) throws -> Layer {
+        guard let data, !data.isEmpty else { return (label, file, [:]) }
         do {
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw LinkCError.parse("\(label) settings JSON is not an object")
             }
-            return (label, object)
+            return (label, file, object)
         } catch let error as LinkCError {
             throw error
         } catch {

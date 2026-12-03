@@ -2057,21 +2057,24 @@ public final class AppCoordinator {
     private func writeSettings(for session: Session) throws -> String {
         let user = try? Data(contentsOf: userSettingsURL)
         let projectDir = URL(fileURLWithPath: session.cwd).appendingPathComponent(".claude")
-        let project = try? Data(contentsOf: projectDir.appendingPathComponent("settings.json"))
+        let projectURL = projectDir.appendingPathComponent("settings.json")
+        let project = try? Data(contentsOf: projectURL)
         let projectLocalURL = projectDir.appendingPathComponent("settings.local.json")
         var projectLocal = try? Data(contentsOf: projectLocalURL)
         // linkC never needed this file before and only reads it for a status line of the
         // project's own to run behind linkC's — unlike the user's and the project's settings.json,
-        // a syntax error here must not block launching a session. Empty/missing data already
-        // reads as "defines nothing" further down, so only genuinely malformed, non-empty content
-        // is swapped out.
+        // a syntax error here must not block launching a session. A status line in it with no
+        // command still fails the launch, as in the other two, naming this file. Empty/missing data
+        // already reads as "defines nothing" further down, so only genuinely malformed, non-empty
+        // content is swapped out.
         if let raw = projectLocal, !raw.isEmpty, !((try? JSONSerialization.jsonObject(with: raw)) is [String: Any]) {
             NSLog("[linkC] %@ has malformed JSON — launching as if it defined no status line", projectLocalURL.path)
             projectLocal = nil
         }
         let data = try SettingsComposer.compose(
             userSettings: user, projectSettings: project, projectLocalSettings: projectLocal,
-            port: hookServer.port, token: hookToken, statusLineFile: statusLines.fileURL(sessionId: session.id))
+            port: hookServer.port, token: hookToken, statusLineFile: statusLines.fileURL(sessionId: session.id),
+            files: (user: userSettingsURL, project: projectURL, projectLocal: projectLocalURL))
         // The status file must exist and be watched before Claude starts: linkC's status line
         // writes it, whether or not the user has one of their own behind it.
         try statusLines.watch(sessionId: session.id)

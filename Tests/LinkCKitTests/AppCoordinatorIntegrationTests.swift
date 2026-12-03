@@ -1961,6 +1961,30 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         XCTAssertEqual(coordinator.claudeUsage?.windows.first { $0.label == "7d" }?.usedPercent, 92)
     }
 
+    /// A status line with no command to run is a configuration error: the launch fails, saying which
+    /// settings layer and which file hold it, rather than starting a session with a status line linkC guessed.
+    func testALaunchWithACommandlessStatusLineFailsNamingItsLayerAndFile() throws {
+        let cwd = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-cwd-\(UUID().uuidString)")
+        let dotClaude = cwd.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: dotClaude, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: cwd) }
+        let broken = Data(#"{"statusLine": {"type": "command"}}"#.utf8)
+        let coordinator = makeCoordinator(claudePath: "/bin/cat")
+
+        // The session's folder is the canonical one (`/private/var/...`), so that is the folder named.
+        let canonical = URL(fileURLWithPath: ProjectPath.canonical(cwd.path)).appendingPathComponent(".claude")
+        for (name, layer) in [("settings.json", "project"), ("settings.local.json", "project local")] {
+            try broken.write(to: dotClaude.appendingPathComponent(name))
+            XCTAssertThrowsError(try coordinator.newSession(cwd: cwd.path, mode: .new), name) {
+                XCTAssertEqual(
+                    $0 as? LinkCError,
+                    .parse("the \(layer) settings' statusLine has no command (\(canonical.appendingPathComponent(name).path))"), name)
+            }
+            try FileManager.default.removeItem(at: dotClaude.appendingPathComponent(name))
+        }
+        XCTAssertTrue(coordinator.store.sessions.isEmpty, "a failed launch leaves no session behind")
+    }
+
     /// linkC never needed `.claude/settings.local.json` before and only consults it for a status
     /// line of the project's own to run behind linkC's, so a stray syntax error in that file must not
     /// block launching a session — it must be treated as if it defined no status line of its own.

@@ -406,6 +406,29 @@ final class SettingsComposerTests: XCTestCase {
         }
     }
 
+    /// The message says which settings file holds the status line, when the caller knows its path.
+    func testACommandlessStatusLineNamesItsFileWhenTheCallerKnowsIt() {
+        let files = (user: URL(fileURLWithPath: "/h/.claude/settings.json"),
+                     project: URL(fileURLWithPath: "/p/.claude/settings.json"),
+                     projectLocal: URL(fileURLWithPath: "/p/.claude/settings.local.json"))
+        let broken = Data(#"{"statusLine": {"type": "command"}}"#.utf8)
+        func message(user: Data? = nil, project: Data? = nil, local: Data? = nil) -> String? {
+            do {
+                _ = try SettingsComposer.compose(
+                    userSettings: user, projectSettings: project, projectLocalSettings: local,
+                    port: 4242, token: "tok-test", statusLineFile: statusFile, files: files)
+                return nil
+            } catch {
+                return (error as? LinkCError).flatMap { if case .parse(let text) = $0 { text } else { nil } }
+            }
+        }
+
+        XCTAssertEqual(message(user: broken), "the user settings' statusLine has no command (/h/.claude/settings.json)")
+        XCTAssertEqual(message(project: broken), "the project settings' statusLine has no command (/p/.claude/settings.json)")
+        XCTAssertEqual(message(local: broken),
+                       "the project local settings' statusLine has no command (/p/.claude/settings.local.json)")
+    }
+
     /// A command that is empty or only whitespace says the user has no status line of their own, so
     /// linkC adds its silent writer, as when no layer sets one.
     func testABlankStatusLineCommandLeavesLinkCsSilentWriter() throws {
