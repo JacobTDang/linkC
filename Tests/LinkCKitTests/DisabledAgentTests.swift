@@ -148,7 +148,7 @@ final class DisabledAgentTests: XCTestCase {
         }
         let built = UsageRows.build(claude: nil, codex: nil, limits: [.grok: cap(.grok), .cursor: cap(.cursor)],
                                     isEnabled: { $0 != .grok }, now: now)
-        XCTAssertEqual(built.rows.map(\.agent), [.cursor])
+        XCTAssertEqual(built.map(\.agent), [.cursor])
     }
 }
 

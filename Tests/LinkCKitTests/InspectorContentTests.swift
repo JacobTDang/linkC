@@ -248,7 +248,7 @@ final class InspectorContentTests: XCTestCase {
 
     func testTheOverviewKeepsOnlyOpenTasks() {
         let content = InspectorContent.overview(
-            usage: UsageRows.Result(rows: []),
+            usage: [],
             tasks: [.init(task: task("f", state: .failed, minutesAgo: 10, finishedMinutesAgo: 5), project: "linkC")],
             now: now)
         XCTAssertTrue(content.tasks.isEmpty)
@@ -267,9 +267,9 @@ final class InspectorContentTests: XCTestCase {
     }
 
     func testTheOverviewListsEveryAgentsUsageThenOpenTasks() {
-        let usage = UsageRows.Result(rows: [
+        let usage: [UsageRow] = [
             UsageRow(agent: .claude, lines: [line("5h", "5% · 4h", percent: 5, help: "read 2m ago")]),
-        ])
+        ]
         let content = InspectorContent.overview(usage: usage, tasks: [
             .init(task: task("a", assignee: "w1", prompt: "bump deps", to: .codex, minutesAgo: 1), project: "rars-mcp"),
             .init(task: task("b", state: .done), project: "linkC"),
@@ -288,12 +288,12 @@ final class InspectorContentTests: XCTestCase {
     }
 
     func testTheOverviewHasAMeterPerLineWithTheLinesOwnWords() {
-        let usage = UsageRows.Result(rows: [
+        let usage: [UsageRow] = [
             UsageRow(agent: .codex, lines: [
                 line("5h", "12% · 2h", percent: 12, help: "a"),
                 line("wk", "91% · 2d", percent: 91, tone: .working, isStale: true, help: "b"),
             ]),
-        ])
+        ]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
         XCTAssertEqual(content.usage.map(\.percent), [12, 91])
         XCTAssertEqual(content.usage.map(\.text), ["12% · 2h", "91% · 2d"])
@@ -303,36 +303,36 @@ final class InspectorContentTests: XCTestCase {
     }
 
     func testTheOverviewLabelsFormAlignedColumns() {
-        let usage = UsageRows.Result(rows: [
+        let usage: [UsageRow] = [
             UsageRow(agent: .claude, lines: [line("5h", "0%", percent: 0), line("wk", "29% · 4d", percent: 29)]),
             UsageRow(agent: .codex, lines: [line("5h", "0% · reset", percent: 0), line("wk", "0% · reset", percent: 0)]),
-        ])
+        ]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
         XCTAssertEqual(content.usage.map(\.label), ["claude 5h", "       wk", "codex  5h", "       wk"])
     }
 
     func testTheNameColumnIsAsWideAsTheLongestAgentShown() {
-        let usage = UsageRows.Result(rows: [
+        let usage: [UsageRow] = [
             UsageRow(agent: .codex, lines: [line("5h", "1%", percent: 1)]),
             UsageRow(agent: .opencode, lines: [line(nil, "⊘ limit · retry 2h", tone: .working)]),
-        ])
+        ]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
         XCTAssertEqual(content.usage.map(\.label), ["codex    5h", "opencode   "],
                        "a line with no window gets spaces in the window column")
     }
 
     func testTheWindowColumnIsAsWideAsTheLongestWindowShown() {
-        let usage = UsageRows.Result(rows: [
+        let usage: [UsageRow] = [
             UsageRow(agent: .codex, lines: [line("5h", "1%", percent: 1), line("60m", "2%", percent: 2)]),
-        ])
+        ]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
         XCTAssertEqual(content.usage.map(\.label), ["codex 5h ", "      60m"])
     }
 
     func testAnAgentWithoutWindowsShowsItsNameOnTheFirstAndOnlyLine() {
-        let usage = UsageRows.Result(rows: [
+        let usage: [UsageRow] = [
             UsageRow(agent: .codex, lines: [line(nil, "× can't read usage", tone: .error, help: "why")]),
-        ])
+        ]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
         XCTAssertEqual(content.usage.map(\.label), ["codex   "])
         XCTAssertEqual(content.usage.map(\.tone), [.error])
@@ -341,7 +341,7 @@ final class InspectorContentTests: XCTestCase {
     }
 
     func testTheOverviewWithNoRowsHasNoUsage() {
-        XCTAssertTrue(InspectorContent.overview(usage: UsageRows.Result(rows: []), tasks: [], now: now).usage.isEmpty)
+        XCTAssertTrue(InspectorContent.overview(usage: [], tasks: [], now: now).usage.isEmpty)
     }
 
     /// The rows come from `UsageRows.build`, so the overview is checked against what it really writes.
@@ -388,7 +388,7 @@ final class InspectorContentTests: XCTestCase {
     }
 
     func testTheOverviewHasNoRepoProblem() {
-        let content = InspectorContent.overview(usage: UsageRows.Result(rows: []), tasks: [], now: now)
+        let content = InspectorContent.overview(usage: [], tasks: [], now: now)
         XCTAssertNil(content.repoProblem)
     }
 }

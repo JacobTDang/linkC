@@ -149,7 +149,7 @@ public struct InspectorContent: Equatable, Sendable {
             }
             // A known limit carries no reading age, so it is never stale.
             let line = UsageRows.windowLine(label: limit.label, percent: Double(limit.percent), resetsAt: resets,
-                                            readAge: nil, plan: nil, now: now)
+                                            isStale: false, readAge: nil, plan: nil, now: now)
             return InspectorMeter(label: UsageRows.windowName(limit.label), percent: line.percent, text: line.text,
                                   tone: line.tone, isStale: line.isStale, help: line.help)
         }
@@ -188,10 +188,10 @@ public struct InspectorContent: Equatable, Sendable {
     /// No session selected: every agent's usage, then the open tasks across projects. Each usage line is a
     /// meter whose label sets the agent's name on its first line and the window beside it, in columns as wide
     /// as the longest name and window shown.
-    public static func overview(usage: UsageRows.Result, tasks: [ProjectTask], now: Date) -> InspectorContent {
-        let nameWidth = usage.rows.map { $0.agent.rawValue.count }.max() ?? 0
-        let windowWidth = max(2, usage.rows.flatMap(\.lines).compactMap { $0.window?.count }.max() ?? 0)
-        let meters = usage.rows.flatMap { row in
+    public static func overview(usage: [UsageRow], tasks: [ProjectTask], now: Date) -> InspectorContent {
+        let nameWidth = usage.map { $0.agent.rawValue.count }.max() ?? 0
+        let windowWidth = max(2, usage.flatMap(\.lines).compactMap { $0.window?.count }.max() ?? 0)
+        let meters = usage.flatMap { row in
             row.lines.enumerated().map { index, line in
                 let name = index == 0 ? row.agent.rawValue : ""
                 return InspectorMeter(

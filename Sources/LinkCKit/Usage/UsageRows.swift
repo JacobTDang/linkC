@@ -43,27 +43,19 @@ public struct UsageRow: Equatable, Sendable, Identifiable {
 /// Turns what linkC knows about each agent's quota into the inspector's usage block. Pure: every
 /// input is a value, and `now` is injected, so every rule below is tested without a clock.
 public enum UsageRows {
-    public struct Result: Equatable, Sendable {
-        /// Only agents with something to say: an agent with nothing to show has no row.
-        public let rows: [UsageRow]
-
-        public init(rows: [UsageRow]) {
-            self.rows = rows
-        }
-    }
-
     /// Fixed, so the section never reshuffles as numbers change.
     public static let order: [AgentKind] = [.claude, .codex, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .agy]
 
     /// Each enabled agent's row, by the first rule that fits: a cap linkC watched, then a reading's
-    /// windows, then a failed read. An agent that matches none has no row.
+    /// windows, then a failed read. An agent that matches none has no row, so only agents with
+    /// something to show are in the result.
     public static func build(
         claude: AgentUsage?,
         codex: AgentUsage?,
         limits: [AgentKind: AgentLimitStatus],
         isEnabled: (AgentKind) -> Bool = { _ in true },
         now: Date = Date()
-    ) -> Result {
+    ) -> [UsageRow] {
         var rows: [UsageRow] = []
         for agent in order where isEnabled(agent) {
             // A cap linkC watched happen outranks every other source: it is the hardest fact
@@ -82,30 +74,30 @@ public enum UsageRows {
             }
             guard let usage else { continue }
 
+            let isStale = usage.isStale(at: now)
             let readAge = usage.observedAt.map { now.timeIntervalSince($0) }
             // A window that carries no percentage has nothing to draw.
             let lines = ordered(usage.windows).compactMap { window -> UsageLine? in
                 guard let percent = window.usedPercent else { return nil }
                 return windowLine(label: window.label, percent: percent, resetsAt: window.resetsAt,
-                                  readAge: readAge, plan: usage.planType, now: now)
+                                  isStale: isStale, readAge: readAge, plan: usage.planType, now: now)
             }
             if !lines.isEmpty {
                 rows.append(UsageRow(agent: agent, lines: lines))
             } else if usage.readFailed {
-                rows.append(UsageRow(agent: agent, lines: [UsageLine(
-                    window: nil, percent: nil, text: "× can't read usage", tone: .error, isStale: false,
-                    help: usage.unavailableReason ?? "")]))
+                rows.append(UsageRow(agent: agent, lines: [failedReadLine(usage)]))
             }
         }
-        return Result(rows: rows)
+        return rows
     }
 
     /// One window's line: `0% · reset` once its reset time has passed, else its figure and the wait to
     /// the reset. The one rule for every window the inspector draws, whether a provider's reading or a limit
-    /// the session reported. `readAge` is how old the reading is, nil when that is not known: the line is
-    /// then never stale.
-    public static func windowLine(
-        label: String, percent: Double, resetsAt: Date?, readAge: TimeInterval?, plan: String?, now: Date
+    /// the session reported. `isStale` says the reading may no longer be true; `readAge` is how old it is,
+    /// nil when that is not known, and only the help says it.
+    static func windowLine(
+        label: String, percent: Double, resetsAt: Date?, isStale: Bool, readAge: TimeInterval?, plan: String?,
+        now: Date
     ) -> UsageLine {
         let window = windowName(label)
         // A window that has rolled over no longer holds what was read: it reads empty, whatever the reading's age.
@@ -118,7 +110,6 @@ public enum UsageRows {
         // Rounded once, so the figure printed and the figure compared against a threshold always
         // agree — a value that displays as "80%" must also be treated as 80, never as 79.6.
         let whole = Int(percent.rounded())
-        let isStale = readAge.map { $0 > AgentUsage.staleAfter } ?? false
         var help: [String] = []
         if let plan, !plan.isEmpty { help.append(plan) }
         if let readAge { help.append("read \(AgeFormat.compact(readAge)) ago") }
@@ -130,7 +121,7 @@ public enum UsageRows {
     }
 
     /// The window as the inspector names it: the weekly window is `wk`; any other label stays as it is.
-    public static func windowName(_ label: String) -> String {
+    static func windowName(_ label: String) -> String {
         label == "7d" ? "wk" : label
     }
 
@@ -145,6 +136,11 @@ public enum UsageRows {
     private static func wait(until resetsAt: Date, now: Date) -> String {
         let remaining = resetsAt.timeIntervalSince(now)
         return remaining < 86_400 ? AgeFormat.compact(remaining) : AgeFormat.longSpan(remaining)
+    }
+
+    private static func failedReadLine(_ usage: AgentUsage) -> UsageLine {
+        UsageLine(window: nil, percent: nil, text: "× can't read usage", tone: .error, isStale: false,
+                  help: usage.unavailableReason ?? "no reason given")
     }
 
     private static func capLine(_ limit: AgentLimitStatus, now: Date) -> UsageLine {

@@ -64,9 +64,12 @@ public struct AgentUsage: Sendable, Equatable {
     }
 
     /// True when there is no reading at all, or the reading is older than `staleAfter`.
-    public var isStale: Bool {
+    public var isStale: Bool { isStale(at: Date()) }
+
+    /// `isStale` as of `now`, for a caller that holds its own clock.
+    public func isStale(at now: Date) -> Bool {
         guard let observedAt else { return true }
-        return Date().timeIntervalSince(observedAt) > Self.staleAfter
+        return now.timeIntervalSince(observedAt) > Self.staleAfter
     }
 
     /// The first window at or past `warnThreshold` — nil when the reading is stale or

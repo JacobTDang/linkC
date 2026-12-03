@@ -27,12 +27,12 @@ final class UsageRowsTests: XCTestCase {
     private func build(
         claude: AgentUsage? = nil, codex: AgentUsage? = nil, limits: [AgentKind: AgentLimitStatus] = [:],
         isEnabled: (AgentKind) -> Bool = { _ in true }
-    ) -> UsageRows.Result {
+    ) -> [UsageRow] {
         UsageRows.build(claude: claude, codex: codex, limits: limits, isEnabled: isEnabled, now: now)
     }
 
-    private func lines(_ result: UsageRows.Result, _ agent: AgentKind) -> [UsageLine] {
-        result.rows.first { $0.agent == agent }?.lines ?? []
+    private func lines(_ rows: [UsageRow], _ agent: AgentKind) -> [UsageLine] {
+        rows.first { $0.agent == agent }?.lines ?? []
     }
 
     func testTheRowOrderIsFixed() {
@@ -44,8 +44,8 @@ final class UsageRowsTests: XCTestCase {
                      .freebuff: cap(.freebuff, clearsIn: 1200),
                      .crush: cap(.crush, clearsIn: 1200),
                      .agy: cap(.agy, clearsIn: 600)])
-        XCTAssertEqual(result.rows.map(\.agent), [.claude, .codex, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .agy])
-        XCTAssertTrue(result.rows.allSatisfy { !$0.lines.isEmpty })
+        XCTAssertEqual(result.map(\.agent), [.claude, .codex, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .agy])
+        XCTAssertTrue(result.allSatisfy { !$0.lines.isEmpty })
     }
 
     // MARK: - A reading: one line per window
@@ -138,7 +138,7 @@ final class UsageRowsTests: XCTestCase {
 
     func testAReadingWhoseWindowsCarryNoPercentageHasNoRow() {
         let result = build(codex: reading([window("5h", nil, resetsIn: hour)]))
-        XCTAssertTrue(result.rows.isEmpty)
+        XCTAssertTrue(result.isEmpty)
     }
 
     func testWindowsAreOrderedFiveHourThenWeeklyThenTheRestAsRead() {
@@ -173,20 +173,24 @@ final class UsageRowsTests: XCTestCase {
         XCTAssertEqual(lines(emptyPlan, .codex).first?.help, "read 2m ago")
     }
 
-    func testAReadingWithNoTimeHasNoAgeAndIsNeverStale() {
+    /// A reading with no time cannot be shown to be current: it is stale, so it dims and is never
+    /// amber, and its help has no age to give.
+    func testAReadingWithNoTimeHasNoAgeAndIsStale() {
         let untimed = AgentUsage(agent: .claude, windows: [window("5h", 90, resetsIn: hour)], planType: nil,
                                  observedAt: nil, unavailableReason: nil)
         let line = lines(build(claude: untimed), .claude).first
+        XCTAssertEqual(line?.text, "90% · 1h")
         XCTAssertEqual(line?.help, "")
-        XCTAssertEqual(line?.isStale, false)
+        XCTAssertEqual(line?.isStale, true)
+        XCTAssertNil(line?.tone, "a stale line is never amber")
     }
 
     // MARK: - Nothing to show means no row
 
     func testAgentsThatReportNothingHaveNoRow() {
         let result = build(codex: .unavailable(.codex, reason: "no session records found"))
-        XCTAssertTrue(result.rows.isEmpty)
-        XCTAssertTrue(build().rows.isEmpty, "no reading yet is no row")
+        XCTAssertTrue(result.isEmpty)
+        XCTAssertTrue(build().isEmpty, "no reading yet is no row")
     }
 
     func testAnAgentWithNoSourceAndNoCapHasNoRow() {
@@ -194,14 +198,14 @@ final class UsageRowsTests: XCTestCase {
         for agent in [AgentKind.cursor, .opencode, .freebuff, .agy, .grok, .kilo, .crush] {
             XCTAssertTrue(lines(result, agent).isEmpty, "\(agent)")
         }
-        XCTAssertTrue(result.rows.isEmpty)
+        XCTAssertTrue(result.isEmpty)
     }
 
     func testAnExpiredCapIsNoRow() {
         let expired = AgentLimitStatus(
             agent: .cursor, reason: "usage cap", limitedAt: now.addingTimeInterval(-7200),
             cooldownExpiresAt: now.addingTimeInterval(-60))
-        XCTAssertTrue(build(limits: [.cursor: expired]).rows.isEmpty)
+        XCTAssertTrue(build(limits: [.cursor: expired]).isEmpty)
     }
 
     func testAnExpiredCapLeavesTheWindowsShowing() {
@@ -218,7 +222,7 @@ final class UsageRowsTests: XCTestCase {
             codex: reading([window("5h", 20, resetsIn: hour)]),
             limits: [.cursor: cap(.cursor, clearsIn: 900), .agy: cap(.agy, clearsIn: 900)],
             isEnabled: { ![.codex, .cursor].contains($0) })
-        XCTAssertEqual(result.rows.map(\.agent), [.claude, .agy])
+        XCTAssertEqual(result.map(\.agent), [.claude, .agy])
     }
 
     // MARK: - A cap outranks everything
@@ -260,6 +264,12 @@ final class UsageRowsTests: XCTestCase {
     }
 
     // MARK: - A failed read reaches the screen
+
+    func testAFailedReadWithNoReasonSaysSo() {
+        let failed = AgentUsage(agent: .codex, windows: [], planType: nil, observedAt: nil,
+                                unavailableReason: nil, readFailed: true)
+        XCTAssertEqual(lines(build(codex: failed), .codex).map(\.help), ["no reason given"])
+    }
 
     func testAFailedReadIsAnError() {
         let failed = AgentUsage.unavailable(.codex, reason: "rate-limit record could not be read", failed: true)
