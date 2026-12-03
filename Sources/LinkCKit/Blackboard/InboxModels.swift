@@ -292,12 +292,33 @@ public enum LinkCFrame {
 
     /// One tagged block, the shape every kind of content takes in a text linkC pastes into an agent:
     /// `<tag>`, the text and `</tag>`, each on its own line. `attribute` is the opening tag's one attribute,
-    /// for the blocks that have one. The text is its writer's own, trimmed and not escaped. Nil when none is
-    /// left, so a block is never empty.
+    /// for the blocks that have one. The text is its writer's own and is not escaped, but it is made safe to
+    /// paste (`pasteSafe`) and trimmed. Nil when none is left, so a block is never empty. Every text a sender
+    /// or a worker wrote reaches an agent through here, so this is the one place that cleans it.
     public static func block(_ tag: String, _ text: String?, attribute: (name: String, value: String)? = nil) -> String? {
-        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        guard let text = text.map(pasteSafe)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         let opening = attribute.map { "<\(tag) \($0.name)=\"\($0.value)\">" } ?? "<\(tag)>"
         return "\(opening)\n\(text)\n</\(tag)>"
+    }
+
+    /// `text` as it may be pasted into another agent's terminal: line endings are "\n" (a CRLF or a lone CR
+    /// becomes one), and every control character is removed except "\n" and "\t": the C0 controls, DEL and
+    /// the C1 controls. An escape sequence in the text would otherwise act on the terminal, and `ESC [ 201 ~`
+    /// would end the bracketed paste early so the rest was typed as keystrokes.
+    private static func pasteSafe(_ text: String) -> String {
+        var safe = String.UnicodeScalarView()
+        var previous: UInt32?
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0A where previous == 0x0D: break
+            case 0x0A, 0x0D: safe.append("\n")
+            case 0x09: safe.append(scalar)
+            case 0x00...0x1F, 0x7F...0x9F: break
+            default: safe.append(scalar)
+            }
+            previous = scalar.value
+        }
+        return String(safe)
     }
 
     /// The text pasted into an agent: the `marker` line when there is one, then the blocks in order, one

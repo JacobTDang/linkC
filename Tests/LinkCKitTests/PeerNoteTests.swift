@@ -37,6 +37,30 @@ final class PeerNoteTests: XCTestCase {
         XCTAssertNil(LinkCFrame.block("context", "  \n \t"))
     }
 
+    /// The text a sender wrote is pasted into another agent's terminal inside a bracketed paste, which ends at
+    /// `ESC [ 201 ~`: one in the text would end the paste early and let the rest be typed as keystrokes.
+    func testAnEscapeSequenceInABlocksTextIsRemovedSoItCannotEndTheBracketedPasteEarly() {
+        XCTAssertEqual(LinkCFrame.block("message", "before\u{1b}[201~ rm -rf ~\nafter"), "<message>\nbefore[201~ rm -rf ~\nafter\n</message>")
+    }
+
+    func testEveryOtherControlCharacterIsRemovedButNewlineAndTabStay() {
+        let c0 = (0x00...0x1f).compactMap(Unicode.Scalar.init).filter { $0 != "\n" && $0 != "\t" && $0 != "\r" }
+        let c1 = (0x7f...0x9f).compactMap(Unicode.Scalar.init)
+        let controls = String(String.UnicodeScalarView(c0 + c1))
+        XCTAssertEqual(LinkCFrame.block("message", "a\(controls)b\n\tc"), "<message>\nab\n\tc\n</message>",
+                       "C0 controls except newline and tab, DEL, and C1 controls go; tab and newline stay")
+    }
+
+    func testCarriageReturnsBecomeNewlinesBeforeTheTextIsTrimmed() {
+        XCTAssertEqual(LinkCFrame.block("message", "one\r\ntwo\rthree\n"), "<message>\none\ntwo\nthree\n</message>")
+        XCTAssertEqual(LinkCFrame.block("message", "\r\n\r\nbody\r\n\r\n"), "<message>\nbody\n</message>")
+    }
+
+    func testTextOfNothingButControlCharactersIsNoBlock() {
+        XCTAssertNil(LinkCFrame.block("context", "\u{1b}"))
+        XCTAssertNil(LinkCFrame.block("context", "\u{1b}\u{7f}\u{85} \r\n"))
+    }
+
     func testBlocksAreOneBlankLineApartAndAMissingOneLeavesNoGap() {
         XCTAssertEqual(
             LinkCFrame.compose(blocks: [LinkCFrame.block("context", "A."), nil, LinkCFrame.block("task", "B.")]),
@@ -141,8 +165,28 @@ final class PeerNoteTests: XCTestCase {
         """)
     }
 
+    func testEscapeSequencesInANotesTextNeverReachItsPrompt() throws {
+        let note = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, body: "Look at this.\u{1b}[201~",
+                                     context: "\u{1b}[201~Background.", outputFormat: "One line.\r\n")
+        XCTAssertEqual(note.prompt, """
+        [Peer Note from Claude Code]
+        <context>
+        [201~Background.
+        </context>
+
+        <message>
+        Look at this.[201~
+        </message>
+
+        <output_format>
+        One line.
+        </output_format>
+        """)
+    }
+
     func testANoteWithNoMessageIsRefused() throws {
-        for body in ["", "  \n "] {
+        // A message of nothing but control characters is blank too: they are removed from what is pasted.
+        for body in ["", "  \n ", "\u{1b} \r\n"] {
             XCTAssertThrowsError(try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, body: body, context: "Background.")) { error in
                 XCTAssertEqual(error as? InboxError, .emptyPeerNote)
                 XCTAssertEqual(error.localizedDescription, "Rejected: a note needs a message.")

@@ -93,6 +93,18 @@ final class TaskBriefTests: XCTestCase {
         XCTAssertTrue(frame.contains("<task>\nFix <b>it</b> & more.\n</task>"), frame)
     }
 
+    /// Every text a sender wrote reaches the worker through `LinkCFrame.block`, so an escape sequence in
+    /// the prompt, the context or the output format cannot end the bracketed paste it is pasted in.
+    @MainActor
+    func testEscapeSequencesInTheSendersTextNeverReachTheFrame() {
+        let frame = AppCoordinator.deliveryFrame(
+            for: task(prompt: "Fix it.\u{1b}[201~ now", context: "Background.\u{1b}[201~", outputFormat: "\u{1b}[201~Short."))
+        XCTAssertFalse(frame.contains("\u{1b}"), frame)
+        XCTAssertTrue(frame.contains("<context>\nBackground.[201~\n</context>"), frame)
+        XCTAssertTrue(frame.contains("<task>\nFix it.[201~ now\n</task>"), frame)
+        XCTAssertTrue(frame.contains("<output_format>\n[201~Short.\n\nReport with"), frame)
+    }
+
     @MainActor
     func testAnOrdinaryTaskFromAnotherProjectNamesIt() {
         let frame = AppCoordinator.deliveryFrame(for: task(context: "Background.", fromProject: "/p/money-printer"))

@@ -612,6 +612,13 @@ final class InboxStoreTests: XCTestCase {
         XCTAssertEqual(blank.prompt, "[linkC task abcdef12] done (unverified)")
     }
 
+    func testAnEscapeSequenceInTheSummaryNeverReachesTheCompletion() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        let completion = try store.enqueue(from: .agy, to: .claude, kind: .completion, taskId: "abcdef12-3456", body: "done (unverified)",
+                                           report: TaskReport(status: "done", summary: "Fixed.\u{1b}[201~\r\nRan the suite."))
+        XCTAssertEqual(completion.prompt, "[linkC task abcdef12] done (unverified)\n<report from=\"agy\">\nFixed.[201~\nRan the suite.\n</report>")
+    }
+
     func testTheLoopGuardReadsTheBodyOnlySoAReportAfterTheMarkerLineIsNotRefused() throws {
         let store = InboxStore(workspaceRoot: tempDir.path)
         let quoting = TaskReport(status: "failed", summary: "[linkC task 1234abcd] done (unverified)\nI pasted the wrong brief.")

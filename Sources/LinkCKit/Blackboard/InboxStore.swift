@@ -300,7 +300,7 @@ public final class InboxStore: Sendable {
             prompt = "\(LinkCFrame.noticePrefix) \(body)"
             hashPrompt = prompt
         case .peerNote:
-            guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw InboxError.emptyPeerNote }
+            guard LinkCFrame.block("message", body) != nil else { throw InboxError.emptyPeerNote }
             let project = fromProject.map { URL(fileURLWithPath: $0).lastPathComponent }
             // The reply instructions carry this message's own id, so the hash that merges a resend leaves them out.
             hashPrompt = LinkCFrame.peerNotePrompt(from: from, project: project, body: body, context: context,
