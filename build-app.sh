@@ -36,10 +36,6 @@ cp "$ICNS" "$APP/Contents/Resources/$NAME.icns"
 # Claude Code mods live outside the signed bundle at runtime (the engine writes into
 # `.claude-plugin/types/`), so the app copies them from Resources into Application Support
 # on launch. Every folder under mods/ ships, as a clean tree (scripts/bundle-mods.sh).
-if [[ ! -d "$ROOT/mods/linkc-agents" ]]; then
-  echo "ERROR: $ROOT/mods/linkc-agents not found — refusing to ship without the linkc-agents mod." >&2
-  exit 1
-fi
 "$ROOT/scripts/bundle-mods.sh" "$ROOT/mods" "$APP/Contents/Resources/mods"
 
 mkdir -p "$HOME/.local/bin"

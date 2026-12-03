@@ -56,8 +56,7 @@ public struct AgentCacheLabel: Equatable, Sendable {
     }
 }
 
-/// One session's card beside a terminal, as the linkc-agents mod draws it inside the agent CLI
-/// (mods/linkc-agents/hooks/register.tsx).
+/// One session's card, one line of the inspector's "in this repo".
 public struct AgentCard: Equatable, Sendable, Identifiable {
     /// The session as the app published it. The card reads everything from it, so a field the list
     /// gains reaches the card with no other path.

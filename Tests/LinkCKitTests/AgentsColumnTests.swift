@@ -1,8 +1,8 @@
 import XCTest
 @testable import LinkCKit
 
-/// The agent cards linkC draws beside a session's terminal, built from the known-projects list the
-/// way the linkc-agents mod builds them inside the agent CLI (mods/linkc-agents/hooks/register.tsx).
+/// The agent cards of a session's repo, built from the known-projects list, that the inspector lists
+/// under "in this repo".
 final class AgentsColumnTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_790_000_000)
 
