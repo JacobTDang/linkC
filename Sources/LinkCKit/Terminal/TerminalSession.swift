@@ -25,8 +25,6 @@ public final class TerminalSession {
     /// injects with `sendInput`, nor for the terminal's own replies to the program in it, nor
     /// for the arrow keys the scroll wheel becomes over a full-screen program.
     public var onUserInput: (() -> Void)?
-    /// Fired with the bytes the user's typing or paste sent, at the same times as `onUserInput`.
-    public var onUserKeys: ((ArraySlice<UInt8>) -> Void)?
     /// Separate from the client's exit callback so the manager can keep this object — and
     /// SwiftTerm's waitpid monitor — alive until the exit has actually been observed.
     var onProcessReaped: (() -> Void)?
@@ -136,7 +134,6 @@ public final class TerminalSession {
         let view = LinkCTerminalView(frame: NSRect(x: 0, y: 0, width: 760, height: 460))
         view.processDelegate = processDelegate
         view.onUserInput = { [weak self] in self?.onUserInput?() }
-        view.onUserKeys = { [weak self] keys in self?.onUserKeys?(keys) }
         view.nativeBackgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
         view.nativeForegroundColor = NSColor(calibratedWhite: 0.92, alpha: 1)
 
@@ -404,15 +401,31 @@ public final class TerminalSession {
     public func screenSnapshot() -> ScreenSnapshot {
         guard let view = _terminalView else { return .none }
         screenReadCount += 1
+        return ScreenSnapshot(rows: visibleRows(of: view))
+    }
+
+    /// The rows of `screenSnapshot()`, one for one, with every character drawn dim or inverse blanked: the
+    /// placeholder an empty prompt box shows and the cursor are not text anyone typed. Not a snapshot, and not
+    /// counted as a screen read: it is for the one check that has to tell a draft from the example.
+    public func plainRows() -> [String] {
+        guard let view = _terminalView else { return [] }
+        return visibleRows(of: view) { cell in
+            let style = cell.attribute.style
+            return style.contains(.dim) || style.contains(.inverse) ? " " : cell.getCharacter()
+        }
+    }
+
+    /// The non-blank rows of the visible screen, top to bottom. `characterProvider` draws a cell as something other
+    /// than its own character; which rows are blank is always decided by the characters themselves.
+    private func visibleRows(of view: LinkCTerminalView, characterProvider: ((CharData) -> Character)? = nil) -> [String] {
         let terminal = view.getTerminal()
         var rows: [String] = []
         for row in 0..<terminal.rows {
-            if let line = terminal.getLine(row: row)?.translateToString(trimRight: true),
-               !line.trimmingCharacters(in: .whitespaces).isEmpty {
-                rows.append(line)
-            }
+            guard let line = terminal.getLine(row: row),
+                  !line.translateToString(trimRight: true).trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            rows.append(line.translateToString(trimRight: true, characterProvider: characterProvider))
         }
-        return ScreenSnapshot(rows: rows)
+        return rows
     }
 
     /// How many times the buffer has been turned into rows — what a test asserts a sweep keeps to
@@ -530,8 +543,6 @@ public final class LinkCTerminalView: LocalProcessTerminalView {
     /// to the program's query (a device report, a focus or mouse report), or the arrow keys the
     /// scroll wheel becomes over a full-screen program, and only the first counts.
     var onUserInput: (() -> Void)?
-    /// What `onUserInput` reports, with the bytes sent.
-    var onUserKeys: ((ArraySlice<UInt8>) -> Void)?
     /// How many of linkC's own sends are in progress: the view is main-actor only, and a send is
     /// synchronous, so the depth says whether the send now reaching the delegate is the user's.
     private var ownSendDepth = 0
@@ -550,10 +561,7 @@ public final class LinkCTerminalView: LocalProcessTerminalView {
 
     /// Everything sent to the program passes here, whoever it came from.
     public override func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        if ownSendDepth == 0 {
-            onUserInput?()
-            onUserKeys?(data)
-        }
+        if ownSendDepth == 0 { onUserInput?() }
         super.send(source: source, data: data)
     }
 

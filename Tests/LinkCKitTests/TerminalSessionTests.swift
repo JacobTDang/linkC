@@ -329,6 +329,24 @@ extension TerminalSessionTests {
         XCTAssertTrue(terminal.synchronizedOutputActive)
     }
 
+    // MARK: - Plain text
+
+    /// What is drawn dim (a placeholder) or inverse (the cursor) is not text anyone typed: the plain rows leave it
+    /// out, one row for each row of the snapshot.
+    func testPlainRowsBlankWhatIsDrawnDimOrInverseAndStayAlignedWithTheSnapshot() {
+        let session = TerminalSession(id: "test-plain-rows", cwd: "/tmp", title: "plain")
+        session.terminalView.feed(text: "typed \u{1b}[2mdim\u{1b}[22m \u{1b}[7mcur\u{1b}[27m end\r\n")
+        session.terminalView.feed(text: "\u{1b}[2monly dim\u{1b}[22m\r\n\r\n")
+        session.terminalView.feed(text: "last row")
+
+        XCTAssertEqual(session.screenSnapshot().rows, ["typed dim cur end", "only dim", "last row"])
+        XCTAssertEqual(session.plainRows(), ["typed " + "   " + " " + "   " + " end", "        ", "last row"])
+    }
+
+    func testPlainRowsOfASessionNeverStartedAreEmpty() {
+        XCTAssertEqual(TerminalSession(id: "test-plain-none", cwd: "/tmp", title: "plain").plainRows(), [])
+    }
+
     // MARK: - User input
 
     func testKeysTypedIntoTheViewAreReportedAsUserInput() {
@@ -339,32 +357,6 @@ extension TerminalSessionTests {
         view.send(txt: "hello")
 
         XCTAssertEqual(reports, 1)
-    }
-
-    /// What the user pressed is reported with its bytes, so a consumer can tell Enter from text.
-    func testKeysTypedIntoTheViewAreReportedWithTheirBytes() {
-        let view = LinkCTerminalView(frame: NSRect(x: 0, y: 0, width: 760, height: 460))
-        var keys: [[UInt8]] = []
-        view.onUserKeys = { keys.append(Array($0)) }
-
-        view.send(txt: "hi")
-        view.send(data: bytes("\r"))
-
-        XCTAssertEqual(keys, [Array("hi".utf8), [0x0D]])
-    }
-
-    func testTextLinkCTypesIsNotReportedAsKeys() {
-        let view = LinkCTerminalView(frame: NSRect(x: 0, y: 0, width: 760, height: 460))
-        var keys = 0
-        view.onUserKeys = { _ in keys += 1 }
-
-        view.sendingOwnInput {
-            view.send(txt: "linkC's brief")
-            view.send(data: bytes("\r"))
-        }
-        view.dataReceived(slice: bytes("\u{1b}[5n"))
-
-        XCTAssertEqual(keys, 0)
     }
 
     func testTextLinkCTypesIsNotUserInput() {
@@ -408,22 +400,6 @@ extension TerminalSessionTests {
 
         session.terminalView.send(txt: "u")
         XCTAssertEqual(reports, 1)
-    }
-
-    func testASessionReportsTheBytesOfTheKeysTheUserTypes() async throws {
-        let session = TerminalSession(id: "test-user-keys", cwd: "/tmp", title: "cat")
-        try session.start(executable: "/bin/cat", args: [], env: [:])
-        defer { session.terminate() }
-        var keys: [[UInt8]] = []
-        session.onUserKeys = { keys.append(Array($0)) }
-
-        session.sendInput("injected by linkc")
-        let echoed = await waitForOutput(session: session, containing: "injected by linkc", timeout: 3.0)
-        XCTAssertTrue(echoed)
-        XCTAssertTrue(keys.isEmpty, "linkC's own injection is not the user's keys")
-
-        session.terminalView.send(txt: "u")
-        XCTAssertEqual(keys, [[UInt8(ascii: "u")]])
     }
 
     /// Over a full-screen program with no mouse reporting (agy's TUI) the wheel still reaches the program,

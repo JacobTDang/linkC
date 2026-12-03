@@ -291,6 +291,16 @@ final class RemoteControlTests: XCTestCase {
         XCTAssertEqual(run.outcome?.text, "failed: a menu is open in it")
     }
 
+    /// A help or status screen, or bash mode: no composer to type into, and no menu either. The command would go
+    /// nowhere, so nothing is typed, and the failure says there is no prompt.
+    func testAScreenWithNoPromptIsNeverTypedIntoAndTheFailureSaysSo() {
+        var run = newRun()
+        XCTAssertEqual(run.advance(reading: .nothing, isReadyToType: true, blockedBy: .noPrompt, now: at(0)), .none)
+        XCTAssertEqual(run.advance(reading: .nothing, isReadyToType: true, blockedBy: .noPrompt, now: at(RemoteControl.idleBound + 1)), .none)
+        XCTAssertEqual(run.outcome, .failed("no prompt on its screen"))
+        XCTAssertEqual(run.outcome?.text, "failed: no prompt on its screen")
+    }
+
     /// A draft sent or cleared inside the wait lets the command go in.
     func testTheCommandIsTypedOnceTheBlockerIsGone() {
         var run = newRun()
@@ -306,71 +316,18 @@ final class RemoteControlTests: XCTestCase {
         XCTAssertEqual(run.outcome, .failed("still busy after 2 minutes"))
     }
 
-    /// What the screen and the user's typing say is in the way of an idle session.
-    func testWhatIsInTheWayFollowsTheScreenAndTheTyping() {
-        var draft = UserTyping()
-        draft.record(keys("fix"), at: at(0))
-        let clean = UserTyping()
+    /// What the screen says is in the way of an idle session. Text in the composer is a draft: the dimmed example an
+    /// empty box shows has been left out of it by then.
+    func testWhatIsInTheWayFollowsTheScreen() {
         typealias Blocker = RemoteControlRun.Blocker
-        XCTAssertEqual(Blocker(input: .menu, typing: clean), .menu)
-        XCTAssertEqual(Blocker(input: .menu, typing: draft), .menu)
-        XCTAssertNil(Blocker(input: .empty, typing: draft), "a prompt seen empty holds no draft, whatever was typed")
-        XCTAssertEqual(Blocker(input: .text, typing: draft), .unsentText)
-        XCTAssertNil(Blocker(input: .text, typing: clean), "text the user never typed is the dimmed example")
-        XCTAssertEqual(Blocker(input: .unrecognized, typing: draft), .unsentText)
-        XCTAssertNil(Blocker(input: .unrecognized, typing: clean))
+        XCTAssertNil(Blocker(input: .empty))
+        XCTAssertEqual(Blocker(input: .text), .unsentText)
+        XCTAssertEqual(Blocker(input: .menu), .menu)
+        XCTAssertEqual(Blocker(input: .unrecognized), .noPrompt, "a screen with no prompt is never typed into")
     }
 
-    // MARK: - What the user typed
-
-    private func keys(_ text: String) -> ArraySlice<UInt8> { Array(text.utf8)[...] }
-
-    func testTypingIsADraftUntilEnterOrControlCEndsIt() {
-        var typing = UserTyping()
-        XCTAssertFalse(typing.hasUnsentText)
-        XCTAssertNil(typing.lastKeysAt)
-
-        typing.record(keys("fix the"), at: at(0))
-        XCTAssertTrue(typing.hasUnsentText)
-        typing.record(keys("\r"), at: at(1))
-        XCTAssertFalse(typing.hasUnsentText, "Enter sends it")
-
-        typing.record(keys("again"), at: at(2))
-        XCTAssertTrue(typing.hasUnsentText)
-        typing.record(keys("\u{3}"), at: at(3))
-        XCTAssertFalse(typing.hasUnsentText, "Control-C clears the prompt")
-        XCTAssertEqual(typing.lastKeysAt, at(3))
-    }
-
-    /// A paste with line breaks inside it, and Alt+Enter, put text in the prompt rather than send it.
-    func testAPasteOrALineBreakKeyIsADraft() {
-        var typing = UserTyping()
-        typing.record(keys("\u{1b}[200~one\rtwo\u{1b}[201~"), at: at(0))
-        XCTAssertTrue(typing.hasUnsentText)
-        typing.record(keys("\r"), at: at(1))
-        typing.record(keys("\u{1b}\r"), at: at(2))
-        XCTAssertTrue(typing.hasUnsentText)
-        typing.record(keys("\u{1b}[A"), at: at(3))
-        XCTAssertTrue(typing.hasUnsentText, "an arrow may have recalled earlier text")
-    }
-
-    /// Keys pressed while the agent starts, or asks for permission, answer its own questions.
-    func testKeysThatAnswerTheAgentAreNotADraftButStillCountAsTyping() {
-        var typing = UserTyping()
-        typing.record(keys("1"), at: at(0), answersTheAgent: true)
-        XCTAssertFalse(typing.hasUnsentText)
-        XCTAssertEqual(typing.lastKeysAt, at(0))
-        typing.record(keys("fix"), at: at(1))
-        typing.record(keys("1"), at: at(2), answersTheAgent: true)
-        XCTAssertTrue(typing.hasUnsentText, "a draft already there stays")
-    }
-
-    func testTheUserIsTypingForTenSecondsAfterTheirLastKey() {
-        var typing = UserTyping()
-        XCTAssertFalse(typing.isTyping(at: at(0)))
-        typing.record(keys("a"), at: at(0))
-        XCTAssertTrue(typing.isTyping(at: at(9.9)))
-        XCTAssertFalse(typing.isTyping(at: at(10)))
+    /// The user's own keys keep a session theirs for this long, whatever its screen shows.
+    func testTheUserIsGivenTenQuietSecondsAfterTheirLastKey() {
         XCTAssertEqual(RemoteControl.userQuiet, 10)
     }
 

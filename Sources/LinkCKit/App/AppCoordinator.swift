@@ -1056,7 +1056,7 @@ public final class AppCoordinator {
         usageTracker?.unbind(sessionId: sessionId)
         injectedText.removeValue(forKey: sessionId)
         lastInjectionAt.removeValue(forKey: sessionId)
-        remoteControl.userTyping.removeValue(forKey: sessionId)
+        remoteControl.lastUserInput.removeValue(forKey: sessionId)
         limitSignatures.removeValue(forKey: sessionId)
         limitScans.removeValue(forKey: sessionId)
         limitHolds.removeValue(forKey: sessionId)
@@ -1378,6 +1378,8 @@ public final class AppCoordinator {
             // A worker the user types into is theirs, on screen or not.
             terminal.onUserInput = { [weak self] in
                 guard let self else { return }
+                // Remote Control waits for the user to be quiet before it types into the session.
+                remoteControl.lastUserInput[session.id] = now()
                 // Typing into the agent's composer makes it the user's: a `linkc` prompt still waiting is
                 // not pasted after it. Keys pressed while the agent starts answer its own questions, so the
                 // prompt waits.
@@ -1389,14 +1391,6 @@ public final class AppCoordinator {
                                        project: session.cwd, tone: .info)
                 }
                 adoptWorker(session.id)
-            }
-            // What the user typed tells a draft of theirs from an empty prompt, before Remote Control types into it.
-            // Keys pressed while the agent starts or asks for permission answer its own questions.
-            terminal.onUserKeys = { [weak self] keys in
-                guard let self else { return }
-                let state = store.session(id: session.id)?.state
-                remoteControl.userTyping[session.id, default: UserTyping()]
-                    .record(keys, at: now(), answersTheAgent: state == .starting || state == .waitingPermission)
             }
 
             let executable: String

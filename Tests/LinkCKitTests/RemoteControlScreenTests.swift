@@ -324,6 +324,83 @@ final class RemoteControlScreenTests: XCTestCase {
         XCTAssertEqual(RemoteControlScreen.input(in: rows), .empty)
     }
 
+    // MARK: - Drafts, from what is drawn dim
+
+    /// The empty box's example is drawn dim and a draft is not: with the plain rows to go by, a composer whose only
+    /// text is dim is empty, and one with plain text is a draft.
+    func testAComposerWhoseOnlyTextIsDimIsEmpty() throws {
+        let rows = try screen("placeholder")
+        XCTAssertEqual(RemoteControlScreen.input(in: rows), .text, "the rows alone cannot tell")
+        let plain = rows.map { $0.replacingOccurrences(of: "Try \"fix lint errors\"", with: String(repeating: " ", count: 21)) }
+        XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { plain }), .empty)
+    }
+
+    func testAComposerWithPlainTextIsADraft() throws {
+        let rows = try screen("draft")
+        XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { rows }), .text)
+        let dimTail = rows.map { $0.replacingOccurrences(of: "and then", with: "        ") }
+        XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { dimTail }), .text, "the plain part is still a draft")
+    }
+
+    /// The plain rows are read only when the composer shows text, and only if they line up with the rows.
+    func testThePlainRowsAreAskedForOnlyWhenTheComposerShowsText() throws {
+        var asked = 0
+        func plain(_ rows: [String]) -> () -> [String] { { asked += 1; return rows } }
+        let empty = try screen("composer-empty")
+        XCTAssertEqual(RemoteControlScreen.input(in: empty, plainRows: plain(empty)), .empty)
+        XCTAssertEqual(RemoteControlScreen.input(in: try screen("model-picker"), plainRows: plain([])), .menu)
+        XCTAssertEqual(asked, 0)
+        let draft = try screen("draft")
+        XCTAssertEqual(RemoteControlScreen.input(in: draft, plainRows: plain(["not", "aligned"])), .text, "misaligned rows change nothing")
+        XCTAssertEqual(asked, 1)
+    }
+
+    /// A status line under the box, six rows tall, then the permissions-mode line and the footer: the composer
+    /// is found by its box, wherever in the bottom of the screen it sits.
+    func testATallStatusLineUnderTheComposerDoesNotHideIt() throws {
+        XCTAssertEqual(try input("tall-status"), .empty)
+        XCTAssertEqual(RemoteControlScreen.read(try screen("tall-status")), .connected, "the bare pill is on the last row")
+    }
+
+    func testAComposerHighUpTheScreenIsStillFoundWhenTheStatusRowsAreMany() {
+        let status = (0..<12).map { "  status row \($0)" }
+        XCTAssertEqual(RemoteControlScreen.input(in: ["╭────────────╮", "│ > a draft  │", "╰────────────╯"] + status), .text)
+    }
+
+    /// A rule above the status rows, or any other rule, is not the composer: its box has no prompt in it.
+    func testRulesAroundOtherRowsAreNotTheComposer() {
+        let rows = ["────────────", "❯", "────────────", "  main · linkC", "────────────", "  ? for shortcuts"]
+        XCTAssertEqual(RemoteControlScreen.input(in: rows), .empty)
+        XCTAssertEqual(RemoteControlScreen.input(in: ["────────────", "  Help", "  /status shows it", "────────────", "  ? for shortcuts"]), .unrecognized)
+    }
+
+    /// Bash mode draws `!` where the prompt pointer was: no composer to type a slash command into.
+    func testBashModeIsNotAComposer() {
+        let rows = ["╭────────────╮", "│ ! ls       │", "╰────────────╯", "  ! for bash mode"]
+        XCTAssertEqual(RemoteControlScreen.input(in: rows), .unrecognized)
+    }
+
+    /// The composer is the box with the prompt pointer in it, and its row is never read as an option: a draft that
+    /// opens with a number is a draft, not a menu.
+    func testADraftThatOpensLikeAnOptionIsStillADraft() {
+        for draft in ["│ > 1. fix the thing │", "│ ❯ 2) the second │", "│ > 3. │"] {
+            let rows = ["╭─────────────╮", draft, "╰─────────────╯", "  ? for shortcuts"]
+            XCTAssertEqual(RemoteControlScreen.input(in: rows), .text, draft)
+        }
+    }
+
+    /// Dialog-shaped lines above such a draft are the conversation, not a live dialog or panel.
+    func testDialogLinesAboveADraftThatOpensLikeAnOptionAreNotLive() {
+        for draft in ["│ > 1. what does it do │", "│ ❯ 2) and this │"] {
+            let dialog = ["⏺ The first run asks:", "  ❯ 1. Enable Remote Control", "    2. Never mind",
+                          "╭─────────────╮", draft, "╰─────────────╯", "  ? for shortcuts"]
+            XCTAssertEqual(RemoteControlScreen.read(dialog), .nothing, draft)
+            let panel = ["  Remote Control", "    Disconnect this session", "  ❯ Continue",
+                         "╭─────────────╮", draft, "╰─────────────╯", "  ? for shortcuts"]
+            XCTAssertEqual(RemoteControlScreen.read(panel), .nothing, draft)
+        }
+    }
+
     /// Another picker or dialog stands where the composer was: its option rows are all there is.
     func testAPickerOrDialogInPlaceOfTheComposerIsAMenu() throws {
         XCTAssertEqual(try input("model-picker"), .menu)

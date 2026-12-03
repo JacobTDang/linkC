@@ -60,17 +60,14 @@ public enum RemoteControlScreen {
         /// The composer is on screen with nothing in it.
         case empty
         /// The composer is on screen holding text: a draft, or the example the empty box shows dimmed, which the
-        /// rows cannot tell apart.
+        /// rows cannot tell apart; `input(in:plainRows:)` leaves what is drawn dim out.
         case text
         /// No composer, and option rows near the bottom: a picker or a dialog stands where it was.
         case menu
-        /// Neither a composer nor option rows: nothing says what the bottom is.
+        /// Neither a composer nor option rows: a help or status screen, or bash mode. Nothing to type a command into.
         case unrecognized
     }
 
-    /// How many rows at the bottom of the screen the composer's bottom edge is looked for in: the footer under the
-    /// box is a pill line, a hints line and a notice.
-    private static let composerFooterRows = 6
     /// The most rows the composer's box holds between its edges.
     private static let composerBodyRows = 10
     /// How many rows at the bottom of the screen the footer pill is looked for in: its line, and a second line
@@ -128,8 +125,12 @@ public enum RemoteControlScreen {
 
     public static func read(_ rows: [String]) -> Reading {
         let texts = rows.map(TerminalPreview.visibleText).filter { !$0.isEmpty }
-        if let dialog = dialog(in: texts) { return .dialog(dialog) }
-        if let panel = statusPanel(in: texts) { return .statusPanel(panel) }
+        // A dialog or panel stands where the composer was: with the composer on screen, lines that look like one are
+        // the conversation's, whatever the user's draft says.
+        if composerBox(in: Array(rows.suffix(recentRows))) == nil {
+            if let dialog = dialog(in: texts) { return .dialog(dialog) }
+            if let panel = statusPanel(in: texts) { return .statusPanel(panel) }
+        }
         let reason = reasonLine(in: texts)
         switch pill(in: texts) {
         case .active: return .connected
@@ -145,33 +146,45 @@ public enum RemoteControlScreen {
     // MARK: - The composer
 
     /// What the bottom of the screen offers a typed command: the composer, empty or holding text, or option rows
-    /// where it was. Option rows above a composer are output; a composer is told by its box, whose bottom edge sits
-    /// a few footer rows above the bottom of the screen, with a row led by the prompt pointer inside it.
-    public static func input(in rows: [String]) -> Input {
+    /// where it was. Option rows above a composer are output.
+    ///
+    /// `plainRows` reads the same rows with the characters drawn dim or inverse left out (the placeholder the empty
+    /// box shows, the cursor), and is asked only when the composer shows text: what is left is what someone typed.
+    public static func input(in rows: [String], plainRows: (() -> [String])? = nil) -> Input {
         let recent = Array(rows.suffix(recentRows))
-        if let text = composerText(in: recent) { return text.isEmpty ? .empty : .text }
+        if let composer = composerBox(in: recent) {
+            var text = composerText(of: composer, in: recent)
+            if !text.isEmpty, let plainRows {
+                let plain = plainRows()
+                if plain.count == rows.count { text = composerText(of: composer, in: Array(plain.suffix(recentRows))) }
+            }
+            return text.isEmpty ? .empty : .text
+        }
         let options = recent.map(TerminalPreview.visibleText).filter { !$0.isEmpty }.contains(where: isOptionRow)
         return options ? .menu : .unrecognized
     }
 
-    /// The text in the composer, or nil when no composer is on screen. The rows between the two edges of the
-    /// last box near the bottom are the composer when the first of them opens with the prompt pointer and is
-    /// not an option (`❯ 1. Yes`).
-    private static func composerText(in recent: [String]) -> String? {
-        guard let bottom = recent.indices.reversed().prefix(composerFooterRows).first(where: { isEdge(recent[$0]) }) else {
-            return nil
+    /// The rows between the two border lines of the prompt box, whose first row opens with the prompt pointer: the
+    /// bottom-most such box in `recent`, wherever it sits above the footer and the status rows. That row is the
+    /// composer's, whatever it says after the pointer: a draft that opens with `1.` is a draft, not an option.
+    private static func composerBox(in recent: [String]) -> Range<Int>? {
+        let edges = recent.indices.filter { isEdge(recent[$0]) }
+        guard edges.count >= 2 else { return nil }
+        for index in stride(from: edges.count - 1, to: 0, by: -1) {
+            let body = (edges[index - 1] + 1)..<edges[index]
+            guard !body.isEmpty, body.count <= composerBodyRows,
+                  TerminalPreview.visibleText(recent[body.lowerBound]).first.map(pointers.contains) == true else { continue }
+            return body
         }
-        var top = bottom - 1
-        while top >= 0, !isEdge(recent[top]) {
-            top -= 1
-            if bottom - top > composerBodyRows + 1 { return nil }
-        }
-        guard top >= 0 else { return nil }
-        let body = recent[(top + 1)..<bottom].map(TerminalPreview.visibleText)
-        guard let first = body.first, !first.isEmpty else { return nil }
-        let head = OptionRow(first)
-        guard head.hasPointer, head.number == nil else { return nil }
-        return ([head.label] + body.dropFirst()).filter { !$0.isEmpty }.joined(separator: " ")
+        return nil
+    }
+
+    /// What the composer's rows hold after the pointer, on one line.
+    private static func composerText(of body: Range<Int>, in rows: [String]) -> String {
+        guard rows.indices.contains(body.upperBound - 1) else { return "" }
+        let lines = rows[body].map(TerminalPreview.visibleText)
+        let first = lines[0].drop { pointers.contains($0) }.trimmingCharacters(in: .whitespaces)
+        return ([first] + lines.dropFirst()).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// A row of a box's top or bottom border, or a rule: horizontal lines and nothing else. A row that is only

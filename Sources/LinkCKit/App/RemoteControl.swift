@@ -135,30 +135,6 @@ public enum RemoteControl {
     }
 }
 
-/// What the user has typed into one session, to tell their draft from an empty prompt. The prompt holds a draft of
-/// theirs from the first key they press until Enter or Control-C. A key pressed while the agent starts or asks for
-/// permission answers the agent, and is no draft.
-public struct UserTyping: Equatable, Sendable {
-    /// When the user last pressed a key in the session.
-    public private(set) var lastKeysAt: Date?
-    public private(set) var hasUnsentText = false
-
-    public init() {}
-
-    /// Takes the bytes one key press or paste sent. Enter alone sends the prompt and Control-C clears it; any
-    /// other keys leave something in it: text, a paste, a line break, or a history recall.
-    public mutating func record(_ keys: ArraySlice<UInt8>, at date: Date, answersTheAgent: Bool = false) {
-        lastKeysAt = date
-        guard !answersTheAgent else { return }
-        hasUnsentText = !(keys.elementsEqual([0x0D]) || keys.elementsEqual([0x03]))
-    }
-
-    /// Whether the last key was within `RemoteControl.userQuiet` of `now`.
-    public func isTyping(at now: Date) -> Bool {
-        lastKeysAt.map { now.timeIntervalSince($0) < RemoteControl.userQuiet } ?? false
-    }
-}
-
 /// One session's run: waiting for it to be idle, typing the command, answering the dialog and watching
 /// its screen for the outcome. Pure: the caller reads the screen and the session's state, hands them to
 /// `advance`, and does what it answers.
@@ -169,19 +145,18 @@ public struct RemoteControlRun: Equatable, Sendable {
         case unsentText
         /// A menu or dialog is open: it would take the command's keys.
         case menu
+        /// No prompt is on screen and no menu either (a help or status screen, bash mode): the command would go nowhere.
+        case noPrompt
 
-        /// What stands in the way of an idle session, from what its bottom shows and what the user typed. A
-        /// prompt seen empty holds no draft; text in it is the user's draft only if they typed since they last sent
-        /// one, since the dimmed example an empty box shows looks the same in the rows.
-        public init?(input: RemoteControlScreen.Input, typing: UserTyping) {
+        /// What stands in the way of an idle session, from what its bottom shows: nothing when the composer is empty.
+        /// Text in the composer is a draft of the user's: what the agent CLI draws dim is its own example, which the
+        /// `plainRows` of the input reading leave out.
+        public init?(input: RemoteControlScreen.Input) {
             switch input {
-            case .menu:
-                self = .menu
-            case .empty:
-                return nil
-            case .text, .unrecognized:
-                guard typing.hasUnsentText else { return nil }
-                self = .unsentText
+            case .empty: return nil
+            case .text: self = .unsentText
+            case .menu: self = .menu
+            case .unrecognized: self = .noPrompt
             }
         }
 
@@ -189,6 +164,7 @@ public struct RemoteControlRun: Equatable, Sendable {
             switch self {
             case .unsentText: "unsent text in its prompt"
             case .menu: "a menu is open in it"
+            case .noPrompt: "no prompt on its screen"
             }
         }
     }

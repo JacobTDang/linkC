@@ -12,8 +12,8 @@ struct RemoteControlWork {
     /// One run per session, by session id. A session is typed into once, whoever asks.
     var runs: [String: RemoteControlRun] = [:]
     var answers: [Answer] = []
-    /// What the user has typed into each session, by session id.
-    var userTyping: [String: UserTyping] = [:]
+    /// When the user last pressed a key in each session, by session id.
+    var lastUserInput: [String: Date] = [:]
 
     var isEmpty: Bool { runs.isEmpty && answers.isEmpty }
 
@@ -83,13 +83,13 @@ extension AppCoordinator {
         }
         let rows = terminal.screenSnapshot().rows
         let reading = RemoteControlScreen.read(rows)
-        // An idle session is still not typed into while the user's draft or another menu is on its screen, nor within
-        // `userQuiet` of their last key. The screen cannot tell a draft from the dimmed example an empty box shows,
-        // so a draft is what the user typed since they last sent one.
-        let typing = remoteControl.userTyping[id] ?? UserTyping()
+        // An idle session is still not typed into within `userQuiet` of the user's last key, or while their draft
+        // or another menu is on its screen, or with no prompt on it at all. A draft is text in the composer that is
+        // not drawn dim: the dimmed example an empty box shows is the agent's own.
         let idle = isReadyForTyping(session, terminal: terminal)
-        let blocker = idle ? RemoteControlRun.Blocker(input: RemoteControlScreen.input(in: rows), typing: typing) : nil
-        let ready = idle && !typing.isTyping(at: now())
+        let blocker = idle ? RemoteControlRun.Blocker(input: RemoteControlScreen.input(in: rows, plainRows: terminal.plainRows)) : nil
+        let quiet = remoteControl.lastUserInput[id].map { now().timeIntervalSince($0) >= RemoteControl.userQuiet } ?? true
+        let ready = idle && quiet
         switch run.advance(reading: reading, isReadyToType: ready, blockedBy: blocker, now: now()) {
         case .none:
             break
