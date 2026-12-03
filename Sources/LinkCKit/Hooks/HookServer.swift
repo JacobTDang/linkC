@@ -62,8 +62,8 @@ public final class HookServer: @unchecked Sendable {
     /// in-memory `onStatusLine` callback — can read the same `rate_limits` figures the inspector
     /// shows instead of a structurally different (and much slower) transcript scan. The app passes
     /// `defaultStatusLineCacheURL()`; there is no default here, so a test cannot reach the real
-    /// file by leaving the argument out.
-    private let statusLineCacheURL: URL
+    /// file by leaving the argument out. The coordinator reads it back at launch.
+    let statusLineCacheURL: URL
 
     /// - Parameter maxRequestBytes: hard cap on the total header+body bytes buffered for a
     ///   single request. A connection that exceeds it (or declares a larger `Content-Length`)

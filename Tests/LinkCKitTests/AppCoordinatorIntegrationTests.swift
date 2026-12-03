@@ -1733,6 +1733,52 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         XCTAssertEqual(cached, body, "the report is cached where the test said, not in the user's folder")
     }
 
+    private let cachedBody = #"{"session_id":"c1","rate_limits":{"five_hour":{"used_percentage":41,"resets_at":1789980000},"seven_day":{"used_percentage":29,"resets_at":1790017200}}}"#
+
+    /// After a restart the reading the last run cached is Claude's usage again at once, with the time it
+    /// was cached as its age, so the overview has its row before any session replies.
+    func testTheCachedStatusLineIsClaudesUsageAtStart() throws {
+        let cachedAt = Date().addingTimeInterval(-600)
+        try Data(cachedBody.utf8).write(to: statusLineCache)
+        try FileManager.default.setAttributes([.modificationDate: cachedAt], ofItemAtPath: statusLineCache.path)
+        let coordinator = makeCoordinator()
+        XCTAssertNil(coordinator.claudeUsage, "nothing is read before the coordinator starts")
+
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+
+        XCTAssertEqual(coordinator.claudeUsage?.windows.map(\.label), ["5h", "7d"])
+        XCTAssertEqual(coordinator.claudeUsage?.windows.first { $0.label == "5h" }?.usedPercent, 41)
+        let seen = try XCTUnwrap(coordinator.claudeUsage?.observedAt)
+        XCTAssertEqual(seen.timeIntervalSince1970, cachedAt.timeIntervalSince1970, accuracy: 1,
+                       "the cache's own time is the reading's time, so a stale one still reads stale")
+    }
+
+    /// No cache is the ordinary first run: no reading, and nothing the user need see.
+    func testNoCachedStatusLineLeavesClaudesUsageEmptyAtStart() throws {
+        let coordinator = makeCoordinator()
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+        XCTAssertNil(coordinator.claudeUsage)
+    }
+
+    /// A report that arrives after the start is newer than the cache, so it wins.
+    func testAReportNewerThanTheCachedOneReplacesIt() async throws {
+        try Data(cachedBody.utf8).write(to: statusLineCache)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)],
+                                              ofItemAtPath: statusLineCache.path)
+        let coordinator = makeCoordinator()
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+        XCTAssertEqual(coordinator.claudeUsage?.windows.first { $0.label == "5h" }?.usedPercent, 41)
+
+        let body = Data(#"{"session_id":"c1","rate_limits":{"five_hour":{"used_percentage":66,"resets_at":1789980000}}}"#.utf8)
+        try await postStatusLine(body, to: coordinator)
+
+        let arrived = try await waitUntil { coordinator.claudeUsage?.windows.first?.usedPercent == 66 }
+        XCTAssertTrue(arrived, "the newer report must replace the cached reading")
+    }
+
     /// Claude's plan limits, as its status line reports them, go beside the projects.
     func testClaudesStatusLineLimitsArePublished() async throws {
         let file = KnownProjectsFile(url: tempDir.appendingPathComponent("projects.json"))

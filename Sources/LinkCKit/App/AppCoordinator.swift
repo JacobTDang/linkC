@@ -84,9 +84,9 @@ public final class AppCoordinator {
     /// server — no other local process can spoof session state at the loopback port.
     let hookToken = UUID().uuidString  // internal: tests need to send it
     /// Claude's newest rate-limit reading, from any linkC-launched session's status line; nil
-    /// before the first report. In memory only: relaunching a session leaves it alone, since this
-    /// instance lives on regardless — only restarting linkC itself clears it, and the Usage row
-    /// then waits for the next report.
+    /// before the first report. Relaunching a session leaves it alone, since this instance lives
+    /// on regardless. `start()` seeds it from the status line the hook server cached last run,
+    /// whose file time is the reading's time, so a reading from before a restart reads as old as it is.
     public private(set) var claudeUsage: AgentUsage?
     /// How to read what each agent has left, keyed by agent kind — the same closures the MCP
     /// server's usage-status tool calls (`MCPServer.defaultUsageReaders()`). Read from
@@ -652,6 +652,9 @@ public final class AppCoordinator {
         // per-event task, so no reordering.
         hookServer.onEvent = { [eventContinuation] event in
             eventContinuation.yield(event)
+        }
+        if let cached = ClaudeRateLimits.cachedReading(at: hookServer.statusLineCacheURL) {
+            claudeUsage = ClaudeRateLimits.newer(claudeUsage, cached)
         }
         // Readings hop to the main actor in separate tasks; `newer` keeps the latest taken,
         // whatever order they land in.
