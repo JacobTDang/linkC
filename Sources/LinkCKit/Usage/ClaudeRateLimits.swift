@@ -5,10 +5,6 @@ import Foundation
 /// (percent 0–100, Unix seconds). Present only on Pro and Max plans and only after a session's
 /// first reply; either window may be missing. Every other status-line field is ignored.
 public enum ClaudeRateLimits {
-    /// Why Claude's row has no figure when a status line of the user's own is configured: linkC
-    /// never replaces it, so it never hears Claude's figures.
-    public static let ownStatusLineReason = "your own status line is configured — linkC can't read Claude's usage"
-
     /// The windows in a status-line body, as a reading taken at `receivedAt`. nil when the body
     /// names neither window. Throws when the body is not the JSON Claude Code sends, or a window's
     /// percent is not from 0 to 100.
@@ -36,13 +32,6 @@ public enum ClaudeRateLimits {
             return current
         }
         return incomingAt >= currentAt ? incoming : current
-    }
-
-    /// What the usage block is given for Claude: the newest reading; failing that, why none
-    /// can come; failing that, nil — no reading yet.
-    public static func usage(reading: AgentUsage?, userOwnsStatusLine: Bool) -> AgentUsage? {
-        if let reading { return reading }
-        return userOwnsStatusLine ? .unavailable(.claude, reason: ownStatusLineReason) : nil
     }
 
     /// The newest status-line body `HookServer` cached to disk, decoded with the file's own

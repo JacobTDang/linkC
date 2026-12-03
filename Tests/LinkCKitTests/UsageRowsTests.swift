@@ -203,12 +203,6 @@ final class UsageRowsTests: XCTestCase {
         XCTAssertEqual(result.unknown.first { $0.agent == .agy }?.reason.isEmpty, false)
     }
 
-    func testClaudeWithItsOwnStatusLineSaysWhy() {
-        let result = build(claude: .unavailable(.claude, reason: ClaudeRateLimits.ownStatusLineReason))
-        XCTAssertNil(row(result, .claude))
-        XCTAssertEqual(result.unknown.first { $0.agent == .claude }?.reason, ClaudeRateLimits.ownStatusLineReason)
-    }
-
     func testTheHeadlineIsTheHighestLiveFiveHourPercentage() {
         XCTAssertEqual(build(claude: reading(.claude, percent: 37), codex: reading(percent: 68)).headline, "68%")
         XCTAssertNil(build().headline)

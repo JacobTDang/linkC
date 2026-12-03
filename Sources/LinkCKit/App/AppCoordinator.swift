@@ -83,18 +83,11 @@ public final class AppCoordinator {
     /// Per-run shared secret baked into every composed settings file and required by the hook
     /// server — no other local process can spoof session state at the loopback port.
     let hookToken = UUID().uuidString  // internal: tests need to send it
-    /// Claude's newest rate-limit reading, from any linkC-launched session's status line. In
-    /// memory only: relaunching a session leaves it alone, since this instance lives on
-    /// regardless — only restarting linkC itself clears it, and the Usage row then waits for
-    /// the next report.
-    private var claudeRateLimits: AgentUsage?
-    /// Whether the latest Claude launch found a status line of the user's own, so linkC added none.
-    private var claudeStatusLineIsUsers = false
-
-    /// What the inspector's usage block shows for Claude.
-    public var claudeUsage: AgentUsage? {
-        ClaudeRateLimits.usage(reading: claudeRateLimits, userOwnsStatusLine: claudeStatusLineIsUsers)
-    }
+    /// Claude's newest rate-limit reading, from any linkC-launched session's status line; nil
+    /// before the first report. In memory only: relaunching a session leaves it alone, since this
+    /// instance lives on regardless — only restarting linkC itself clears it, and the Usage row
+    /// then waits for the next report.
+    public private(set) var claudeUsage: AgentUsage?
     /// How to read what each agent has left, keyed by agent kind — the same closures the MCP
     /// server's usage-status tool calls (`MCPServer.defaultUsageReaders()`). Read from
     /// `checkLimitsAndReroute` (a different file in this module, hence no access modifier —
@@ -665,7 +658,7 @@ public final class AppCoordinator {
         hookServer.onStatusLine = { [weak self] reading in
             Task { @MainActor in
                 guard let self else { return }
-                self.claudeRateLimits = ClaudeRateLimits.newer(self.claudeRateLimits, reading)
+                self.claudeUsage = ClaudeRateLimits.newer(self.claudeUsage, reading)
             }
         }
         // This Task inherits the coordinator's main-actor isolation, so `handle` (a
@@ -2064,10 +2057,11 @@ public final class AppCoordinator {
         let project = try? Data(contentsOf: projectDir.appendingPathComponent("settings.json"))
         let projectLocalURL = projectDir.appendingPathComponent("settings.local.json")
         var projectLocal = try? Data(contentsOf: projectLocalURL)
-        // linkC never needed this file before and only reads it to decide whether to add its
-        // own status line — unlike the user's and the project's settings.json, a syntax error
-        // here must not block launching a session. Empty/missing data already reads as "defines
-        // nothing" further down, so only genuinely malformed, non-empty content is swapped out.
+        // linkC never needed this file before and only reads it for a status line of the
+        // project's own to run behind linkC's — unlike the user's and the project's settings.json,
+        // a syntax error here must not block launching a session. Empty/missing data already
+        // reads as "defines nothing" further down, so only genuinely malformed, non-empty content
+        // is swapped out.
         if let raw = projectLocal, !raw.isEmpty, !((try? JSONSerialization.jsonObject(with: raw)) is [String: Any]) {
             NSLog("[linkC] %@ has malformed JSON — launching as if it defined no status line", projectLocalURL.path)
             projectLocal = nil
@@ -2075,13 +2069,9 @@ public final class AppCoordinator {
         let data = try SettingsComposer.compose(
             userSettings: user, projectSettings: project, projectLocalSettings: projectLocal,
             port: hookServer.port, token: hookToken, statusLineFile: statusLines.fileURL(sessionId: session.id))
-        claudeStatusLineIsUsers = try SettingsComposer.definesStatusLine(
-            user: user, project: project, projectLocal: projectLocal)
-        // The status file must exist and be watched before Claude starts; with the user's own status
-        // line there is nothing of linkC's to write it.
-        if !claudeStatusLineIsUsers {
-            try statusLines.watch(sessionId: session.id)
-        }
+        // The status file must exist and be watched before Claude starts: linkC's status line
+        // writes it, whether or not the user has one of their own behind it.
+        try statusLines.watch(sessionId: session.id)
         try FileManager.default.createDirectory(at: settingsDir, withIntermediateDirectories: true)
         let path = settingsDir.appendingPathComponent("session-\(session.id).json")
         try data.write(to: path)

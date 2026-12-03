@@ -1869,9 +1869,10 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
     }
 
-    /// A project that runs its own status line keeps it: linkC adds none, and Claude's usage
-    /// says why it has no figure.
-    func testAProjectsOwnStatusLineIsKeptAndClaudesUsageSaysWhy() throws {
+    /// A project that runs its own status line keeps it, behind linkC's: the session's status file is
+    /// still watched, so what the CLI reports reaches Claude's usage, and the project's command still
+    /// prints the status row.
+    func testAProjectsOwnStatusLineRunsBehindLinkCsAndClaudesUsageStillArrives() async throws {
         let settingsDir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-sl-\(UUID().uuidString)")
         let cwd = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-cwd-\(UUID().uuidString)")
         let dotClaude = cwd.appendingPathComponent(".claude")
@@ -1880,21 +1881,43 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         try Data(#"{"statusLine": {"type": "command", "command": "echo mine"}}"#.utf8)
             .write(to: dotClaude.appendingPathComponent("settings.local.json"))
         let coordinator = makeCoordinator(claudePath: "/bin/cat", settingsDir: settingsDir)
+        try coordinator.start()
+        defer { coordinator.shutdown() }
 
         let session = try coordinator.newSession(cwd: cwd.path, mode: .new)
         defer { coordinator.stopSession(session.id) }
 
-        let file = settingsDir.appendingPathComponent("session-\(session.id).json")
-        let composed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        XCTAssertNil(composed["statusLine"], "Claude applies the local status line itself; linkC must not override it")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: statusFile(in: settingsDir, for: session).path),
-                       "no status line of linkC's, so nothing to listen to")
-        XCTAssertEqual(coordinator.claudeUsage?.unavailableReason, ClaudeRateLimits.ownStatusLineReason)
+        let command = try XCTUnwrap(try composedStatusLineCommand(in: settingsDir, for: session))
+        XCTAssertTrue(command.hasPrefix(SettingsComposer.statusLineCommand(writingTo: statusFile(in: settingsDir, for: session))),
+                      "linkC's writer comes first: \(command)")
+        XCTAssertTrue(command.hasSuffix("{\necho mine\n}"), "then the project's own command: \(command)")
+        XCTAssertEqual(try Data(contentsOf: statusFile(in: settingsDir, for: session)), Data(),
+                       "the status file exists, empty, before the session starts")
+        XCTAssertNil(coordinator.claudeUsage, "no reading before any refresh")
+
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", command]
+        let input = Pipe(), output = Pipe()
+        shell.standardInput = input
+        shell.standardOutput = output
+        try shell.run()
+        let body = Data(#"{"session_id":"c1","rate_limits":{"five_hour":{"used_percentage":66,"resets_at":1789980000},"seven_day":{"used_percentage":92,"resets_at":1790017200}}}"#.utf8)
+        input.fileHandleForWriting.write(body + [0x0A])
+        try input.fileHandleForWriting.close()
+        let printed = output.fileHandleForReading.readDataToEndOfFile()
+        shell.waitUntilExit()
+
+        XCTAssertEqual(String(decoding: printed, as: UTF8.self), "mine\n", "the project's status line is what shows")
+        let arrived = try await waitUntil { coordinator.claudeUsage?.windows.count == 2 }
+        XCTAssertTrue(arrived, "the reading must reach the coordinator through the file, with the project's own status line")
+        XCTAssertEqual(coordinator.claudeUsage?.windows.first { $0.label == "5h" }?.usedPercent, 66)
+        XCTAssertEqual(coordinator.claudeUsage?.windows.first { $0.label == "7d" }?.usedPercent, 92)
     }
 
-    /// linkC never needed `.claude/settings.local.json` before and only consults it to decide
-    /// whether to add its own status line, so a stray syntax error in that file must not block
-    /// launching a session — it must be treated as if it defined no status line of its own.
+    /// linkC never needed `.claude/settings.local.json` before and only consults it for a status
+    /// line of the project's own to run behind linkC's, so a stray syntax error in that file must not
+    /// block launching a session — it must be treated as if it defined no status line of its own.
     func testAMalformedLocalSettingsFileDoesNotBlockALaunch() throws {
         let settingsDir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-sl-\(UUID().uuidString)")
         let cwd = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-cwd-\(UUID().uuidString)")

@@ -39,14 +39,16 @@ public enum SettingsComposer {
 
     /// Deep-merge user + project settings with linkC hooks. Appends to existing hook
     /// arrays rather than clobbering them. Adds linkC's status line, which reports into
-    /// `statusLineFile`, unless any settings layer — including the project's local settings,
-    /// which Claude applies itself — sets its own.
+    /// `statusLineFile`. When any settings layer — including the project's local settings,
+    /// which Claude applies itself — sets its own status line, linkC's runs it too: the status
+    /// line the user sees is theirs.
     public static func compose(
         userSettings: Data?, projectSettings: Data?, projectLocalSettings: Data? = nil,
         port: UInt16, token: String, statusLineFile: URL
     ) throws -> Data {
         let user = try decodeSettingsObject(userSettings, label: "user")
         let project = try decodeSettingsObject(projectSettings, label: "project")
+        let projectLocal = try decodeSettingsObject(projectLocalSettings, label: "project local")
 
         // Merge everything EXCEPT hooks with last-writer-wins (project over user). The
         // `hooks` object is special-cased: a generic deep merge would let the project's
@@ -60,7 +62,12 @@ public enum SettingsComposer {
         let userAndProjectHooks = concatHookArrays(base: userHooks, appending: projectHooks)
         merged["hooks"] = concatHookArrays(base: userAndProjectHooks, appending: linkcHooks(port: port, token: token))
 
-        if try !definesStatusLine(user: userSettings, project: projectSettings, projectLocal: projectLocalSettings) {
+        // The CLI applies project local over project over user, and `--settings` over all three.
+        if let own = try ownStatusLine(layers: [("project local", projectLocal), ("project", project), ("user", user)]) {
+            var passedThrough = own.statusLine
+            passedThrough["command"] = statusLineCommand(writingTo: statusLineFile, thenRunning: own.command)
+            merged["statusLine"] = passedThrough
+        } else {
             merged["statusLine"] = statusLine(reportingTo: statusLineFile)
         }
 
@@ -74,9 +81,9 @@ public enum SettingsComposer {
         }
     }
 
-    /// The status line linkC adds: it writes Claude's status JSON into `file` and prints nothing, so
-    /// no status row appears. Any status line makes Claude drop the "esc to interrupt" hint from
-    /// its footer; Esc itself still works.
+    /// The status line linkC adds when no settings layer has one: it writes Claude's status JSON into
+    /// `file` and prints nothing, so no status row appears. Any status line makes Claude drop the
+    /// "esc to interrupt" hint from its footer; Esc itself still works.
     public static func statusLine(reportingTo file: URL) -> [String: Any] {
         ["type": "command", "command": statusLineCommand(writingTo: file)]
     }
@@ -110,21 +117,37 @@ public enum SettingsComposer {
         #"{ IFS= read -r l; [ -z "$l" ] || printf '%s\n' "$l" >"# + shellQuoted(file.path) + #"; } 2>/dev/null"#
     }
 
+    /// The same writer, then the user's own status-line command run on the same input, so their
+    /// status line looks and works as it does without linkC: the line the writer read goes to
+    /// `userCommand` as its stdin, and its stdout and stderr are the CLI's. The command is on lines
+    /// of its own so one that ends in a `# comment` or a `&` cannot reach the closing brace.
+    static func statusLineCommand(writingTo file: URL, thenRunning userCommand: String) -> String {
+        statusLineCommand(writingTo: file) + #"; printf '%s\n' "$l" | {"# + "\n" + userCommand + "\n}"
+    }
+
     /// `text` as one single-quoted shell word, whatever it contains.
     private static func shellQuoted(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
     }
 
-    /// True when any settings layer sets its own `statusLine` — linkC never replaces one.
-    public static func definesStatusLine(user: Data?, project: Data?, projectLocal: Data?) throws -> Bool {
-        let layers: [(label: String, data: Data?)] = [("user", user), ("project", project), ("project local", projectLocal)]
+    /// The `statusLine` the agent CLI would run without linkC: the one set by the first of `layers`
+    /// (highest precedence first) that sets one, where an explicit `null` sets nothing. nil when no
+    /// layer sets one. Throws when that status line has no command to run: guessing one would hide
+    /// the mistake, and a blank one cannot be put in a command group.
+    private static func ownStatusLine(
+        layers: [(label: String, settings: [String: Any])]
+    ) throws -> (statusLine: [String: Any], command: String)? {
         for layer in layers {
-            let obj = try decodeSettingsObject(layer.data, label: layer.label)
-            if let statusLineValue = obj["statusLine"], !(statusLineValue is NSNull) {
-                return true
+            guard let value = layer.settings["statusLine"], !(value is NSNull) else { continue }
+            guard let statusLine = value as? [String: Any],
+                  let command = statusLine["command"] as? String,
+                  !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                throw LinkCError.parse("the \(layer.label) settings' statusLine has no command")
             }
+            return (statusLine, command)
         }
-        return false
+        return nil
     }
 
     // MARK: - linkcHooks construction
