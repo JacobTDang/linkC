@@ -73,6 +73,9 @@ private struct HeaderBlock: View {
                     .lineLimit(1)
             }
             Text(header.line).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.tail)
+            if let doing = header.doing {
+                Text(doing).foregroundStyle(Theme.textSecondary).lineLimit(2).truncationMode(.tail)
+            }
             Text(header.folder).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.head)
         }
         .padding(.horizontal, 6)
@@ -147,7 +150,8 @@ private struct Line: View {
 }
 
 /// The inspector with live data. Inbox files and terminal screens are not observable, so it also re-reads
-/// on the sidebar's signal and every 15 s while the panel shows.
+/// on the sidebar's signal, and on a clock: every second while the session it follows is working (what it
+/// is doing is read off its screen), else every 15 s while the panel shows.
 struct InspectorHost: View {
     let model: AppModel
     /// The session it follows; nil shows every agent.
@@ -158,7 +162,9 @@ struct InspectorHost: View {
 
     var body: some View {
         let _ = model.sidebarSignal.signal
-        TimelineView(.periodic(from: .now, by: model.panelVisible || inWindow ? 15 : 3600)) { context in
+        let followedState = model.sessions.first { $0.id == sessionId }?.state
+        let interval = InspectorContent.refreshInterval(followedState: followedState, visible: model.panelVisible || inWindow)
+        TimelineView(.periodic(from: .now, by: interval)) { context in
             InspectorView(content: model.inspectorContent(for: sessionId, now: context.date)) { id in
                 model.openInspectorRow(id, beside: sessionId, inWindow: inWindow)
                 afterOpen?()

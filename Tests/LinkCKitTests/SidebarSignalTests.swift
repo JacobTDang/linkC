@@ -13,14 +13,12 @@ final class SidebarSignalTests: XCTestCase {
     /// A signal built the way the app builds it, with the inputs the test controls. `limit` is a
     /// cooldown's end: a session that errored while it runs is rate limited, judged at `now`.
     private func signal(
-        _ sessions: [Session], now: Date, held: [String: String] = [:], limit: Date? = nil,
-        actions: [String: String] = [:]
+        _ sessions: [Session], now: Date, held: [String: String] = [:], limit: Date? = nil
     ) -> SidebarSignal {
         SidebarSignal(
             sessions: sessions,
             heldTitle: { held[$0.id] },
-            isRateLimited: { _ in limit.map { $0 > now } ?? false },
-            action: { actions[$0.id] })
+            isRateLimited: { _ in limit.map { $0 > now } ?? false })
     }
 
     private var quietSessions: [Session] {
@@ -29,12 +27,11 @@ final class SidebarSignalTests: XCTestCase {
     }
 
     func testAQuietSecondLeavesTheSignalEqual() {
-        let actions = ["codex": "$ swift test"]
         let now = t0.addingTimeInterval(300)
         let limit = now.addingTimeInterval(600)
         XCTAssertEqual(
-            signal(quietSessions, now: now, held: ["idle": "Task ab12: fix"], limit: limit, actions: actions),
-            signal(quietSessions, now: now.addingTimeInterval(1), held: ["idle": "Task ab12: fix"], limit: limit, actions: actions))
+            signal(quietSessions, now: now, held: ["idle": "Task ab12: fix"], limit: limit),
+            signal(quietSessions, now: now.addingTimeInterval(1), held: ["idle": "Task ab12: fix"], limit: limit))
     }
 
     func testARateLimitThatLapsesChangesTheSignal() {
@@ -55,33 +52,6 @@ final class SidebarSignalTests: XCTestCase {
         XCTAssertEqual(held.heldTitles, ["idle": "Task ab12: fix"])
     }
 
-    func testAnActionLineAppearingChangesTheSignalButItsWordingDoesNot() {
-        let none = signal(quietSessions, now: t0)
-        let running = signal(quietSessions, now: t0, actions: ["codex": "$ swift build"])
-        let later = signal(quietSessions, now: t0, actions: ["codex": "$ swift test"])
-        XCTAssertNotEqual(none, running, "a line to show where there was none re-renders the row")
-        XCTAssertEqual(running, later, "the row's own timeline reads the wording live")
-        XCTAssertEqual(running.showingAction, ["codex"])
-    }
-
-    func testABlankActionLineShowsNothing() {
-        XCTAssertEqual(
-            signal(quietSessions, now: t0, actions: ["codex": "  \n"]), signal(quietSessions, now: t0))
-    }
-
-    func testAnActionLineIsOnlyReadForASessionThatShowsOne() {
-        let asked = OSAllocatedUnfairLock(initialState: [String]())
-        let sessions = [session("idle", .ready), session("work", .working), session("perm", .waitingPermission),
-                        session("end", .ended)]
-        _ = SidebarSignal(
-            sessions: sessions, heldTitle: { _ in nil }, isRateLimited: { _ in false },
-            action: { session in
-                asked.withLock { $0.append(session.id) }
-                return "line"
-            })
-        XCTAssertEqual(asked.withLock { $0 }, ["work", "perm"])
-    }
-
     func testRateLimitIsOnlyAskedOfAnErroredSession() {
         let asked = OSAllocatedUnfairLock(initialState: [String]())
         _ = SidebarSignal(
@@ -89,8 +59,7 @@ final class SidebarSignalTests: XCTestCase {
             isRateLimited: { session in
                 asked.withLock { $0.append(session.id) }
                 return true
-            },
-            action: { _ in nil })
+            })
         XCTAssertEqual(asked.withLock { $0 }, ["boom"])
     }
 

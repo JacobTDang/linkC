@@ -39,6 +39,8 @@ public struct InspectorHeader: Equatable, Sendable {
     public let stateText: String
     /// `project · agent · model`.
     public let line: String
+    /// What the session is doing now, trimmed; nil when it has nothing to say.
+    public let doing: String?
     public let folder: String
 }
 
@@ -68,9 +70,12 @@ public struct InspectorContent: Equatable, Sendable {
         public let limited: Bool
         /// The row's state words ("idle 4m", "working 1m 12s").
         public let stateText: String
+        /// What the session is doing: the action line a working or permission-waiting session shows.
+        public let activity: String?
 
         public init(id: String, title: String, agent: AgentKind, model: String?, project: String, folder: String,
-                    state: SessionState, tone: SessionRowStatus.Tone, limited: Bool, stateText: String) {
+                    state: SessionState, tone: SessionRowStatus.Tone, limited: Bool, stateText: String,
+                    activity: String?) {
             self.id = id
             self.title = title
             self.agent = agent
@@ -81,6 +86,7 @@ public struct InspectorContent: Equatable, Sendable {
             self.tone = tone
             self.limited = limited
             self.stateText = stateText
+            self.activity = activity
         }
     }
 
@@ -111,6 +117,7 @@ public struct InspectorContent: Equatable, Sendable {
             status: status, title: facts.title,
             stateText: status == .needsYou ? "needs you" : facts.stateText,
             line: [facts.project, facts.agent.rawValue, named].compactMap { $0 }.joined(separator: " · "),
+            doing: Self.doing(facts.activity),
             folder: facts.folder)
 
         let context = contextFill.flatMap { raw -> InspectorMeter? in
@@ -217,6 +224,20 @@ public struct InspectorContent: Equatable, Sendable {
             return nil
         }.first
         return wait.map { "⊘ limit · retry \($0)" } ?? "⊘ limit"
+    }
+
+    /// How often the inspector re-reads. What a session is doing comes off a terminal screen nothing
+    /// publishes, so a working session on screen is read every second; any other once in 15 s; and one
+    /// nobody can see, hourly. `followedState` is the session it follows, nil for the overview.
+    public static func refreshInterval(followedState: SessionState?, visible: Bool) -> TimeInterval {
+        guard visible else { return 3600 }
+        return followedState == .working ? 1 : 15
+    }
+
+    /// An activity line, trimmed; nil when there is none or it is blank.
+    static func doing(_ activity: String?) -> String? {
+        let text = activity?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? nil : text
     }
 
     /// A prompt's first non-empty line, at most 80 characters.

@@ -145,8 +145,7 @@ extension AppModel {
         sidebarSignal.publish(SidebarSignal(
             sessions: sessions,
             heldTitle: { heldTask(for: $0).map(SessionTitles.taskTitle) },
-            isRateLimited: { agentLimit(for: $0) != nil },
-            action: { currentActivity($0) }))
+            isRateLimited: { agentLimit(for: $0) != nil }))
         // A project is coral while any of its sessions is: the same test its row's dot uses.
         sidebarState.noteCoral(Set(sessions.filter { rowStatus($0, now: now).isCoral }.map(\.cwd)))
     }

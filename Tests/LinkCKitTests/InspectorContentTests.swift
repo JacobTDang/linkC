@@ -7,10 +7,11 @@ final class InspectorContentTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_790_000_000)
 
     private func facts(id: String = "s1", tone: SessionRowStatus.Tone = .quiet, state: SessionState = .ready,
-                       limited: Bool = false, model: String? = "claude-opus-5-5") -> InspectorContent.SessionFacts {
+                       limited: Bool = false, model: String? = "claude-opus-5-5",
+                       activity: String? = nil) -> InspectorContent.SessionFacts {
         InspectorContent.SessionFacts(id: id, title: "Cursor continuation", agent: .claude, model: model,
                                       project: "linkC", folder: "~/Projects/linkC", state: state, tone: tone,
-                                      limited: limited, stateText: "idle 4m")
+                                      limited: limited, stateText: "idle 4m", activity: activity)
     }
 
     private func task(_ id: String, from: String? = nil, assignee: String? = nil, state: TaskState = .started,
@@ -45,6 +46,45 @@ final class InspectorContentTests: XCTestCase {
 
     func testAHeaderWithoutAModelNamesTheAgentAlone() throws {
         XCTAssertEqual(try XCTUnwrap(session(facts(model: nil)).header).line, "linkC · claude")
+    }
+
+    func testTheHeaderSaysWhatTheSessionIsDoing() throws {
+        let header = try XCTUnwrap(session(facts(tone: .working, state: .working, activity: "$ swift test")).header)
+        XCTAssertEqual(header.doing, "$ swift test")
+    }
+
+    func testWhatTheSessionIsDoingIsTrimmed() throws {
+        let header = try XCTUnwrap(session(facts(activity: "  ▸ Final fix wave \n")).header)
+        XCTAssertEqual(header.doing, "▸ Final fix wave")
+    }
+
+    func testASessionWithNothingToSayItIsDoingShowsNoLine() throws {
+        XCTAssertNil(try XCTUnwrap(session(facts(activity: nil)).header).doing)
+    }
+
+    func testABlankActivityShowsNoLine() throws {
+        XCTAssertNil(try XCTUnwrap(session(facts(activity: "")).header).doing)
+        XCTAssertNil(try XCTUnwrap(session(facts(activity: "  \n\t ")).header).doing)
+    }
+
+    // MARK: - How often the inspector re-reads
+
+    func testAWorkingSessionOnScreenIsReadEverySecond() {
+        XCTAssertEqual(InspectorContent.refreshInterval(followedState: .working, visible: true), 1)
+    }
+
+    func testAnyOtherSessionOnScreenIsReadEveryFifteenSeconds() {
+        for state in SessionState.allCases where state != .working {
+            XCTAssertEqual(InspectorContent.refreshInterval(followedState: state, visible: true), 15, "\(state)")
+        }
+        XCTAssertEqual(InspectorContent.refreshInterval(followedState: nil, visible: true), 15,
+                       "the overview follows no session")
+    }
+
+    func testNothingOnScreenIsReadOnlyHourly() {
+        XCTAssertEqual(InspectorContent.refreshInterval(followedState: .working, visible: false), 3600)
+        XCTAssertEqual(InspectorContent.refreshInterval(followedState: .ready, visible: false), 3600)
+        XCTAssertEqual(InspectorContent.refreshInterval(followedState: nil, visible: false), 3600)
     }
 
     func testContextIsAMeterThatTurnsAmberPastThreeQuarters() throws {

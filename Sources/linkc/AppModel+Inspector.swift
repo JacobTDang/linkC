@@ -26,7 +26,9 @@ extension AppModel {
             state: session.state,
             tone: status.tone,
             limited: status.isRateLimited,
-            stateText: status.text(now: now))
+            stateText: status.text(now: now),
+            // Read only for a state that shows an action: an idle session's terminal is not asked.
+            activity: ShownActivity.applies(to: session.state) ? currentActivity(session) : nil)
         let column = agentsColumn(for: session.id)
         let card = column?.cards.first { $0.id == session.id }
         return .session(facts,
