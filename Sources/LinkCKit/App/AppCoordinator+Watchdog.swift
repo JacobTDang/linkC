@@ -99,8 +99,9 @@ extension AppCoordinator {
     }
 
     /// Tells the user once that a message cannot reach its agent — blocked on a prompt, busy past
-    /// the threshold, or no session of that kind alive. Task briefs are excluded: they spawn.
-    func noteUndeliveredNotice(_ message: PendingMessage, workspacePath: String, inboxStore: InboxStore) {
+    /// the threshold, or no session of that kind alive. Task briefs are excluded: they spawn. `reason`, when the
+    /// caller knows what holds the message, is the whole text of the notice; the default says no session is free.
+    func noteUndeliveredNotice(_ message: PendingMessage, workspacePath: String, inboxStore: InboxStore, reason: String? = nil) {
         guard message.kind != .task,
               now().timeIntervalSince(message.createdAt) > Self.noticeCannotLandThreshold,
               !(undeliveredNoticesReported[workspacePath]?.contains(message.id) ?? false) else { return }
@@ -122,7 +123,7 @@ extension AppCoordinator {
         undeliveredNoticesReported[workspacePath, default: []].insert(message.id)
         notifications.post(
             title: "linkC: \(message.toAgent.displayName) has not seen a notice",
-            body: "A message has been waiting 5m — no \(message.toAgent.displayName) session is free to take it.",
+            body: reason ?? "A message has been waiting 5m — no \(message.toAgent.displayName) session is free to take it.",
             project: workspacePath
         )
     }

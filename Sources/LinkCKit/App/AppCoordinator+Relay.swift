@@ -1006,32 +1006,48 @@ extension AppCoordinator {
             groups[session.id]?.messages.append(message)
         }
 
+        // A batch of several lines goes out as one bracketed paste, as a task's brief does: to an agent that has not
+        // negotiated paste each line would be submitted on its own (and Claude can swallow the Return). So a message
+        // of several lines waits, queued, for a session that is ready for a paste (the paste wait). Checked before the
+        // mark, so a held message stays queued and the next pass retries it, and the messages behind it wait too, so
+        // none is delivered out of order. Two exceptions. A command is typed alone and means the same wherever it
+        // stands, so it passes a held message. And the wait is bounded as a brief's is: once the session has been idle
+        // for `pasteNegotiationTimeout` without turning paste on it never will, and the message goes out flattened to
+        // one line (`oneLine`) instead, in its turn. What was batched ahead of a message that needs a paste goes at
+        // once, and that message starts the next pass's batch.
         for sessionId in sessionOrder {
             guard let group = groups[sessionId] else { continue }
             var batch: [PendingMessage] = []
+            var texts: [String] = []  // what is typed for each message of `batch`: its prompt, or its one-line form
+            var heldAhead = false
             for message in group.messages {
-                let standalone = message.kind == .command || message.kind == .task
+                let isCommand = message.kind == .command
+                if heldAhead && !isCommand { continue }
+                let standalone = isCommand || message.kind == .task
                 if standalone && !batch.isEmpty { break }
                 // Recheck before marking, since a prior group's store work can take time.
                 guard terminals.session(id: sessionId)?.isRunning == true else {
                     NSLog("[linkC relay] dispatchMessages: session %@ child exited — leaving queued", sessionId)
                     break
                 }
-                // A batch of several lines goes out as one bracketed paste, as a task's brief does: to an agent
-                // that has not negotiated paste each line would be submitted on its own (and Claude can swallow
-                // the Return). Checked before the mark, so a held message stays queued and the next pass retries
-                // it; the messages behind it wait too, so none is delivered out of order.
-                let batchText = (batch + [message]).map(\.prompt).joined(separator: "\n")
-                if batchText.contains("\n"), !pasteSettled(sessionId: sessionId) {
-                    holdForPaste(message, session: group.session, workspacePath: norm, inboxStore: inboxStore)
-                    break
+                var text = message.prompt
+                var flattened = false
+                if (texts + [text]).joined(separator: "\n").contains("\n"), !pasteSettled(sessionId: sessionId) {
+                    if !batch.isEmpty { break }
+                    guard pasteWaitIsOver(for: group.session) else {
+                        holdForPaste(message, session: group.session, workspacePath: norm, inboxStore: inboxStore)
+                        heldAhead = true
+                        continue
+                    }
+                    text = Self.oneLine(text)
+                    flattened = true
                 }
                 do {
                     try inboxStore.markMessageDelivered(id: message.id, timeout: Self.relayLockTimeout)
                 } catch {
                     if isRelayLockTimeout(error) {
                         // Earlier marks are durable: send that portion before ending the tick.
-                        injectMessageBatch(batch, into: group.session)
+                        injectMessageBatch(batch, texts: texts, into: group.session)
                         return true
                     }
                     // Stop the batch here rather than skip to the next message: this one stays
@@ -1040,24 +1056,45 @@ extension AppCoordinator {
                     NSLog("[linkC relay] dispatchMessages: message %@ mark delivered — %@", message.id, String(describing: error))
                     break
                 }
+                if flattened {
+                    NSLog("[linkC relay] dispatchMessages: message %@ sent as one line — %@ session %@ has been idle past %.0fs without accepting bracketed paste",
+                          message.id, group.session.agentKind.displayName, sessionId, Self.pasteNegotiationTimeout)
+                }
                 batch.append(message)
+                texts.append(text)
                 if standalone { break }
             }
-            injectMessageBatch(batch, into: group.session)
+            injectMessageBatch(batch, texts: texts, into: group.session)
         }
         return false
     }
 
-    /// Keeps `message` queued because `session` has not accepted bracketed paste yet. A message cannot be
-    /// failed for that: a completion line or a note would be lost, and the session may negotiate paste at
-    /// any time. It is logged once, and, like any message that cannot land, the user is told once when it has
-    /// waited five minutes.
+    /// Whether `session` has sat idle for `pasteNegotiationTimeout` without ever turning on bracketed paste: the
+    /// point where a brief gives up on it (`dispatchTasks`), and a message held for paste is sent as one line.
+    private func pasteWaitIsOver(for session: Session) -> Bool {
+        guard terminals.session(id: session.id)?.acceptsPaste == false else { return false }
+        return now().timeIntervalSince(session.stateChangedAt) > Self.pasteNegotiationTimeout
+    }
+
+    /// `text` as one line: every run of newlines becomes a single space, and nothing else changes.
+    private static func oneLine(_ text: String) -> String {
+        text.replacingOccurrences(of: "\n+", with: " ", options: .regularExpression)
+    }
+
+    /// Keeps `message`, which is several lines, queued because `session` has not accepted bracketed paste yet. It
+    /// is not failed for that: a completion or a note would be lost, and the session may negotiate paste at any time.
+    /// It goes out as one line once the session has been idle for the paste wait. It is logged once, and, like any
+    /// message that cannot land, the user is told once when it has waited five minutes: only a session that kept
+    /// going busy again gets that far, as the paste wait is counted from when the session last went idle.
     private func holdForPaste(_ message: PendingMessage, session: Session, workspacePath: String, inboxStore: InboxStore) {
+        let agent = session.agentKind.displayName
         if messagesHeldForPaste[workspacePath, default: []].insert(message.id).inserted {
-            NSLog("[linkC relay] dispatchMessages: message %@ has several lines and %@ session %@ has not accepted bracketed paste — leaving queued",
-                  message.id, session.agentKind.displayName, session.id)
+            NSLog("[linkC relay] dispatchMessages: message %@ is several lines and %@ session %@ has not accepted bracketed paste — leaving queued",
+                  message.id, agent, session.id)
         }
-        noteUndeliveredNotice(message, workspacePath: workspacePath, inboxStore: inboxStore)
+        noteUndeliveredNotice(
+            message, workspacePath: workspacePath, inboxStore: inboxStore,
+            reason: "A multi-line message has been waiting 5m. \(agent) has not turned on bracketed paste, so linkC cannot paste it.")
     }
 
     /// Fails `message`, addressed to `addressee`, which has ended or left the workspace, and tells the
@@ -1219,11 +1256,11 @@ extension AppCoordinator {
         return store.sessions.first { $0.cwd == workspace && $0.agentKind == message.toAgent && $0.state != .ended }
     }
 
-    private func injectMessageBatch(_ messages: [PendingMessage], into session: Session) {
+    /// Types `texts`, one for each of `messages`, into `session` as one injection.
+    private func injectMessageBatch(_ messages: [PendingMessage], texts: [String], into session: Session) {
         guard !messages.isEmpty else { return }
-        let prompts = messages.map(\.prompt)
-        terminals.sendInput(sessionId: session.id, text: prompts.joined(separator: "\n"))
-        recordInjection(sessionId: session.id, texts: prompts, startsWork: true)
+        terminals.sendInput(sessionId: session.id, text: texts.joined(separator: "\n"))
+        recordInjection(sessionId: session.id, texts: texts, startsWork: true)
         // Commands and legacy briefs are always singleton batches.
         if let message = messages.first, message.kind == .command, message.prompt.hasPrefix("/model ") {
             let id = String(message.prompt.dropFirst("/model ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
