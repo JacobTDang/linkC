@@ -60,6 +60,28 @@ final class LinkCCommandTests: XCTestCase {
         XCTAssertEqual(try open(["codex", "--", "--task", "is", "text"]).prompt, "--task is text")
     }
 
+    func testATaskReadsItsContextAndOutputFormat() throws {
+        let invocation = try open(["codex", "--task", "--context", "Parser.swift:40 drops a token.", "--output-format", "Name the cause first.", "fix", "it"])
+        XCTAssertEqual(invocation.prompt, "fix it")
+        XCTAssertEqual(invocation.context, "Parser.swift:40 drops a token.")
+        XCTAssertEqual(invocation.outputFormat, "Name the cause first.")
+        let plain = try open(["codex", "--task", "fix it"])
+        XCTAssertNil(plain.context)
+        XCTAssertNil(plain.outputFormat)
+        XCTAssertNil(try open(["codex", "--task", "--context", "  ", "fix it"]).context, "a blank context is none")
+    }
+
+    func testTheContextAndOutputFormatAreForATask() {
+        XCTAssertEqual(usageError(["codex", "--context", "why", "fix it"]), "--context is for a task: add --task")
+        XCTAssertEqual(usageError(["codex", "--output-format", "a list", "fix it"]), "--output-format is for a task: add --task")
+        XCTAssertEqual(usageError(["codex", "--task", "--context"]), "--context needs a value: the background the worker cannot see")
+        XCTAssertEqual(usageError(["codex", "--task", "--output-format"]), "--output-format needs a value: what you need back")
+    }
+
+    func testTheUsageNamesTheContextAndOutputFormat() {
+        XCTAssertTrue(LinkCCommand.usage.contains("[--context TEXT] [--output-format TEXT]"), LinkCCommand.usage)
+    }
+
     func testHelp() throws {
         XCTAssertEqual(try LinkCCommand.parse(["--help"]), .help)
         XCTAssertEqual(try LinkCCommand.parse(["codex", "-h"]), .help)
@@ -200,6 +222,18 @@ final class LinkCCommandTests: XCTestCase {
 
         let sent = try XCTUnwrap(world.seen)
         XCTAssertEqual(sent.task, OpenRequest.TaskOrigin(fromAgent: .claude, fromSessionId: "S7"))
+    }
+
+    func testATaskRequestCarriesItsContextAndOutputFormat() throws {
+        let world = World()
+        world.caller = (.claude, "S7")
+        _ = LinkCCommand.run(try open(["codex", "--task", "--context", "Why.", "--output-format", "A list.", "carry", "this"]),
+                             in: environment(world))
+
+        let sent = try XCTUnwrap(world.seen)
+        XCTAssertEqual(sent.prompt, "carry this")
+        XCTAssertEqual(sent.context, "Why.")
+        XCTAssertEqual(sent.outputFormat, "A list.")
     }
 
     func testATaskWithNoCallingAgentIsRefused() throws {

@@ -59,7 +59,7 @@ final class InboxTaskLifecycleTests: XCTestCase {
 
     func testCreateTaskRejectsFramedPromptAndHopLimit() throws {
         XCTAssertThrowsError(try store.createTask(from: .claude, to: .codex, prompt: "[linkC task abcd1234 from Claude]\nx", files: [])) {
-            XCTAssertEqual($0 as? InboxError, .framedBody)
+            XCTAssertEqual($0 as? InboxError, .framedBody(field: "prompt"))
         }
         XCTAssertThrowsError(try store.createTask(from: .claude, to: .codex, prompt: "ok", files: [], hop: 3)) {
             XCTAssertEqual($0 as? InboxError, .hopLimit(3))

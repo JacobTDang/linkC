@@ -121,6 +121,15 @@ extension AppCoordinator {
         if request.task != nil, request.prompt == nil {
             return .refused("a task needs a prompt")
         }
+        // The task's text is checked before an agent is started for it: recording it below would refuse the
+        // same text, but only after the session was opened, and opening a session is not free.
+        if request.task != nil, let prompt = request.prompt {
+            do {
+                _ = try InboxStore.checkedBrief(prompt: prompt, context: request.context, outputFormat: request.outputFormat)
+            } catch {
+                return .refused("the task could not be recorded: \(error.localizedDescription)")
+            }
+        }
         let tier: ModelTier?
         if let requested = request.tier {
             guard request.agent != .freebuff else {
@@ -150,10 +159,11 @@ extension AppCoordinator {
             do {
                 task = try InboxStore(workspaceRoot: folder).createTask(
                     from: origin.fromAgent, to: request.agent, fromSessionId: origin.fromSessionId,
-                    targetSessionId: session.id, prompt: prompt, files: [])
+                    targetSessionId: session.id, prompt: prompt, files: [],
+                    context: request.context, outputFormat: request.outputFormat)
             } catch {
                 stopSession(session.id)
-                return .refused("the task could not be recorded: \(error)")
+                return .refused("the task could not be recorded: \(error.localizedDescription)")
             }
         } else if let prompt = request.prompt {
             openingPrompts[session.id] = OpeningPrompt(text: prompt, since: now())

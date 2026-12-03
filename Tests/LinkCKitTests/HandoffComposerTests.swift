@@ -68,6 +68,65 @@ final class HandoffComposerTests: XCTestCase {
         XCTAssertTrue(memoEmpty.contains("**Source Agent:** (None recorded)"))
     }
 
+    func testComposePutsTheContextAndOutputFormatBeneathTheGoal() {
+        let memo = HandoffComposer.compose(
+            workspacePath: "/p",
+            sourceAgent: .claude,
+            lastGoal: "Fix the parser",
+            context: "Parser.swift:40 drops a token.\nI tried widening the buffer.",
+            outputFormat: "Name the root cause first.",
+            gitSummary: nil,
+            recentTerminalOutput: nil,
+            timestamp: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+
+        XCTAssertEqual(memo, """
+        # Project Handoff Memo
+
+        **Workspace:** /p
+        **Timestamp:** 2023-11-14T22:13:20Z
+        **Source Agent:** [CLAUDE] Claude Code
+
+        ## Goal
+        Fix the parser
+
+        ## Context
+        Parser.swift:40 drops a token.
+        I tried widening the buffer.
+
+        ## Output format
+        Name the root cause first.
+
+        ## Git Status Summary
+        (None recorded)
+
+        ## Recent Terminal Output
+        (None recorded)
+
+        """)
+    }
+
+    func testComposeWithNoContextOrOutputFormatHasNoSectionsForThem() {
+        for (context, outputFormat) in [(nil, nil), ("  \n ", ""), (nil, "   ")] as [(String?, String?)] {
+            let memo = HandoffComposer.compose(
+                workspacePath: "/p", sourceAgent: .claude, lastGoal: "Fix it", context: context, outputFormat: outputFormat,
+                gitSummary: nil, recentTerminalOutput: nil
+            )
+            XCTAssertFalse(memo.contains("## Context"), memo)
+            XCTAssertFalse(memo.contains("## Output format"), memo)
+            XCTAssertTrue(memo.contains("## Goal\nFix it\n\n## Git Status Summary"), memo)
+        }
+    }
+
+    func testWriteHandoffSyncKeepsTheContextAndOutputFormat() throws {
+        _ = try HandoffComposer.writeHandoffSync(
+            workspacePath: tempDirectory.path, sourceAgent: .codex, lastGoal: "Fix it", context: "Background.",
+            outputFormat: "A list.", gitSummary: nil, recentTerminalOutput: nil
+        )
+        let content = try String(contentsOf: tempDirectory.appendingPathComponent(".linkc/HANDOFF.md"), encoding: .utf8)
+        XCTAssertTrue(content.contains("## Context\nBackground.\n\n## Output format\nA list."), content)
+    }
+
     func testComposeWithDifferentAgentKinds() {
         for agent in AgentKind.allCases {
             let memo = HandoffComposer.compose(

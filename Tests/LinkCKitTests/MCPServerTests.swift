@@ -240,7 +240,7 @@ final class MCPServerTests: XCTestCase {
         let msg = try XCTUnwrap(pending.first)
         XCTAssertEqual(msg.toAgent, .agy)
         XCTAssertEqual(msg.fromAgent, .claude)
-        XCTAssertEqual(msg.prompt, "[Peer Note from Claude Code]: Please review the memory layout PR")
+        XCTAssertEqual(msg.prompt, "[Peer Note from Claude Code]\n<message>\nPlease review the memory layout PR\n</message>")
         XCTAssertTrue(msg.claimedFiles.isEmpty)
     }
 

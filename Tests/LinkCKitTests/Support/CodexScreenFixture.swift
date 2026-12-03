@@ -3,7 +3,8 @@ import XCTest
 
 /// Screens captured from Codex 0.159.0 with `tmux capture-pane -p`, launched with the argv linkC
 /// uses and given linkC-style briefs (a bracketed paste, then Enter). Each `Fixtures/codex-*.txt`
-/// is one frame as Codex drew it, with only trailing blanks trimmed.
+/// is one frame as Codex drew it, with only trailing blanks trimmed. `Fixtures/*-composed-*.txt` are the exception:
+/// frames composed by hand in the same layout (see `TaggedMessageScreenTests`).
 enum CodexScreenFixture {
     private static func lines(_ name: String) throws -> [String] {
         let bundle = Bundle.module

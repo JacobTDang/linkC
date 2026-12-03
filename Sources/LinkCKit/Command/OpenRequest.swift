@@ -29,10 +29,14 @@ public struct OpenRequest: Codable, Equatable, Sendable {
     /// Explicit goal to continue toward, if specified.
     public let goal: String?
     public let createdAt: Date
+    /// With `task`: the background and the wanted output the new task carries beside `prompt`. Optional so a
+    /// request an older linkC wrote still decodes.
+    public let context: String?
+    public let outputFormat: String?
 
     public init(id: String = UUID().uuidString, agent: AgentKind, folder: String, prompt: String?, tier: ModelTier?,
                 task: TaskOrigin?, model: String? = nil, handoffFrom: String? = nil, goal: String? = nil,
-                createdAt: Date = Date()) {
+                createdAt: Date = Date(), context: String? = nil, outputFormat: String? = nil) {
         self.id = id
         self.agent = agent
         self.folder = folder
@@ -43,6 +47,8 @@ public struct OpenRequest: Codable, Equatable, Sendable {
         self.handoffFrom = handoffFrom
         self.goal = goal
         self.createdAt = createdAt
+        self.context = context
+        self.outputFormat = outputFormat
     }
 }
 

@@ -117,6 +117,9 @@ public struct Verdict: Codable, Sendable, Equatable {
 /// A delegated unit of work with exactly one assignee and an exclusive lease on `files`.
 public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public static let leaseDuration: TimeInterval = 4 * 3600
+    /// Cap on `context` and on `outputFormat`, each. `prompt` has none, so this is the size a sender may
+    /// spend on background or on the shape of the answer.
+    public static let briefFieldLimit = 8_000
 
     public let id: String
     public let fromAgent: AgentKind
@@ -180,6 +183,11 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public let fromProject: String?
     /// True for an ask (`linkc_ask`). Stored as Optional so older rows decode; use `isQuestion`.
     public let question: Bool?
+    /// What the sender says the worker cannot see: files, what was tried, constraints and why. Optional
+    /// for the same reason as `tier`: an older row has no such key and must still decode.
+    public let context: String?
+    /// What the sender needs back, and in what shape. Optional for the same reason as `context`.
+    public let outputFormat: String?
 
     public var shortId: String { String(id.prefix(8)) }
     public var isQuestion: Bool { question == true }
@@ -213,7 +221,9 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         closeRequest: CloseRequest? = nil,
         targetSessionId: String? = nil,
         fromProject: String? = nil,
-        isQuestion: Bool = false
+        isQuestion: Bool = false,
+        context: String? = nil,
+        outputFormat: String? = nil
     ) {
         self.id = id
         self.fromAgent = fromAgent
@@ -244,6 +254,8 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         self.targetSessionId = targetSessionId
         self.fromProject = fromProject
         self.question = isQuestion ? true : nil
+        self.context = context
+        self.outputFormat = outputFormat
     }
 }
 
@@ -259,6 +271,11 @@ public enum MessageKind: String, Codable, Sendable {
     case command
 }
 
+extension MessageKind {
+    /// The kind as it reads in a sentence: `peerNote` is "peer note".
+    var displayName: String { self == .peerNote ? "peer note" : rawValue }
+}
+
 /// Frame markers that identify linkC-generated text. A body beginning with any of these is
 /// rejected by `InboxStore` so a forwarded message can never become the body of another.
 public enum LinkCFrame {
@@ -272,10 +289,114 @@ public enum LinkCFrame {
         taskPrefix, noticePrefix, peerNotePrefix, legacyCompletionPrefix, legacySystemNoticePrefix
     ]
 
-    /// True when the first non-whitespace characters of `text` are a marker.
+    /// True when the first non-whitespace characters of `text` are a marker, read the way `text` is pasted: with
+    /// its control characters gone (`pasteSafe`), so an escape in front of a marker does not hide it.
     public static func beginsWithMarker(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = pasteSafe(text).trimmingCharacters(in: .whitespacesAndNewlines)
         return allMarkers.contains { trimmed.hasPrefix($0) }
+    }
+
+    /// One tagged block, the shape every kind of content takes in a text linkC pastes into an agent:
+    /// `<tag>`, the text and `</tag>`, each on its own line. `attribute` is the opening tag's one attribute,
+    /// for the blocks that have one. The text is its writer's own and is not escaped, but it is made safe to
+    /// paste (`pasteSafe`) and trimmed. Nil when none is left, so a block is never empty. Every text a sender
+    /// or a worker wrote reaches an agent through here, so this is the one place that cleans it.
+    public static func block(_ tag: String, _ text: String?, attribute: (name: String, value: String)? = nil) -> String? {
+        guard let text = text.map(pasteSafe)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        let opening = attribute.map { "<\(tag) \($0.name)=\"\($0.value)\">" } ?? "<\(tag)>"
+        return "\(opening)\n\(text)\n</\(tag)>"
+    }
+
+    /// `text` as it may be pasted into another agent's terminal: line endings are "\n" (a CRLF or a lone CR
+    /// becomes one), and every control character is removed except "\n" and "\t": the C0 controls, DEL and
+    /// the C1 controls. An escape sequence in the text would otherwise act on the terminal, and `ESC [ 201 ~`
+    /// would end the bracketed paste early so the rest was typed as keystrokes.
+    private static func pasteSafe(_ text: String) -> String {
+        var safe = String.UnicodeScalarView()
+        var previous: UInt32?
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x0A where previous == 0x0D: break
+            case 0x0A, 0x0D: safe.append("\n")
+            case 0x09: safe.append(scalar)
+            case 0x00...0x1F, 0x7F...0x9F: break
+            default: safe.append(scalar)
+            }
+            previous = scalar.value
+        }
+        return String(safe)
+    }
+
+    /// The text pasted into an agent: the `marker` line when there is one, then the blocks in order, one
+    /// blank line apart, with the nil ones left out. The marker stays the first line so linkC recognizes
+    /// its own messages by it.
+    public static func compose(marker: String? = nil, blocks: [String?]) -> String {
+        let body = blocks.compactMap { $0 }.joined(separator: "\n\n")
+        guard let marker else { return body }
+        return body.isEmpty ? marker : "\(marker)\n\(body)"
+    }
+
+    /// A composed prompt as one line for people to read, in the inbox listing and on the dashboard: the marker
+    /// line and what the sender or worker wrote, without linkC's own structure. A line that is only the opening
+    /// or closing tag of one of its blocks is left out, as are the contents of the `<context>` and
+    /// `<instructions>` blocks (background and rules, not the message), and what is left has its whitespace
+    /// and newlines collapsed to single spaces.
+    public static func preview(_ prompt: String) -> String {
+        var closing: String?  // the tag that ends the `<context>` or `<instructions>` block being skipped
+        var kept: [String] = []
+        for line in prompt.split(separator: "\n", omittingEmptySubsequences: false) {
+            let tag = blockTag(on: line.trimmingCharacters(in: .whitespaces))
+            if let skipUntil = closing {
+                if tag == skipUntil { closing = nil }
+                continue
+            }
+            switch tag {
+            case "<context>": closing = "</context>"
+            case "<instructions>": closing = "</instructions>"
+            case nil: kept.append(String(line))
+            default: break
+            }
+        }
+        return kept.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// `line` as a block tag with its attribute dropped (`<report from="codex">` is `<report>`) when it is
+    /// nothing but the opening or closing tag of a block linkC writes; nil for any other line.
+    private static func blockTag(on line: String) -> String? {
+        guard line.hasPrefix("<"), line.hasSuffix(">") else { return nil }
+        var name = Substring(line.dropFirst().dropLast())
+        let isClosing = name.hasPrefix("/")
+        if isClosing { name = name.dropFirst() }
+        if !isClosing, name.hasPrefix("report from=\""), name.hasSuffix("\"") { name = "report" }
+        guard ["context", "instructions", "task", "output_format", "report", "message"].contains(name) else { return nil }
+        return isClosing ? "</\(name)>" : "<\(name)>"
+    }
+
+    /// The result pasted into a delegator: the marker line, then the worker's summary in a `<report>` block
+    /// when it left one. Every completion line is built here, so the shape lives in one place. `worker` is
+    /// the agent that wrote the report. No report, or one with a blank summary, stays one line. The summary
+    /// is the worker's own text, trimmed and not escaped.
+    public static func completionPrompt(taskId: String, body: String, report: TaskReport?, from worker: AgentKind) -> String {
+        compose(marker: "\(taskPrefix) \(taskId.prefix(8))] \(body)",
+                blocks: [block("report", report?.summary, attribute: (name: "from", value: worker.rawValue))])
+    }
+
+    /// A peer note as pasted: the marker line (with the sending project's name for a note from another
+    /// project), then the sender's `context`, the `message`, and the `output_format` they asked for, each in
+    /// its block. With `replyId`, the first eight characters of the note's id, a note from another project
+    /// ends with the `<instructions>` that say how to answer it.
+    public static func peerNotePrompt(
+        from sender: AgentKind, project: String?, body: String, context: String?, outputFormat: String?, replyId: String?
+    ) -> String {
+        let marker = project.map { "\(peerNotePrefix) \(sender.displayName) · \($0)]" } ?? "\(peerNotePrefix) \(sender.displayName)]"
+        let reply: String? = if let project, let replyId {
+            "Reply with linkc_send_message(project: \"\(project)\", reply_to: \"\(replyId)\"). linkC uses reply_to to send your answer back to the session that wrote this note."
+        } else {
+            nil
+        }
+        return compose(marker: marker, blocks: [
+            block("context", context), block("message", body), block("output_format", outputFormat), block("instructions", reply),
+        ])
     }
 
     /// Kind inference for v1 rows that carry no `kind` field.
@@ -295,6 +416,11 @@ public enum LinkCFrame {
     }
 }
 
+extension Int {
+    /// A limit as the errors and tool descriptions that state it write it: `8000` as "8,000".
+    var withCommas: String { formatted(.number.locale(Locale(identifier: "en_US"))) }
+}
+
 /// Errors surfaced to callers as tool `isError` results.
 public enum InboxError: Error, LocalizedError, Equatable {
     case leaseConflict(holders: [TaskRecord])
@@ -302,13 +428,20 @@ public enum InboxError: Error, LocalizedError, Equatable {
     case taskNotFound(String)
     case ambiguousTaskId(prefix: String, matches: [String])
     case ambiguousMessageId(prefix: String, matches: [String])
-    case framedBody
+    /// A text the sender wrote begins with a linkC frame marker. `field` is its name as the sender knows it.
+    case framedBody(field: String)
     case hopLimit(Int)
     case kindNotAllowed(MessageKind)
     case missingTaskId
     case emptySummary
     case invalidVerification(String)
     case summaryTooLong(count: Int)
+    case briefFieldTooLong(name: String, count: Int)
+    /// `argument` is named as a caller knows it (`output_format`).
+    case argumentNotForKind(argument: String, belongsTo: MessageKind, given: MessageKind)
+    case emptyPeerNote
+    /// A task's prompt with no text in it. `field` is its name as the sender knows it.
+    case emptyPrompt(field: String)
     case shaRequired
     case invalidReportStatus(String)
     case notVerified(String)
@@ -332,8 +465,8 @@ public enum InboxError: Error, LocalizedError, Equatable {
         case .ambiguousMessageId(let prefix, let matches):
             let list = matches.map { "\($0.prefix(8)) (\($0))" }.joined(separator: ", ")
             return "Message id '\(prefix)' is ambiguous; it matches \(list). Pass the full id."
-        case .framedBody:
-            return "Rejected: body begins with a linkC frame marker; forwarded messages cannot be re-sent."
+        case .framedBody(let field):
+            return "Rejected: the \(field) begins with a linkC frame marker; forwarded messages cannot be re-sent."
         case .hopLimit(let hop):
             return "Rejected: hop \(hop) exceeds the reroute limit of 2."
         case .kindNotAllowed(let kind):
@@ -345,7 +478,15 @@ public enum InboxError: Error, LocalizedError, Equatable {
         case .invalidVerification(let reason):
             return "Rejected: invalid verify — \(reason)."
         case .summaryTooLong(let count):
-            return "Rejected: summary is \(count) characters; the limit is 1,000."
+            return "Rejected: summary is \(count) characters; the limit is \(TaskReport.summaryLimit.withCommas)."
+        case .argumentNotForKind(let argument, let owner, let given):
+            return "Rejected: \(argument) is only for a \(owner.displayName) message, not a \(given.displayName)."
+        case .emptyPeerNote:
+            return "Rejected: a note needs a message."
+        case .emptyPrompt(let field):
+            return "Rejected: the \(field) has no text; state the request."
+        case .briefFieldTooLong(let name, let count):
+            return "Rejected: the \(name) is \(count) characters; the limit is \(TaskRecord.briefFieldLimit.withCommas). Put the long material in a file in the project and point to it."
         case .shaRequired:
             return "Rejected: this task is verified; report the sha of your commit."
         case .invalidReportStatus(let status):
