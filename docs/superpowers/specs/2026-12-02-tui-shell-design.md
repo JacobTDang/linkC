@@ -157,8 +157,8 @@ attention          priority
 - **Footer:**
   - `+ new` opens the New session screen.
   - `↓ update` appears in the accent only when a build is waiting, and installs it.
-  - `≡ menu` opens a menu of the screens: Skills, MCP servers, Tool servers, Terminals, Activity,
-    Settings. These replace today's nav rows.
+  - `≡ menu` opens a menu of the screens: Activity, Skills, MCP servers, Tool servers, Terminals,
+    Settings, then `Quit linkC` under a divider. These replace today's nav rows.
 - **Selection:** the selected row gets the raised step and a 2pt periwinkle left edge. Hover gets the
   raised step only.
 - **Unchanged behavior:** drag a terminal onto a project to file it, drag onto `terminals` to unfile
@@ -302,7 +302,7 @@ Test-driven: each LinkCKit unit below gets failing tests before its code.
 
 | Unit | Tested behavior |
 |---|---|
-| `TUIGlyph` | every session state maps to one glyph and color role; terminals map by port |
+| `TUIGlyph` | every session state maps to one glyph and color role; a terminal maps by its state: running, a clean exit, or a failed exit |
 | `AttentionList.build` | needs you, then errors, then limits; oldest first within each; empty when none |
 | `SessionRowText` | line 2 is `model · activity`, drops a missing half, is absent when both are missing |
 | `InspectorContent.build` | session vs no-session sections; hides context and tasks when empty; repo rows needs-you first |

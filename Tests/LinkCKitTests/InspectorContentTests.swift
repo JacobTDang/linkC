@@ -200,6 +200,41 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertTrue(content.repo.isEmpty)
     }
 
+    /// The overview says a limit the way the session view does, whatever kind of limit it is: a cap linkC
+    /// watched, an agy pool's cap, or a full window. The rows come from `UsageRows.build`, so the text
+    /// parsed here is the text it really writes. The row's own text (and so its hover) stays in `UsageRows`.
+    func testTheOverviewReadsALimitLikeTheSessionDoes() {
+        let cursorCap = AgentLimitStatus(agent: .cursor, reason: "usage cap", limitedAt: now - 60,
+                                         cooldownExpiresAt: now + 900)
+        let agyCap = AgentLimitStatus(agent: .agy, reason: "quota exceeded", limitedAt: now - 60,
+                                      cooldownExpiresAt: now + 3600, pool: "gemini")
+        let fullWeek = AgentUsage(
+            agent: .codex,
+            windows: [UsageWindow(label: "7d", usedPercent: 100, tokens: nil, resetsAt: now + 3 * 86_400)],
+            planType: nil, observedAt: now - 120, unavailableReason: nil)
+        let usage = UsageRows.build(claude: nil, codex: fullWeek, limits: [.cursor: cursorCap, .agy: agyCap], now: now)
+        XCTAssertEqual(usage.rows.map(\.text),
+                       ["weekly limit hit · resets 3d", "limit hit · retry 15m", "Gemini limit hit · retry 1h"],
+                       "the source text this test starts from")
+
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+        let limits = content.usage.filter { $0.tone == .working }
+        XCTAssertEqual(limits.map(\.label), ["codex", "cursor", "agy"])
+        XCTAssertEqual(limits.map(\.text), ["⊘ limit · retry 3d", "⊘ limit · retry 15m", "⊘ limit · retry 1h"])
+        XCTAssertEqual(limits.map(\.percent), [100, nil, nil], "a full window keeps its full meter")
+        XCTAssertEqual(limits.map(\.help), usage.rows.map(\.help), "the hover stays the source's")
+    }
+
+    func testTheOverviewLeavesAnOrdinaryRowAndAMissingRetryAlone() {
+        let usage = UsageRows.Result(
+            rows: [UsageRow(agent: .claude, text: "92% · resets 4h", isCoral: true, isStale: false, help: "", percent: 92),
+                   UsageRow(agent: .codex, text: "weekly limit hit", isCoral: true, isStale: false, help: "", percent: 100)],
+            unknown: [], headline: "limit hit")
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+        XCTAssertEqual(content.usage.map(\.text), ["92% · resets 4h", "⊘ limit"],
+                       "a high figure is not a limit; a limit with no time says only that")
+    }
+
     func testRepoRowsComeFromTheCardsInTheirOrder() throws {
         let sessions = [
             KnownProject.OpenSession(id: "a", agent: "agy", activity: .busy, title: "agy", state: "working", model: "gemini-4"),

@@ -114,7 +114,10 @@ public struct InspectorContent: Equatable, Sendable {
             folder: facts.folder)
 
         let context = contextFill.flatMap { raw -> InspectorMeter? in
-            guard raw.isFinite else { return nil }
+            guard raw.isFinite else {
+                LogOnce.shared.say("inspector: the context fill \(raw) of session \(facts.id) is not a number — no context shown")
+                return nil
+            }
             let fill = min(max(raw, 0), 1)
             let percent = Int((fill * 100).rounded())
             // No label: the `context` header above the meter names it.
@@ -130,7 +133,13 @@ public struct InspectorContent: Equatable, Sendable {
                 tone: .working, isStale: false, help: cap.reason))
         }
         usage += limits.map { limit in
-            let resets = limit.resets.flatMap(AgentCard.date)
+            let resets = limit.resets.flatMap { text -> Date? in
+                let date = AgentCard.date(text)
+                if date == nil {
+                    LogOnce.shared.say("inspector: the \(facts.agent.rawValue) \(limit.label) window's reset time \"\(text)\" is unreadable — no wait shown")
+                }
+                return date
+            }
             // A window whose reset has passed has rolled over since it was read: dim it, promise no wait.
             let isStale = resets.map { $0 <= now } ?? false
             let wait = resets.flatMap { $0 > now ? $0 : nil }.map { date -> String in
@@ -181,7 +190,7 @@ public struct InspectorContent: Equatable, Sendable {
     /// No session selected: every agent's usage, then the open tasks across projects.
     public static func overview(usage: UsageRows.Result, tasks: [ProjectTask], now: Date) -> InspectorContent {
         let meters = usage.rows.map {
-            InspectorMeter(label: $0.agent.rawValue, percent: $0.percent, text: $0.text,
+            InspectorMeter(label: $0.agent.rawValue, percent: $0.percent, text: limitText($0.text) ?? $0.text,
                            tone: $0.isCoral ? .working : nil, isStale: $0.isStale, help: $0.help)
         } + usage.unknown.map {
             InspectorMeter(label: $0.agent.rawValue, percent: nil, text: "— no usage data", tone: .dim,
@@ -196,6 +205,18 @@ public struct InspectorContent: Equatable, Sendable {
         return InspectorContent(header: nil, context: nil, cache: nil, usageTitle: "usage", usage: meters,
                                 tasksTitle: "tasks \(open.count) open", tasks: open, repo: [],
                                 repoProblem: nil)
+    }
+
+    /// A `UsageRows` limit row's text said as the session view says a cap: `⊘ limit · retry 2h`, or `⊘ limit`
+    /// when the row names no time. The time is whatever follows `retry` (a cap linkC watched) or `resets`
+    /// (a full window), both of them when the agent can be used again. nil for a row that is no limit.
+    static func limitText(_ text: String) -> String? {
+        guard text.contains("limit hit") else { return nil }
+        let wait = text.components(separatedBy: " · ").dropFirst().lazy.compactMap { part -> String? in
+            for lead in ["retry ", "resets "] where part.hasPrefix(lead) { return String(part.dropFirst(lead.count)) }
+            return nil
+        }.first
+        return wait.map { "⊘ limit · retry \($0)" } ?? "⊘ limit"
     }
 
     /// A prompt's first non-empty line, at most 80 characters.

@@ -170,6 +170,8 @@ final class AppModel {
             syncSweepVisibility()
             updateUsageTimer()
             if !panelVisible {
+                // The inspector laid over the center closes with the panel, so it does not reopen with it.
+                inspectorOverlayOpen = false
                 flushStateToDisk()
             } else if !oldValue {
                 if let notice = pendingStartNotice {

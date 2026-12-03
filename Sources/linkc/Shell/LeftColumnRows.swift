@@ -133,6 +133,9 @@ struct AttentionRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        // The project can be cut from view above; VoiceOver always hears it.
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(item.title), \(item.project)")
         .help("Go to \(item.title) in \(item.project)")
     }
 }

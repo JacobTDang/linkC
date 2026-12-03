@@ -341,7 +341,7 @@ private struct SessionTreeRow: View {
     @Environment(\.panelVisible) private var panelVisible
 
     var body: some View {
-        let isSelected = row.id == model.selectedId && model.boardProject == nil && model.appTab == nil
+        let isSelected = model.treeRowIsSelected(row.id)
         let status = TUIGlyph.session(state: row.state, tone: row.status.tone, limited: row.status.isRateLimited)
         // The action line is read from a terminal screen nothing publishes, so it is re-read once a second
         // while the session works and the panel is on screen.
@@ -427,7 +427,7 @@ private struct TerminalTreeRow: View {
         let state = TUIGlyph.terminal(row.state)
         TreeRow(branch: branch, status: .shell, title: row.title,
                 titleTone: isRunning ? Theme.textPrimary : Theme.textSecondary,
-                isSelected: row.id == model.selectedId,
+                isSelected: model.treeRowIsSelected(row.id),
                 help: isRunning ? "Open \(row.title)" : "View \(row.title)'s last output",
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
