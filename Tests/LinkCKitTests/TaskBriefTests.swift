@@ -31,7 +31,7 @@ final class TaskBriefTests: XCTestCase {
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
         2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
         3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
-        4. Do not paste this brief into a reply: linkC treats a pasted copy as a new task.
+        4. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>
@@ -60,7 +60,7 @@ final class TaskBriefTests: XCTestCase {
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
         2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
         3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
-        4. Do not paste this brief into a reply: linkC treats a pasted copy as a new task.
+        4. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>
@@ -88,7 +88,7 @@ final class TaskBriefTests: XCTestCase {
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
         2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
         3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
-        4. Do not paste this brief into a reply: linkC treats a pasted copy as a new task.
+        4. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>
@@ -109,7 +109,7 @@ final class TaskBriefTests: XCTestCase {
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
         2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
         3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
-        4. Do not paste this brief into a reply: linkC treats a pasted copy as a new task.
+        4. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>
@@ -174,7 +174,7 @@ final class TaskBriefTests: XCTestCase {
         2. Work on branch task/x. linkC checks your work by running `./check.sh` at the commit you report, so do not modify: check.sh, Tests/a.swift.
         3. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
         4. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary, sha). linkC reads the result only from that call.
-        5. Do not paste this brief into a reply: linkC treats a pasted copy as a new task.
+        5. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>

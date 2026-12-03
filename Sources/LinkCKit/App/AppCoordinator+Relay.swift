@@ -232,6 +232,7 @@ extension AppCoordinator {
         } else {
             origin = "[linkC task \(task.shortId) from \(task.fromAgent.displayName)]"
         }
+        let summaryLimit = TaskReport.summaryLimit.withCommas
         let steps: [String]
         let reportRule: String
         if task.isQuestion {
@@ -242,7 +243,7 @@ extension AppCoordinator {
                 "If you cannot answer from what you can see, say so and what you would need, rather than guessing.",
                 "Answer with linkc_complete_task(\"\(task.id)\", status: \"done\", summary: <your answer>). linkC delivers the summary back to the asker.",
             ]
-            reportRule = "summary: lead with the direct answer, then the evidence it rests on (file:line where you can). At most 1,000 characters."
+            reportRule = "summary: lead with the direct answer, then the evidence it rests on (file:line where you can). At most \(summaryLimit) characters."
         } else {
             var work = ["Call linkc_start_task(\"\(task.id)\") before you start, so the sender sees the task was picked up."]
             if let v = task.verification {
@@ -254,9 +255,9 @@ extension AppCoordinator {
             // demanding proof of something that was never required.
             let completionArgs = task.verification != nil ? "status, summary, sha" : "status, summary"
             work.append("When you finish, commit your work and call linkc_complete_task(\"\(task.id)\", \(completionArgs)). linkC reads the result only from that call.")
-            work.append("Do not paste this brief into a reply: linkC treats a pasted copy as a new task.")
+            work.append("Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.")
             steps = work
-            reportRule = "Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most 1,000 characters."
+            reportRule = "Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most \(summaryLimit) characters."
         }
         let numbered = steps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
         let format = task.outputFormat.map { "\($0)\n\n\(reportRule)" } ?? reportRule
