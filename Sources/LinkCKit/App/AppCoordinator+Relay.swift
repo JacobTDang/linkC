@@ -423,6 +423,7 @@ extension AppCoordinator {
         let holdingUnreported = Set(open.filter { $0.state == .delivered || $0.state == .started }.compactMap(\.assigneeSessionId))
         let ready = Set(folderSessions.filter {
             isIdle($0.state) && injectionGapElapsed(sessionId: $0.id) && pasteSettled(sessionId: $0.id)
+                && !remoteControl.holds($0.id)
         }.map(\.id))
         let claims = WorkerClaims.plan(queued: queued, sessions: folderSessions, holdingUnreported: holdingUnreported,
                                        ready: ready, now: now())
@@ -498,6 +499,8 @@ extension AppCoordinator {
                 }
                 continue
             case .awaitReady(let id):
+                // A Remote Control run is reading this session's screen: the task waits, however long it has been idle.
+                if remoteControl.holds(id) { continue }
                 if !injectionGapElapsed(sessionId: id) {
                     if !loggedInjectionWait {
                         NSLog("[linkC relay] dispatchTasks: waiting for the injection gap")
@@ -962,6 +965,9 @@ extension AppCoordinator {
                 noteUndeliveredNotice(message, workspacePath: norm, inboxStore: inboxStore)
                 continue
             }
+
+            // A Remote Control run is reading this session's screen: the message waits for its result.
+            guard !remoteControl.holds(session.id) else { continue }
 
             guard injectionGapElapsed(sessionId: session.id) else {
                 if !loggedInjectionWait {

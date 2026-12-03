@@ -168,6 +168,10 @@ public struct RemoteControlRun: Equatable, Sendable {
         var enters = 0
     }
 
+    /// Whether the command is typed and the result is not in: the screen is being read for it, and nothing else
+    /// may be typed into the session meanwhile.
+    public var isWatching: Bool { typedAt != nil && outcome == nil }
+
     /// `baseline` is what the session's screen showed when the run began.
     public init(name: String, startedAt: Date, baseline: RemoteControlScreen.Reading) {
         self.name = name

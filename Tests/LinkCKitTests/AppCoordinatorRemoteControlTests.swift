@@ -631,4 +631,64 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
 
         XCTAssertNil(coordinator.remoteControlRequestWatcher)
     }
+
+    // MARK: - The relay waits
+
+    /// With the command typed and no result yet, a message for the session is not pasted over the screen the
+    /// run is reading: it waits, and goes in once the run is over.
+    func testTheRelayDeliversNoMessageWhileARunWatchesTheSession() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        _ = try ask()
+        coordinator.handleRemoteControl()
+        let command = "/remote-control \(projectName)"
+        let typedCommand = try await waitUntil { typed(session) == command + "\r" }
+        XCTAssertTrue(typedCommand)
+        let inbox = InboxStore(workspaceRoot: folder)
+        _ = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "a note from the peer")
+
+        coordinator.dispatchMessages(workspacePath: folder, inboxStore: inbox)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(typed(session), command + "\r", "nothing is delivered while the run watches")
+        XCTAssertEqual(try inbox.fetchPending().count, 1, "the message stays queued")
+
+        try draw("connected", on: terminal)
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+        coordinator.dispatchMessages(workspacePath: folder, inboxStore: inbox)
+
+        let delivered = try await waitUntil { typed(session).contains("a note from the peer") }
+        XCTAssertTrue(delivered, "typed: \(typed(session).debugDescription)")
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    /// A task waits the same way, and the wait is not counted against the session as a refusal to take pastes.
+    func testTheRelayDeliversNoTaskWhileARunWatchesTheSession() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        _ = try ask()
+        coordinator.handleRemoteControl()
+        let command = "/remote-control \(projectName)"
+        let typedCommand = try await waitUntil { typed(session) == command + "\r" }
+        XCTAssertTrue(typedCommand)
+        let inbox = InboxStore(workspaceRoot: folder)
+        let task = try inbox.createTask(from: .codex, to: .claude, prompt: "build the thing", files: [])
+
+        clock.advance(AppCoordinator.pasteNegotiationTimeout + 60)
+        coordinator.dispatchTasks(workspacePath: folder, inboxStore: inbox)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(typed(session), command + "\r", "nothing is delivered while the run watches")
+        XCTAssertEqual(try inbox.task(id: task.id)?.state, .queued, "still waiting, not expired")
+
+        try draw("connected", on: terminal)
+        coordinator.handleRemoteControl()
+        coordinator.dispatchTasks(workspacePath: folder, inboxStore: inbox)
+
+        let delivered = try await waitUntil { typed(session).contains("build the thing") }
+        XCTAssertTrue(delivered, "typed: \(typed(session).debugDescription)")
+    }
 }

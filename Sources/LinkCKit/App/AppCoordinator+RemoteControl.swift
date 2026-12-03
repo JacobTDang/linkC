@@ -14,6 +14,10 @@ struct RemoteControlWork {
     var answers: [Answer] = []
 
     var isEmpty: Bool { runs.isEmpty && answers.isEmpty }
+
+    /// Whether a run has typed its command into the session and is still reading the screen for the result. The
+    /// relay delivers nothing into such a session: a brief pasted over the dialog would answer it.
+    func holds(_ sessionId: String) -> Bool { runs[sessionId]?.isWatching ?? false }
 }
 
 extension AppCoordinator {
