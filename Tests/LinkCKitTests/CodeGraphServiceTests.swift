@@ -38,9 +38,15 @@ final class FakeBuilds: @unchecked Sendable {
     private let lock = NSLock()
     private var startedBuilds: [CodeGraphBuild] = []
     private var running: [pid_t: CodeGraphBuild] = [:]
+    /// Builds that are writing what they leave: their process is still there until they are done, as a real one's is
+    /// until the shell has written the exit status (`CodeGraphProcesses.live`).
+    private var finishing: Set<pid_t> = []
     private var terminatedPids: [pid_t] = []
     /// How a build ends the moment it starts; nil leaves it running until `finish`.
     var endsAtOnce: Ending? = .succeeds
+    /// Runs while a build is ending, after it has begun to and before it has written anything: the moment a call
+    /// that looks then is the test's to play.
+    var whileEnding: (() -> Void)?
 
     var started: [CodeGraphBuild] { lock.withLock { startedBuilds } }
     var terminated: [pid_t] { lock.withLock { terminatedPids } }
@@ -49,7 +55,7 @@ final class FakeBuilds: @unchecked Sendable {
 
     var processes: CodeGraphProcesses {
         CodeGraphProcesses(
-            start: { try self.start($0) }, isRunning: { pid in self.lock.withLock { self.running[pid] != nil } },
+            start: { try self.start($0) }, isRunning: { pid in self.lock.withLock { self.running[pid] != nil || self.finishing.contains(pid) } },
             terminate: { pid in self.lock.withLock { self.running[pid] = nil; self.terminatedPids.append(pid) } })
     }
 
@@ -79,8 +85,11 @@ final class FakeBuilds: @unchecked Sendable {
     private func end(_ pid: pid_t, _ ending: Ending) throws {
         let (build, index) = lock.withLock { () -> (CodeGraphBuild, Int) in
             let build = running.removeValue(forKey: pid)!
+            finishing.insert(pid)
             return (build, Int(pid - 4000) + 1)
         }
+        defer { lock.withLock { _ = finishing.remove(pid) } }
+        whileEnding?()
         func exit(_ status: Int32) throws { try "\(status)\n".write(to: build.exitFile, atomically: true, encoding: .utf8) }
         switch ending {
         case .succeeds:
@@ -863,6 +872,25 @@ final class CodeGraphServiceTests: XCTestCase {
     }
 
     // MARK: - Callers at once
+
+    /// A call that looks while a build ends sees a build still running, then a graph, never a failure: a real build
+    /// writes its exit status before its process is gone (`CodeGraphProcesses.live`), and a call settles it under the
+    /// lock, whole.
+    func testACallThatLooksWhileABuildEndsFindsItStillRunningNotFailed() throws {
+        builds.endsAtOnce = nil
+        let service = codeGraph(git: ScriptedGit(heads: [head]), buildWait: 0)
+        _ = try ask(service)
+        let during = LockedBox<Result<String, any Error>?>(nil)
+        builds.whileEnding = { during.value = Result { try self.ask(service) } }
+        try builds.finish()
+
+        let text = try XCTUnwrap(during.value).get()
+        XCTAssertTrue(text.contains("is being built"), text)
+        XCTAssertFalse(exists(location().failure))
+        XCTAssertTrue(try ask(service).hasPrefix("Graph of money-printer"), "the finished build is found by the next call")
+        XCTAssertEqual(builds.started.count, 1)
+    }
+
 
     func testTwoCallersAtOnceStartOneBuildAndBothAreAnswered() throws {
         builds.endsAtOnce = nil
