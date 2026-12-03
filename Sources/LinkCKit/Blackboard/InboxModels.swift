@@ -290,14 +290,50 @@ public enum LinkCFrame {
         return allMarkers.contains { trimmed.hasPrefix($0) }
     }
 
+    /// One tagged block, the shape every kind of content takes in a text linkC pastes into an agent:
+    /// `<tag>`, the text and `</tag>`, each on its own line. `attribute` is the opening tag's one attribute,
+    /// for the blocks that have one. The text is its writer's own, trimmed and not escaped. Nil when none is
+    /// left, so a block is never empty.
+    public static func block(_ tag: String, _ text: String?, attribute: (name: String, value: String)? = nil) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        let opening = attribute.map { "<\(tag) \($0.name)=\"\($0.value)\">" } ?? "<\(tag)>"
+        return "\(opening)\n\(text)\n</\(tag)>"
+    }
+
+    /// The text pasted into an agent: the `marker` line when there is one, then the blocks in order, one
+    /// blank line apart, with the nil ones left out. The marker stays the first line so linkC recognizes
+    /// its own messages by it.
+    public static func compose(marker: String? = nil, blocks: [String?]) -> String {
+        let body = blocks.compactMap { $0 }.joined(separator: "\n\n")
+        guard let marker else { return body }
+        return body.isEmpty ? marker : "\(marker)\n\(body)"
+    }
+
     /// The result pasted into a delegator: the marker line, then the worker's summary in a `<report>` block
     /// when it left one. Every completion line is built here, so the shape lives in one place. `worker` is
     /// the agent that wrote the report. No report, or one with a blank summary, stays one line. The summary
     /// is the worker's own text, trimmed and not escaped.
     public static func completionPrompt(taskId: String, body: String, report: TaskReport?, from worker: AgentKind) -> String {
-        let line = "\(taskPrefix) \(taskId.prefix(8))] \(body)"
-        guard let summary = report?.summary.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty else { return line }
-        return "\(line)\n<report from=\"\(worker.rawValue)\">\n\(summary)\n</report>"
+        compose(marker: "\(taskPrefix) \(taskId.prefix(8))] \(body)",
+                blocks: [block("report", report?.summary, attribute: (name: "from", value: worker.rawValue))])
+    }
+
+    /// A peer note as pasted: the marker line (with the sending project's name for a note from another
+    /// project), then the sender's `context`, the `message`, and the `output_format` they asked for, each in
+    /// its block. With `replyId`, the first eight characters of the note's id, a note from another project
+    /// ends with the `<instructions>` that say how to answer it.
+    public static func peerNotePrompt(
+        from sender: AgentKind, project: String?, body: String, context: String?, outputFormat: String?, replyId: String?
+    ) -> String {
+        let marker = project.map { "\(peerNotePrefix) \(sender.displayName) · \($0)]" } ?? "\(peerNotePrefix) \(sender.displayName)]"
+        let reply: String? = if let project, let replyId {
+            "Reply with linkc_send_message(project: \"\(project)\", reply_to: \"\(replyId)\"). linkC uses reply_to to send your answer back to the session that wrote this note."
+        } else {
+            nil
+        }
+        return compose(marker: marker, blocks: [
+            block("context", context), block("message", body), block("output_format", outputFormat), block("instructions", reply),
+        ])
     }
 
     /// Kind inference for v1 rows that carry no `kind` field.
@@ -332,6 +368,8 @@ public enum InboxError: Error, LocalizedError, Equatable {
     case invalidVerification(String)
     case summaryTooLong(count: Int)
     case briefFieldTooLong(name: String, count: Int)
+    case argumentNotForKind(argument: String, belongsTo: MessageKind, given: MessageKind)
+    case emptyPeerNote
     case shaRequired
     case invalidReportStatus(String)
     case notVerified(String)
@@ -369,6 +407,10 @@ public enum InboxError: Error, LocalizedError, Equatable {
             return "Rejected: invalid verify — \(reason)."
         case .summaryTooLong(let count):
             return "Rejected: summary is \(count) characters; the limit is 1,000."
+        case .argumentNotForKind(let argument, let owner, let given):
+            return "Rejected: \(argument) is only for a \(owner.rawValue) message, not a \(given.rawValue)."
+        case .emptyPeerNote:
+            return "Rejected: a note needs a message."
         case .briefFieldTooLong(let name, let count):
             return "Rejected: the \(name) is \(count) characters; the limit is 8,000. Put the long material in a file in the project and point to it."
         case .shaRequired:

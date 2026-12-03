@@ -1092,10 +1092,12 @@ public final class AppCoordinator {
     // MARK: - UI commands
 
     /// Spawns a teammate agent session in `workspacePath`, automatically synthesizing
-    /// and writing a handoff memo to `<workspacePath>/.linkc/HANDOFF.md`.
+    /// and writing a handoff memo to `<workspacePath>/.linkc/HANDOFF.md`. `context` and `outputFormat` are
+    /// what the sender of the task `goal` is the prompt of gave beside it; the memo carries them.
     @discardableResult
     public func spawnTeammate(
-        in workspacePath: String, agent: AgentKind = .claude, goal: String? = nil, tier: ModelTier? = nil,
+        in workspacePath: String, agent: AgentKind = .claude, goal: String? = nil, context: String? = nil,
+        outputFormat: String? = nil, tier: ModelTier? = nil,
         model: String? = nil,
         effort: ReasoningEffort? = nil,
         asWorker: Bool = false
@@ -1118,12 +1120,14 @@ public final class AppCoordinator {
 
         let gitSummary = gitStatusSummary(in: norm)
 
-        let lastGoal = resolveHandoffGoal(workspacePath: norm, explicit: goal)
+        let handoffGoal = resolveHandoffGoal(workspacePath: norm, explicit: goal, context: context, outputFormat: outputFormat)
 
         try HandoffComposer.writeHandoffSync(
             workspacePath: workspacePath,
             sourceAgent: sourceAgent,
-            lastGoal: lastGoal,
+            lastGoal: handoffGoal?.goal,
+            context: handoffGoal?.context,
+            outputFormat: handoffGoal?.outputFormat,
             gitSummary: gitSummary,
             recentTerminalOutput: recentOutput
         )

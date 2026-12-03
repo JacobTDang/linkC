@@ -303,6 +303,45 @@ final class CrossProjectTasksTests: XCTestCase {
         XCTAssertTrue(message.prompt.contains("money-printer"), message.prompt)
     }
 
+    func testAMessageToTheWorkerOfASentTaskCarriesItsContextAndOutputFormatAndTheirCap() throws {
+        let task = try delegateToAway()
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "away-worker")
+
+        let tooLong = String(repeating: "c", count: PendingMessage.crossProjectMessageLimit + 1)
+        let refused = try call(homeServer(), "linkc_send_message", [
+            "to": "codex", "message": "nudge", "task_id": task.shortId, "context": tooLong
+        ])
+        XCTAssertTrue(refused.isError)
+        XCTAssertEqual(refused.text, "The context of a message to another project is at most 2,000 characters; this one is 2001. Point to a file path instead; both projects are on this Mac.")
+        XCTAssertTrue(try awayInbox.fetchPending().isEmpty)
+
+        let sent = try call(homeServer(), "linkc_send_message", [
+            "to": "codex", "message": "nudge", "task_id": task.shortId,
+            "context": "The parser is in Parser.swift.", "output_format": "One line."
+        ])
+        XCTAssertFalse(sent.isError, sent.text)
+        let message = try XCTUnwrap(awayInbox.fetchPending().first)
+        XCTAssertEqual(message.toSessionId, "away-worker")
+        XCTAssertEqual(message.prompt, """
+        [Peer Note from Claude Code · money-printer]
+        <context>
+        The parser is in Parser.swift.
+        </context>
+
+        <message>
+        nudge
+        </message>
+
+        <output_format>
+        One line.
+        </output_format>
+
+        <instructions>
+        Reply with linkc_send_message(project: "money-printer", reply_to: "\(message.id.prefix(8))"). linkC uses reply_to to send your answer back to the session that wrote this note.
+        </instructions>
+        """)
+    }
+
     func testSwitchModelWithTaskIdEnqueuesInAwayOrCallsSwitcherWithAwayPath() throws {
         let task = try delegateToAway()
         try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "away-worker")

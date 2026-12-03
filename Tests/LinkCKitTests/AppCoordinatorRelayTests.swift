@@ -1416,6 +1416,34 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(notice.prompt.contains("reached usage limit"))
     }
 
+    /// The memo a reroute writes holds what the sender gave the task, beside the goal, so the next agent reads
+    /// the context and output format whichever way it learns of the work.
+    @MainActor
+    func testRateLimitHandoffMemoCarriesTheTasksContextAndOutputFormat() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        let sourceSession = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: sourceSession.id, to: Self.turnOver)
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Build the streaming proxy", files: ["Proxy.swift"],
+                                            context: "The proxy lives in Proxy.swift.", outputFormat: "A numbered list.")
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: sourceSession.id)
+        try inbox.markTaskStarted(taskId: original.id)
+
+        coordinator.terminals.sendInput(sessionId: sourceSession.id, text: "Rate limit reached. Please try again later.\n")
+        let outputReady = try await waitUntil {
+            coordinator.terminals.session(id: sourceSession.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(outputReady)
+
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: sourceSession.id))
+
+        let handoff = try String(contentsOf: URL(fileURLWithPath: ws).appendingPathComponent(".linkc/HANDOFF.md"), encoding: .utf8)
+        XCTAssertTrue(handoff.contains("## Goal\nBuild the streaming proxy\n\n## Context\nThe proxy lives in Proxy.swift.\n\n## Output format\nA numbered list.\n\n## Git Status Summary"), handoff)
+    }
+
     /// Test 4: Circuit breaker stops re-route after 2 hops and posts an alert notification.
     @MainActor
     func testCircuitBreakerStopsRerouteAfterTwoHops() async throws {

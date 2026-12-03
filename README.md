@@ -39,8 +39,9 @@ Settings. **↓ update** appears beside them while a newer build waits. Hover a 
 **+** to add another agent, a terminal or an app to it. Right-click a live session and choose
 **Hand off to** to pass its work to another agent: pick an agent, then one of its model tiers
 (labelled with its configured model) or **Default**. linkC opens a new session in the same folder on
-that model, writes a handoff memo to `.linkc/handoffs/<new session id>.md` (goal, git status summary
-and recent terminal output) and types an opening prompt telling it to read the memo and continue.
+that model, writes a handoff memo to `.linkc/handoffs/<new session id>.md` (goal, the context and
+output format its task came with, git status summary and recent terminal output) and types an
+opening prompt telling it to read the memo and continue.
 The original session keeps running. Sessions and terminals that end are listed under **+ new** >
 **Restore earlier**: restore one, restore a session as another agent, forget it, or choose
 **Restore all**. Quitting linkC asks first if anything is still running, and quitting stops it.
@@ -160,7 +161,7 @@ hand off work and share context with each other:
 | `linkc_close_worker` | Close the worker that carried a task you delegated. |
 | `linkc_get_task` | Show the full record of a task. |
 | `linkc_my_tasks` | List your open tasks. |
-| `linkc_send_message` | Send a message to another agent. With `task_id`, it goes to the worker holding that task. With `project`, it goes to an open session in another project; `reply_to` answers a message that came from another project. |
+| `linkc_send_message` | Send a message to another agent. With `task_id`, it goes to the worker holding that task. With `project`, it goes to an open session in another project; `reply_to` answers a message that came from another project. Optional `context` holds the background the reader cannot see and optional `output_format` what the sender needs back; to another project each is at most 2,000 characters, as `message` is. linkC pastes them in tagged blocks beside the message. |
 | `linkc_get_inbox` | Show the queued messages and the active agent limits. |
 | `linkc_post_note` | Post a note that all agents in the project can read. |
 | `linkc_broadcast_intent` | Tell the other agents your goal and your files. |

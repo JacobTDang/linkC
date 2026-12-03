@@ -106,11 +106,16 @@ final class MCPServerCrossProjectChatTests: XCTestCase {
         XCTAssertEqual(first.fromProject, homePath)
         XCTAssertEqual(first.fromSessionId, "home-claude")
         XCTAssertEqual(first.chainDepth, 0)
-        XCTAssertTrue(first.prompt.hasPrefix("[Peer Note from Claude Code · money-printer]: how is the ledger?"), first.prompt)
-        XCTAssertTrue(
-            first.prompt.contains("\nReply with linkc_send_message(project: \"money-printer\", reply_to: \"\(first.id.prefix(8))\")"),
-            first.prompt
-        )
+        XCTAssertEqual(first.prompt, """
+        [Peer Note from Claude Code · money-printer]
+        <message>
+        how is the ledger?
+        </message>
+
+        <instructions>
+        Reply with linkc_send_message(project: "money-printer", reply_to: "\(first.id.prefix(8))"). linkC uses reply_to to send your answer back to the session that wrote this note.
+        </instructions>
+        """)
 
         let second = try awayInbox.enqueue(
             from: .claude, to: .codex, kind: .peerNote, body: "how is the ledger?",
@@ -249,6 +254,127 @@ final class MCPServerCrossProjectChatTests: XCTestCase {
         let result = try call(homeServer(), "linkc_send_message", ["to": "codex", "message": long])
         XCTAssertFalse(result.isError, result.text)
         XCTAssertEqual(try homeInbox.fetchPending().count, 1)
+    }
+
+    // MARK: - context and output_format
+
+    private static func fieldRefusal(_ name: String, count: Int) -> String {
+        "The \(name) of a message to another project is at most 2,000 characters; this one is \(count). Point to a file path instead; both projects are on this Mac."
+    }
+
+    func testANoteToAnotherProjectCarriesItsContextOutputFormatAndTheReplyInstructions() throws {
+        let result = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": "Is the ledger balanced?",
+            "context": "I changed Ledger.swift.", "output_format": "Yes or no, then the evidence."
+        ])
+        XCTAssertFalse(result.isError, result.text)
+        let message = try XCTUnwrap(awayInbox.fetchPending().first)
+        XCTAssertEqual(message.prompt, """
+        [Peer Note from Claude Code · money-printer]
+        <context>
+        I changed Ledger.swift.
+        </context>
+
+        <message>
+        Is the ledger balanced?
+        </message>
+
+        <output_format>
+        Yes or no, then the evidence.
+        </output_format>
+
+        <instructions>
+        Reply with linkc_send_message(project: "money-printer", reply_to: "\(message.id.prefix(8))"). linkC uses reply_to to send your answer back to the session that wrote this note.
+        </instructions>
+        """)
+        XCTAssertEqual(message.fromProject, ProjectPath.canonical(home.path))
+    }
+
+    func testAReplyCarriesItsContextAndOutputFormatToo() throws {
+        let original = try messageFromHome()
+        let result = try call(awayServer(), "linkc_send_message", [
+            "reply_to": String(original.id.prefix(8)), "message": "ledger is green",
+            "context": "Ran the audit script.", "output_format": "Thanks is enough."
+        ])
+        XCTAssertFalse(result.isError, result.text)
+        let reply = try XCTUnwrap(homeInbox.fetchPending().first)
+        XCTAssertEqual(reply.prompt, """
+        [Peer Note from Codex · away]
+        <context>
+        Ran the audit script.
+        </context>
+
+        <message>
+        ledger is green
+        </message>
+
+        <output_format>
+        Thanks is enough.
+        </output_format>
+
+        <instructions>
+        Reply with linkc_send_message(project: "away", reply_to: "\(reply.id.prefix(8))"). linkC uses reply_to to send your answer back to the session that wrote this note.
+        </instructions>
+        """)
+        XCTAssertEqual(reply.chainDepth, 1)
+    }
+
+    func testAFieldAtTheCapGoesAndOnePastItIsRefusedBeforeWriting() throws {
+        let cap = PendingMessage.crossProjectMessageLimit
+        let atCap = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": String(repeating: "m", count: cap),
+            "context": String(repeating: "c", count: cap), "output_format": String(repeating: "f", count: cap)
+        ])
+        XCTAssertFalse(atCap.isError, atCap.text)
+        XCTAssertEqual(try awayInbox.fetchPending().count, 1)
+
+        let longContext = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": "Hi.", "context": String(repeating: "c", count: cap + 1)
+        ])
+        XCTAssertTrue(longContext.isError)
+        XCTAssertEqual(longContext.text, Self.fieldRefusal("context", count: cap + 1))
+
+        let longFormat = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": "Hi.", "output_format": String(repeating: "f", count: cap + 1)
+        ])
+        XCTAssertTrue(longFormat.isError)
+        XCTAssertEqual(longFormat.text, Self.fieldRefusal("output_format", count: cap + 1))
+        XCTAssertEqual(try awayInbox.fetchPending().count, 1, "a refused note is not written")
+    }
+
+    func testTheFieldCapAppliesToAReply() throws {
+        let original = try messageFromHome()
+        let tooLong = String(repeating: "c", count: PendingMessage.crossProjectMessageLimit + 1)
+        let result = try call(awayServer(), "linkc_send_message", ["reply_to": original.id, "message": "pong", "context": tooLong])
+        XCTAssertTrue(result.isError)
+        XCTAssertEqual(result.text, Self.fieldRefusal("context", count: tooLong.count))
+        XCTAssertTrue(try homeInbox.fetchPending().isEmpty)
+    }
+
+    func testTheFieldCapComesBeforeAnUnknownProjectAsTheMessageCapDoes() throws {
+        let tooLong = String(repeating: "c", count: PendingMessage.crossProjectMessageLimit + 1)
+        let result = try call(homeServer(), "linkc_send_message", [
+            "project": "ghost", "to": "codex", "message": "Hi.", "output_format": tooLong
+        ])
+        XCTAssertTrue(result.isError)
+        XCTAssertEqual(result.text, Self.fieldRefusal("output_format", count: tooLong.count))
+    }
+
+    func testTheFieldCapCountsTheTextThatIsPastedNotTheWhitespaceAroundIt() throws {
+        let padded = "  " + String(repeating: "c", count: PendingMessage.crossProjectMessageLimit) + "\n\n"
+        let result = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": "Hi.", "context": padded
+        ])
+        XCTAssertFalse(result.isError, result.text)
+    }
+
+    func testAFieldThatIsNotAStringIsRefusedOnACrossProjectSendToo() throws {
+        let result = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": "Hi.", "context": 7
+        ])
+        XCTAssertTrue(result.isError)
+        XCTAssertEqual(result.text, "Error: context must be a string.")
+        XCTAssertTrue(try awayInbox.fetchPending().isEmpty)
     }
 
     func testUnknownProjectIsRefusedWithTheKnownNames() throws {
@@ -532,7 +658,7 @@ final class MCPServerCrossProjectChatTests: XCTestCase {
         let message = try XCTUnwrap(homeInbox.fetchPending().first)
         XCTAssertNil(message.fromProject)
         XCTAssertEqual(message.chainDepth, 0)
-        XCTAssertEqual(message.prompt, "[Peer Note from Claude Code]: local hello")
+        XCTAssertEqual(message.prompt, "[Peer Note from Claude Code]\n<message>\nlocal hello\n</message>")
         XCTAssertTrue(try awayInbox.fetchPending().isEmpty)
     }
 }

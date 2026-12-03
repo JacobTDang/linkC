@@ -259,13 +259,13 @@ extension AppCoordinator {
             reportRule = "Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most 1,000 characters."
         }
         let numbered = steps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
-        var blocks: [String] = []
-        if let context = task.context { blocks.append("<context>\n\(context)\n</context>") }
-        blocks.append("<instructions>\n\(numbered)\n</instructions>")
-        blocks.append("<task>\n\(task.prompt.trimmingCharacters(in: .whitespacesAndNewlines))\n</task>")
         let format = task.outputFormat.map { "\($0)\n\n\(reportRule)" } ?? reportRule
-        blocks.append("<output_format>\n\(format)\n</output_format>")
-        return origin + "\n" + blocks.joined(separator: "\n\n")
+        return LinkCFrame.compose(marker: origin, blocks: [
+            LinkCFrame.block("context", task.context),
+            LinkCFrame.block("instructions", numbered),
+            LinkCFrame.block("task", task.prompt),
+            LinkCFrame.block("output_format", format),
+        ])
     }
 
     // MARK: - Expiry
@@ -695,6 +695,7 @@ extension AppCoordinator {
         }
         do {
             _ = try spawnTeammate(in: workspacePath, agent: task.toAgent, goal: task.prompt,
+                                  context: task.context, outputFormat: task.outputFormat,
                                   tier: task.tier, model: task.model, effort: task.effort, asWorker: true)
         } catch {
             // Swallowing this used to leave the task `.queued` forever, retried every second, with
@@ -1412,15 +1413,20 @@ extension AppCoordinator {
 
     // MARK: - Handoff goal
 
-    /// Explicit goal → newest open task's brief → blackboard goal → nil. Never reads messages.
-    func resolveHandoffGoal(workspacePath: String, explicit: String?) -> String? {
+    /// Explicit goal → newest open task's brief → blackboard goal → nil. Never reads messages. The goal
+    /// is a task's prompt; the `context` and `outputFormat` its sender gave come with it, so the memo keeps
+    /// them. For an explicit goal they are the caller's, who names them with the goal; the newest task's
+    /// are its own; a blackboard goal has none.
+    func resolveHandoffGoal(
+        workspacePath: String, explicit: String?, context: String? = nil, outputFormat: String? = nil
+    ) -> (goal: String, context: String?, outputFormat: String?)? {
         if let explicit = explicit?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-            return explicit
+            return (explicit, context, outputFormat)
         }
         let norm = ProjectPath.canonical(workspacePath)
         do {
             if let newest = try InboxStore(workspaceRoot: norm).openTasks().last {
-                return newest.prompt
+                return (newest.prompt, newest.context, newest.outputFormat)
             }
         } catch {
             NSLog("[linkC relay] resolveHandoffGoal: open tasks — %@", String(describing: error))
@@ -1428,7 +1434,7 @@ extension AppCoordinator {
         do {
             let board = try BlackboardStore(workspaceRoot: norm).load(timeout: 0.5)
             if let goal = board.activeAgents.last?.goal, !goal.isEmpty, goal != "(idle)" {
-                return goal
+                return (goal, nil, nil)
             }
         } catch {
             NSLog("[linkC relay] resolveHandoffGoal: blackboard — %@", String(describing: error))
@@ -1664,11 +1670,15 @@ extension AppCoordinator {
         }
 
         // Handoff memo from the task's brief (never from messages).
+        let handoffGoal = resolveHandoffGoal(workspacePath: norm, explicit: currentTask?.prompt,
+                                             context: currentTask?.context, outputFormat: currentTask?.outputFormat)
         do {
             try HandoffComposer.writeHandoffSync(
                 workspacePath: norm,
                 sourceAgent: session.agentKind,
-                lastGoal: resolveHandoffGoal(workspacePath: norm, explicit: currentTask?.prompt),
+                lastGoal: handoffGoal?.goal,
+                context: handoffGoal?.context,
+                outputFormat: handoffGoal?.outputFormat,
                 gitSummary: gitStatusSummary(in: norm),
                 recentTerminalOutput: recentOutput
             )

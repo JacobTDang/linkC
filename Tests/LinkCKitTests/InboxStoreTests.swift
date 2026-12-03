@@ -40,7 +40,7 @@ final class InboxStoreTests: XCTestCase {
         XCTAssertEqual(msg.fromAgent, .claude)
         XCTAssertEqual(msg.toAgent, .codex)
         XCTAssertEqual(msg.kind, .peerNote)
-        XCTAssertEqual(msg.prompt, "[Peer Note from Claude Code]: Implement ShellTerminalStore tests")
+        XCTAssertEqual(msg.prompt, "[Peer Note from Claude Code]\n<message>\nImplement ShellTerminalStore tests\n</message>")
         XCTAssertTrue(msg.claimedFiles.isEmpty)
         XCTAssertEqual(msg.status, .queued)
         XCTAssertEqual(msg.rerouteCount, 0)
@@ -409,6 +409,7 @@ final class InboxStoreTests: XCTestCase {
         XCTAssertTrue(LinkCFrame.beginsWithMarker("[linkC task 1234abcd] done"))
         XCTAssertTrue(LinkCFrame.beginsWithMarker("  [linkC notice] x"))
         XCTAssertTrue(LinkCFrame.beginsWithMarker("[Peer Note from Codex]: hi"))
+        XCTAssertTrue(LinkCFrame.beginsWithMarker("[Peer Note from Codex]\n<message>\nhi\n</message>"), "a note has no body on its marker line")
         XCTAssertTrue(LinkCFrame.beginsWithMarker("[Task Completed by Codex]"))
         XCTAssertTrue(LinkCFrame.beginsWithMarker("[System Notice] limit"))
         XCTAssertFalse(LinkCFrame.beginsWithMarker("Implement the [linkC task] parser"))
@@ -576,7 +577,7 @@ final class InboxStoreTests: XCTestCase {
         XCTAssertEqual(completion.taskId, "abcdef12-3456")
 
         let note = try store.enqueue(from: .cursor, to: .agy, kind: .peerNote, body: "heads up")
-        XCTAssertEqual(note.prompt, "[Peer Note from Cursor Agent]: heads up")
+        XCTAssertEqual(note.prompt, "[Peer Note from Cursor Agent]\n<message>\nheads up\n</message>")
 
         let notice = try store.enqueue(from: .codex, to: .claude, kind: .notice, body: "Codex is rate limited")
         XCTAssertEqual(notice.prompt, "[linkC notice] Codex is rate limited")

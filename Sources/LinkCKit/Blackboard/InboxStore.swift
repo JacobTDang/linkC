@@ -254,7 +254,9 @@ public final class InboxStore: Sendable {
     /// duplicate must match all three, so two senders of one text are two messages.
     /// `report` is the worker's report for a `.completion`: its summary rides under the marker line in a
     /// `<report>` block (`LinkCFrame.completionPrompt`). The loop guard reads `body` alone, so a report
-    /// never trips it. No other kind carries one.
+    /// never trips it. `context` and `outputFormat` are the sender's for a `.peerNote`, each in a block of its
+    /// own beside the `<message>` (`LinkCFrame.peerNotePrompt`); like the body they are refused when they
+    /// begin with a frame marker. An argument given to a kind it does not belong to is refused, not dropped.
     public func enqueue(
         from: AgentKind,
         to: AgentKind,
@@ -265,11 +267,26 @@ public final class InboxStore: Sendable {
         fromProject: String? = nil,
         fromSessionId: String? = nil,
         chainDepth: Int = 0,
+        context: String? = nil,
+        outputFormat: String? = nil,
         report: TaskReport? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> PendingMessage {
         guard kind != .task else { throw InboxError.kindNotAllowed(.task) }
+        let forOneKind: [(argument: String, owner: MessageKind, isGiven: Bool)] = [
+            ("report", .completion, report != nil),
+            ("context", .peerNote, context != nil),
+            ("outputFormat", .peerNote, outputFormat != nil),
+            ("fromProject", .peerNote, fromProject != nil),
+            ("fromSessionId", .peerNote, fromSessionId != nil),
+            ("chainDepth", .peerNote, chainDepth != 0),
+        ]
+        if let misplaced = forOneKind.first(where: { $0.isGiven && $0.owner != kind }) {
+            throw InboxError.argumentNotForKind(argument: misplaced.argument, belongsTo: misplaced.owner, given: kind)
+        }
         guard !LinkCFrame.beginsWithMarker(body) else { throw InboxError.framedBody }
+        let context = try Self.senderField(context)
+        let outputFormat = try Self.senderField(outputFormat)
 
         let id = UUID().uuidString
         let prompt: String
@@ -283,15 +300,13 @@ public final class InboxStore: Sendable {
             prompt = "\(LinkCFrame.noticePrefix) \(body)"
             hashPrompt = prompt
         case .peerNote:
-            if let fromProject {
-                let projectName = URL(fileURLWithPath: fromProject).lastPathComponent
-                let base = "\(LinkCFrame.peerNotePrefix) \(from.displayName) · \(projectName)]: \(body)"
-                hashPrompt = base
-                prompt = base + "\nReply with linkc_send_message(project: \"\(projectName)\", reply_to: \"\(id.prefix(8))\")"
-            } else {
-                prompt = "\(LinkCFrame.peerNotePrefix) \(from.displayName)]: \(body)"
-                hashPrompt = prompt
-            }
+            guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw InboxError.emptyPeerNote }
+            let project = fromProject.map { URL(fileURLWithPath: $0).lastPathComponent }
+            // The reply instructions carry this message's own id, so the hash that merges a resend leaves them out.
+            hashPrompt = LinkCFrame.peerNotePrompt(from: from, project: project, body: body, context: context,
+                                                   outputFormat: outputFormat, replyId: nil)
+            prompt = LinkCFrame.peerNotePrompt(from: from, project: project, body: body, context: context,
+                                               outputFormat: outputFormat, replyId: String(id.prefix(8)))
         case .command:
             prompt = body
             hashPrompt = prompt
@@ -484,16 +499,23 @@ public final class InboxStore: Sendable {
 
     // MARK: - Task lifecycle
 
-    /// A sender's `context` or `outputFormat` as stored: trimmed, and nil when nothing is left. Refused
-    /// when it is past `TaskRecord.briefFieldLimit` or begins with a linkC frame marker, as a prompt
-    /// does, so a pasted linkC message cannot become part of another task.
-    private static func briefField(_ text: String?, named name: String) throws -> String? {
+    /// A sender's optional `context` or `outputFormat` as stored: trimmed, and nil when nothing is left.
+    /// Refused when it begins with a linkC frame marker, as a prompt or a message body is, so a pasted
+    /// linkC message cannot become part of another.
+    private static func senderField(_ text: String?) throws -> String? {
         guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-        guard trimmed.count <= TaskRecord.briefFieldLimit else {
-            throw InboxError.briefFieldTooLong(name: name, count: trimmed.count)
-        }
         guard !LinkCFrame.beginsWithMarker(trimmed) else { throw InboxError.framedBody }
         return trimmed
+    }
+
+    /// A task's `context` or `outputFormat` as stored: `senderField`, and refused when it is past
+    /// `TaskRecord.briefFieldLimit`.
+    private static func briefField(_ text: String?, named name: String) throws -> String? {
+        guard let field = try senderField(text) else { return nil }
+        guard field.count <= TaskRecord.briefFieldLimit else {
+            throw InboxError.briefFieldTooLong(name: name, count: field.count)
+        }
+        return field
     }
 
     /// Creates a task with an exclusive lease on `files`. A task with a verification starts in

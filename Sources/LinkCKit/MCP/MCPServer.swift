@@ -709,12 +709,14 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_send_message",
-                "description": "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task.",
+                "description": "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task. Put the note in `message`, the background the reader cannot see in `context`, and what you need back in `output_format`.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)). Optional with reply_to (taken from the original message)."],
-                        "message": ["type": "string", "description": "Message or note content to send"],
+                        "message": ["type": "string", "description": "The note, stated plainly. Put background in context, not here. At most 2,000 characters to another project."],
+                        "context": ["type": "string", "description": "Optional. Background the reader cannot see: files, what you tried, constraints and why. At most 2,000 characters to another project."],
+                        "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most 2,000 characters to another project."],
                         "from": ["type": "string", "description": "Sender agent kind (optional, defaults to claude)"],
                         "task_id": ["type": "string", "description": "Optional. The message goes to the worker holding this task, not the first session of the agent. Refused while the task has no worker yet."],
                         "project": ["type": "string", "description": "Optional. Another project's folder name or path; the message is delivered there."],
@@ -1012,6 +1014,12 @@ public final class MCPServer: Sendable {
                 guard let messageText = args["message"] as? String, !messageText.isEmpty else {
                     return toolResultResponse(id: id, text: "Error: Missing required argument 'message'.", isError: true)
                 }
+                let note: NoteFields
+                do {
+                    note = try noteFields(args)
+                } catch {
+                    return errorResult(id: id, error)
+                }
                 let replyTo: String?
                 if let rawReplyTo = args["reply_to"] {
                     guard let messageId = rawReplyTo as? String else {
@@ -1035,11 +1043,15 @@ public final class MCPServer: Sendable {
                             isError: true
                         )
                     }
+                    if let refusal = note.crossProjectRefusal {
+                        return toolResultResponse(id: id, text: refusal, isError: true)
+                    }
                 }
 
                 if let replyTo {
                     do {
-                        return try crossProjectReplyResult(id: id, caller: caller, args: args, replyTo: replyTo, messageText: messageText)
+                        return try crossProjectReplyResult(id: id, caller: caller, args: args, replyTo: replyTo,
+                                                           messageText: messageText, note: note)
                     } catch {
                         return errorResult(id: id, error)
                     }
@@ -1047,7 +1059,8 @@ public final class MCPServer: Sendable {
 
                 do {
                     if let target = try targetProject(args) {
-                        return try crossProjectSendResult(id: id, caller: caller, args: args, target: target, messageText: messageText)
+                        return try crossProjectSendResult(id: id, caller: caller, args: args, target: target,
+                                                          messageText: messageText, note: note)
                     }
                 } catch {
                     return errorResult(id: id, error)
@@ -1074,10 +1087,14 @@ public final class MCPServer: Sendable {
                             isError: true
                         )
                     }
+                    if crossesProjects, let refusal = note.crossProjectRefusal {
+                        return toolResultResponse(id: id, text: refusal, isError: true)
+                    }
                     let pending = try destStore.enqueue(from: caller.agent, to: toAgent, kind: .peerNote,
                                                          toSessionId: worker?.sessionId, body: messageText,
                                                          fromProject: crossesProjects ? ownRoot : nil,
-                                                         fromSessionId: crossesProjects ? callerSessionId() : nil)
+                                                         fromSessionId: crossesProjects ? callerSessionId() : nil,
+                                                         context: note.context, outputFormat: note.outputFormat)
                     if let worker {
                         return toolResultResponse(id: id, text: "Message queued for the \(toAgent.displayName) worker holding task \(worker.task.shortId) (ID: \(pending.id)). linkC delivers it when that worker is idle; if the worker has ended by then, the message fails.")
                     }
@@ -2620,13 +2637,43 @@ public final class MCPServer: Sendable {
         return toolResultResponse(id: id, text: lines.joined(separator: "\n"))
     }
 
+    /// The `context` and `output_format` a `linkc_send_message` call gives its note, trimmed as the store keeps them.
+    private struct NoteFields {
+        let context: String?
+        let outputFormat: String?
+
+        /// What refuses these fields in a note to another project, where the message itself is capped at
+        /// `PendingMessage.crossProjectMessageLimit`; nil when both fit. A note inside the project has no cap.
+        var crossProjectRefusal: String? {
+            for (name, text) in [("context", context), ("output_format", outputFormat)] {
+                guard let text, text.count > PendingMessage.crossProjectMessageLimit else { continue }
+                return "The \(name) of a message to another project is at most 2,000 characters; this one is \(text.count). Point to a file path instead; both projects are on this Mac."
+            }
+            return nil
+        }
+    }
+
+    /// Reads `context` and `output_format` from the arguments of `linkc_send_message`: each a string when given.
+    private func noteFields(_ args: [String: Any]) throws -> NoteFields {
+        var fields: [String: String] = [:]
+        for key in ["context", "output_format"] {
+            switch args[key] {
+            case nil, is NSNull: break
+            case let text as String: fields[key] = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            default: throw LinkCError.server("Error: \(key) must be a string.")
+            }
+        }
+        return NoteFields(context: fields["context"], outputFormat: fields["output_format"])
+    }
+
     /// `linkc_send_message(project:)` — write into the named project's inbox (spec §6).
     private func crossProjectSendResult(
         id: Any?,
         caller: MCPCaller,
         args: [String: Any],
         target: KnownProject,
-        messageText: String
+        messageText: String,
+        note: NoteFields
     ) throws -> Data? {
         guard let toStr = args["to"] as? String, !toStr.isEmpty else {
             return toolResultResponse(id: id, text: "Error: Missing required argument 'to'.", isError: true)
@@ -2644,7 +2691,9 @@ public final class MCPServer: Sendable {
             body: messageText,
             fromProject: ProjectPath.canonical(workspaceRoot),
             fromSessionId: callerSessionId(),
-            chainDepth: 0
+            chainDepth: 0,
+            context: note.context,
+            outputFormat: note.outputFormat
         )
         return toolResultResponse(
             id: id,
@@ -2658,7 +2707,8 @@ public final class MCPServer: Sendable {
         caller: MCPCaller,
         args: [String: Any],
         replyTo: String,
-        messageText: String
+        messageText: String,
+        note: NoteFields
     ) throws -> Data? {
         guard let original = try inboxStore.message(matching: replyTo) else {
             return toolResultResponse(
@@ -2727,7 +2777,9 @@ public final class MCPServer: Sendable {
             body: messageText,
             fromProject: ProjectPath.canonical(workspaceRoot),
             fromSessionId: callerSessionId(),
-            chainDepth: original.chainDepth + 1
+            chainDepth: original.chainDepth + 1,
+            context: note.context,
+            outputFormat: note.outputFormat
         )
         return toolResultResponse(
             id: id,
