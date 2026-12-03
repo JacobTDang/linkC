@@ -39,7 +39,7 @@ public struct InspectorHeader: Equatable, Sendable {
     public let stateText: String
     /// `project · agent · model`.
     public let line: String
-    /// What the session is doing now, trimmed; nil when it has nothing to say.
+    /// What the session is doing now, trimmed, while it works or waits on a permission; else nil.
     public let doing: String?
     public let folder: String
 }
@@ -117,7 +117,7 @@ public struct InspectorContent: Equatable, Sendable {
             status: status, title: facts.title,
             stateText: status == .needsYou ? "needs you" : facts.stateText,
             line: [facts.project, facts.agent.rawValue, named].compactMap { $0 }.joined(separator: " · "),
-            doing: Self.doing(facts.activity),
+            doing: ShownActivity(activity: facts.activity, state: facts.state)?.text,
             folder: facts.folder)
 
         let context = contextFill.flatMap { raw -> InspectorMeter? in
@@ -232,12 +232,6 @@ public struct InspectorContent: Equatable, Sendable {
     public static func refreshInterval(followedState: SessionState?, visible: Bool) -> TimeInterval {
         guard visible else { return 3600 }
         return followedState == .working ? 1 : 15
-    }
-
-    /// An activity line, trimmed; nil when there is none or it is blank.
-    static func doing(_ activity: String?) -> String? {
-        let text = activity?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return text.isEmpty ? nil : text
     }
 
     /// A prompt's first non-empty line, at most 80 characters.

@@ -54,8 +54,19 @@ final class InspectorContentTests: XCTestCase {
     }
 
     func testWhatTheSessionIsDoingIsTrimmed() throws {
-        let header = try XCTUnwrap(session(facts(activity: "  ▸ Final fix wave \n")).header)
+        let header = try XCTUnwrap(session(facts(state: .working, activity: "  ▸ Final fix wave \n")).header)
         XCTAssertEqual(header.doing, "▸ Final fix wave")
+    }
+
+    func testASessionWaitingOnAPermissionShowsWhatItAsks() throws {
+        let header = try XCTUnwrap(session(facts(state: .waitingPermission, activity: "Run swift test?")).header)
+        XCTAssertEqual(header.doing, "Run swift test?")
+    }
+
+    func testASessionThatIsNotWorkingShowsNoLineEvenWithAnOldAction() throws {
+        for state in SessionState.allCases where state != .working && state != .waitingPermission {
+            XCTAssertNil(try XCTUnwrap(session(facts(state: state, activity: "Editing a.swift")).header).doing, "\(state)")
+        }
     }
 
     func testASessionWithNothingToSayItIsDoingShowsNoLine() throws {
@@ -63,8 +74,8 @@ final class InspectorContentTests: XCTestCase {
     }
 
     func testABlankActivityShowsNoLine() throws {
-        XCTAssertNil(try XCTUnwrap(session(facts(activity: "")).header).doing)
-        XCTAssertNil(try XCTUnwrap(session(facts(activity: "  \n\t ")).header).doing)
+        XCTAssertNil(try XCTUnwrap(session(facts(state: .working, activity: "")).header).doing)
+        XCTAssertNil(try XCTUnwrap(session(facts(state: .working, activity: "  \n\t ")).header).doing)
     }
 
     // MARK: - How often the inspector re-reads

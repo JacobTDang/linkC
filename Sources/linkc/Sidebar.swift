@@ -151,7 +151,7 @@ struct Sidebar: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     // Observable state re-renders this on its own; the signal covers what is not
-                    // observable (inbox files, terminal screens, the rate-limit clock).
+                    // observable (inbox files, the rate-limit clock).
                     let _ = model.sidebarSignal.signal
                     let sections = model.sidebarSections()
                     TUISectionHeader(title: "projects", qualifier: "\(model.liveSessionCount) live")

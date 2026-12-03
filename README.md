@@ -29,9 +29,9 @@ clock. A session waiting for permission, or whose finished turn you have not see
 and how long it has waited; a ready or finished one you have seen shows how long it has been idle.
 **starting**, **ended**, **rate limited** and **error** show a word. A running terminal shows `$`
 and its title. A collapsed project shows how many rows it hides, or a coral ◉ and a count while
-some session in it needs you. Terminals no project owns sit under **terminals**. **attention** appears only while something needs you: it lists, across every
-project, the sessions that need you, then errors, then usage limits; click a row to go to that
-session. The inspector shows a session's model and what it is doing. At the foot of the column,
+some session in it needs you. Terminals no project owns sit under **terminals**. **attention**
+appears only while something needs you: it lists, across every project, the sessions that need you,
+then errors, then usage limits; click a row to go to that session. The inspector shows a session's model and what it is doing. At the foot of the column,
 **+ new** opens the New session screen and starts an agent: **New session…**, **Continue last…**
 and **Resume…** all read the agent's own history, so they find sessions you started outside linkC
 too. **≡ menu** opens the screens — Activity, Skills, MCP servers, Tool servers, Terminals and
@@ -47,11 +47,11 @@ The original session keeps running. Sessions and terminals that end are listed u
 
 ![A Claude Code session in its terminal, next to the project sidebar](docs/images/session.png)
 
-The inspector sits beside the terminal. With a session selected it shows that session's status, model and what it is doing;
-its **context**, how full it is and when the prompt cache goes cold; its agent's **usage**, one
-meter per plan window; its **tasks**; and **in this repo**, the agent cards of every session in that
-session's repo, its worktrees included, one line each with what needs you first. Click a row to go
-to that session.
+The inspector sits beside the terminal. With a session selected it shows that session's status,
+model and what it is doing; its **context**, how full it is and when the prompt cache goes cold; its
+agent's **usage**, one meter per plan window; its **tasks**; and **in this repo**, the agent cards of
+every session in that session's repo, its worktrees included, one line each with what needs you
+first. Click a row to go to that session.
 With no session selected it shows every agent's usage and the open tasks across your projects.
 Claude Code shows the same cards through the [linkc-agents mod](mods/linkc-agents). **▐** at the
 right of the hint bar turns the inspector on or off. In a panel too narrow to leave the terminal
