@@ -50,10 +50,22 @@ final class CodeGraphSettingTests: XCTestCase {
         XCTAssertTrue(store.load().codeGraphEnabled)
     }
 
-    func testAValueThatIsNotTrueOrFalseIsNotOverwritten() throws {
+    /// The setting's value on screen is the one that is written: a save replaces a value that is not true or false
+    /// with the current one, and the rest of the file is kept.
+    func testASaveWritesTheTogglesValueOverAValueThatIsNotTrueOrFalse() throws {
         let store = AgentModelStore(directory: dir)
+        try #"{"models":{},"codeGraph":"yes","futureKey":7}"#.write(toFile: store.path, atomically: true, encoding: .utf8)
+        var on = store.load()
+        on.setCodeGraphEnabled(true)
+        guard case .success = store.save(on) else { return XCTFail("the save was refused") }
+        XCTAssertTrue(store.loaded().settings.codeGraphEnabled)
+        XCTAssertNil(store.loaded().codeGraphProblem)
+        XCTAssertTrue(try String(contentsOfFile: store.path, encoding: .utf8).contains("\"futureKey\" : 7"))
+
         try #"{"models":{},"codeGraph":"yes"}"#.write(toFile: store.path, atomically: true, encoding: .utf8)
-        guard case .failure = store.save(.seeded) else { return XCTFail("a file that cannot be read was overwritten") }
+        guard case .success = store.save(.seeded) else { return XCTFail("the save was refused") }
+        XCTAssertFalse(store.load().codeGraphEnabled)
+        XCTAssertFalse(try String(contentsOfFile: store.path, encoding: .utf8).contains("yes"), "the invalid value is gone")
     }
 
     /// A value of the wrong type is that setting's problem alone: the model tiers around it are kept.
@@ -68,11 +80,18 @@ final class CodeGraphSettingTests: XCTestCase {
         XCTAssertFalse(loaded.codeGraphEnabled)
     }
 
-    func testTheRefusalNamesTheKeyThatCannotBeRead() throws {
+    /// What is wrong is found when the file is loaded, not when a save is tried.
+    func testLoadingNamesAValueThatIsNotTrueOrFalseAndAGoodFileHasNoProblem() throws {
         let store = AgentModelStore(directory: dir)
         try #"{"models":{},"codeGraph":"yes"}"#.write(toFile: store.path, atomically: true, encoding: .utf8)
-        guard case .failure(let refusal) = store.save(.seeded) else { return XCTFail("the file was overwritten") }
-        XCTAssertTrue(refusal.description.contains("\"codeGraph\" is not true or false"), refusal.description)
-        XCTAssertEqual(try String(contentsOfFile: store.path, encoding: .utf8), #"{"models":{},"codeGraph":"yes"}"#)
+        let problem = try XCTUnwrap(store.loaded().codeGraphProblem)
+        XCTAssertTrue(problem.contains("\"codeGraph\" is not true or false"), problem)
+        XCTAssertTrue(problem.contains("Code graph is off"), problem)
+        XCTAssertTrue(problem.contains("writes the setting over it"), problem)
+
+        try #"{"models":{},"codeGraph":true}"#.write(toFile: store.path, atomically: true, encoding: .utf8)
+        XCTAssertNil(store.loaded().codeGraphProblem)
+        try FileManager.default.removeItem(atPath: store.path)
+        XCTAssertNil(store.loaded().codeGraphProblem)
     }
 }

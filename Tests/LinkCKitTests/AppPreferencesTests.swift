@@ -96,9 +96,10 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertNil(prefs.modelsSaveRefusal)
     }
 
-    /// The Code graph row shows `modelsSaveRefusal`: turning it on must surface why the file would not take it.
-    func testTurningCodeGraphOnWhenModelsJsonCannotTakeItSetsARefusal() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-prefs-code-graph-refusal-\(UUID().uuidString)")
+    /// The Code graph row shows what is wrong with the setting as soon as the settings load, and the next save
+    /// writes the toggle's value over it.
+    func testAValueThatIsNotTrueOrFalseIsShownAtOnceAndReplacedByTheNextSave() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-prefs-code-graph-problem-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = AgentModelStore(directory: dir)
@@ -107,10 +108,15 @@ final class AppPreferencesTests: XCTestCase {
         let prefs = AppPreferences(defaults: defaults, modelStore: store)
         XCTAssertEqual(prefs.agentModels.model(for: .codex, tier: .standard), "x-standard", "the tiers survive the bad key")
         XCTAssertFalse(prefs.agentModels.codeGraphEnabled)
+        let problem = try XCTUnwrap(prefs.codeGraphProblem, "shown before anything is saved")
+        XCTAssertTrue(problem.contains("\"codeGraph\" is not true or false"), problem)
+        XCTAssertNil(prefs.modelsSaveRefusal)
 
         prefs.agentModels.setCodeGraphEnabled(true)
-        let refusal = try XCTUnwrap(prefs.modelsSaveRefusal)
-        XCTAssertTrue(refusal.contains("\"codeGraph\" is not true or false"), refusal)
+        XCTAssertNil(prefs.modelsSaveRefusal, "the save was not refused")
+        XCTAssertNil(prefs.codeGraphProblem, "the value is replaced, so there is nothing left to show")
+        XCTAssertTrue(store.load().codeGraphEnabled)
+        XCTAssertNil(store.loaded().codeGraphProblem)
     }
 
     func testAnUnreadableAppsListIsKeptRatherThanLost() {

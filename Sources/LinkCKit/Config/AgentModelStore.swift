@@ -41,8 +41,12 @@ public struct AgentModelStore: Sendable {
 
     public var path: String { fileURL.path }
 
-    public func load() -> AgentModelSettings {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return .seeded }
+    public func load() -> AgentModelSettings { loaded().settings }
+
+    /// `load`, and what is wrong with the `"codeGraph"` value in the file, if anything, worded for the Code graph
+    /// row. The problem is that setting's alone: the model tiers in the same file are kept and Code graph is off.
+    public func loaded() -> (settings: AgentModelSettings, codeGraphProblem: String?) {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return (.seeded, nil) }
         let data: Data
         do {
             data = try Data(contentsOf: fileURL)
@@ -51,33 +55,41 @@ public struct AgentModelStore: Sendable {
             // needs a usable mapping, but this must not look like "nothing configured yet".
             NSLog("linkC: could not read models.json at %@ — %@, using the seeded mapping",
                   fileURL.path, String(describing: error))
-            return .seeded
+            return (.seeded, nil)
         }
         do {
             let parsed = try parseLenient(data)
-            if let problem = parsed.codeGraphProblem {
+            let problem = parsed.codeGraphProblem.map {
+                "models.json: \($0), so Code graph is off. Turning it on or off, or changing a model, writes the setting over it."
+            }
+            if let problem {
                 // Loud, and that setting's alone: the model tiers in the same file are still good.
-                NSLog("linkC: models.json at %@ — %@, so Code graph is off", fileURL.path, problem)
+                NSLog("linkC: %@ (%@)", problem, fileURL.path)
             }
             // A file saved before an agent existed still gives that agent its seeded tiers.
-            return parsed.settings.fillingInAgents(from: .seeded)
+            return (parsed.settings.fillingInAgents(from: .seeded), problem)
         } catch {
             NSLog("linkC: models.json at %@ is corrupt, using the seeded mapping — %@",
                   fileURL.path, String(describing: error))
-            return .seeded
+            return (.seeded, nil)
         }
     }
 
     /// Writes `settings`, refusing rather than clobbering an existing file it cannot read and
     /// decode. The result names why, so a refused edit stays visible to whoever asked for it
-    /// instead of only reaching a log nobody sees.
+    /// instead of only reaching a log nobody sees. A `"codeGraph"` that is not true or false is the
+    /// one thing it does overwrite, with the value in `settings`, and the log says so.
     @discardableResult
     public func save(_ settings: AgentModelSettings) -> Result<Void, AgentModelStoreRefusal> {
         var extras: [String: JSONValue] = [:]
         if FileManager.default.fileExists(atPath: fileURL.path) {
             switch readExistingExtras() {
-            case .success(let existingExtras):
-                extras = existingExtras
+            case .success(let existing):
+                extras = existing.extras
+                if let problem = existing.codeGraphProblem {
+                    NSLog("linkC: models.json at %@ — %@; saving writes Code graph %@ over it",
+                          fileURL.path, problem, settings.codeGraphEnabled ? "on" : "off")
+                }
             case .failure(let refusal):
                 // Loud: we cannot prove what is on disk right now, so we must not clobber it —
                 // it may be a mapping a newer build or a hand-edit wrote that we just can't
@@ -106,9 +118,9 @@ public struct AgentModelStore: Sendable {
     }
 
     /// Whether the file currently at `fileURL` can be read and decoded, and if so, every
-    /// top-level key besides `"models"`/`"defaultTiers"`/`"efforts"` — carried forward so a
-    /// newer build's fields survive a save.
-    private func readExistingExtras() -> Result<[String: JSONValue], AgentModelStoreRefusal> {
+    /// top-level key besides the ones this build models — carried forward so a newer build's
+    /// fields survive a save — and what is wrong with its `"codeGraph"` value, if anything.
+    private func readExistingExtras() -> Result<(extras: [String: JSONValue], codeGraphProblem: String?), AgentModelStoreRefusal> {
         let data: Data
         do {
             data = try Data(contentsOf: fileURL)
@@ -117,9 +129,7 @@ public struct AgentModelStore: Sendable {
         }
         do {
             let parsed = try parseLenient(data)
-            // Writing would replace a value this build cannot read, so it is refused like any other.
-            if let problem = parsed.codeGraphProblem { return .failure(.unreadable(problem)) }
-            return .success(parsed.extras)
+            return .success((parsed.extras, parsed.codeGraphProblem))
         } catch let refusal as AgentModelStoreRefusal {
             return .failure(refusal)
         } catch {

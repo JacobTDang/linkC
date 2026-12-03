@@ -31,6 +31,17 @@ struct SettingsScreen: View {
         }
     }
 
+    /// What is wrong with the Code graph value in `models.json`, from the moment the settings loaded.
+    @ViewBuilder private var codeGraphProblemNote: some View {
+        if let problem = model.preferences.codeGraphProblem {
+            Text(problem)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.contextWarn)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader(title: "Settings") { EmptyView() }
@@ -77,6 +88,7 @@ struct SettingsScreen: View {
                         .controlSize(.mini)
                         .labelsHidden()
                     }
+                    codeGraphProblemNote
                     modelsSaveRefusalNote
 
                     SectionHeader(title: "SHORTCUT").padding(.top, 6)
