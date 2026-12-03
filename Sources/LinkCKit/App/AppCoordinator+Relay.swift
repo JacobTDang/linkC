@@ -396,6 +396,7 @@ extension AppCoordinator {
             kind: .completion,
             taskId: task.id,
             body: body,
+            report: task.report,
             timeout: timeout
         )
     }

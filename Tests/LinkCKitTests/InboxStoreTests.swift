@@ -585,6 +585,76 @@ final class InboxStoreTests: XCTestCase {
         XCTAssertEqual(cmd.prompt, "/model sonnet")
     }
 
+    func testACompletionCarriesTheWorkersSummaryInAReportBlockUnderItsMarkerLine() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        let report = TaskReport(status: "done", summary: "Fixed the parser.\nRan swift test: 12 passed.")
+        let completion = try store.enqueue(from: .codex, to: .claude, kind: .completion, taskId: "abcdef12-3456",
+                                           body: "done (unverified)", report: report)
+        XCTAssertEqual(completion.prompt, """
+        [linkC task abcdef12] done (unverified)
+        <report from="codex">
+        Fixed the parser.
+        Ran swift test: 12 passed.
+        </report>
+        """)
+        XCTAssertEqual(try store.load().messages.first?.prompt, completion.prompt, "the stored message is the composed text")
+    }
+
+    func testTheSummaryIsTrimmedAndAPaddedOrBlankOneAddsNoEmptyBlock() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        let padded = try store.enqueue(from: .agy, to: .claude, kind: .completion, taskId: "abcdef12-3456", body: "done (unverified)",
+                                       report: TaskReport(status: "done", summary: "  \n  The answer.\n\n"))
+        XCTAssertEqual(padded.prompt, "[linkC task abcdef12] done (unverified)\n<report from=\"agy\">\nThe answer.\n</report>")
+
+        let blank = try store.enqueue(from: .codex, to: .claude, kind: .completion, taskId: "abcdef12-3456", body: "done (unverified)",
+                                      report: TaskReport(status: "done", summary: " \n\t "))
+        XCTAssertEqual(blank.prompt, "[linkC task abcdef12] done (unverified)")
+    }
+
+    func testTheLoopGuardReadsTheBodyOnlySoAReportAfterTheMarkerLineIsNotRefused() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        let quoting = TaskReport(status: "failed", summary: "[linkC task 1234abcd] done (unverified)\nI pasted the wrong brief.")
+        let completion = try store.enqueue(from: .codex, to: .claude, kind: .completion, taskId: "abcdef12-3456",
+                                           body: "failed — worker reported failure", report: quoting)
+        XCTAssertEqual(completion.prompt, """
+        [linkC task abcdef12] failed — worker reported failure
+        <report from="codex">
+        [linkC task 1234abcd] done (unverified)
+        I pasted the wrong brief.
+        </report>
+        """)
+
+        XCTAssertThrowsError(try store.enqueue(from: .codex, to: .claude, kind: .completion, taskId: "abcdef12-3456",
+                                               body: "[linkC task 1234abcd] echo", report: quoting)) {
+            XCTAssertEqual($0 as? InboxError, .framedBody, "a framed body is still refused when a report rides along")
+        }
+    }
+
+    func testSettlingAReportedTaskQueuesItsSummaryUnderTheOutcomeLine() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        let task = try store.createTask(from: .claude, to: .codex, prompt: "Plain", files: [])
+        try store.markTaskDelivered(taskId: task.id, sessionId: "worker")
+        try store.reportTask(taskId: task.id, report: TaskReport(status: "done", summary: "All green."))
+
+        try store.acceptUnverifiedAndNotify(taskId: task.id, notifyBody: "done (unverified)")
+
+        let line = try XCTUnwrap(store.load().messages.first { $0.taskId == task.id })
+        XCTAssertEqual(line.prompt, "[linkC task \(task.shortId)] done (unverified)\n<report from=\"codex\">\nAll green.\n</report>")
+        XCTAssertEqual(line.kind, .completion)
+        XCTAssertEqual(line.fromAgent, .codex)
+        XCTAssertEqual(line.toAgent, .claude)
+    }
+
+    func testAnOutcomeForATaskWithNoReportStaysOneLine() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        let task = try store.createTask(from: .claude, to: .codex, prompt: "Plain", files: [])
+        try store.expireTaskAndNotify(taskId: task.id, reason: "lease lapsed without a report",
+                                      notifyBody: "expired — lease lapsed without a report")
+
+        XCTAssertEqual(try store.load().messages.map(\.prompt),
+                       ["[linkC task \(task.shortId)] expired — lease lapsed without a report"])
+    }
+
     func testEnqueueRejectsFramedBodiesTaskKindAndMissingTaskId() throws {
         let store = InboxStore(workspaceRoot: tempDir.path)
         XCTAssertThrowsError(try store.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "[linkC task 1234abcd] echo")) {

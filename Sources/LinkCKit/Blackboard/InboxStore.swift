@@ -252,6 +252,9 @@ public final class InboxStore: Sendable {
     /// `toSessionId` addresses it to one session (`PendingMessage.toSessionId`).
     /// `fromProject` / `fromSessionId` / `chainDepth` stamp a cross-project peer note (spec §6); a
     /// duplicate must match all three, so two senders of one text are two messages.
+    /// `report` is the worker's report for a `.completion`: its summary rides under the marker line in a
+    /// `<report>` block (`LinkCFrame.completionPrompt`). The loop guard reads `body` alone, so a report
+    /// never trips it. No other kind carries one.
     public func enqueue(
         from: AgentKind,
         to: AgentKind,
@@ -262,6 +265,7 @@ public final class InboxStore: Sendable {
         fromProject: String? = nil,
         fromSessionId: String? = nil,
         chainDepth: Int = 0,
+        report: TaskReport? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> PendingMessage {
         guard kind != .task else { throw InboxError.kindNotAllowed(.task) }
@@ -273,7 +277,7 @@ public final class InboxStore: Sendable {
         switch kind {
         case .completion:
             guard let taskId else { throw InboxError.missingTaskId }
-            prompt = "\(LinkCFrame.taskPrefix) \(taskId.prefix(8))] \(body)"
+            prompt = LinkCFrame.completionPrompt(taskId: taskId, body: body, report: report, from: from)
             hashPrompt = prompt
         case .notice:
             prompt = "\(LinkCFrame.noticePrefix) \(body)"
@@ -928,7 +932,7 @@ public final class InboxStore: Sendable {
     /// as `enqueue(kind: .completion)`. Used only from inside a region already holding the file
     /// lock — `enqueue` itself cannot be called there without deadlocking on the same lock.
     private func appendCompletion(to inbox: inout Inbox, task: TaskRecord, body: String) {
-        let prompt = "\(LinkCFrame.taskPrefix) \(task.id.prefix(8))] \(body)"
+        let prompt = LinkCFrame.completionPrompt(taskId: task.id, body: body, report: task.report, from: task.toAgent)
         let hash = LinkCFrame.contentHash(from: task.toAgent, to: task.fromAgent, kind: .completion, prompt: prompt)
         let dedupeCutoff = Date().addingTimeInterval(-24 * 3600)
         let alreadyQueued = inbox.messages.contains {

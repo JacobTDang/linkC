@@ -168,6 +168,36 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(try inbox.fetchPending().isEmpty)
     }
 
+    /// A completion that carries a report is several lines, but still one message: two of them for one
+    /// session go out as one paste, joined by a newline, and each stays one entry in the echo history.
+    @MainActor
+    func testTwoCompletionsWithReportsForOneSessionStillGoOutAsOnePasteOfTwoMessages() async throws {
+        let capture = tempDir.appendingPathComponent("received-input")
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\nexec /usr/bin/tee '\(capture.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let coordinator = makeCoordinator(injectionGap: 2)
+        defer { coordinator.shutdown() }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
+        try await waitForPasteReady(coordinator, sessionId: session.id)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: session.id, prompt: "work", files: [])
+        let first = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "done (unverified)",
+                                      report: TaskReport(status: "done", summary: "Fixed the parser.\nRan the suite: 12 passed."))
+        let second = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "failed — worker reported failure",
+                                       report: TaskReport(status: "failed", summary: "Could not reproduce."))
+        XCTAssertEqual(first.prompt, "[linkC task \(task.shortId)] done (unverified)\n<report from=\"codex\">\nFixed the parser.\nRan the suite: 12 passed.\n</report>")
+
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        try await Task.sleep(for: .milliseconds(600))
+
+        let received = try String(contentsOf: capture, encoding: .utf8)
+        XCTAssertEqual(received, "\u{1b}[200~" + first.prompt + "\n" + second.prompt + "\u{1b}[201~\r", "both messages must be one paste and one Return")
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [first.prompt, second.prompt])
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
     @MainActor
     func testATaskBriefAndAMessageForOneSessionNeverLandTogether() async throws {
         let clock = ControllableClock()
@@ -2402,7 +2432,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
     }
 
     @MainActor
-    func testVerifiedPassMovesToDoneWithOneLine() async throws {
+    func testVerifiedPassMovesToDoneAndTheLineCarriesTheWorkersReport() async throws {
         let ws = tempDir.path
         let inbox = InboxStore(workspaceRoot: ws)
         let verifier = ScriptedVerifier(verify: .fixture(passed: true, sha: sha40, exit: 0))
@@ -2415,7 +2445,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let done = try await waitUntil { (try? inbox.task(id: task.id))?.state == .done }
         XCTAssertTrue(done)
         XCTAssertEqual(verifier.calls, ["verify ddddddd"])
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified at ddddddd"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified at ddddddd\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2432,7 +2462,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let failed = try await waitUntil { (try? inbox.task(id: task.id))?.state == .failed }
         XCTAssertTrue(failed)
         XCTAssertEqual(try inbox.task(id: task.id)?.verdict?.reason, reason)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — \(reason)"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — \(reason)\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2450,7 +2480,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .done)
         XCTAssertTrue(verifier.calls.isEmpty)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done (unverified)"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done (unverified)\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2468,7 +2498,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(settled.state, .failed)
         XCTAssertEqual(settled.verdict?.reason, "worker reported failure")
         XCTAssertTrue(verifier.calls.isEmpty)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — worker reported failure"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — worker reported failure\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2489,7 +2519,33 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .failed)
         XCTAssertTrue(verifier.calls.isEmpty)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — report is missing its sha"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — report is missing its sha\n<report from=\"codex\">\ndid it\n</report>"])
+    }
+
+    /// `linkc_ask` promises the answer comes back to the asker: it arrives under the outcome line, whole.
+    @MainActor
+    func testAQuestionsAnswerArrivesInAReportBlock() throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let verifier = ScriptedVerifier()
+        let coordinator = makeCoordinator(verifier: verifier)
+        defer { coordinator.shutdown() }
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Where do refunds post?", files: [], isQuestion: true)
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: "worker")
+        try inbox.reportTask(taskId: task.id, report: TaskReport(
+            status: "done", summary: "In Ledger.swift:88, as two entries.\nEvidence: LedgerTests.testRefundPostsBothSides."))
+
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertEqual(try inbox.task(id: task.id)?.state, .done)
+        XCTAssertTrue(verifier.calls.isEmpty)
+        XCTAssertEqual(try lines(inbox, task), ["""
+        [linkC task \(task.shortId)] done (unverified)
+        <report from="codex">
+        In Ledger.swift:88, as two entries.
+        Evidence: LedgerTests.testRefundPostsBothSides.
+        </report>
+        """])
     }
 
     @MainActor
@@ -2734,7 +2790,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.expireTasks(workspacePath: ws, inboxStore: inbox)
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .expired)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] expired — lease lapsed before verification"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] expired — lease lapsed before verification\n<report from=\"codex\">\ndid it\n</report>"],
+                       "the worker did report, so its summary goes with the expiry")
     }
 
     /// A worker's own failure report must settle the task with that reason, even when the lease
@@ -2759,7 +2816,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let final = try XCTUnwrap(inbox.task(id: task.id))
         XCTAssertEqual(final.state, .failed, "the worker's own report must settle it, not a lapsed lease")
         XCTAssertEqual(final.verdict?.reason, "worker reported failure")
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — worker reported failure"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — worker reported failure\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2820,7 +2877,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.finishVerification(of: task, verdict: .fixture(passed: true, sha: nil, exit: 0), workspacePath: ws)
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .done)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified (no sha)"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified (no sha)\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -3022,7 +3079,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let done = try await waitUntil({ (try? inbox.task(id: task.id))?.state == .done }, iterations: 500)
         XCTAssertTrue(done, "verdict: \(String(describing: try? inbox.task(id: task.id)?.verdict))")
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified at \(sha.prefix(7))"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified at \(sha.prefix(7))\n<report from=\"codex\">\nworker change\n</report>"])
     }
 
     @MainActor
@@ -3038,7 +3095,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let failed = try await waitUntil({ (try? inbox.task(id: task.id))?.state == .failed }, iterations: 500)
         XCTAssertTrue(failed, "verdict: \(String(describing: try? inbox.task(id: task.id)?.verdict))")
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — test files modified: check.sh"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — test files modified: check.sh\n<report from=\"codex\">\nworker change\n</report>"])
     }
 
     /// A tiered task only ever reaches a session pinned to that tier.
@@ -5164,6 +5221,39 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let awayOut = coordinator.terminals.session(id: worker.id)?.recentOutput(lines: 20) ?? ""
         XCTAssertFalse(awayOut.contains("[linkC task \(task.shortId)]"), "must not paste into the away worker")
         XCTAssertEqual(try awayInbox.load().messages.first { $0.taskId == task.id }?.status, .delivered)
+    }
+
+    /// The report sits after the marker line, so neither forwarding nor the loop guard that refuses a body
+    /// beginning with a marker may touch it: home receives the same text and pastes all of it.
+    @MainActor
+    func testAForwardedCompletionKeepsTheWorkersReportAndIsPastedWhole() async throws {
+        let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let asker = try coordinator.newSession(cwd: home, agent: .claude)
+        coordinator.store.updateState(id: asker.id, to: .ready)
+        let worker = try coordinator.newSession(cwd: away, agent: .codex)
+        coordinator.store.updateState(id: worker.id, to: .ready)
+        let task = try answeredAwayQuestion(
+            coordinator, home: home, away: away, homeInbox: homeInbox, awayInbox: awayInbox,
+            askerId: asker.id, workerId: worker.id)
+        let expected = "[linkC task \(task.shortId)] done (unverified)\n<report from=\"codex\">\ndouble-entry\n</report>"
+        XCTAssertEqual(try awayInbox.load().messages.first { $0.taskId == task.id }?.prompt, expected)
+
+        coordinator.processPendingMessages(workspacePath: away)
+
+        let forwarded = try XCTUnwrap(homeInbox.load().messages.first { $0.taskId == task.id })
+        XCTAssertEqual(forwarded.prompt, expected, "forwarding copies the composed text as it is")
+        XCTAssertEqual(forwarded.kind, .completion)
+
+        coordinator.processPendingMessages(workspacePath: home)
+
+        let atAsker = try await printed("</report>", by: asker.id, in: coordinator)
+        XCTAssertTrue(atAsker, "the whole block must reach the asking session")
+        let out = coordinator.terminals.session(id: asker.id)?.recentOutput(lines: 20) ?? ""
+        XCTAssertTrue(out.contains("<report from=\"codex\">"), out)
+        XCTAssertTrue(out.contains("double-entry"), out)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: asker.id), [expected])
     }
 
     @MainActor

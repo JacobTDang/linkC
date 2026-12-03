@@ -290,6 +290,16 @@ public enum LinkCFrame {
         return allMarkers.contains { trimmed.hasPrefix($0) }
     }
 
+    /// The result pasted into a delegator: the marker line, then the worker's summary in a `<report>` block
+    /// when it left one. Every completion line is built here, so the shape lives in one place. `worker` is
+    /// the agent that wrote the report. No report, or one with a blank summary, stays one line. The summary
+    /// is the worker's own text, trimmed and not escaped.
+    public static func completionPrompt(taskId: String, body: String, report: TaskReport?, from worker: AgentKind) -> String {
+        let line = "\(taskPrefix) \(taskId.prefix(8))] \(body)"
+        guard let summary = report?.summary.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty else { return line }
+        return "\(line)\n<report from=\"\(worker.rawValue)\">\n\(summary)\n</report>"
+    }
+
     /// Kind inference for v1 rows that carry no `kind` field.
     public static func inferLegacyKind(prompt: String) -> MessageKind {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
