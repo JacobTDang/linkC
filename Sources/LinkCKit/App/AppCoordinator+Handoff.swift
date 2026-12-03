@@ -119,8 +119,9 @@ extension AppCoordinator {
             throw LinkCError.process("the handoff memo \(memoPath) could not be written, so the new session was closed — \(error)")
         }
 
-        let request = resolvedGoal.map { "Read that file, then continue working on: \($0.goal)" }
-            ?? "Read that file, then continue where it left off."
+        // A goal of nothing but whitespace is no goal, as the memo reads it.
+        let goal = resolvedGoal?.goal.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let request = goal.isEmpty ? "Read that file, then continue where it left off." : "Read that file, then continue working on: \(goal)"
         let promptText = LinkCFrame.compose(blocks: [
             LinkCFrame.block("context", "\(memoPath) holds the previous session's goal, git status and recent terminal output."),
             LinkCFrame.block("task", request),

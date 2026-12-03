@@ -180,6 +180,24 @@ final class AppCoordinatorHandoffTests: XCTestCase {
         """)
     }
 
+    /// A carried task whose prompt is blank is no goal: the prompt must not say "continue working on:" and
+    /// then nothing.
+    func testACarriedTaskWithABlankPromptLeavesTheOpeningPromptWithNoGoal() throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+
+        let s1 = try coordinator.newSession(cwd: folder, agent: .claude, mode: .new)
+        let inbox = InboxStore(workspaceRoot: folder)
+        let own = try inbox.createTask(from: .codex, to: .claude, prompt: " \n ", files: [], context: "Background.")
+        try inbox.markTaskDelivered(taskId: own.id, sessionId: s1.id)
+
+        let s2 = try coordinator.handoff(from: s1.id, to: .codex)
+
+        XCTAssertTrue(try handoffMemo(for: s2).contains("## Goal\n(None recorded)"))
+        let prompt = try XCTUnwrap(coordinator.openingPrompts[s2.id]?.text)
+        XCTAssertEqual(prompt, openingPrompt(for: s2, task: "Read that file, then continue where it left off."))
+    }
+
     /// A task the source session carries is its goal, whatever else is open in the folder.
     func testATaskTheSessionCarriesIsItsGoal() throws {
         let coordinator = makeCoordinator()
