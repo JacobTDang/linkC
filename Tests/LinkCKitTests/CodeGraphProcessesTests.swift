@@ -55,7 +55,9 @@ final class CodeGraphProcessesTests: XCTestCase {
         let log = try String(contentsOf: build.stdoutFile, encoding: .utf8)
         XCTAssertTrue(log.contains("pgid=\(pid)\n"), "the build leads its own group: \(log)")
         let nice = try XCTUnwrap(log.split(separator: "\n").first { $0.hasPrefix("nice=") }.flatMap { Int($0.dropFirst(5)) })
-        XCTAssertGreaterThanOrEqual(nice, 10, log)
+        // `nice -n 10` adds to the caller's own niceness, which is not 0 everywhere (CI runs tests at -10).
+        let own = Int(getpriority(PRIO_PROCESS, 0))
+        XCTAssertEqual(nice, min(own + 10, Int(PRIO_MAX)), "the build runs 10 lower than linkC (\(own)): \(log)")
         XCTAssertTrue(log.contains("stdin=null\n"), log)
         XCTAssertTrue(log.contains("backend=none\n"), log)
         XCTAssertTrue(log.contains("args=extract \(temp.path) --code-only --out \(staging.path)\n"), log)
