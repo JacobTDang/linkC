@@ -418,6 +418,32 @@ final class CodeGraphServiceTests: XCTestCase {
         XCTAssertFalse(again.contains("uncommitted"), again)
     }
 
+    /// The working tree is read with each untracked file listed, and the folders Graphify skips left out of the list:
+    /// a folded `?? folder/` line hides an edit inside it, and a folder like `node_modules` can hold a hundred thousand files.
+    func testTheWorkingTreeIsReadWithEachUntrackedFileListedAndTheFoldersGraphifySkipsLeftOut() throws {
+        let git = ScriptedGit(heads: [head])
+        _ = try ask(codeGraph(git: git))
+        XCTAssertEqual(git.untrackedFileListings, [CodeGraphWorkingTree.skippedFolderNames])
+        XCTAssertEqual(git.plainStatusCalls, 0, "the plain status folds a new folder into one line")
+        XCTAssertTrue(CodeGraphWorkingTree.skippedFolderNames.contains("node_modules"))
+        XCTAssertTrue(CodeGraphWorkingTree.skippedFolderNames.contains(".omc"))
+    }
+
+    /// A file that cannot be read cannot be told to be a script, so it is not one; it does not fail every call.
+    func testAnUnreadableExtensionlessFileIsNotAScriptAndDoesNotFailTheCall() throws {
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        let locked = root.appendingPathComponent("bin/locked")
+        try "#!/bin/sh\n".write(to: locked, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: locked.path) }
+
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: ["?? bin/locked"]))
+        _ = try ask(service)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 1)
+        XCTAssertEqual(try CodeGraphSidecar.read(at: location().sidecar)?.fingerprint, "", "it is no change Graphify reads")
+    }
+
     func testEditingAFileUnderOmcCausesNoRebuild() throws {
         try FileManager.default.createDirectory(at: root.appendingPathComponent(".omc"), withIntermediateDirectories: true)
         let state = root.appendingPathComponent(".omc/state.json")

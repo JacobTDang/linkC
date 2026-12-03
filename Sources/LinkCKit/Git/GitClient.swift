@@ -9,8 +9,8 @@ public protocol GitInspecting: Sendable {
     /// `git status --porcelain` with linkC's own `.linkc` directory excluded.
     func statusPorcelain(in workspace: URL) throws -> String
     /// `statusPorcelain` with each untracked file on a line of its own, not folded into its folder, and the
-    /// files the repository ignores left out.
-    func statusPorcelainListingUntrackedFiles(in workspace: URL) throws -> String
+    /// files the repository ignores left out; so are the files under any folder of that name, wherever it is.
+    func statusPorcelainListingUntrackedFiles(in workspace: URL, excludingFolders: [String]) throws -> String
     func isAncestor(_ ancestor: String, of descendant: String, in workspace: URL) throws -> Bool
     /// Which of `paths` differ between the two commits.
     func changedFiles(_ paths: [String], from: String, to: String, in workspace: URL) throws -> [String]
@@ -129,9 +129,9 @@ public struct GitClient: GitInspecting {
         try output(["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain", "--", ".", ":(exclude).linkc"], in: workspace)
     }
 
-    public func statusPorcelainListingUntrackedFiles(in workspace: URL) throws -> String {
+    public func statusPorcelainListingUntrackedFiles(in workspace: URL, excludingFolders folders: [String]) throws -> String {
         try output(["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all",
-                    "--", ".", ":(exclude).linkc"], in: workspace)
+                    "--", ".", ":(exclude).linkc"] + folders.map { ":(exclude,glob)**/\($0)/**" }, in: workspace)
     }
 
     public func isAncestor(_ ancestor: String, of descendant: String, in workspace: URL) throws -> Bool {

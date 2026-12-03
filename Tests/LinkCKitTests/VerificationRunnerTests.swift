@@ -33,11 +33,22 @@ final class ScriptedGit: GitInspecting, @unchecked Sendable {
         if let error { throw error }
         return lock.withLock { heads.count > 1 ? heads.removeFirst() : heads[0] }
     }
+    /// How many plain `statusPorcelain` calls ran, and the `excludingFolders` of each `statusPorcelainListingUntrackedFiles`
+    /// call, in order: both answer from the same queue, but a test can tell which one was asked.
+    private(set) var plainStatusCalls = 0
+    private(set) var untrackedFileListings: [[String]] = []
     func statusPorcelain(in workspace: URL) throws -> String {
+        lock.withLock { plainStatusCalls += 1 }
+        return nextStatus(in: workspace)
+    }
+    func statusPorcelainListingUntrackedFiles(in workspace: URL, excludingFolders: [String]) throws -> String {
+        lock.withLock { untrackedFileListings.append(excludingFolders) }
+        return nextStatus(in: workspace)
+    }
+    private func nextStatus(in workspace: URL) -> String {
         saw(workspace)
         return lock.withLock { statuses.count > 1 ? statuses.removeFirst() : statuses[0] }
     }
-    func statusPorcelainListingUntrackedFiles(in workspace: URL) throws -> String { try statusPorcelain(in: workspace) }
     func resolveCommit(_ rev: String, in workspace: URL) throws -> String { rev }
     func isAncestor(_ ancestor: String, of descendant: String, in workspace: URL) throws -> Bool {
         saw(workspace)

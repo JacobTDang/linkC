@@ -75,14 +75,27 @@ final class GitClientTests: XCTestCase {
         try write("b", "Feature/b.swift")
         try write("c", "Feature/build/x.swift")
         XCTAssertEqual(try git.statusPorcelain(in: repo), "?? Feature/")
-        let listed = try git.statusPorcelainListingUntrackedFiles(in: repo).split(separator: "\n").map(String.init).sorted()
+        let listed = try git.statusPorcelainListingUntrackedFiles(in: repo, excludingFolders: []).split(separator: "\n").map(String.init).sorted()
         XCTAssertEqual(listed, ["?? Feature/a.swift", "?? Feature/b.swift"])
+    }
+
+    /// A folder git does not ignore, `node_modules` in a project with no `.gitignore`, can hold a hundred thousand files
+    /// that Graphify never reads: they are left out of the list, wherever the folder is.
+    func testListingUntrackedFilesLeavesOutTheFoldersItIsToldTo() throws {
+        try write("a", "Feature/a.swift")
+        try write("b", "node_modules/pkg/index.js")
+        try write("c", "Sources/web/node_modules/pkg/index.js")
+        try write("d", ".omc/state.json")
+        try write("e", "Sources/build.swift")
+        let listed = try git.statusPorcelainListingUntrackedFiles(in: repo, excludingFolders: ["node_modules", ".omc"])
+            .split(separator: "\n").map(String.init).sorted()
+        XCTAssertEqual(listed, ["?? Feature/a.swift", "?? Sources/build.swift"])
     }
 
     /// linkC's own `.linkc` state is no change in the project, listed or not.
     func testListingUntrackedFilesLeavesOutLinkcsOwnFolder() throws {
         try write("x", ".linkc/inbox.json")
-        XCTAssertEqual(try git.statusPorcelainListingUntrackedFiles(in: repo), "")
+        XCTAssertEqual(try git.statusPorcelainListingUntrackedFiles(in: repo, excludingFolders: []), "")
     }
 
     /// `git status` refreshes the index and so takes `index.lock`, which would fail an agent's own commit that

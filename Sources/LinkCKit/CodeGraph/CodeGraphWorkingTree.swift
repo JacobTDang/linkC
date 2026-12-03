@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Which changes in the working tree can change the graph, and the stamps that tell them apart. The graph is
 /// built from the files Graphify reads, so a change to any other file, or to one in a folder that holds no project
@@ -40,6 +41,9 @@ enum CodeGraphWorkingTree {
         ".terraform", ".serverless", ".graphify", ".obsidian", ".smart-env"
     ]
 
+    /// The names of the folders that are skipped wherever they are, to leave out of git's list of changes.
+    static var skippedFolderNames: [String] { (skippedFolders.union(skippedDotFolders)).sorted() }
+
     /// Files Graphify never reads: `_SKIP_FILES` of `graphify/detect.py` (Graphify 0.9.125).
     static let skippedFiles: Set<String> = [
         "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "Cargo.lock", "poetry.lock", "Gemfile.lock",
@@ -70,22 +74,35 @@ enum CodeGraphWorkingTree {
     /// it starts with a shebang (Graphify reads it as a script), or when it is gone and cannot be told.
     static func stamps(ofModified paths: [String], in repositoryTop: URL) throws -> [String] {
         try paths.compactMap { path in
-            try isIndexed(path) || isScript(path, in: repositoryTop) ? try stamp(of: path, in: repositoryTop) : nil
+            isIndexed(path) || isScript(path, in: repositoryTop) ? try stamp(of: path, in: repositoryTop) : nil
         }
     }
 
-    private static func isScript(_ path: String, in repositoryTop: URL) throws -> Bool {
+    /// Whether the extensionless file `path` starts with `#!`. A file that is gone counts, as it may have been a script;
+    /// one that cannot be read does not, and is logged the first time it is met, not at every call.
+    private static func isScript(_ path: String, in repositoryTop: URL) -> Bool {
         let parts = path.split(separator: "/").map(String.init)
         guard let name = parts.last, (name as NSString).pathExtension.isEmpty,
               !isSkipped(folders: parts.dropLast()), !skippedFiles.contains(name) else { return false }
         let file = repositoryTop.appendingPathComponent(path)
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory) else { return true }
-        guard !isDirectory.boolValue else { return false }
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
-        return try handle.read(upToCount: 2) == Data("#!".utf8)
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular, ((attributes[.size] as? NSNumber)?.intValue ?? 0) >= 2 else { return false }
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            return try handle.read(upToCount: 2) == Data("#!".utf8)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return true
+        } catch {
+            if unreadable.withLock({ $0.insert(file.path).inserted }) {
+                NSLog("[linkC code graph] %@ cannot be read, so it is not counted as a script: %@", file.path, String(describing: error))
+            }
+            return false
+        }
     }
+
+    /// The files already logged as unreadable, so a file that stays unreadable is logged once, not at every call.
+    private static let unreadable = OSAllocatedUnfairLock(initialState: Set<String>())
 
     /// `path` with its size and modification time, or "missing" when it was deleted.
     private static func stamp(of path: String, in repositoryTop: URL) throws -> String {

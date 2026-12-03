@@ -252,7 +252,7 @@ public struct CodeGraph: Sendable {
         try FileManager.default.createDirectory(at: location.directory, withIntermediateDirectories: true)
 
         let head = try git.headSha(in: rootURL)
-        let changed = GitClient.modifiedFiles(inPorcelain: try git.statusPorcelainListingUntrackedFiles(in: rootURL))
+        let changed = GitClient.modifiedFiles(inPorcelain: try git.statusPorcelainListingUntrackedFiles(in: rootURL, excludingFolders: CodeGraphWorkingTree.skippedFolderNames))
         let fingerprint = Self.fingerprint(stamps: try CodeGraphWorkingTree.stamps(ofModified: changed, in: repositoryTop))
         let subject = Subject(
             root: root, graphify: graphify, version: try version(of: graphify), head: head, fingerprint: fingerprint, location: location)

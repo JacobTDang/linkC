@@ -115,6 +115,18 @@ final class CodeGraphPureTests: XCTestCase {
         }
     }
 
+    /// Graphify reads an extensionless file as a script when it starts with `#!`; a file of fewer than two bytes cannot.
+    func testAnExtensionlessFileIsAScriptWhenItStartsWithAShebang() throws {
+        let top = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-shebang-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: top, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: top) }
+        for (name, text) in [("empty", ""), ("one", "#"), ("two", "#!"), ("text", "hello there"), ("env", "#!/usr/bin/env python3\n")] {
+            try text.write(to: top.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let stamps = try CodeGraphWorkingTree.stamps(ofModified: ["empty", "one", "two", "text", "env"], in: top)
+        XCTAssertEqual(stamps.map { $0.split(separator: " ")[0] }, ["two", "env"])
+    }
+
     // MARK: - What an answer reads like
 
     func testTheFirstLineSaysWhatTheGraphWasBuiltFrom() {
