@@ -141,9 +141,14 @@ final class DisabledAgentTests: XCTestCase {
     // MARK: - Usage
 
     func testUsageLeavesOutADisabledAgent() {
-        let built = UsageRows.build(claude: nil, codex: nil, limits: [:], isEnabled: { $0 != .grok })
-        XCTAssertFalse(built.unknown.contains { $0.agent == .grok })
-        XCTAssertTrue(built.unknown.contains { $0.agent == .cursor })
+        let now = Date()
+        func cap(_ agent: AgentKind) -> AgentLimitStatus {
+            AgentLimitStatus(agent: agent, reason: "usage cap", limitedAt: now.addingTimeInterval(-60),
+                             cooldownExpiresAt: now.addingTimeInterval(900))
+        }
+        let built = UsageRows.build(claude: nil, codex: nil, limits: [.grok: cap(.grok), .cursor: cap(.cursor)],
+                                    isEnabled: { $0 != .grok }, now: now)
+        XCTAssertEqual(built.rows.map(\.agent), [.cursor])
     }
 }
 

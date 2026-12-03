@@ -3,28 +3,19 @@ import XCTest
 
 final class UsageRowsTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_000_000)
+    private let hour: TimeInterval = 3600
+    private let day: TimeInterval = 86_400
 
-    /// A reading as either provider reports it: a 5-hour window and a weekly one.
+    private func window(_ label: String, _ percent: Double?, resetsIn: TimeInterval?) -> UsageWindow {
+        UsageWindow(label: label, usedPercent: percent, tokens: nil, resetsAt: resetsIn.map { now.addingTimeInterval($0) })
+    }
+
+    /// A reading as either provider reports it.
     private func reading(
-        _ agent: AgentKind = .codex, percent: Double?, resetsIn: TimeInterval? = 3600,
-        weekPercent: Double? = 31, weekResetsIn: TimeInterval = 86_400,
-        observedAgo: TimeInterval = 120, plan: String? = "pro", reason: String? = nil
+        _ windows: [UsageWindow], agent: AgentKind = .codex, observedAgo: TimeInterval = 120, plan: String? = "pro"
     ) -> AgentUsage {
-        var windows: [UsageWindow] = []
-        if let percent {
-            windows.append(UsageWindow(
-                label: "5h", usedPercent: percent, tokens: nil,
-                resetsAt: resetsIn.map { now.addingTimeInterval($0) }))
-        }
-        if let weekPercent {
-            windows.append(UsageWindow(
-                label: "7d", usedPercent: weekPercent, tokens: nil,
-                resetsAt: now.addingTimeInterval(weekResetsIn)))
-        }
-        return AgentUsage(
-            agent: agent, windows: windows, planType: plan,
-            observedAt: reason == nil ? now.addingTimeInterval(-observedAgo) : nil,
-            unavailableReason: reason)
+        AgentUsage(agent: agent, windows: windows, planType: plan,
+                   observedAt: now.addingTimeInterval(-observedAgo), unavailableReason: nil)
     }
 
     private func cap(_ agent: AgentKind, clearsIn: TimeInterval, reason: String = "usage cap") -> AgentLimitStatus {
@@ -34,212 +25,251 @@ final class UsageRowsTests: XCTestCase {
     }
 
     private func build(
-        claude: AgentUsage? = nil, codex: AgentUsage? = nil, limits: [AgentKind: AgentLimitStatus] = [:]
+        claude: AgentUsage? = nil, codex: AgentUsage? = nil, limits: [AgentKind: AgentLimitStatus] = [:],
+        isEnabled: (AgentKind) -> Bool = { _ in true }
     ) -> UsageRows.Result {
-        UsageRows.build(claude: claude, codex: codex, limits: limits, now: now)
+        UsageRows.build(claude: claude, codex: codex, limits: limits, isEnabled: isEnabled, now: now)
     }
 
-    private func row(_ result: UsageRows.Result, _ agent: AgentKind) -> UsageRow? {
-        result.rows.first { $0.agent == agent }
+    private func lines(_ result: UsageRows.Result, _ agent: AgentKind) -> [UsageLine] {
+        result.rows.first { $0.agent == agent }?.lines ?? []
     }
 
     func testTheRowOrderIsFixed() {
         let result = build(
-            claude: reading(.claude, percent: 37, plan: nil),
-            codex: reading(percent: 68),
+            claude: reading([window("5h", 37, resetsIn: hour)], agent: .claude, plan: nil),
+            codex: reading([window("5h", 68, resetsIn: hour)]),
             limits: [.cursor: cap(.cursor, clearsIn: 10_800), .grok: cap(.grok, clearsIn: 3600),
                      .opencode: cap(.opencode, clearsIn: 1800), .kilo: cap(.kilo, clearsIn: 900),
                      .freebuff: cap(.freebuff, clearsIn: 1200),
                      .crush: cap(.crush, clearsIn: 1200),
                      .agy: cap(.agy, clearsIn: 600)])
         XCTAssertEqual(result.rows.map(\.agent), [.claude, .codex, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .agy])
-        XCTAssertTrue(result.unknown.isEmpty)
+        XCTAssertTrue(result.rows.allSatisfy { !$0.lines.isEmpty })
     }
 
-    func testARowShowsTheFiveHourPercentageAndReset() {
-        let result = build(codex: reading(percent: 68))
-        XCTAssertEqual(row(result, .codex)?.text, "68% · resets 1h")
-        XCTAssertEqual(row(result, .codex)?.isCoral, false)
-        XCTAssertEqual(row(result, .codex)?.isStale, false)
-        XCTAssertEqual(row(result, .codex)?.help, "7d 31% · resets 1d · pro · read 2m ago")
+    // MARK: - A reading: one line per window
+
+    func testAFreshReadingGivesAMeterPerWindow() {
+        let result = build(codex: reading([window("5h", 12, resetsIn: 2 * hour), window("7d", 91, resetsIn: 2 * day)]))
+        let codex = lines(result, .codex)
+        XCTAssertEqual(codex.map(\.window), ["5h", "wk"])
+        XCTAssertEqual(codex.map(\.text), ["12% · 2h", "91% · 2d"])
+        XCTAssertEqual(codex.map(\.percent), [12, 91])
+        XCTAssertEqual(codex.map(\.tone), [nil, .working])
+        XCTAssertEqual(codex.map(\.isStale), [false, false])
+        XCTAssertEqual(codex.map(\.help), ["pro · read 2m ago", "pro · read 2m ago"])
     }
 
     func testClaudesRowTakesTheSameShape() {
-        let result = build(claude: reading(.claude, percent: 37, resetsIn: 7200, weekPercent: 41, plan: nil))
-        XCTAssertEqual(row(result, .claude)?.text, "37% · resets 2h")
-        XCTAssertEqual(row(result, .claude)?.help, "7d 41% · resets 1d · read 2m ago")
-        XCTAssertEqual(result.headline, "37%")
+        let result = build(claude: reading([window("5h", 0, resetsIn: 5 * hour), window("7d", 29, resetsIn: 4 * day)],
+                                           agent: .claude, plan: nil))
+        XCTAssertEqual(lines(result, .claude).map(\.window), ["5h", "wk"])
+        XCTAssertEqual(lines(result, .claude).map(\.text), ["0% · 5h", "29% · 4d"])
+        XCTAssertEqual(lines(result, .claude).map(\.help), ["read 2m ago", "read 2m ago"])
     }
 
-    func testTheCoralThresholdStartsAtEighty() {
-        XCTAssertEqual(build(codex: reading(percent: 79.4)).rows.first?.isCoral, false)
-        XCTAssertEqual(build(codex: reading(percent: 80)).rows.first?.isCoral, true)
-        let roundsUp = build(codex: reading(percent: 79.6)).rows.first
-        XCTAssertEqual(roundsUp?.isCoral, true, "79.6 rounds to 80, the same figure the text prints")
-        XCTAssertEqual(roundsUp?.text, "80% · resets 1h")
+    func testAWindowThatHasResetReadsZeroAndReset() {
+        // The Codex case: the newest record is days old and both its windows have rolled over since.
+        let result = build(codex: reading(
+            [window("5h", 12, resetsIn: -2 * hour), window("7d", 91, resetsIn: -1800)], observedAgo: 3 * day))
+        let codex = lines(result, .codex)
+        XCTAssertEqual(codex.map(\.window), ["5h", "wk"])
+        XCTAssertEqual(codex.map(\.text), ["0% · reset", "0% · reset"])
+        XCTAssertEqual(codex.map(\.percent), [0, 0])
+        XCTAssertEqual(codex.map(\.tone), [nil, nil])
+        XCTAssertEqual(codex.map(\.isStale), [false, false], "a rolled window is a fact, not a stale reading")
+        XCTAssertEqual(codex.map(\.help),
+                       ["window reset 2h ago; nothing read since", "window reset 30m ago; nothing read since"])
     }
 
-    func testAHighWeeklyWindowShowsInHelpButLeavesTheFigureQuiet() {
-        let result = build(codex: reading(percent: 22, weekPercent: 92))
-        XCTAssertEqual(row(result, .codex)?.text, "22% · resets 1h")
-        XCTAssertEqual(row(result, .codex)?.isCoral, false)
-        XCTAssertEqual(row(result, .codex)?.help.hasPrefix("7d 92% · resets 1d"), true)
-        XCTAssertEqual(result.headline, "22%")
+    func testAWindowResettingRightNowHasReset() {
+        let result = build(codex: reading([window("5h", 40, resetsIn: 0)]))
+        XCTAssertEqual(lines(result, .codex).map(\.text), ["0% · reset"])
     }
 
-    func testAFiveHourOnlyReadingWithNoWeeklyWindowSaysTheSessionLimitIsHit() {
-        let result = build(codex: reading(percent: 100, resetsIn: 7200, weekPercent: nil))
-        XCTAssertEqual(row(result, .codex)?.text, "session limit hit · resets 2h")
-        XCTAssertEqual(row(result, .codex)?.isCoral, true)
-        XCTAssertEqual(result.headline, "limit hit")
+    func testOneRolledWindowDoesNotRollTheOther() {
+        let result = build(codex: reading([window("5h", 12, resetsIn: -60), window("7d", 91, resetsIn: 2 * day)]))
+        XCTAssertEqual(lines(result, .codex).map(\.text), ["0% · reset", "91% · 2d"])
+        XCTAssertEqual(lines(result, .codex).map(\.tone), [nil, .working])
     }
 
-    func testAWeeklyOnlyReadingWithNoFiveHourWindowSaysTheWeeklyLimitIsHit() {
-        let result = build(codex: reading(percent: nil, weekPercent: 100, weekResetsIn: 3 * 86_400))
-        XCTAssertEqual(row(result, .codex)?.text, "weekly limit hit · resets 3d")
-        XCTAssertEqual(row(result, .codex)?.isCoral, true)
-        XCTAssertEqual(result.headline, "limit hit")
+    func testAnOldReadingDimsItsLiveWindowsAndSilencesTheAmber() {
+        let result = build(codex: reading([window("5h", 85, resetsIn: 2 * hour)], observedAgo: AgentUsage.staleAfter + 60))
+        XCTAssertEqual(lines(result, .codex).map(\.isStale), [true])
+        XCTAssertEqual(lines(result, .codex).map(\.tone), [nil])
+        XCTAssertEqual(lines(result, .codex).map(\.text), ["85% · 2h"])
+        XCTAssertEqual(lines(result, .codex).map(\.help), ["pro · read 1h ago"])
     }
 
-    func testAFullFiveHourWindowSaysTheSessionLimitIsHit() {
-        let result = build(claude: reading(.claude, percent: 100, resetsIn: 7200, plan: nil))
-        XCTAssertEqual(row(result, .claude)?.text, "session limit hit · resets 2h")
-        XCTAssertEqual(row(result, .claude)?.isCoral, true)
-        XCTAssertEqual(row(result, .claude)?.isStale, false)
-        XCTAssertEqual(row(result, .claude)?.help, "7d 31% · resets 1d · read 2m ago")
-        XCTAssertEqual(result.headline, "limit hit")
+    func testAReadingAtTheStaleLimitIsStillFresh() {
+        let result = build(codex: reading([window("5h", 85, resetsIn: hour)], observedAgo: AgentUsage.staleAfter))
+        XCTAssertEqual(lines(result, .codex).map(\.isStale), [false])
+        XCTAssertEqual(lines(result, .codex).map(\.tone), [.working])
     }
 
-    func testAFullWeeklyWindowSaysTheWeeklyLimitIsHit() {
-        let result = build(codex: reading(percent: 22, weekPercent: 100, weekResetsIn: 3 * 86_400))
-        XCTAssertEqual(row(result, .codex)?.text, "weekly limit hit · resets 3d")
-        XCTAssertEqual(row(result, .codex)?.isCoral, true)
-        XCTAssertEqual(row(result, .codex)?.help, "5h 22% · resets 1h · pro · read 2m ago")
-        XCTAssertEqual(result.headline, "limit hit")
+    func testTheAmberThresholdStartsAtEightyOnTheRoundedFigure() {
+        func tone(_ percent: Double) -> TUITone? {
+            lines(build(codex: reading([window("5h", percent, resetsIn: hour)])), .codex).first?.tone
+        }
+        XCTAssertNil(tone(79.4))
+        XCTAssertEqual(tone(80), .working)
+        XCTAssertEqual(tone(79.6), .working, "79.6 rounds to 80, the same figure the text prints")
+        XCTAssertEqual(lines(build(codex: reading([window("5h", 79.6, resetsIn: hour)])), .codex).first?.text, "80% · 1h")
+        XCTAssertEqual(tone(100), .working)
     }
 
-    func testTheWeeklyHitOutranksTheSessionHit() {
-        let result = build(codex: reading(percent: 100, weekPercent: 100))
-        XCTAssertEqual(row(result, .codex)?.text, "weekly limit hit · resets 1d")
+    func testTheFigureIsRoundedOnce() {
+        let result = build(codex: reading([window("5h", 37.4, resetsIn: nil)]))
+        XCTAssertEqual(lines(result, .codex).first?.percent, 37)
+        XCTAssertEqual(lines(result, .codex).first?.text, "37%")
     }
 
-    func testAHitComparesTheRoundedPercentage() {
-        XCTAssertEqual(build(codex: reading(percent: 99.6)).rows.first?.text, "session limit hit · resets 1h")
-        XCTAssertEqual(build(codex: reading(percent: 99.4)).rows.first?.text, "99% · resets 1h")
+    func testAReadingWithOnlyAWeeklyWindowIsOneWeeklyLine() {
+        let result = build(codex: reading([window("7d", 55, resetsIn: 3 * day)]))
+        XCTAssertEqual(lines(result, .codex).map(\.window), ["wk"])
+        XCTAssertEqual(lines(result, .codex).map(\.text), ["55% · 3d"])
     }
 
-    func testAStaleFullWindowIsNotAHit() {
-        let result = build(codex: reading(percent: 100, weekPercent: 100, observedAgo: AgentUsage.staleAfter + 60))
-        XCTAssertEqual(row(result, .codex)?.text, "100% · resets 1h")
-        XCTAssertEqual(row(result, .codex)?.isStale, true)
-        XCTAssertEqual(row(result, .codex)?.isCoral, false)
-        XCTAssertNil(result.headline)
+    func testAWindowWithNoPercentageHasNoLine() {
+        let result = build(codex: reading([window("5h", nil, resetsIn: hour), window("7d", 55, resetsIn: day)]))
+        XCTAssertEqual(lines(result, .codex).map(\.window), ["wk"])
     }
 
-    func testAFullWindowThatHasResetIsStaleNotAHit() {
-        let result = build(codex: reading(percent: 100, resetsIn: -60))
-        XCTAssertEqual(row(result, .codex)?.text, "100%", "the window moved on: no reset is claimed")
-        XCTAssertEqual(row(result, .codex)?.isStale, true)
-        XCTAssertEqual(row(result, .codex)?.isCoral, false)
-        XCTAssertNil(result.headline, "the 5-hour window rolled over, so there is no live 5-hour figure")
-        XCTAssertEqual(row(result, .codex)?.help.hasPrefix("window has since reset; this was the reading before it"), true)
+    func testAReadingWhoseWindowsCarryNoPercentageHasNoRow() {
+        let result = build(codex: reading([window("5h", nil, resetsIn: hour)]))
+        XCTAssertTrue(result.rows.isEmpty)
     }
 
-    func testAFigureWithNoResetTimeStandsAlone() {
-        XCTAssertEqual(build(codex: reading(percent: 68, resetsIn: nil)).rows.first?.text, "68%")
+    func testWindowsAreOrderedFiveHourThenWeeklyThenTheRestAsRead() {
+        let result = build(codex: reading([
+            window("60m", 5, resetsIn: hour), window("7d", 20, resetsIn: day), window("30m", 6, resetsIn: hour),
+            window("5h", 10, resetsIn: hour),
+        ]))
+        XCTAssertEqual(lines(result, .codex).map(\.window), ["5h", "wk", "60m", "30m"])
     }
 
-    func testAnOldReadingIsStaleAndNeverCoral() {
-        let result = build(codex: reading(percent: 92, observedAgo: AgentUsage.staleAfter + 60))
-        XCTAssertEqual(result.rows.first?.isStale, true)
-        XCTAssertEqual(result.rows.first?.isCoral, false)
-        XCTAssertNil(result.headline)
+    func testAWindowWithNoResetTimeShowsTheFigureAlone() {
+        XCTAssertEqual(lines(build(codex: reading([window("5h", 68, resetsIn: nil)])), .codex).map(\.text), ["68%"])
     }
 
-    func testACapWinsOverEveryOtherSource() {
-        let result = build(codex: reading(percent: 12), limits: [.codex: cap(.codex, clearsIn: 900)])
-        XCTAssertEqual(row(result, .codex)?.text, "limit hit · retry 15m")
-        XCTAssertEqual(row(result, .codex)?.isCoral, true)
-        XCTAssertEqual(row(result, .codex)?.help.contains("usage cap"), true)
-        XCTAssertEqual(row(result, .codex)?.help.contains("retry is linkC's own wait, not the provider's reset"), true)
-        XCTAssertEqual(result.headline, "limit hit")
+    func testAWaitReadsInMinutesAndHoursUnderADayThenInDays() {
+        func text(_ resetsIn: TimeInterval) -> String? {
+            lines(build(codex: reading([window("7d", 10, resetsIn: resetsIn)])), .codex).first?.text
+        }
+        XCTAssertEqual(text(1800), "10% · 30m")
+        XCTAssertEqual(text(5400), "10% · 1h")
+        XCTAssertEqual(text(day - 1), "10% · 23h", "a weekly reset never reads 24h")
+        XCTAssertEqual(text(day), "10% · 1d")
+        XCTAssertEqual(text(9 * day), "10% · 1w 2d")
     }
 
-    /// agy limits one quota pool at a time: its row says which, and a limit with no pool reads as before.
-    func testAnAgyCapNamesItsPool() {
-        let gemini = AgentLimitStatus(
-            agent: .agy, reason: "quota exceeded", limitedAt: now.addingTimeInterval(-60),
-            cooldownExpiresAt: now.addingTimeInterval(900), pool: "gemini")
-        let result = build(limits: [.agy: gemini])
-        XCTAssertEqual(row(result, .agy)?.text, "Gemini limit hit · retry 15m")
-        XCTAssertEqual(row(result, .agy)?.help.hasPrefix("Gemini pool: quota exceeded"), true)
-        XCTAssertEqual(row(build(limits: [.agy: cap(.agy, clearsIn: 900)]), .agy)?.text, "limit hit · retry 15m")
+    func testAPlanAndAReadingAgeBothGoInTheHelpWhenKnown() {
+        let withPlan = build(codex: reading([window("5h", 10, resetsIn: hour)], plan: "plus"))
+        XCTAssertEqual(lines(withPlan, .codex).first?.help, "plus · read 2m ago")
+        let noPlan = build(codex: reading([window("5h", 10, resetsIn: hour)], plan: nil))
+        XCTAssertEqual(lines(noPlan, .codex).first?.help, "read 2m ago")
+        let emptyPlan = build(codex: reading([window("5h", 10, resetsIn: hour)], plan: ""))
+        XCTAssertEqual(lines(emptyPlan, .codex).first?.help, "read 2m ago")
     }
 
-    func testAnExpiredCapFallsThroughToNoUsageData() {
+    func testAReadingWithNoTimeHasNoAgeAndIsNeverStale() {
+        let untimed = AgentUsage(agent: .claude, windows: [window("5h", 90, resetsIn: hour)], planType: nil,
+                                 observedAt: nil, unavailableReason: nil)
+        let line = lines(build(claude: untimed), .claude).first
+        XCTAssertEqual(line?.help, "")
+        XCTAssertEqual(line?.isStale, false)
+    }
+
+    // MARK: - Nothing to show means no row
+
+    func testAgentsThatReportNothingHaveNoRow() {
+        let result = build(codex: .unavailable(.codex, reason: "no session records found"))
+        XCTAssertTrue(result.rows.isEmpty)
+        XCTAssertTrue(build().rows.isEmpty, "no reading yet is no row")
+    }
+
+    func testAnAgentWithNoSourceAndNoCapHasNoRow() {
+        let result = build(codex: .unavailable(.codex, reason: "no ~/.codex/sessions directory"))
+        for agent in [AgentKind.cursor, .opencode, .freebuff, .agy, .grok, .kilo, .crush] {
+            XCTAssertTrue(lines(result, agent).isEmpty, "\(agent)")
+        }
+        XCTAssertTrue(result.rows.isEmpty)
+    }
+
+    func testAnExpiredCapIsNoRow() {
         let expired = AgentLimitStatus(
             agent: .cursor, reason: "usage cap", limitedAt: now.addingTimeInterval(-7200),
             cooldownExpiresAt: now.addingTimeInterval(-60))
-        let result = build(limits: [.cursor: expired])
-        XCTAssertTrue(result.rows.isEmpty)
-        XCTAssertEqual(result.unknown.map(\.agent), UsageRows.order)
+        XCTAssertTrue(build(limits: [.cursor: expired]).rows.isEmpty)
     }
 
-    func testAgentsWithNoSourceAreListedWithTheirReason() {
-        let result = build(codex: reading(percent: nil, weekPercent: nil, reason: "no session records found"))
-        XCTAssertEqual(result.unknown.map(\.agent), [.claude, .codex, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .agy])
-        XCTAssertEqual(result.unknown.first { $0.agent == .claude }?.reason,
-                       "no reading yet — a Claude session reports after its first reply")
-        XCTAssertEqual(result.unknown.first { $0.agent == .codex }?.reason, "no session records found")
-        XCTAssertEqual(result.unknown.first { $0.agent == .cursor }?.reason.isEmpty, false)
-        XCTAssertEqual(result.unknown.first { $0.agent == .grok }?.reason,
-                       "Grok runs on the Cursor plan, which publishes no quota locally — only a cap linkC sees in its terminal")
-        XCTAssertEqual(result.unknown.first { $0.agent == .opencode }?.reason,
-                       "OpenCode's free models publish no quota locally — only a cap linkC sees in its terminal")
-        XCTAssertEqual(result.unknown.first { $0.agent == .kilo }?.reason,
-                       "Kilo's free models publish no quota locally — only a cap linkC sees in its terminal")
-        XCTAssertEqual(result.unknown.first { $0.agent == .crush }?.reason,
-                       "Crush's free OpenRouter models publish no quota locally — only a cap linkC sees in its terminal")
-        XCTAssertEqual(result.unknown.first { $0.agent == .agy }?.reason.isEmpty, false)
+    func testAnExpiredCapLeavesTheWindowsShowing() {
+        let expired = AgentLimitStatus(
+            agent: .codex, reason: "usage cap", limitedAt: now.addingTimeInterval(-7200),
+            cooldownExpiresAt: now.addingTimeInterval(-60))
+        let result = build(codex: reading([window("5h", 12, resetsIn: hour)]), limits: [.codex: expired])
+        XCTAssertEqual(lines(result, .codex).map(\.text), ["12% · 1h"])
     }
 
-    func testTheHeadlineIsTheHighestLiveFiveHourPercentage() {
-        XCTAssertEqual(build(claude: reading(.claude, percent: 37), codex: reading(percent: 68)).headline, "68%")
-        XCTAssertNil(build().headline)
+    func testADisabledAgentHasNoRow() {
+        let result = build(
+            claude: reading([window("5h", 10, resetsIn: hour)], agent: .claude),
+            codex: reading([window("5h", 20, resetsIn: hour)]),
+            limits: [.cursor: cap(.cursor, clearsIn: 900), .agy: cap(.agy, clearsIn: 900)],
+            isEnabled: { ![.codex, .cursor].contains($0) })
+        XCTAssertEqual(result.rows.map(\.agent), [.claude, .agy])
     }
 
-    func testAReadingWithNoFiveHourWindowUsesTheWindowItHas() {
-        let result = build(codex: reading(percent: nil, weekPercent: 55))
-        XCTAssertEqual(row(result, .codex)?.text, "55% · resets 1d")
-        XCTAssertEqual(row(result, .codex)?.help, "pro · read 2m ago")
+    // MARK: - A cap outranks everything
+
+    func testACapOutranksTheWindows() {
+        let result = build(codex: reading([window("5h", 12, resetsIn: hour), window("7d", 91, resetsIn: day)]),
+                           limits: [.codex: cap(.codex, clearsIn: 2 * hour)])
+        let codex = lines(result, .codex)
+        XCTAssertEqual(codex.count, 1)
+        XCTAssertEqual(codex.first?.text, "⊘ limit · retry 2h")
+        XCTAssertNil(codex.first?.window)
+        XCTAssertNil(codex.first?.percent)
+        XCTAssertEqual(codex.first?.tone, .working)
+        XCTAssertEqual(codex.first?.isStale, false)
+        XCTAssertEqual(codex.first?.help,
+                       "usage cap · seen 1m ago · retry is linkC's own wait, not the provider's reset")
     }
 
-    func testAFiveHourWindowWithNoPercentageFallsBackToTheWindowThatHasOne() {
-        let usage = AgentUsage(
-            agent: .codex,
-            windows: [
-                UsageWindow(label: "5h", usedPercent: nil, tokens: nil, resetsAt: now.addingTimeInterval(3600)),
-                UsageWindow(label: "7d", usedPercent: 55, tokens: nil, resetsAt: now.addingTimeInterval(86_400)),
-            ],
-            planType: "pro",
-            observedAt: now.addingTimeInterval(-120),
-            unavailableReason: nil)
-        let result = build(codex: usage)
-        XCTAssertEqual(row(result, .codex)?.text, "55% · resets 1d")
-        XCTAssertEqual(row(result, .codex)?.help, "pro · read 2m ago")
+    func testACapOnAnAgentWithNoSourceIsItsOnlyLine() {
+        let result = build(limits: [.cursor: cap(.cursor, clearsIn: 900)])
+        XCTAssertEqual(lines(result, .cursor).map(\.text), ["⊘ limit · retry 15m"])
     }
 
-    func testARowCarriesItsFigureAsAPercent() {
-        XCTAssertEqual(row(build(codex: reading(percent: 37.4)), .codex)?.percent, 37)
+    /// agy limits one quota pool at a time: its hover says which, and a limit with no pool reads as before.
+    func testAnAgyCapNamesItsPoolInItsHelp() {
+        let gemini = AgentLimitStatus(
+            agent: .agy, reason: "quota exceeded", limitedAt: now.addingTimeInterval(-60),
+            cooldownExpiresAt: now.addingTimeInterval(900), pool: "gemini")
+        let line = lines(build(limits: [.agy: gemini]), .agy).first
+        XCTAssertEqual(line?.text, "⊘ limit · retry 15m")
+        XCTAssertEqual(line?.help.hasPrefix("Gemini pool: quota exceeded"), true)
+        XCTAssertEqual(lines(build(limits: [.agy: cap(.agy, clearsIn: 900)]), .agy).first?.help.hasPrefix("usage cap"), true)
     }
 
-    func testAFullWindowCarriesOneHundredPercent() {
-        let result = build(codex: reading(percent: 22, weekPercent: 100, weekResetsIn: 3 * 86_400))
-        XCTAssertEqual(row(result, .codex)?.percent, 100)
+    func testACapOutranksAFailedRead() {
+        let failed = AgentUsage.unavailable(.codex, reason: "rate-limit record could not be read", failed: true)
+        let result = build(codex: failed, limits: [.codex: cap(.codex, clearsIn: 900)])
+        XCTAssertEqual(lines(result, .codex).map(\.text), ["⊘ limit · retry 15m"])
     }
 
-    func testAWatchedCapHasNoPercent() {
-        let result = build(codex: reading(percent: 12), limits: [.codex: cap(.codex, clearsIn: 900)])
-        XCTAssertNil(row(result, .codex)?.percent)
+    // MARK: - A failed read reaches the screen
+
+    func testAFailedReadIsAnError() {
+        let failed = AgentUsage.unavailable(.codex, reason: "rate-limit record could not be read", failed: true)
+        let codex = lines(build(codex: failed), .codex)
+        XCTAssertEqual(codex.count, 1)
+        XCTAssertEqual(codex.first?.text, "× can't read usage")
+        XCTAssertEqual(codex.first?.tone, .error)
+        XCTAssertEqual(codex.first?.help, "rate-limit record could not be read")
+        XCTAssertNil(codex.first?.window)
+        XCTAssertNil(codex.first?.percent)
+        XCTAssertEqual(codex.first?.isStale, false)
     }
 }

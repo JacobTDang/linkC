@@ -244,8 +244,8 @@ extension AppModel {
     /// Live sessions, for the `projects` header's qualifier.
     var liveSessionCount: Int { sessions.count { $0.state != .ended } }
 
-    /// The inspector's usage block: a row per agent that reports something, the rest listed with
-    /// the reason they do not.
+    /// The inspector's usage block: a row per agent with something to show — its windows, a cap linkC
+    /// watched, or a failed read. An agent with none of those has no row.
     func usageRows(now: Date = Date()) -> UsageRows.Result {
         UsageRows.build(claude: coordinator?.claudeUsage, codex: codexUsage, limits: agentLimits,
                         isEnabled: preferences.agentModels.isEnabled, now: now)
