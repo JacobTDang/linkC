@@ -14,7 +14,8 @@ public struct CodeGraphLocation: Equatable, Sendable {
     /// Where `graphify extract --out <directory>` writes the graph.
     public var graph: URL { directory.appendingPathComponent("graphify-out/graph.json") }
     public var sidecar: URL { directory.appendingPathComponent("sidecar.json") }
-    /// Held while one process builds and asks the graph.
+    /// Held, briefly, while a call decides whether to build and swaps a finished build in: never while a build
+    /// runs or a question is asked.
     public var lock: URL { directory.appendingPathComponent("build.lock") }
     /// The graph in use, the folder `graph` is in.
     public var output: URL { directory.appendingPathComponent("graphify-out", isDirectory: true) }
