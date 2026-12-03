@@ -1,0 +1,12 @@
+ ▐▛███▜▌   Claude Code v2.1.335
+▝▜█████▛▘  ~/Projects/linkC
+  ▘▘ ▝▝
+
+> /remote-control linkC · Claude
+
+  ⎿  Remote Control requires a claude.ai subscription. Run `claude auth login` to sign in with your claude.ai account.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────╮
+│ >                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+  ⏵⏵ bypass permissions on (shift+tab to cycle)                                       /rc failed

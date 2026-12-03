@@ -1,0 +1,19 @@
+ ▐▛███▜▌   Claude Code v2.1.335
+▝▜█████▛▘  ~/Projects/linkC
+  ▘▘ ▝▝
+
+> /remote-control linkC · Claude
+
+⏺ Done. Ran the checks and they pass.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────╮
+│ >                                                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+  main ✱ ↑2 · linkC
+  Opus 4.7 · ctx 38% used · 5h 21% · 7d 9%
+  ◐ relay tests running · 2m 10s
+  3 background tasks · 1 subagent
+  ~/Projects/linkC · remote-control
+  usage resets in 3h 12m
+  ⏵⏵ bypass permissions on (shift+tab to cycle)
+  ? for shortcuts                                                                            /rc

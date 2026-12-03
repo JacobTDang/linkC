@@ -240,6 +240,9 @@ public final class MCPServer: Sendable {
     /// Where `linkc_handoff` leaves its requests for linkC.
     public let handoffRequests: OpenRequestStore
     public let handoffAnswerWait: HandoffAnswerWait
+    /// Where `linkc_remote_control` leaves its requests for linkC, and how long it waits for the answer.
+    public let remoteControlRequests: OpenRequestStore
+    public let remoteControlAnswerWait: HandoffAnswerWait
 
     /// Tools an unidentified caller may still use.
     public static let readOnlyTools: Set<String> = [
@@ -302,7 +305,9 @@ public final class MCPServer: Sendable {
         },
         knownProjects: KnownProjectsFile = .applicationSupport,
         handoffRequests: OpenRequestStore = .handoffApplicationSupport,
-        handoffAnswerWait: HandoffAnswerWait = .standard
+        handoffAnswerWait: HandoffAnswerWait = .standard,
+        remoteControlRequests: OpenRequestStore = .remoteControlApplicationSupport,
+        remoteControlAnswerWait: HandoffAnswerWait = HandoffAnswerWait(timeout: RemoteControl.answerTimeout)
     ) {
         self.workspaceRoot = (workspaceRoot as NSString).standardizingPath
         self.store = store ?? BlackboardStore(workspaceRoot: workspaceRoot)
@@ -323,6 +328,8 @@ public final class MCPServer: Sendable {
         self.knownProjects = knownProjects
         self.handoffRequests = handoffRequests
         self.handoffAnswerWait = handoffAnswerWait
+        self.remoteControlRequests = remoteControlRequests
+        self.remoteControlAnswerWait = remoteControlAnswerWait
     }
 
     /// The project a tool's `project` argument names, or nil when the call has none and so acts on
@@ -831,6 +838,11 @@ public final class MCPServer: Sendable {
                     ],
                     "required": ["to"]
                 ]
+            ],
+            [
+                "name": "linkc_remote_control",
+                "description": "Turn on Claude Code's Remote Control in every Claude Code session linkC runs, so you can drive them from claude.ai or the Claude app on another device. Takes no arguments. Each session is named \"<project> · <session title>\" (the project alone when it has no title), as it reads in linkC's panel. linkC types /remote-control into each idle session, answers the one-time confirmation dialog the first time, and reads the session's screen for the result. It can reach only sessions in linkC's own terminals, not Claude Code started anywhere else. Returns one line per session. A session that is still busy is listed as in progress: linkC types into it once it is idle and posts a notice if that fails.",
+                "inputSchema": ["type": "object", "properties": [:]]
             ]
         ]
         return successResponse(id: id, result: ["tools": tools])
@@ -1555,6 +1567,9 @@ public final class MCPServer: Sendable {
 
             case "linkc_handoff":
                 return try handleHandoff(id: id, args: args)
+
+            case "linkc_remote_control":
+                return handleRemoteControl(id: id)
 
             default:
                 return errorResponse(id: id, code: -32601, message: "Unknown tool: \(name)")
@@ -2948,7 +2963,7 @@ public final class MCPServer: Sendable {
         toolResultResponse(id: id, text: error.localizedDescription, isError: true)
     }
 
-    private func toolResultResponse(id: Any?, text: String, isError: Bool = false) -> Data? {
+    func toolResultResponse(id: Any?, text: String, isError: Bool = false) -> Data? {
         var result: [String: Any] = [
             "content": [
                 [

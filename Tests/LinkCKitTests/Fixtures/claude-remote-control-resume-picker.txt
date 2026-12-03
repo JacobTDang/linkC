@@ -1,0 +1,19 @@
+ ▐▛███▜▌   Claude Code v2.1.335
+▝▜█████▛▘  ~/Projects/linkC
+  ▘▘ ▝▝
+
+> /remote-control linkC · Claude
+
+⏺ Done. Ran the checks and they pass.
+
+────────────────────────────────────────────────────────────────────────────────────────────────
+ Resume Session
+
+ ❯ Fix the flaky relay test
+     2 hours ago · main
+   Add the remote control tool
+     3 hours ago · main
+   Trim the README
+     4 hours ago · main
+
+  Enter to select · Esc to cancel

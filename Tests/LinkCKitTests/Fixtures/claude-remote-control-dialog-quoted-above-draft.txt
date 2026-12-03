@@ -1,0 +1,14 @@
+ ▐▛███▜▌   Claude Code v2.1.335
+▝▜█████▛▘  ~/Projects/linkC
+  ▘▘ ▝▝
+
+> /remote-control linkC · Claude
+
+⏺ The first run asks:
+  ❯ 1. Enable Remote Control  Opens a secure connection to claude.ai.
+    2. Never mind             You can always enable it later with /remote-control.
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────╮
+│ > what does Never mind do                                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────╯
+  ⏵⏵ bypass permissions on (shift+tab to cycle)

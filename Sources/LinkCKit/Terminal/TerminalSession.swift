@@ -268,7 +268,7 @@ public final class TerminalSession {
     static let pasteSettleMilliseconds = 300
 
     enum InputStep: Equatable {
-        case text(String), pasteStart, pasteEnd, wait(milliseconds: Int), submit
+        case text(String), pasteStart, pasteEnd, wait(milliseconds: Int), submit, keys(String)
     }
 
     static func inputPlan(for text: String, negotiatedPaste: Bool) -> [InputStep] {
@@ -283,6 +283,17 @@ public final class TerminalSession {
                     .wait(milliseconds: pasteSettleMilliseconds), .submit]
         }
         return [.text(trimmed), .wait(milliseconds: pasteSettleMilliseconds), .submit]
+    }
+
+    /// Where `keyPlan` pauses between two keys.
+    static let keyGapMilliseconds = 50
+
+    /// Each key on its own, with a gap before the next: no settle and no Return, since a key answers a
+    /// dialog and a Return after it would land on whatever the dialog shows next.
+    static func keyPlan(for keys: [String]) -> [InputStep] {
+        keys.enumerated().flatMap { index, key -> [InputStep] in
+            index == 0 ? [.keys(key)] : [.wait(milliseconds: keyGapMilliseconds), .keys(key)]
+        }
     }
 
     private static let bracketedPasteStart: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x30, 0x7e]
@@ -319,11 +330,28 @@ public final class TerminalSession {
         if case .text(let raw) = plan.first, raw.contains("\n") {
             NSLog("linkC: session %@ has not negotiated bracketed paste; sending raw multi-line text", id)
         }
+        queue(plan)
+        return true
+    }
+
+    private func queue(_ plan: [InputStep]) {
         let previous = runningPlan
         runningPlan = Task { @MainActor in
             await previous?.value
             await self.executeInputPlan(plan)
         }
+    }
+
+    /// Presses `keys` in the child, one after another, with no Return added: an answer to a dialog, not a
+    /// message. Queued behind whatever this session is already sending, like `sendInput`. Returns whether
+    /// the child was alive and the keys were queued to it.
+    @discardableResult
+    public func sendKeys(_ keys: [String]) -> Bool {
+        guard liveness.withLock({ $0 }) else {
+            NSLog("linkC: session %@ dropped keys — child process is not running", id)
+            return false
+        }
+        queue(Self.keyPlan(for: keys))
         return true
     }
 
@@ -359,6 +387,7 @@ public final class TerminalSession {
             case .pasteStart: view.send(data: Self.bracketedPasteStart[...])
             case .pasteEnd: view.send(data: Self.bracketedPasteEnd[...])
             case .submit: view.send(txt: "\r")
+            case .keys(let sequence): view.send(txt: sequence)
             case .wait: preconditionFailure("wait must be executed asynchronously")
             }
         }
@@ -381,6 +410,27 @@ public final class TerminalSession {
             }
         }
         return ScreenSnapshot(rows: rows)
+    }
+
+    /// The rows of `screenSnapshot()`, one for one, with every character drawn dim blanked and every empty cell a
+    /// space: the example an empty prompt box shows is not text anyone typed. The CLI draws a draft, a pasted chip
+    /// and the caret plain (the caret is the terminal's own cursor), so only dim is left out. Each character is read
+    /// through the terminal, which keeps the ones outside the basic plane and the clusters the snapshot shows as
+    /// blanks. Not a snapshot, and
+    /// not counted as a screen read: it is for the one check that has to tell a draft from the example.
+    public func plainRows() -> [String] {
+        guard let view = _terminalView else { return [] }
+        let terminal = view.getTerminal()
+        var rows: [String] = []
+        for row in 0..<terminal.rows {
+            guard let line = terminal.getLine(row: row),
+                  !line.translateToString(trimRight: true).trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            rows.append(line.translateToString(trimRight: true) { cell in
+                let character = terminal.getCharacter(for: cell)
+                return character == "\0" || cell.attribute.style.contains(.dim) ? " " : character
+            })
+        }
+        return rows
     }
 
     /// How many times the buffer has been turned into rows — what a test asserts a sweep keeps to
