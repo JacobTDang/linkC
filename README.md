@@ -261,8 +261,9 @@ own), and nothing is written into the repository. A graph is built by a backgrou
 priority, so a call never holds the session up for a whole build. With no graph yet, a call waits for the
 build up to 20 seconds, then says the graph is still being built and the agent searches meanwhile. A graph
 that is behind the commit or working tree answers at once, its first line saying it is being rebuilt. The
-working tree counts only files Graphify reads: code files, and nothing under a dot-folder such as `.omc` or
-`.claude`. A build that fails is reported once, as an error with Graphify's own output, and the next call starts
+working tree counts only files Graphify reads: code files, package manifests (`pyproject.toml`, `Cargo.toml`,
+`go.mod`, `pom.xml`), and scripts that start with `#!`. Graphify reads `.github/` and `.claude/` too, so they
+count; `.git`, `.build`, `.omc`, `.superpowers`, `.claude/worktrees` and the files git ignores do not. A build that fails is reported once, as an error with Graphify's own output, and the next call starts
 another. The project must be in a git repository. An answer is cut at 12,000 characters, with a last line
 saying how much was left out, and `budget` is 1 to 8000 tokens. Every answer starts with the commit the graph
 covers, whether it includes uncommitted changes, and how old it is: edits made after that are not in it, and

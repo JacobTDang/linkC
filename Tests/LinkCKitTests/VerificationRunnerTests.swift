@@ -37,6 +37,7 @@ final class ScriptedGit: GitInspecting, @unchecked Sendable {
         saw(workspace)
         return lock.withLock { statuses.count > 1 ? statuses.removeFirst() : statuses[0] }
     }
+    func statusPorcelainListingUntrackedFiles(in workspace: URL) throws -> String { try statusPorcelain(in: workspace) }
     func resolveCommit(_ rev: String, in workspace: URL) throws -> String { rev }
     func isAncestor(_ ancestor: String, of descendant: String, in workspace: URL) throws -> Bool {
         saw(workspace)

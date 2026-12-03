@@ -68,6 +68,23 @@ final class GitClientTests: XCTestCase {
         XCTAssertEqual(try git.modifiedFiles(in: repo), ["café-naïve.swift"])
     }
 
+    /// A new folder is one `?? folder/` line unless asked otherwise; asked, git lists each file in it and leaves out
+    /// the ones the repository ignores, which a caller walking the folder itself could not tell.
+    func testStatusCanListEachUntrackedFileInsteadOfItsFolderAndLeavesOutTheIgnoredOnes() throws {
+        try write("a", "Feature/a.swift")
+        try write("b", "Feature/b.swift")
+        try write("c", "Feature/build/x.swift")
+        XCTAssertEqual(try git.statusPorcelain(in: repo), "?? Feature/")
+        let listed = try git.statusPorcelainListingUntrackedFiles(in: repo).split(separator: "\n").map(String.init).sorted()
+        XCTAssertEqual(listed, ["?? Feature/a.swift", "?? Feature/b.swift"])
+    }
+
+    /// linkC's own `.linkc` state is no change in the project, listed or not.
+    func testListingUntrackedFilesLeavesOutLinkcsOwnFolder() throws {
+        try write("x", ".linkc/inbox.json")
+        XCTAssertEqual(try git.statusPorcelainListingUntrackedFiles(in: repo), "")
+    }
+
     /// `git status` refreshes the index and so takes `index.lock`, which would fail an agent's own commit that
     /// lands at the same moment: status asks for no optional locks.
     func testStatusTakesNoOptionalLocks() throws {

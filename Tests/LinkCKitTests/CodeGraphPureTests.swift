@@ -89,11 +89,30 @@ final class CodeGraphPureTests: XCTestCase {
         }
     }
 
-    func testNothingUnderADotFolderIsCovered() {
-        for path in [".omc/state.json", ".superpowers/plan.swift", ".claude/hooks/run.py", ".build/debug/x.swift", ".git/hooks/pre-commit.sh", "Sources/.cache/x.swift", ".linkc/inbox.json"] {
+    /// Graphify reads these by name, whatever their extension: `PACKAGE_MANIFEST_NAMES` in `manifest_ingest.py`.
+    func testPackageManifestsAreCoveredByName() {
+        for path in ["pyproject.toml", "svc/Cargo.toml", "go.mod", "java/pom.xml", "apm.yml", "Package.swift", "web/package.json", "CARGO.TOML"] {
+            XCTAssertTrue(CodeGraphWorkingTree.isIndexed(path), path)
+        }
+        for path in ["rustfmt.toml", "go.sum", "settings.xml", "mod.go.txt"] {
             XCTAssertFalse(CodeGraphWorkingTree.isIndexed(path), path)
         }
-        XCTAssertTrue(CodeGraphWorkingTree.isIndexed("Sources/not.hidden/x.swift"))
+    }
+
+    /// Folders that hold no project code: git's own, build output, and the state tools keep (`.omc`, `.superpowers`),
+    /// besides the ones Graphify skips itself.
+    func testFoldersThatHoldNoProjectCodeAreNotCovered() {
+        for path in [".omc/state.json", ".superpowers/plan.swift", ".build/debug/x.swift", ".git/hooks/pre-commit.sh", "Sources/.cache/x.swift",
+                     ".claude/worktrees/task/a.swift", ".worktrees/code-graph/a.swift", ".venv/lib/x.py", ".idea/plugin.py", "pkg/.omc/a.json"] {
+            XCTAssertFalse(CodeGraphWorkingTree.isIndexed(path), path)
+        }
+    }
+
+    /// Graphify indexes the other dot-folders, a project's workflows and tool settings among them.
+    func testDotFoldersGraphifyReadsAreCovered() {
+        for path in [".github/workflows/ci.yml", ".claude/hooks/run.py", ".claude/settings.json", ".circleci/config.yml", "Sources/.hidden/x.swift"] {
+            XCTAssertTrue(CodeGraphWorkingTree.isIndexed(path), path)
+        }
     }
 
     // MARK: - What an answer reads like

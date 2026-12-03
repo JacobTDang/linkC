@@ -1,8 +1,9 @@
 import Foundation
 
 /// Which changes in the working tree can change the graph, and the stamps that tell them apart. The graph is
-/// built from the files Graphify reads, so a change to any other file, or to one under a dot-folder (`.omc`,
-/// `.claude`, `.build`, ...) that tools rewrite all day, must not make the graph look behind.
+/// built from the files Graphify reads, so a change to any other file, or to one in a folder that holds no project
+/// code but that tools rewrite all day (`.omc`, `.build`, ...), must not make the graph look behind. Git lists the
+/// changes and leaves out what the repository ignores.
 enum CodeGraphWorkingTree {
     /// The extensions of the files Graphify reads for a code graph: `CODE_EXTENSIONS` in
     /// `graphify/detect.py` of Graphify 0.9.125, lowercased (Graphify matches a file's lowercased suffix).
@@ -18,11 +19,25 @@ enum CodeGraphWorkingTree {
         ".vbproj", ".vh", ".vue", ".xaml", ".yaml", ".yml", ".zig"
     ]
 
-    /// Folders Graphify never reads, whatever they hold: the plain names in `_SKIP_DIRS` of
-    /// `graphify/detect.py` (Graphify 0.9.125). Dot-folders are skipped by their dot, not listed.
+    /// Package manifests Graphify reads by name, whatever their extension: `PACKAGE_MANIFEST_NAMES` in
+    /// `graphify/manifest_ingest.py` (Graphify 0.9.125), lowercased. The ones with a code extension are covered
+    /// by `codeExtensions` as well.
+    static let packageManifests: Set<String> = ["apm.yml", "apm.yaml", "pyproject.toml", "cargo.toml", "go.mod", "pom.xml"]
+
+    /// Folders Graphify never reads, whatever they hold: the plain names in `_SKIP_DIRS` of `graphify/detect.py`
+    /// (Graphify 0.9.125).
     static let skippedFolders: Set<String> = [
         "venv", "node_modules", "__pycache__", "dist", "build", "target", "site-packages", "lib64", "graphify-out",
         "lcov-report", "visual-tests", "visual-test", "__snapshots__", "storybook-static", "dist-protected"
+    ]
+
+    /// Dot-folders that hold no project code: the dot-folders in Graphify's `_SKIP_DIRS` (caches, editor and tool
+    /// state, `.git`, `.worktrees`), and `.build`, `.omc` and `.superpowers`, which tools here rewrite constantly.
+    /// Every other dot-folder, `.github` and `.claude` among them, is read by Graphify and so counts.
+    static let skippedDotFolders: Set<String> = [
+        ".git", ".build", ".omc", ".superpowers", ".worktrees", ".venv", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+        ".tox", ".nox", ".eggs", ".next", ".nuxt", ".turbo", ".angular", ".idea", ".cache", ".parcel-cache", ".svelte-kit",
+        ".terraform", ".serverless", ".graphify", ".obsidian", ".smart-env"
     ]
 
     /// Files Graphify never reads: `_SKIP_FILES` of `graphify/detect.py` (Graphify 0.9.125).
@@ -31,42 +46,45 @@ enum CodeGraphWorkingTree {
         "composer.lock", "go.sum", "go.work.sum"
     ]
 
-    /// Whether Graphify reads `path`, relative to the repository's top: a code file outside every dot-folder
-    /// and every folder it skips.
+    /// Whether Graphify reads `path`, relative to the repository's top, going by its name alone: a package manifest,
+    /// or a file with a code extension, outside every folder it skips. An extensionless script is `isScript`'s to say.
     static func isIndexed(_ path: String) -> Bool {
         let parts = path.split(separator: "/").map(String.init)
         guard let name = parts.last, !isSkipped(folders: parts.dropLast()), !skippedFiles.contains(name) else { return false }
-        return codeExtensions.contains("." + (name as NSString).pathExtension.lowercased())
+        return packageManifests.contains(name.lowercased()) || codeExtensions.contains("." + (name as NSString).pathExtension.lowercased())
     }
 
+    /// A folder is skipped when it is one of those above, or a `worktrees` folder inside a dot-folder
+    /// (`.claude/worktrees`), as Graphify does.
     private static func isSkipped(folders: ArraySlice<String>) -> Bool {
-        folders.contains { $0.hasPrefix(".") || skippedFolders.contains($0) }
+        var parent = ""
+        for folder in folders {
+            if skippedFolders.contains(folder) || skippedDotFolders.contains(folder) { return true }
+            if folder == "worktrees", parent.hasPrefix(".") { return true }
+            parent = folder
+        }
+        return false
     }
 
-    /// The stamps of the files `git status --porcelain` names that Graphify reads. A new folder shows there as one
-    /// `folder/` line, so the stamps of the files inside it come instead, as far as Graphify would read them.
+    /// The stamps of the files `git status --porcelain` names that Graphify reads. An extensionless file counts when
+    /// it starts with a shebang (Graphify reads it as a script), or when it is gone and cannot be told.
     static func stamps(ofModified paths: [String], in repositoryTop: URL) throws -> [String] {
-        try paths.flatMap { try stamps(of: $0, in: repositoryTop) }
+        try paths.compactMap { path in
+            try isIndexed(path) || isScript(path, in: repositoryTop) ? try stamp(of: path, in: repositoryTop) : nil
+        }
     }
 
-    private static func stamps(of path: String, in repositoryTop: URL) throws -> [String] {
+    private static func isScript(_ path: String, in repositoryTop: URL) throws -> Bool {
+        let parts = path.split(separator: "/").map(String.init)
+        guard let name = parts.last, (name as NSString).pathExtension.isEmpty,
+              !isSkipped(folders: parts.dropLast()), !skippedFiles.contains(name) else { return false }
+        let file = repositoryTop.appendingPathComponent(path)
         var isDirectory: ObjCBool = false
-        let absolute = repositoryTop.appendingPathComponent(path).path
-        guard FileManager.default.fileExists(atPath: absolute, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return isIndexed(path) ? [try stamp(of: path, in: repositoryTop)] : []
-        }
-        guard !isSkipped(folders: path.split(separator: "/").map(String.init)[...]),
-              let enumerator = FileManager.default.enumerator(atPath: absolute) else { return [] }
-        var files: [String] = []
-        while let entry = enumerator.nextObject() as? String {
-            let name = (entry as NSString).lastPathComponent
-            if enumerator.fileAttributes?[.type] as? FileAttributeType == .typeDirectory {
-                if isSkipped(folders: [name]) { enumerator.skipDescendants() }
-            } else if isIndexed((path as NSString).appendingPathComponent(entry)) {
-                files.append((path as NSString).appendingPathComponent(entry))
-            }
-        }
-        return try files.sorted().map { try stamp(of: $0, in: repositoryTop) }
+        guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory) else { return true }
+        guard !isDirectory.boolValue else { return false }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        return try handle.read(upToCount: 2) == Data("#!".utf8)
     }
 
     /// `path` with its size and modification time, or "missing" when it was deleted.

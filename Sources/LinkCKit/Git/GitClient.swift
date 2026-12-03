@@ -8,6 +8,9 @@ public protocol GitInspecting: Sendable {
     func resolveCommit(_ rev: String, in workspace: URL) throws -> String
     /// `git status --porcelain` with linkC's own `.linkc` directory excluded.
     func statusPorcelain(in workspace: URL) throws -> String
+    /// `statusPorcelain` with each untracked file on a line of its own, not folded into its folder, and the
+    /// files the repository ignores left out.
+    func statusPorcelainListingUntrackedFiles(in workspace: URL) throws -> String
     func isAncestor(_ ancestor: String, of descendant: String, in workspace: URL) throws -> Bool
     /// Which of `paths` differ between the two commits.
     func changedFiles(_ paths: [String], from: String, to: String, in workspace: URL) throws -> [String]
@@ -124,6 +127,11 @@ public struct GitClient: GitInspecting {
     /// names a path as it is spelled instead of as an escaped, quoted string when it has non-ASCII characters.
     public func statusPorcelain(in workspace: URL) throws -> String {
         try output(["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain", "--", ".", ":(exclude).linkc"], in: workspace)
+    }
+
+    public func statusPorcelainListingUntrackedFiles(in workspace: URL) throws -> String {
+        try output(["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all",
+                    "--", ".", ":(exclude).linkc"], in: workspace)
     }
 
     public func isAncestor(_ ancestor: String, of descendant: String, in workspace: URL) throws -> Bool {

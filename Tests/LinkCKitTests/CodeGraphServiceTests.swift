@@ -369,12 +369,12 @@ final class CodeGraphServiceTests: XCTestCase {
         XCTAssertEqual(builds.started.count, 3)
     }
 
-    /// Git lists a new folder as one `?? folder/` line, however many files it holds and whichever is edited.
+    /// Git is asked to list each untracked file, so an edit to one file in a new folder is seen as that file's.
     func testEditingAFileInAnUntrackedFolderRebuildsTheGraph() throws {
         let folder = root.appendingPathComponent("Feature", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try "a".write(to: folder.appendingPathComponent("x.swift"), atomically: true, encoding: .utf8)
-        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: ["?? Feature/"]))
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: ["?? Feature/x.swift"]))
         _ = try ask(service)
         _ = try ask(service)
         XCTAssertEqual(builds.started.count, 1)
@@ -406,7 +406,7 @@ final class CodeGraphServiceTests: XCTestCase {
         let rewritten = [root.appendingPathComponent("notes.md"), root.appendingPathComponent(".omc/state.json"),
                          root.appendingPathComponent("Feature/data.txt"), root.appendingPathComponent("Feature/.cache/x.swift")]
         for file in rewritten { try "one".write(to: file, atomically: true, encoding: .utf8) }
-        let status = "?? notes.md\n?? .omc/\n?? Feature/\n M .claude/settings.json"
+        let status = "?? notes.md\n?? .omc/state.json\n?? Feature/data.txt\n?? Feature/.cache/x.swift\n M .claude/worktrees/task/a.swift"
         let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [status]))
         let first = try ask(service)
         XCTAssertFalse(first.contains("uncommitted"), "nothing graphify reads is uncommitted: \(first)")
@@ -416,6 +416,65 @@ final class CodeGraphServiceTests: XCTestCase {
         XCTAssertEqual(builds.started.count, 1)
         XCTAssertEqual(try CodeGraphSidecar.read(at: location().sidecar)?.fingerprint, "")
         XCTAssertFalse(again.contains("uncommitted"), again)
+    }
+
+    func testEditingAFileUnderOmcCausesNoRebuild() throws {
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".omc"), withIntermediateDirectories: true)
+        let state = root.appendingPathComponent(".omc/state.json")
+        try "{}".write(to: state, atomically: true, encoding: .utf8)
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: ["?? .omc/state.json"]))
+        _ = try ask(service)
+        try "{\"edited\": true}".write(to: state, atomically: true, encoding: .utf8)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 1)
+    }
+
+    /// Graphify indexes a project's workflows and tool settings, so an edit to one makes the graph stale.
+    func testEditingAWorkflowUnderDotGithubMakesTheGraphStale() throws {
+        let workflow = root.appendingPathComponent(".github/workflows/ci.yml")
+        try FileManager.default.createDirectory(at: workflow.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "on: push".write(to: workflow, atomically: true, encoding: .utf8)
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [" M .github/workflows/ci.yml"]))
+        _ = try ask(service)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 1)
+        try "on: [push, pull_request]".write(to: workflow, atomically: true, encoding: .utf8)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
+    }
+
+    /// Graphify reads package manifests whatever their extension.
+    func testEditingAPackageManifestMakesTheGraphStale() throws {
+        let manifest = root.appendingPathComponent("pyproject.toml")
+        try "[project]".write(to: manifest, atomically: true, encoding: .utf8)
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [" M pyproject.toml"]))
+        _ = try ask(service)
+        try "[project]\nname = \"x\"".write(to: manifest, atomically: true, encoding: .utf8)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
+    }
+
+    /// Graphify reads an extensionless file that starts with a shebang as code; any other extensionless file is not.
+    func testEditingAnExtensionlessScriptMakesTheGraphStaleButAnExtensionlessTextFileDoesNot() throws {
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("bin"), withIntermediateDirectories: true)
+        let script = root.appendingPathComponent("bin/tool")
+        let makefile = root.appendingPathComponent("Makefile")
+        try "#!/bin/sh\necho one\n".write(to: script, atomically: true, encoding: .utf8)
+        try "all:\n".write(to: makefile, atomically: true, encoding: .utf8)
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [" M bin/tool\n M Makefile"]))
+        _ = try ask(service)
+        try "all:\n\techo more\n".write(to: makefile, atomically: true, encoding: .utf8)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 1, "an extensionless file with no shebang is not code")
+        try "#!/bin/sh\necho two, longer\n".write(to: script, atomically: true, encoding: .utf8)
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
+    }
+
+    /// A deleted extensionless file cannot be read for a shebang, so it counts: it may have been a script.
+    func testADeletedExtensionlessFileCounts() throws {
+        let text = try ask(codeGraph(git: ScriptedGit(heads: [head], statuses: [" D bin/old-tool"])))
+        XCTAssertTrue(text.contains(" plus uncommitted changes, "), text)
     }
 
     func testAModifiedFileThatWasDeletedIsStampedAsMissingNotAnError() throws {
