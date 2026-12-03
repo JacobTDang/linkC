@@ -20,9 +20,11 @@ struct InspectorView: View {
                         Text(cache).foregroundStyle(Theme.textTertiary).padding(.horizontal, 6)
                     }
                 }
-                TUISectionHeader(title: content.usageTitle)
-                // By position: a meter's id is its label, and two meters can share one.
-                ForEach(Array(content.usage.enumerated()), id: \.offset) { MeterLine(meter: $0.element) }
+                if !content.usage.isEmpty {
+                    TUISectionHeader(title: content.usageTitle)
+                    // By position: a meter's id is its label, and two meters can share one.
+                    ForEach(Array(content.usage.enumerated()), id: \.offset) { MeterLine(meter: $0.element) }
+                }
                 if !content.tasks.isEmpty {
                     TUISectionHeader(title: content.tasksTitle)
                     ForEach(content.tasks) { task in

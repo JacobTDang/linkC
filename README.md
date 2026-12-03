@@ -52,9 +52,10 @@ model and what it is doing; its **context**, how full it is and when the prompt 
 agent's **usage**, one meter per plan window; its **tasks**; and **in this repo**, the agent cards of
 every session in that session's repo, its worktrees included, one line each with what needs you
 first. Click a row to go to that session.
-With no session selected it shows every agent's usage and the open tasks across your projects.
-**▐** at the right of the hint bar turns the inspector on or off. In a panel too narrow to leave the
-terminal 80 columns beside it, **▐** opens the inspector over the terminal's right edge instead.
+With no session selected it shows the usage of each agent that has some to show, and the open tasks
+across your projects. **▐** at the right of the hint bar turns the inspector on or off. In a panel
+too narrow to leave the terminal 80 columns beside it, **▐** opens the inspector over the terminal's
+right edge instead.
 
 The hint bar along the bottom names what has the keyboard (**TERM**, **PROMPT**, **BOARD** or
 **SCREEN**) and lists linkC's shortcuts for it, dropping hints from the right when the panel is
@@ -282,12 +283,14 @@ posting, and linkC tells you so.
 
 ### Usage and limits
 
-The inspector shows what each agent has left, including its 5-hour and 7-day windows where the
-agent reports one: its **usage** block covers the selected session's agent, or every agent when
-no session is selected. linkC reads Claude Code's 5-hour and 7-day limits from the status line it
-adds to each Claude Code session, and Codex usage from session files under `~/.codex/sessions` —
-none of it leaves your machine. Cursor Agent, Grok, OpenCode and Antigravity don't keep local usage records, so linkC can
-only show a limit for them once the limit message actually appears in the terminal.
+The inspector shows what each agent has left, including its 5-hour and 7-day windows where the agent
+reports one: its **usage** block covers the selected session's agent, or each agent that has
+something to show when no session is selected. linkC reads Claude Code's 5-hour and 7-day limits
+from the status line it adds to each Claude Code session, and Codex usage from session files under
+`~/.codex/sessions` — none of it leaves your machine. If you have a status line of your own, linkC
+runs it behind its own: yours still shows, and linkC reads the usage it reports. Cursor Agent, Grok,
+OpenCode and Antigravity don't keep local usage records, so linkC can only show a limit for them
+once the limit message actually appears in the terminal. An agent with nothing to show has no row.
 Antigravity's quota comes in two pools, Gemini and Claude/GPT, and linkC limits only the pool that
 ran out: with the Gemini pool spent, agy can still run Claude Opus or Sonnet. Your own agy sessions
 open on agy's default tier model so linkC knows which pool they draw on.

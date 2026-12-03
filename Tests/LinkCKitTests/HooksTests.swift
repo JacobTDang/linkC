@@ -319,45 +319,156 @@ final class SettingsComposerTests: XCTestCase {
         XCTAssertFalse(command.contains("4242"))
     }
 
-    func testComposeKeepsTheUsersOwnStatusLine() throws {
-        let statusLine = try composedStatusLine(user: #"{"statusLine": {"type": "command", "command": "~/.claude/sl.sh"}}"#)
-        XCTAssertEqual(statusLine?["command"] as? String, "~/.claude/sl.sh")
+    /// What a launch gets when a layer sets its own status line: linkC's writer, then the user's
+    /// command, fed the same line, in a group of its own on lines of its own.
+    private func passedThrough(_ userCommand: String) -> String {
+        SettingsComposer.statusLineCommand(writingTo: statusFile) + #"; { printf '%s\n' "$l"; } 2>/dev/null | {"# + "\n" + userCommand + "\n}"
     }
 
-    func testComposeKeepsTheProjectsOwnStatusLine() throws {
+    /// Golden: the CLI's status JSON goes into the session's file first, then the user's own command
+    /// runs on the same input, so their status line looks and works as it does without linkC. Every
+    /// other key of their `statusLine` is kept.
+    func testComposeWrapsTheUsersOwnStatusLineAndKeepsItsOtherKeys() throws {
+        let statusLine = try XCTUnwrap(try composedStatusLine(
+            user: #"{"statusLine": {"type": "command", "command": "X", "padding": 2}}"#))
+        XCTAssertEqual(statusLine["type"] as? String, "command")
+        XCTAssertEqual(statusLine["padding"] as? Int, 2)
+        XCTAssertEqual(statusLine["command"] as? String, #"""
+            { IFS= read -r l; [ -z "$l" ] || printf '%s\n' "$l" >'/Users/x/Library/Application Support/linkC/status-lines/S1.line'; } 2>/dev/null; { printf '%s\n' "$l"; } 2>/dev/null | {
+            X
+            }
+            """#)
+    }
+
+    func testComposeWrapsTheProjectsOwnStatusLine() throws {
         let statusLine = try composedStatusLine(project: #"{"statusLine": {"type": "command", "command": "./sl.sh"}}"#)
-        XCTAssertEqual(statusLine?["command"] as? String, "./sl.sh")
+        XCTAssertEqual(statusLine?["command"] as? String, passedThrough("./sl.sh"))
     }
 
-    /// Claude applies the project's local settings itself, under `--settings`: a status line
-    /// linkC added would override the user's, so it adds none.
-    func testComposeAddsNoStatusLineWhenTheProjectsLocalSettingsHaveOne() throws {
-        XCTAssertNil(try composedStatusLine(local: #"{"statusLine": {"type": "command", "command": "./mine.sh"}}"#))
+    /// Claude applies the project's local settings itself, under `--settings`: the status line
+    /// linkC writes beats it, so linkC's has to run it.
+    func testComposeWrapsTheProjectsLocalStatusLine() throws {
+        let statusLine = try composedStatusLine(local: #"{"statusLine": {"type": "command", "command": "./mine.sh"}}"#)
+        XCTAssertEqual(statusLine?["command"] as? String, passedThrough("./mine.sh"))
     }
 
-    func testDefinesStatusLineLooksAtEveryLayerAndFailsLoudOnBadJSON() throws {
-        let own = Data(#"{"statusLine": {"type": "command", "command": "x"}}"#.utf8)
-        XCTAssertFalse(try SettingsComposer.definesStatusLine(user: nil, project: nil, projectLocal: nil))
-        XCTAssertTrue(try SettingsComposer.definesStatusLine(user: own, project: nil, projectLocal: nil))
-        XCTAssertTrue(try SettingsComposer.definesStatusLine(user: nil, project: own, projectLocal: nil))
-        XCTAssertTrue(try SettingsComposer.definesStatusLine(user: nil, project: nil, projectLocal: own))
-        XCTAssertThrowsError(try SettingsComposer.definesStatusLine(user: nil, project: nil, projectLocal: Data("{".utf8)))
+    /// The CLI applies project local over project over user. The statusLine of the highest layer that
+    /// sets one is the one passed through, whole: nothing of a lower layer's is mixed into it.
+    func testTheHighestLayerWithAStatusLineIsTheOnePassedThrough() throws {
+        let user = #"{"statusLine": {"type": "command", "command": "user", "padding": 1}}"#
+        let project = #"{"statusLine": {"type": "command", "command": "project"}}"#
+        let local = #"{"statusLine": {"type": "command", "command": "local"}}"#
+
+        XCTAssertEqual(try composedStatusLine(user: user, project: project, local: local)?["command"] as? String, passedThrough("local"))
+        XCTAssertEqual(try composedStatusLine(user: user, project: project)?["command"] as? String, passedThrough("project"))
+        XCTAssertEqual(try composedStatusLine(user: user, local: local)?["command"] as? String, passedThrough("local"))
+        let projectOverUser = try XCTUnwrap(try composedStatusLine(user: user, project: project))
+        XCTAssertNil(projectOverUser["padding"], "a lower layer's other keys are not the project's")
     }
 
-    func testAnExplicitNullStatusLineIsNotTheUsersOwn() throws {
-        let nullStatusLine = #"{"statusLine": null}"#
+    /// An explicit `null` sets nothing, so the layers below it still count.
+    func testANullStatusLineFallsThroughToTheLayerBelow() throws {
+        let null = #"{"statusLine": null}"#
+        let user = #"{"statusLine": {"type": "command", "command": "user"}}"#
+        let project = #"{"statusLine": {"type": "command", "command": "project"}}"#
 
-        // With null in user layer, definesStatusLine should return false
-        XCTAssertFalse(try SettingsComposer.definesStatusLine(user: Data(nullStatusLine.utf8), project: nil, projectLocal: nil))
-        // And compose should add linkC's own status line
-        let composedWithNullUser = try composedStatusLine(user: nullStatusLine)
-        XCTAssertNotNil(composedWithNullUser, "with null statusLine in user layer, compose must add linkC's own")
+        XCTAssertEqual(try composedStatusLine(user: user, project: project, local: null)?["command"] as? String, passedThrough("project"))
+        XCTAssertEqual(try composedStatusLine(user: user, project: null, local: null)?["command"] as? String, passedThrough("user"))
+        XCTAssertEqual(try composedStatusLine(user: user, project: null)?["command"] as? String, passedThrough("user"))
+    }
 
-        // With null in project-local layer, definesStatusLine should return false
-        XCTAssertFalse(try SettingsComposer.definesStatusLine(user: nil, project: nil, projectLocal: Data(nullStatusLine.utf8)))
-        // And compose should add linkC's own status line
-        let composedWithNullLocal = try composedStatusLine(local: nullStatusLine)
-        XCTAssertNotNil(composedWithNullLocal, "with null statusLine in project-local layer, compose must add linkC's own")
+    /// With no layer's own, or only `null`s, the line is linkC's silent writer, as it always was.
+    func testNullStatusLinesEverywhereLeaveLinkCsSilentWriter() throws {
+        let null = #"{"statusLine": null}"#
+        let silent = SettingsComposer.statusLineCommand(writingTo: statusFile)
+
+        XCTAssertEqual(try composedStatusLine(user: null)?["command"] as? String, silent)
+        XCTAssertEqual(try composedStatusLine(project: null)?["command"] as? String, silent)
+        XCTAssertEqual(try composedStatusLine(local: null)?["command"] as? String, silent)
+        XCTAssertEqual(try composedStatusLine(user: null, project: null, local: null)?["command"] as? String, silent)
+    }
+
+    /// A `statusLine` with no command to run is a configuration error, named by layer, not a status
+    /// line to guess a command for. Only the layer the CLI would use is checked.
+    func testAnOwnStatusLineWithoutACommandNamesItsLayerAndThrows() {
+        let broken = [#"{"type": "command"}"#, #""echo hi""#, #"{"command": 5}"#, #"{"command": null}"#, "[]", "7"]
+        for statusLine in broken {
+            let settings = #"{"statusLine": \#(statusLine)}"#
+            XCTAssertThrowsError(try composedStatusLine(user: settings), statusLine) {
+                XCTAssertEqual($0 as? LinkCError, .parse("the user settings' statusLine has no command"), statusLine)
+            }
+            XCTAssertThrowsError(try composedStatusLine(project: settings), statusLine) {
+                XCTAssertEqual($0 as? LinkCError, .parse("the project settings' statusLine has no command"), statusLine)
+            }
+            XCTAssertThrowsError(try composedStatusLine(local: settings), statusLine) {
+                XCTAssertEqual($0 as? LinkCError, .parse("the project local settings' statusLine has no command"), statusLine)
+            }
+        }
+    }
+
+    /// The message says which settings file holds the status line, when the caller knows its path.
+    func testACommandlessStatusLineNamesItsFileWhenTheCallerKnowsIt() {
+        let files = (user: URL(fileURLWithPath: "/h/.claude/settings.json"),
+                     project: URL(fileURLWithPath: "/p/.claude/settings.json"),
+                     projectLocal: URL(fileURLWithPath: "/p/.claude/settings.local.json"))
+        let broken = Data(#"{"statusLine": {"type": "command"}}"#.utf8)
+        func message(user: Data? = nil, project: Data? = nil, local: Data? = nil) -> String? {
+            do {
+                _ = try SettingsComposer.compose(
+                    userSettings: user, projectSettings: project, projectLocalSettings: local,
+                    port: 4242, token: "tok-test", statusLineFile: statusFile, files: files)
+                return nil
+            } catch {
+                return (error as? LinkCError).flatMap { if case .parse(let text) = $0 { text } else { nil } }
+            }
+        }
+
+        XCTAssertEqual(message(user: broken), "the user settings' statusLine has no command (/h/.claude/settings.json)")
+        XCTAssertEqual(message(project: broken), "the project settings' statusLine has no command (/p/.claude/settings.json)")
+        XCTAssertEqual(message(local: broken),
+                       "the project local settings' statusLine has no command (/p/.claude/settings.local.json)")
+    }
+
+    /// A command that is empty or only whitespace says the user has no status line of their own, so
+    /// linkC adds its silent writer, as when no layer sets one.
+    func testABlankStatusLineCommandLeavesLinkCsSilentWriter() throws {
+        let silent = SettingsComposer.statusLineCommand(writingTo: statusFile)
+        for command in [#""""#, #"" ""#, #""\n\t \n""#] {
+            let blank = #"{"statusLine": {"type": "command", "command": \#(command), "padding": 2}}"#
+            for statusLine in [try composedStatusLine(user: blank), try composedStatusLine(project: blank),
+                               try composedStatusLine(local: blank)] {
+                XCTAssertEqual(statusLine?["command"] as? String, silent, command)
+                XCTAssertEqual(statusLine?["type"] as? String, "command", command)
+                XCTAssertNil(statusLine?["padding"], "the writer is linkC's own, not the blank one with its other keys")
+            }
+        }
+    }
+
+    /// The highest layer that sets a status line decides, and a blank command is a status line set
+    /// to nothing: no layer below it is run in its place.
+    func testABlankStatusLineCommandInAHigherLayerBeatsTheLayerBelow() throws {
+        let hud = #"{"statusLine": {"type": "command", "command": "~/hud.sh"}}"#
+        let blank = #"{"statusLine": {"type": "command", "command": "  "}}"#
+        let silent = SettingsComposer.statusLineCommand(writingTo: statusFile)
+
+        XCTAssertEqual(try composedStatusLine(user: hud, project: blank)?["command"] as? String, silent)
+        XCTAssertEqual(try composedStatusLine(user: hud, project: hud, local: blank)?["command"] as? String, silent)
+        // A blank command below a working one is not the CLI's to run.
+        XCTAssertEqual(try composedStatusLine(user: blank, project: hud)?["command"] as? String, passedThrough("~/hud.sh"))
+    }
+
+    func testABrokenStatusLineBelowAWorkingOneIsNotTheCLIsToRun() throws {
+        let broken = #"{"statusLine": {"type": "command"}}"#
+        let local = #"{"statusLine": {"type": "command", "command": "local"}}"#
+        XCTAssertEqual(try composedStatusLine(user: broken, local: local)?["command"] as? String, passedThrough("local"))
+    }
+
+    func testMalformedJSONInAnyLayerFailsLoudEvenBesideAnOwnStatusLine() {
+        let own = #"{"statusLine": {"type": "command", "command": "x"}}"#
+        XCTAssertThrowsError(try composedStatusLine(user: "{"))
+        XCTAssertThrowsError(try composedStatusLine(project: "{"))
+        XCTAssertThrowsError(try composedStatusLine(local: "{"))
+        XCTAssertThrowsError(try composedStatusLine(user: own, local: "{"))
     }
 }
 

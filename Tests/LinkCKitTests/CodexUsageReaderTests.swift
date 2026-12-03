@@ -55,6 +55,23 @@ final class CodexUsageReaderTests: XCTestCase {
                        usage.unavailableReason ?? "no reason")
     }
 
+    /// A record whose figure is out of range is a record linkC could not read, so it is a failed read
+    /// the usage list shows as an error, whichever window carries the figure.
+    func testARecordWithAnOutOfRangeFigureIsAFailedRead() throws {
+        let figures = [("\"used_percent\":23.0", "\"used_percent\":1e30"),
+                       ("\"used_percent\":39.0", "\"used_percent\":250.0")]
+        for (original, replacement) in figures {
+            try write("rollout-a.jsonl", [record.replacingOccurrences(of: original, with: replacement)], modified: Date())
+
+            let usage = CodexUsageReader(sessionsDirectory: dir).read()
+
+            XCTAssertTrue(usage.readFailed, replacement)
+            XCTAssertTrue(usage.windows.isEmpty, replacement)
+            XCTAssertEqual(usage.unavailableReason?.hasPrefix("the newest rate-limit record cannot be read — "), true,
+                           usage.unavailableReason ?? "no reason")
+        }
+    }
+
     func testEachFailureModeNamesItself() throws {
         let missing = CodexUsageReader(sessionsDirectory: dir.appendingPathComponent("nope")).read()
         XCTAssertNotNil(missing.unavailableReason)
@@ -75,6 +92,84 @@ final class CodexUsageReaderTests: XCTestCase {
         XCTAssertEqual(missing.unavailableReason, "no ~/.codex/sessions directory")
         XCTAssertEqual(empty.unavailableReason, "no session records found")
         XCTAssertEqual(noLimits.unavailableReason, "no rate-limit record in the 5 newest sessions")
+    }
+
+    /// A rate-limit record the reader cannot decode is a failed read, which the usage list shows as an
+    /// error. A missing directory, no records, or no rate-limit record is only nothing to show.
+    func testOnlyAnUnreadableRecordIsAFailedRead() throws {
+        XCTAssertFalse(CodexUsageReader(sessionsDirectory: dir.appendingPathComponent("nope")).read().readFailed)
+        XCTAssertFalse(CodexUsageReader(sessionsDirectory: dir).read().readFailed)
+
+        try write("rollout-a.jsonl", ["{\"type\":\"other\"}"], modified: Date())
+        XCTAssertFalse(CodexUsageReader(sessionsDirectory: dir).read().readFailed)
+
+        try write("rollout-b.jsonl", ["{\"payload\":{\"rate_limits\":\"not a record\"}}"], modified: Date())
+        let malformed = CodexUsageReader(sessionsDirectory: dir).read()
+        XCTAssertTrue(malformed.readFailed)
+        XCTAssertEqual(malformed.unavailableReason, "rate-limit record could not be read")
+        XCTAssertTrue(malformed.windows.isEmpty)
+    }
+
+    /// A rollout the reader cannot open is not "no record": the usage list must say it could not read
+    /// it, naming the file and why, not show nothing.
+    func testAFileThatCannotBeOpenedIsAFailedReadNamingFileAndError() throws {
+        try write("rollout-a.jsonl", [record], modified: Date())
+        let file = dir.appendingPathComponent("rollout-a.jsonl")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path) }
+
+        let usage = CodexUsageReader(sessionsDirectory: dir).read()
+
+        XCTAssertTrue(usage.readFailed)
+        XCTAssertTrue(usage.windows.isEmpty)
+        let reason = usage.unavailableReason ?? "no reason"
+        XCTAssertTrue(reason.contains(file.path), reason)
+        XCTAssertTrue(reason.contains("permission"), reason)
+    }
+
+    /// Bytes that are not UTF-8 are a file the reader cannot read, whatever else the file holds.
+    func testAFileThatIsNotUTF8IsAFailedReadNamingTheFile() throws {
+        let url = dir.appendingPathComponent("rollout-a.jsonl")
+        try (Data(record.utf8) + Data([0x0A, 0xFF, 0xFE, 0x0A])).write(to: url)
+
+        let usage = CodexUsageReader(sessionsDirectory: dir).read()
+
+        XCTAssertTrue(usage.readFailed)
+        XCTAssertTrue(usage.windows.isEmpty)
+        let reason = usage.unavailableReason ?? "no reason"
+        XCTAssertTrue(reason.contains(url.path), reason)
+        XCTAssertTrue(reason.contains("UTF-8"), reason)
+    }
+
+    /// A folder that cannot be listed hides the rollouts in it, so it is a failed read naming the folder.
+    func testAFolderThatCannotBeListedIsAFailedReadNamingIt() throws {
+        try write("2026/09/26/rollout-a.jsonl", [record], modified: Date())
+        let day = dir.appendingPathComponent("2026/09/26")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: day.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: day.path) }
+
+        let usage = CodexUsageReader(sessionsDirectory: dir).read()
+
+        XCTAssertTrue(usage.readFailed)
+        XCTAssertTrue(usage.windows.isEmpty)
+        let reason = usage.unavailableReason ?? "no reason"
+        XCTAssertTrue(reason.contains(day.path), reason)
+        XCTAssertTrue(reason.contains("permission"), reason)
+    }
+
+    func testTheSessionsFolderItselfThatCannotBeListedIsAFailedRead() throws {
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+
+        let usage = CodexUsageReader(sessionsDirectory: dir).read()
+
+        XCTAssertTrue(usage.readFailed)
+        XCTAssertEqual(usage.unavailableReason?.contains(dir.path), true, usage.unavailableReason ?? "no reason")
+    }
+
+    func testAReadableRecordIsNotAFailedRead() throws {
+        try write("rollout-a.jsonl", [record], modified: Date())
+        XCTAssertFalse(CodexUsageReader(sessionsDirectory: dir).read().readFailed)
     }
 
     func testARecordNearTheTailBoundaryIsStillFound() throws {

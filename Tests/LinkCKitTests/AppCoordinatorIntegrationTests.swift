@@ -1733,6 +1733,52 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         XCTAssertEqual(cached, body, "the report is cached where the test said, not in the user's folder")
     }
 
+    private let cachedBody = #"{"session_id":"c1","rate_limits":{"five_hour":{"used_percentage":41,"resets_at":1789980000},"seven_day":{"used_percentage":29,"resets_at":1790017200}}}"#
+
+    /// After a restart the reading the last run cached is Claude's usage again at once, with the time it
+    /// was cached as its age, so the overview has its row before any session replies.
+    func testTheCachedStatusLineIsClaudesUsageAtStart() throws {
+        let cachedAt = Date().addingTimeInterval(-600)
+        try Data(cachedBody.utf8).write(to: statusLineCache)
+        try FileManager.default.setAttributes([.modificationDate: cachedAt], ofItemAtPath: statusLineCache.path)
+        let coordinator = makeCoordinator()
+        XCTAssertNil(coordinator.claudeUsage, "nothing is read before the coordinator starts")
+
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+
+        XCTAssertEqual(coordinator.claudeUsage?.windows.map(\.label), ["5h", "7d"])
+        XCTAssertEqual(coordinator.claudeUsage?.windows.first { $0.label == "5h" }?.usedPercent, 41)
+        let seen = try XCTUnwrap(coordinator.claudeUsage?.observedAt)
+        XCTAssertEqual(seen.timeIntervalSince1970, cachedAt.timeIntervalSince1970, accuracy: 1,
+                       "the cache's own time is the reading's time, so a stale one still reads stale")
+    }
+
+    /// No cache is the ordinary first run: no reading, and nothing the user need see.
+    func testNoCachedStatusLineLeavesClaudesUsageEmptyAtStart() throws {
+        let coordinator = makeCoordinator()
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+        XCTAssertNil(coordinator.claudeUsage)
+    }
+
+    /// A report that arrives after the start is newer than the cache, so it wins.
+    func testAReportNewerThanTheCachedOneReplacesIt() async throws {
+        try Data(cachedBody.utf8).write(to: statusLineCache)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-600)],
+                                              ofItemAtPath: statusLineCache.path)
+        let coordinator = makeCoordinator()
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+        XCTAssertEqual(coordinator.claudeUsage?.windows.first { $0.label == "5h" }?.usedPercent, 41)
+
+        let body = Data(#"{"session_id":"c1","rate_limits":{"five_hour":{"used_percentage":66,"resets_at":1789980000}}}"#.utf8)
+        try await postStatusLine(body, to: coordinator)
+
+        let arrived = try await waitUntil { coordinator.claudeUsage?.windows.first?.usedPercent == 66 }
+        XCTAssertTrue(arrived, "the newer report must replace the cached reading")
+    }
+
     /// Claude's plan limits, as its status line reports them, go beside the projects.
     func testClaudesStatusLineLimitsArePublished() async throws {
         let file = KnownProjectsFile(url: tempDir.appendingPathComponent("projects.json"))
@@ -1869,9 +1915,10 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
     }
 
-    /// A project that runs its own status line keeps it: linkC adds none, and Claude's usage
-    /// says why it has no figure.
-    func testAProjectsOwnStatusLineIsKeptAndClaudesUsageSaysWhy() throws {
+    /// A project that runs its own status line keeps it, behind linkC's: the session's status file is
+    /// still watched, so what the CLI reports reaches Claude's usage, and the project's command still
+    /// prints the status row.
+    func testAProjectsOwnStatusLineRunsBehindLinkCsAndClaudesUsageStillArrives() async throws {
         let settingsDir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-sl-\(UUID().uuidString)")
         let cwd = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-cwd-\(UUID().uuidString)")
         let dotClaude = cwd.appendingPathComponent(".claude")
@@ -1880,21 +1927,67 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         try Data(#"{"statusLine": {"type": "command", "command": "echo mine"}}"#.utf8)
             .write(to: dotClaude.appendingPathComponent("settings.local.json"))
         let coordinator = makeCoordinator(claudePath: "/bin/cat", settingsDir: settingsDir)
+        try coordinator.start()
+        defer { coordinator.shutdown() }
 
         let session = try coordinator.newSession(cwd: cwd.path, mode: .new)
         defer { coordinator.stopSession(session.id) }
 
-        let file = settingsDir.appendingPathComponent("session-\(session.id).json")
-        let composed = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        XCTAssertNil(composed["statusLine"], "Claude applies the local status line itself; linkC must not override it")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: statusFile(in: settingsDir, for: session).path),
-                       "no status line of linkC's, so nothing to listen to")
-        XCTAssertEqual(coordinator.claudeUsage?.unavailableReason, ClaudeRateLimits.ownStatusLineReason)
+        let command = try XCTUnwrap(try composedStatusLineCommand(in: settingsDir, for: session))
+        XCTAssertTrue(command.hasPrefix(SettingsComposer.statusLineCommand(writingTo: statusFile(in: settingsDir, for: session))),
+                      "linkC's writer comes first: \(command)")
+        XCTAssertTrue(command.hasSuffix("{\necho mine\n}"), "then the project's own command: \(command)")
+        XCTAssertEqual(try Data(contentsOf: statusFile(in: settingsDir, for: session)), Data(),
+                       "the status file exists, empty, before the session starts")
+        XCTAssertNil(coordinator.claudeUsage, "no reading before any refresh")
+
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", command]
+        let input = Pipe(), output = Pipe()
+        shell.standardInput = input
+        shell.standardOutput = output
+        try shell.run()
+        let body = Data(#"{"session_id":"c1","rate_limits":{"five_hour":{"used_percentage":66,"resets_at":1789980000},"seven_day":{"used_percentage":92,"resets_at":1790017200}}}"#.utf8)
+        input.fileHandleForWriting.write(body + [0x0A])
+        try input.fileHandleForWriting.close()
+        let printed = output.fileHandleForReading.readDataToEndOfFile()
+        shell.waitUntilExit()
+
+        XCTAssertEqual(String(decoding: printed, as: UTF8.self), "mine\n", "the project's status line is what shows")
+        let arrived = try await waitUntil { coordinator.claudeUsage?.windows.count == 2 }
+        XCTAssertTrue(arrived, "the reading must reach the coordinator through the file, with the project's own status line")
+        XCTAssertEqual(coordinator.claudeUsage?.windows.first { $0.label == "5h" }?.usedPercent, 66)
+        XCTAssertEqual(coordinator.claudeUsage?.windows.first { $0.label == "7d" }?.usedPercent, 92)
     }
 
-    /// linkC never needed `.claude/settings.local.json` before and only consults it to decide
-    /// whether to add its own status line, so a stray syntax error in that file must not block
-    /// launching a session — it must be treated as if it defined no status line of its own.
+    /// A status line with no command to run is a configuration error: the launch fails, saying which
+    /// settings layer and which file hold it, rather than starting a session with a status line linkC guessed.
+    func testALaunchWithACommandlessStatusLineFailsNamingItsLayerAndFile() throws {
+        let cwd = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-cwd-\(UUID().uuidString)")
+        let dotClaude = cwd.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: dotClaude, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: cwd) }
+        let broken = Data(#"{"statusLine": {"type": "command"}}"#.utf8)
+        let coordinator = makeCoordinator(claudePath: "/bin/cat")
+
+        // The session's folder is the canonical one (`/private/var/...`), so that is the folder named.
+        let canonical = URL(fileURLWithPath: ProjectPath.canonical(cwd.path)).appendingPathComponent(".claude")
+        for (name, layer) in [("settings.json", "project"), ("settings.local.json", "project local")] {
+            try broken.write(to: dotClaude.appendingPathComponent(name))
+            XCTAssertThrowsError(try coordinator.newSession(cwd: cwd.path, mode: .new), name) {
+                XCTAssertEqual(
+                    $0 as? LinkCError,
+                    .parse("the \(layer) settings' statusLine has no command (\(canonical.appendingPathComponent(name).path))"), name)
+            }
+            try FileManager.default.removeItem(at: dotClaude.appendingPathComponent(name))
+        }
+        XCTAssertTrue(coordinator.store.sessions.isEmpty, "a failed launch leaves no session behind")
+    }
+
+    /// linkC never needed `.claude/settings.local.json` before and only consults it for a status
+    /// line of the project's own to run behind linkC's, so a stray syntax error in that file must not
+    /// block launching a session — it must be treated as if it defined no status line of its own.
     func testAMalformedLocalSettingsFileDoesNotBlockALaunch() throws {
         let settingsDir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-sl-\(UUID().uuidString)")
         let cwd = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-cwd-\(UUID().uuidString)")

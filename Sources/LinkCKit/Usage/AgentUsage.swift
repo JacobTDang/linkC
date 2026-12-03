@@ -30,6 +30,9 @@ public struct AgentUsage: Sendable, Equatable {
     public let observedAt: Date?
     /// Why nothing is known, when `windows` is empty — always a reason, never silence.
     public let unavailableReason: String?
+    /// True when a source existed and could not be read, as against one that has nothing to report:
+    /// the usage list shows a failed read as an error, and says nothing for the rest.
+    public let readFailed: Bool
 
     /// Past this, a delegation warns. Chosen so a warning still leaves room to finish the task.
     public static let warnThreshold: Double = 80
@@ -42,24 +45,31 @@ public struct AgentUsage: Sendable, Equatable {
         windows: [UsageWindow],
         planType: String?,
         observedAt: Date?,
-        unavailableReason: String?
+        unavailableReason: String?,
+        readFailed: Bool = false
     ) {
         self.agent = agent
         self.windows = windows
         self.planType = planType
         self.observedAt = observedAt
         self.unavailableReason = unavailableReason
+        self.readFailed = readFailed
     }
 
     /// A reader that found nothing to report — no windows, no reading, just the reason why.
-    public static func unavailable(_ agent: AgentKind, reason: String) -> AgentUsage {
-        AgentUsage(agent: agent, windows: [], planType: nil, observedAt: nil, unavailableReason: reason)
+    /// `failed` marks a source that exists but could not be read.
+    public static func unavailable(_ agent: AgentKind, reason: String, failed: Bool = false) -> AgentUsage {
+        AgentUsage(agent: agent, windows: [], planType: nil, observedAt: nil, unavailableReason: reason,
+                   readFailed: failed)
     }
 
     /// True when there is no reading at all, or the reading is older than `staleAfter`.
-    public var isStale: Bool {
+    public var isStale: Bool { isStale(at: Date()) }
+
+    /// `isStale` as of `now`, for a caller that holds its own clock.
+    public func isStale(at now: Date) -> Bool {
         guard let observedAt else { return true }
-        return Date().timeIntervalSince(observedAt) > Self.staleAfter
+        return now.timeIntervalSince(observedAt) > Self.staleAfter
     }
 
     /// The first window at or past `warnThreshold` — nil when the reading is stale or

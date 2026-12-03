@@ -11,6 +11,16 @@ final class AgentUsageTests: XCTestCase {
         XCTAssertTrue(stale.isStale)
     }
 
+    /// Staleness is measured against the time it is asked at, so a caller with a clock of its own gets its own answer.
+    func testStalenessIsMeasuredAgainstTheTimeAsked() {
+        let seen = Date(timeIntervalSince1970: 1_000_000)
+        let usage = AgentUsage(agent: .codex, windows: [], planType: nil, observedAt: seen, unavailableReason: nil)
+        XCTAssertFalse(usage.isStale(at: seen))
+        XCTAssertFalse(usage.isStale(at: seen.addingTimeInterval(AgentUsage.staleAfter)))
+        XCTAssertTrue(usage.isStale(at: seen.addingTimeInterval(AgentUsage.staleAfter + 1)))
+        XCTAssertTrue(AgentUsage.unavailable(.codex, reason: "none").isStale(at: seen), "no observation is stale at any time")
+    }
+
     func testTheWarnThresholdIsInclusive() {
         func usage(_ percent: Double) -> AgentUsage {
             AgentUsage(agent: .codex, windows: [UsageWindow(label: "5h", usedPercent: percent, tokens: nil, resetsAt: nil)],
@@ -47,5 +57,12 @@ final class AgentUsageTests: XCTestCase {
         let unknown = AgentUsage(agent: .agy, windows: [], planType: nil, observedAt: nil,
                                  unavailableReason: "agy writes no local session records")
         XCTAssertTrue(unknown.isStale, "no observation at all must never read as fresh")
+    }
+
+    func testAnUnavailableReadingIsAFailedReadOnlyWhenSaidSo() {
+        XCTAssertFalse(AgentUsage.unavailable(.codex, reason: "no session records found").readFailed)
+        XCTAssertTrue(AgentUsage.unavailable(.codex, reason: "record could not be read", failed: true).readFailed)
+        XCTAssertFalse(AgentUsage(agent: .codex, windows: [], planType: nil, observedAt: nil,
+                                  unavailableReason: "no session records found").readFailed)
     }
 }

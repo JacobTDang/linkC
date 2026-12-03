@@ -134,14 +134,25 @@ final class InspectorContentTests: XCTestCase {
             KnownLimit(label: "7d", percent: 12, resets: nil),
         ])
         XCTAssertEqual(content.usageTitle, "usage · claude")
-        XCTAssertEqual(content.usage.map(\.label), ["5h", "weekly"])
+        XCTAssertEqual(content.usage.map(\.label), ["5h", "wk"])
         XCTAssertEqual(content.usage.map(\.percent), [38, 12])
         XCTAssertEqual(content.usage.map(\.text), ["38% · 4h", "12%"])
     }
 
-    func testAWindowPastSeventyPercentIsAmber() {
-        let content = session(facts(), limits: [KnownLimit(label: "5h", percent: 74, resets: nil)])
-        XCTAssertEqual(content.usage.first?.tone, .working)
+    func testAWeeklyWindowShowsItsWaitInDays() {
+        let content = session(facts(), limits: [
+            KnownLimit(label: "7d", percent: 29, resets: (now + 4 * 86_400).formatted(.iso8601)),
+        ])
+        XCTAssertEqual(content.usage.map(\.label), ["wk"])
+        XCTAssertEqual(content.usage.map(\.text), ["29% · 4d"])
+    }
+
+    func testAWindowPastEightyPercentIsAmber() {
+        func tone(_ percent: Int) -> TUITone? {
+            session(facts(), limits: [KnownLimit(label: "5h", percent: percent, resets: nil)]).usage.first?.tone
+        }
+        XCTAssertNil(tone(79))
+        XCTAssertEqual(tone(80), .working)
     }
 
     func testALiveCapLeadsTheUsage() {
@@ -151,24 +162,52 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(content.usage.first?.text, "⊘ limit · retry 2h")
         XCTAssertEqual(content.usage.first?.label, "", "the text already says limit")
         XCTAssertNil(content.usage.first?.percent)
+        XCTAssertEqual(content.usage.first?.help, "usage limit")
         XCTAssertEqual(content.usage.count, 2)
     }
 
-    func testAWindowWhoseResetHasPassedReadsStaleWithoutAWait() {
+    func testACapAloneIsTheWholeUsage() {
+        let cap = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 60,
+                                   cooldownExpiresAt: now + 900)
+        XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["⊘ limit · retry 15m"])
+    }
+
+    /// A wait of days reads in days, as in the overview: never "72h".
+    func testACapThatClearsInDaysReadsInDays() {
+        let cap = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 60,
+                                   cooldownExpiresAt: now + 3 * 86_400)
+        XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["⊘ limit · retry 3d"])
+    }
+
+    func testAnExpiredCapIsNotShown() {
+        let expired = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 7200,
+                                       cooldownExpiresAt: now - 60)
+        XCTAssertTrue(session(facts(), cap: expired).usage.isEmpty)
+    }
+
+    func testAWindowWhoseResetHasPassedReadsZeroAndReset() {
         let content = session(facts(), limits: [
             KnownLimit(label: "5h", percent: 61, resets: (now - 600).formatted(.iso8601)),
             KnownLimit(label: "7d", percent: 40, resets: now.formatted(.iso8601)),
             KnownLimit(label: "1h", percent: 20, resets: (now + 3600).formatted(.iso8601)),
             KnownLimit(label: "mo", percent: 10, resets: nil),
         ])
-        XCTAssertEqual(content.usage.map(\.isStale), [true, true, false, false])
-        XCTAssertEqual(content.usage.map(\.percent), [61, 40, 20, 10])
-        XCTAssertEqual(content.usage.map(\.text), ["61%", "40%", "20% · 1h", "10%"])
+        XCTAssertEqual(content.usage.map(\.label), ["5h", "wk", "1h", "mo"])
+        XCTAssertEqual(content.usage.map(\.percent), [0, 0, 20, 10])
+        XCTAssertEqual(content.usage.map(\.text), ["0% · reset", "0% · reset", "20% · 1h", "10%"])
+        XCTAssertEqual(content.usage.map(\.isStale), [false, false, false, false],
+                       "a known limit carries no reading age, so it is never stale")
+        XCTAssertEqual(content.usage.first?.help, "window reset 10m ago; nothing read since")
     }
 
-    func testNoUsageDataSaysSo() {
-        let content = session(facts())
-        XCTAssertEqual(content.usage.map(\.text), ["— no usage data"])
+    func testAWindowWithAnUnreadableResetShowsNoWait() {
+        let content = session(facts(), limits: [KnownLimit(label: "5h", percent: 40, resets: "next tuesday-ish")])
+        XCTAssertEqual(content.usage.map(\.text), ["40%"])
+        XCTAssertEqual(content.usage.map(\.isStale), [false])
+    }
+
+    func testNoLimitsAndNoCapIsNoUsage() {
+        XCTAssertTrue(session(facts()).usage.isEmpty)
     }
 
     func testTasksAreTheOpenOnesThisSessionHoldsOrSentAndTheRecentlyFailed() {
@@ -216,7 +255,7 @@ final class InspectorContentTests: XCTestCase {
 
     func testTheOverviewKeepsOnlyOpenTasks() {
         let content = InspectorContent.overview(
-            usage: UsageRows.Result(rows: [], unknown: [], headline: ""),
+            usage: [],
             tasks: [.init(task: task("f", state: .failed, minutesAgo: 10, finishedMinutesAgo: 5), project: "linkC")],
             now: now)
         XCTAssertTrue(content.tasks.isEmpty)
@@ -229,11 +268,15 @@ final class InspectorContentTests: XCTestCase {
                        ["sent": "w1", "held": "d1"])
     }
 
+    private func line(_ window: String?, _ text: String, percent: Int? = nil, tone: TUITone? = nil,
+                      isStale: Bool = false, help: String = "") -> UsageLine {
+        UsageLine(window: window, percent: percent, text: text, tone: tone, isStale: isStale, help: help)
+    }
+
     func testTheOverviewListsEveryAgentsUsageThenOpenTasks() {
-        let usage = UsageRows.Result(
-            rows: [UsageRow(agent: .claude, text: "5% · resets 4h", isCoral: false, isStale: false, help: "", percent: 5)],
-            unknown: [UnknownUsage(agent: .agy, reason: "agy keeps its quota on the server")],
-            headline: "5%")
+        let usage: [UsageRow] = [
+            UsageRow(agent: .claude, lines: [line("5h", "5% · 4h", percent: 5, help: "read 2m ago")]),
+        ]
         let content = InspectorContent.overview(usage: usage, tasks: [
             .init(task: task("a", assignee: "w1", prompt: "bump deps", to: .codex, minutesAgo: 1), project: "rars-mcp"),
             .init(task: task("b", state: .done), project: "linkC"),
@@ -241,49 +284,108 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertNil(content.header)
         XCTAssertNil(content.context)
         XCTAssertEqual(content.usageTitle, "usage")
-        XCTAssertEqual(content.usage.map(\.label), ["claude", "agy"])
-        XCTAssertEqual(content.usage.map(\.percent), [5, nil])
-        XCTAssertEqual(content.usage.map(\.text), ["5% · resets 4h", "— no usage data"])
-        XCTAssertEqual(content.usage.last?.help, "agy keeps its quota on the server")
+        XCTAssertEqual(content.usage.map(\.label), ["claude 5h"])
+        XCTAssertEqual(content.usage.map(\.percent), [5])
+        XCTAssertEqual(content.usage.map(\.text), ["5% · 4h"])
+        XCTAssertEqual(content.usage.map(\.help), ["read 2m ago"])
         XCTAssertEqual(content.tasks.map(\.id), ["a"])
         XCTAssertEqual(content.tasks.first?.detail, "rars-mcp → codex")
         XCTAssertEqual(content.tasksTitle, "tasks 1 open")
         XCTAssertTrue(content.repo.isEmpty)
     }
 
-    /// The overview says a limit the way the session view does, whatever kind of limit it is: a cap linkC
-    /// watched, an agy pool's cap, or a full window. The rows come from `UsageRows.build`, so the text
-    /// parsed here is the text it really writes. The row's own text (and so its hover) stays in `UsageRows`.
-    func testTheOverviewReadsALimitLikeTheSessionDoes() {
-        let cursorCap = AgentLimitStatus(agent: .cursor, reason: "usage cap", limitedAt: now - 60,
-                                         cooldownExpiresAt: now + 900)
-        let agyCap = AgentLimitStatus(agent: .agy, reason: "quota exceeded", limitedAt: now - 60,
-                                      cooldownExpiresAt: now + 3600, pool: "gemini")
-        let fullWeek = AgentUsage(
-            agent: .codex,
-            windows: [UsageWindow(label: "7d", usedPercent: 100, tokens: nil, resetsAt: now + 3 * 86_400)],
-            planType: nil, observedAt: now - 120, unavailableReason: nil)
-        let usage = UsageRows.build(claude: nil, codex: fullWeek, limits: [.cursor: cursorCap, .agy: agyCap], now: now)
-        XCTAssertEqual(usage.rows.map(\.text),
-                       ["weekly limit hit · resets 3d", "limit hit · retry 15m", "Gemini limit hit · retry 1h"],
-                       "the source text this test starts from")
-
+    func testTheOverviewHasAMeterPerLineWithTheLinesOwnWords() {
+        let usage: [UsageRow] = [
+            UsageRow(agent: .codex, lines: [
+                line("5h", "12% · 2h", percent: 12, help: "a"),
+                line("wk", "91% · 2d", percent: 91, tone: .working, isStale: true, help: "b"),
+            ]),
+        ]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
-        let limits = content.usage.filter { $0.tone == .working }
-        XCTAssertEqual(limits.map(\.label), ["codex", "cursor", "agy"])
-        XCTAssertEqual(limits.map(\.text), ["⊘ limit · retry 3d", "⊘ limit · retry 15m", "⊘ limit · retry 1h"])
-        XCTAssertEqual(limits.map(\.percent), [100, nil, nil], "a full window keeps its full meter")
-        XCTAssertEqual(limits.map(\.help), usage.rows.map(\.help), "the hover stays the source's")
+        XCTAssertEqual(content.usage.map(\.percent), [12, 91])
+        XCTAssertEqual(content.usage.map(\.text), ["12% · 2h", "91% · 2d"])
+        XCTAssertEqual(content.usage.map(\.tone), [nil, .working])
+        XCTAssertEqual(content.usage.map(\.isStale), [false, true])
+        XCTAssertEqual(content.usage.map(\.help), ["a", "b"])
     }
 
-    func testTheOverviewLeavesAnOrdinaryRowAndAMissingRetryAlone() {
-        let usage = UsageRows.Result(
-            rows: [UsageRow(agent: .claude, text: "92% · resets 4h", isCoral: true, isStale: false, help: "", percent: 92),
-                   UsageRow(agent: .codex, text: "weekly limit hit", isCoral: true, isStale: false, help: "", percent: 100)],
-            unknown: [], headline: "limit hit")
+    func testTheOverviewLabelsFormAlignedColumns() {
+        let usage: [UsageRow] = [
+            UsageRow(agent: .claude, lines: [line("5h", "0%", percent: 0), line("wk", "29% · 4d", percent: 29)]),
+            UsageRow(agent: .codex, lines: [line("5h", "0% · reset", percent: 0), line("wk", "0% · reset", percent: 0)]),
+        ]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
-        XCTAssertEqual(content.usage.map(\.text), ["92% · resets 4h", "⊘ limit"],
-                       "a high figure is not a limit; a limit with no time says only that")
+        XCTAssertEqual(content.usage.map(\.label), ["claude 5h", "       wk", "codex  5h", "       wk"])
+    }
+
+    func testTheNameColumnIsAsWideAsTheLongestAgentShown() {
+        let usage: [UsageRow] = [
+            UsageRow(agent: .codex, lines: [line("5h", "1%", percent: 1)]),
+            UsageRow(agent: .opencode, lines: [line(nil, "⊘ limit · retry 2h", tone: .working)]),
+        ]
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+        XCTAssertEqual(content.usage.map(\.label), ["codex    5h", "opencode   "],
+                       "a line with no window gets spaces in the window column")
+    }
+
+    func testTheWindowColumnIsAsWideAsTheLongestWindowShown() {
+        let usage: [UsageRow] = [
+            UsageRow(agent: .codex, lines: [line("5h", "1%", percent: 1), line("60m", "2%", percent: 2)]),
+        ]
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+        XCTAssertEqual(content.usage.map(\.label), ["codex 5h ", "      60m"])
+    }
+
+    func testAnAgentWithoutWindowsShowsItsNameOnTheFirstAndOnlyLine() {
+        let usage: [UsageRow] = [
+            UsageRow(agent: .codex, lines: [line(nil, "× can't read usage", tone: .error, help: "why")]),
+        ]
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+        XCTAssertEqual(content.usage.map(\.label), ["codex   "])
+        XCTAssertEqual(content.usage.map(\.tone), [.error])
+        XCTAssertEqual(content.usage.map(\.help), ["why"])
+        XCTAssertEqual(content.usage.map(\.percent), [nil])
+    }
+
+    func testTheOverviewWithNoRowsHasNoUsage() {
+        XCTAssertTrue(InspectorContent.overview(usage: [], tasks: [], now: now).usage.isEmpty)
+    }
+
+    /// The rows come from `UsageRows.build`, so the overview is checked against what it really writes.
+    func testTheOverviewShowsWhatBuildWrites() {
+        let claude = AgentUsage(
+            agent: .claude,
+            windows: [UsageWindow(label: "5h", usedPercent: 0, tokens: nil, resetsAt: nil),
+                      UsageWindow(label: "7d", usedPercent: 29, tokens: nil, resetsAt: now + 4 * 86_400)],
+            planType: nil, observedAt: now - 120, unavailableReason: nil)
+        let codex = AgentUsage(
+            agent: .codex,
+            windows: [UsageWindow(label: "5h", usedPercent: 12, tokens: nil, resetsAt: now - 3600),
+                      UsageWindow(label: "7d", usedPercent: 91, tokens: nil, resetsAt: now - 60)],
+            planType: "pro", observedAt: now - 3 * 86_400, unavailableReason: nil)
+        let cursorCap = AgentLimitStatus(agent: .cursor, reason: "usage cap", limitedAt: now - 60,
+                                         cooldownExpiresAt: now + 900)
+        let usage = UsageRows.build(claude: claude, codex: codex, limits: [.cursor: cursorCap], now: now)
+
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+        XCTAssertEqual(content.usage.map(\.label), ["claude 5h", "       wk", "codex  5h", "       wk", "cursor   "])
+        XCTAssertEqual(content.usage.map(\.text),
+                       ["0%", "29% · 4d", "0% · reset", "0% · reset", "⊘ limit · retry 15m"])
+        XCTAssertEqual(content.usage.map(\.percent), [0, 29, 0, 0, nil])
+    }
+
+    /// What the agent CLI's status line sends when only the weekly window is known, from its body to
+    /// the overview: one line, labelled by the agent and the window, with the wait in days.
+    func testAWeeklyOnlyStatusBodyIsOneLineInTheOverview() throws {
+        let body = Data(#"{"rate_limits":{"seven_day":{"used_percentage":29,"resets_at":\#(Int(now.timeIntervalSince1970) + 4 * 86_400)}}}"#.utf8)
+        let claude = try XCTUnwrap(try ClaudeRateLimits.decode(body, receivedAt: now - 120))
+
+        let usage = UsageRows.build(claude: claude, codex: nil, limits: [:], now: now)
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+
+        XCTAssertEqual(content.usage.map(\.label), ["claude wk"])
+        XCTAssertEqual(content.usage.map(\.text), ["29% · 4d"])
+        XCTAssertEqual(content.usage.map(\.percent), [29])
     }
 
     func testRepoRowsComeFromTheCardsInTheirOrder() throws {
@@ -307,8 +409,7 @@ final class InspectorContentTests: XCTestCase {
     }
 
     func testTheOverviewHasNoRepoProblem() {
-        let content = InspectorContent.overview(
-            usage: UsageRows.Result(rows: [], unknown: [], headline: ""), tasks: [], now: now)
+        let content = InspectorContent.overview(usage: [], tasks: [], now: now)
         XCTAssertNil(content.repoProblem)
     }
 }

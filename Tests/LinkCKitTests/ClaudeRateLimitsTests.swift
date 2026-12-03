@@ -79,13 +79,4 @@ final class ClaudeRateLimitsTests: XCTestCase {
         let untimed = AgentUsage(agent: .claude, windows: [], planType: nil, observedAt: nil, unavailableReason: nil)
         XCTAssertEqual(ClaudeRateLimits.newer(timed, untimed), timed, "untimed incoming must not displace timed current")
     }
-
-    func testUsagePrefersTheReadingThenTheReasonNoneCanCome() {
-        let reading = AgentUsage(agent: .claude, windows: [], planType: nil, observedAt: arrived, unavailableReason: nil)
-        XCTAssertEqual(ClaudeRateLimits.usage(reading: reading, userOwnsStatusLine: true), reading)
-        XCTAssertEqual(
-            ClaudeRateLimits.usage(reading: nil, userOwnsStatusLine: true)?.unavailableReason,
-            "your own status line is configured — linkC can't read Claude's usage")
-        XCTAssertNil(ClaudeRateLimits.usage(reading: nil, userOwnsStatusLine: false))
-    }
 }

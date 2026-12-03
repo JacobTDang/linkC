@@ -39,28 +39,39 @@ public enum SettingsComposer {
 
     /// Deep-merge user + project settings with linkC hooks. Appends to existing hook
     /// arrays rather than clobbering them. Adds linkC's status line, which reports into
-    /// `statusLineFile`, unless any settings layer — including the project's local settings,
-    /// which Claude applies itself — sets its own.
+    /// `statusLineFile`. When any settings layer — including the project's local settings,
+    /// which Claude applies itself — sets its own status line, linkC's runs it too: the status
+    /// line the user sees is theirs. A status line with a blank command is the user's choice of
+    /// none, so linkC's silent one is added, as when no layer sets one. Throws when the status
+    /// line that wins has no command at all, and names the settings file it is in when `files` says
+    /// where each layer was read from.
     public static func compose(
         userSettings: Data?, projectSettings: Data?, projectLocalSettings: Data? = nil,
-        port: UInt16, token: String, statusLineFile: URL
+        port: UInt16, token: String, statusLineFile: URL,
+        files: (user: URL, project: URL, projectLocal: URL)? = nil
     ) throws -> Data {
-        let user = try decodeSettingsObject(userSettings, label: "user")
-        let project = try decodeSettingsObject(projectSettings, label: "project")
+        let user = try decodeLayer("user", userSettings, file: files?.user)
+        let project = try decodeLayer("project", projectSettings, file: files?.project)
+        let projectLocal = try decodeLayer("project local", projectLocalSettings, file: files?.projectLocal)
 
         // Merge everything EXCEPT hooks with last-writer-wins (project over user). The
         // `hooks` object is special-cased: a generic deep merge would let the project's
         // array for an event replace the user's, silently dropping the user's hook for any
         // event they both define. Instead, each event's arrays are concatenated so hooks
         // from user, project, and linkC all survive.
-        let userHooks = user["hooks"] as? [String: Any] ?? [:]
-        let projectHooks = project["hooks"] as? [String: Any] ?? [:]
+        let userHooks = user.settings["hooks"] as? [String: Any] ?? [:]
+        let projectHooks = project.settings["hooks"] as? [String: Any] ?? [:]
 
-        var merged = deepMerge(user, overlay: project)
+        var merged = deepMerge(user.settings, overlay: project.settings)
         let userAndProjectHooks = concatHookArrays(base: userHooks, appending: projectHooks)
         merged["hooks"] = concatHookArrays(base: userAndProjectHooks, appending: linkcHooks(port: port, token: token))
 
-        if try !definesStatusLine(user: userSettings, project: projectSettings, projectLocal: projectLocalSettings) {
+        // The CLI applies project local over project over user, and `--settings` over all three.
+        if let own = try ownStatusLine(layers: [projectLocal, project, user]) {
+            var passedThrough = own.statusLine
+            passedThrough["command"] = statusLineCommand(writingTo: statusLineFile, thenRunning: own.command)
+            merged["statusLine"] = passedThrough
+        } else {
             merged["statusLine"] = statusLine(reportingTo: statusLineFile)
         }
 
@@ -74,9 +85,10 @@ public enum SettingsComposer {
         }
     }
 
-    /// The status line linkC adds: it writes Claude's status JSON into `file` and prints nothing, so
-    /// no status row appears. Any status line makes Claude drop the "esc to interrupt" hint from
-    /// its footer; Esc itself still works.
+    /// The status line linkC adds when no settings layer has one, or the one that wins has a blank
+    /// command: it writes Claude's status JSON into `file` and prints nothing, so no status row
+    /// appears. Any status line makes Claude drop the "esc to interrupt" hint from its footer; Esc
+    /// itself still works.
     public static func statusLine(reportingTo file: URL) -> [String: Any] {
         ["type": "command", "command": statusLineCommand(writingTo: file)]
     }
@@ -110,21 +122,36 @@ public enum SettingsComposer {
         #"{ IFS= read -r l; [ -z "$l" ] || printf '%s\n' "$l" >"# + shellQuoted(file.path) + #"; } 2>/dev/null"#
     }
 
+    /// The same writer, then the user's own status-line command run on the same input, so their
+    /// status line looks and works as it does without linkC: the line the writer read goes to
+    /// `userCommand` as its stdin, and its stdout and stderr are the CLI's. The command is on lines
+    /// of its own so one that ends in a `# comment` or a `&` cannot reach the closing brace. The
+    /// `printf` that feeds it has its stderr discarded: a command that ends without reading its input
+    /// breaks that pipe, and the shell's "Broken pipe" is not the user's to see in their status line.
+    static func statusLineCommand(writingTo file: URL, thenRunning userCommand: String) -> String {
+        statusLineCommand(writingTo: file) + #"; { printf '%s\n' "$l"; } 2>/dev/null | {"# + "\n" + userCommand + "\n}"
+    }
+
     /// `text` as one single-quoted shell word, whatever it contains.
     private static func shellQuoted(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
     }
 
-    /// True when any settings layer sets its own `statusLine` — linkC never replaces one.
-    public static func definesStatusLine(user: Data?, project: Data?, projectLocal: Data?) throws -> Bool {
-        let layers: [(label: String, data: Data?)] = [("user", user), ("project", project), ("project local", projectLocal)]
+    /// The `statusLine` the agent CLI would run without linkC: the one set by the first of `layers`
+    /// (highest precedence first) that sets one, where an explicit `null` sets nothing. nil when no
+    /// layer sets one, or when the one that does has a blank command: that layer says the user has no
+    /// status line, and the layers below it do not get a say. Throws when that status line has no
+    /// command at all: guessing one would hide the mistake.
+    private static func ownStatusLine(layers: [Layer]) throws -> (statusLine: [String: Any], command: String)? {
         for layer in layers {
-            let obj = try decodeSettingsObject(layer.data, label: layer.label)
-            if let statusLineValue = obj["statusLine"], !(statusLineValue is NSNull) {
-                return true
+            guard let value = layer.settings["statusLine"], !(value is NSNull) else { continue }
+            guard let statusLine = value as? [String: Any], let command = statusLine["command"] as? String else {
+                throw LinkCError.parse(
+                    "the \(layer.label) settings' statusLine has no command" + (layer.file.map { " (\($0.path))" } ?? ""))
             }
+            return command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : (statusLine, command)
         }
-        return false
+        return nil
     }
 
     // MARK: - linkcHooks construction
@@ -154,14 +181,18 @@ public enum SettingsComposer {
 
     // MARK: - Settings decoding
 
+    /// One settings file's object, with the name it goes by in an error message and the file it was read
+    /// from, when known.
+    private typealias Layer = (label: String, file: URL?, settings: [String: Any])
+
     /// nil/empty settings blobs are treated as `{}` — nothing to preserve, nothing to fail on.
-    private static func decodeSettingsObject(_ data: Data?, label: String) throws -> [String: Any] {
-        guard let data, !data.isEmpty else { return [:] }
+    private static func decodeLayer(_ label: String, _ data: Data?, file: URL?) throws -> Layer {
+        guard let data, !data.isEmpty else { return (label, file, [:]) }
         do {
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw LinkCError.parse("\(label) settings JSON is not an object")
             }
-            return object
+            return (label, file, object)
         } catch let error as LinkCError {
             throw error
         } catch {
