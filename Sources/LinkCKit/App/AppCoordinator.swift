@@ -91,7 +91,7 @@ public final class AppCoordinator {
     /// Whether the latest Claude launch found a status line of the user's own, so linkC added none.
     private var claudeStatusLineIsUsers = false
 
-    /// What the sidebar's Usage section shows for Claude.
+    /// What the inspector's usage block shows for Claude.
     public var claudeUsage: AgentUsage? {
         ClaudeRateLimits.usage(reading: claudeRateLimits, userOwnsStatusLine: claudeStatusLineIsUsers)
     }

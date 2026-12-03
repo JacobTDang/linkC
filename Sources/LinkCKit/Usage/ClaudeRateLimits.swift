@@ -38,7 +38,7 @@ public enum ClaudeRateLimits {
         return incomingAt >= currentAt ? incoming : current
     }
 
-    /// What the Usage section is given for Claude: the newest reading; failing that, why none
+    /// What the usage block is given for Claude: the newest reading; failing that, why none
     /// can come; failing that, nil — no reading yet.
     public static func usage(reading: AgentUsage?, userOwnsStatusLine: Bool) -> AgentUsage? {
         if let reading { return reading }

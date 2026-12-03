@@ -230,7 +230,7 @@ private struct ScreenHost: View {
     }
 }
 
-// MARK: - Chrome buttons and launcher
+// MARK: - Chrome buttons
 
 /// A bare chrome glyph button — no box, no border. Hover raises it with a soft circular wash.
 struct ChromeButton: View {
@@ -250,8 +250,7 @@ struct ChromeButton: View {
     }
 }
 
-/// Shared rendering for chrome glyphs — used by plain buttons and the launcher `Menu` label,
-/// which manages its own hover state.
+/// The chrome glyph drawn inside `ChromeButton`, which owns the hover state.
 struct ChromeGlyph: View {
     let systemName: String
     let hovering: Bool
@@ -269,7 +268,7 @@ struct ChromeGlyph: View {
 
 // MARK: - Screen content helpers
 
-/// A quiet section label — the priority-queue headers share the EARLIER header's styling.
+/// A quiet uppercase section label for the screens.
 struct SectionHeader: View {
     let title: String
 

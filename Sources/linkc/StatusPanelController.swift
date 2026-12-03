@@ -33,8 +33,8 @@ final class StatusPanel: NSPanel {
     }
 }
 
-/// Owns the menu-bar `NSStatusItem` and the frosted `StatusPanel` that hosts `PanelView`,
-/// replacing SwiftUI's `MenuBarExtra(.window)` so we control the panel's glass, position, and
+/// Owns the menu-bar `NSStatusItem` and the `StatusPanel` that hosts `PanelView` on a solid
+/// surface, replacing SwiftUI's `MenuBarExtra(.window)` so we control the panel's position and
 /// size.
 ///
 /// Placement: a compact rectangle stuck in the screen's top-right corner. One consistent size

@@ -1,6 +1,6 @@
 import Foundation
 
-/// One agent's line in the sidebar's Usage section.
+/// One agent's line in the inspector's usage block.
 public struct UsageRow: Equatable, Sendable, Identifiable {
     public var id: AgentKind { agent }
     public let agent: AgentKind
@@ -42,7 +42,7 @@ public struct UnknownUsage: Equatable, Sendable, Identifiable {
     }
 }
 
-/// Turns what linkC knows about each agent's quota into the sidebar's Usage section. Pure: every
+/// Turns what linkC knows about each agent's quota into the inspector's usage block. Pure: every
 /// input is a value, and `now` is injected, so every rule below is tested without a clock.
 public enum UsageRows {
     public struct Result: Equatable, Sendable {

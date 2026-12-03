@@ -651,15 +651,6 @@ final class AppModel {
 
     func forgetShell(_ shell: RestorableShell) { shells?.forget(shell) }
 
-    /// The sidebar's SERVERS section: compose projects with at least one live container,
-    /// then standalone running containers. Empty (and the section hidden) without docker.
-    var runningProjects: [ToolServerProject] {
-        toolServers?.projects.filter { $0.runningCount > 0 } ?? []
-    }
-    var runningStandalone: [ContainerInfo] {
-        toolServers?.standalone.filter { $0.state == .running } ?? []
-    }
-
     /// What linkC can see running for a project, reduced to what the system map is compared
     /// against: the containers of a compose project rooted at this folder, and the services of a
     /// stack linkC already knows for it. Nothing here runs a process — it reads what the tool
@@ -1120,8 +1111,8 @@ final class AppModel {
         if let project, currentProject != project { showBoard(project) }
     }
 
-    /// Keep the SERVERS section honest while the panel shows: docker state changes
-    /// out-of-band, so poll gently — and only when docker exists at all.
+    /// Keep the Tool servers screen and the Board's discovered things honest while the panel
+    /// shows: docker state changes out-of-band, so poll gently — and only when docker exists at all.
     private func refreshServers() {
         guard let toolServers, toolServers.dockerPath != nil else { return }
         Task { await toolServers.refresh() }
@@ -1143,7 +1134,7 @@ final class AppModel {
 
     /// Swap in the fresh build: a detached helper waits for this process to exit, copies
     /// the dist bundle over the installed one, and relaunches it. Sessions land in
-    /// EARLIER for manual restore — same as any quit.
+    /// the earlier section for manual restore — same as any quit.
     func installUpdate() {
         guard let dist = Bundle.main.object(forInfoDictionaryKey: "LinkCSourceDist") as? String else { return }
         shells?.prepareForShutdown()
@@ -1166,36 +1157,6 @@ final class AppModel {
             NSApplication.shared.terminate(nil)
         } catch {
             lastError = "Couldn't start the update: \(error.localizedDescription)"
-        }
-    }
-
-    /// The Docker VM's host CPU — the tax no per-container stat can show.
-    var dockerVmCpu: Double? { toolServers?.vmCpu }
-
-    /// A container's last stats sample; nil before the first sweep lands.
-    func containerStats(_ id: String) -> ContainerStats? { toolServers?.statsById[id] }
-
-    /// A compose project's summed live CPU — the stack's total draw, for display.
-    func projectCpu(_ project: ToolServerProject) -> Double {
-        project.containers.reduce(0) { $0 + (containerStats($1.id)?.cpuValue ?? 0) }
-    }
-
-    /// A project's single hottest container — the warning signal. A four-container stack
-    /// idling at 30% each totals 120% without anything being hot; gold means one container
-    /// actually crossed a full core.
-    func projectHottest(_ project: ToolServerProject) -> Double {
-        project.containers.map { containerStats($0.id)?.cpuValue ?? 0 }.max() ?? 0
-    }
-
-    /// The SERVERS rows, hottest first — ranked here so every surface orders the same way
-    /// and the sort never re-derives a stack's total per comparison.
-    var runningProjectsByPower: [ToolServerProject] {
-        let cpu = Dictionary(uniqueKeysWithValues: runningProjects.map { ($0.id, projectCpu($0)) })
-        return runningProjects.sorted { (cpu[$0.id] ?? 0) > (cpu[$1.id] ?? 0) }
-    }
-    var runningStandaloneByPower: [ContainerInfo] {
-        runningStandalone.sorted {
-            (containerStats($0.id)?.cpuValue ?? 0) > (containerStats($1.id)?.cpuValue ?? 0)
         }
     }
 

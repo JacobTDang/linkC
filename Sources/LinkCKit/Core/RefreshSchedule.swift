@@ -12,7 +12,7 @@ public enum PanelRefresh: CaseIterable, Hashable, Sendable {
     var interval: TimeInterval {
         switch self {
         case .sessions: 5
-        // Docker state drifts slowly; every 15s keeps SERVERS honest cheaply.
+        // Docker state drifts slowly; every 15s keeps the Tool servers screen honest cheaply.
         case .servers: 15
         // The global sweep is heavier: every 30s is live enough for a footer, and for noticing a fresh build.
         case .window, .updateCheck: 30

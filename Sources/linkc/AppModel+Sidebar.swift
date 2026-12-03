@@ -246,7 +246,7 @@ extension AppModel {
     /// Live sessions, for the `projects` header's qualifier.
     var liveSessionCount: Int { sessions.count { $0.state != .ended } }
 
-    /// The sidebar's Usage section: a row per agent that reports something, the rest listed with
+    /// The inspector's usage block: a row per agent that reports something, the rest listed with
     /// the reason they do not.
     func usageRows(now: Date = Date()) -> UsageRows.Result {
         UsageRows.build(claude: coordinator?.claudeUsage, codex: codexUsage, limits: agentLimits,

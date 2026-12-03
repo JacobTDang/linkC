@@ -4,8 +4,9 @@ import LinkCKit
 /// The panel's look for a live terminal, shared by the single terminal and every split pane.
 enum TerminalStyle {
     /// Restyle the terminal to the panel's tokens: SF Mono at 12.5 on the panel's own opaque
-    /// background, so the chrome and the agent's TUI read as one surface. The font must be set first:
-    /// `setupOptions()` re-stamps the layer background on font changes.
+    /// background, so the chrome and the agent's TUI read as one surface. The background goes on
+    /// after the font, because setting the font runs `setupOptions()`, which re-stamps the layer
+    /// background.
     @MainActor static func apply(to session: TerminalSession?) {
         guard let view = session?.terminalView else { return }
         view.font = font

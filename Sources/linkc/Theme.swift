@@ -34,7 +34,7 @@ enum Theme {
     /// Red (~#D9534F): errors.
     static let error = Color(red: 217 / 255, green: 83 / 255, blue: 79 / 255)
 
-    // Kept names the screens (part 2) and the Board still read.
+    // Names the screens and the Board read.
     static let statusRunning = ok
     static let statusWorking = textSecondary
     static let statusError = error
@@ -83,7 +83,7 @@ enum Theme {
         }
     }
 
-    /// A card's plane for the screens (part 2 replaces them): the flat raised step, coral when it needs you.
+    /// A card's plane: the flat raised step, coral when it needs you.
     static func cardSurface(needsYou: Bool, hovering: Bool) -> Color {
         if needsYou { return accent.opacity(hovering ? 0.22 : 0.16) }
         return hovering ? raisedHover : raised
@@ -101,7 +101,6 @@ enum Theme {
     static let previewHeight: CGFloat = 42
 
     // Motion: views swap instantly; hover is a color step.
-    static let sectionSpring = Animation.linear(duration: 0)
     static let hoverEase = Animation.linear(duration: 0)
     static let viewSwap = Animation.linear(duration: 0)
 
@@ -149,7 +148,7 @@ enum Theme {
     static let boardCardFill = Color(red: 0.137, green: 0.137, blue: 0.153)
 }
 
-/// The shared card treatment: one flat translucent fill, nothing else.
+/// The shared card treatment: one flat fill, nothing else.
 private struct PlaneCard: ViewModifier {
     let needsYou: Bool
     let hovering: Bool

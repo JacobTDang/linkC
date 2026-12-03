@@ -101,7 +101,7 @@ struct ProjectHeaderRow<Actions: View>: View {
     }
 }
 
-/// One attention entry: glyph, title, the project dim, and a limit's retry on the right.
+/// One attention entry: glyph, title, the project dim when it fits whole, and a limit's retry on the right.
 struct AttentionRow: View {
     let item: AttentionItem
     let action: () -> Void
@@ -112,9 +112,15 @@ struct AttentionRow: View {
         Button(action: action) {
             HStack(spacing: 0) {
                 Text(item.status.glyph + " ").foregroundStyle(Theme.tone(item.status.tone)).fixedSize()
-                Text(item.title).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
-                    .layoutPriority(1)
-                Text(" · " + item.project).foregroundStyle(Theme.textTertiary).lineLimit(1)
+                // The project rides along only when title and project both fit whole: a half-cut
+                // " · …" says nothing, and the `.help` already names the project.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        Text(item.title).foregroundStyle(Theme.textPrimary).lineLimit(1).fixedSize()
+                        Text(" · " + item.project).foregroundStyle(Theme.textTertiary).lineLimit(1).fixedSize()
+                    }
+                    Text(item.title).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
+                }
                 Spacer(minLength: 6)
                 if let trailing = item.trailing {
                     Text(trailing).foregroundStyle(Theme.textTertiary).fixedSize()
