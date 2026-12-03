@@ -55,14 +55,7 @@ extension GitInspecting {
 
     /// Paths named by `git status --porcelain`; for a rename, the new path.
     public func modifiedFiles(in workspace: URL) throws -> [String] {
-        try statusPorcelain(in: workspace).split(separator: "\n").compactMap { line in
-            let text = String(line)
-            guard text.count >= 4 else { return nil }
-            var path = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-            if let arrow = path.range(of: " -> ") { path = String(path[arrow.upperBound...]) }
-            path = path.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            return path.isEmpty ? nil : path
-        }
+        GitClient.modifiedFiles(inPorcelain: try statusPorcelain(in: workspace))
     }
 }
 
@@ -84,12 +77,32 @@ public struct GitClient: GitInspecting {
     /// True when `workspace` or one of its ancestors holds a `.git` entry — a directory, or the
     /// file a linked worktree uses. A folder outside any repository is an answer, not an error.
     public static func isRepository(_ workspace: URL) -> Bool {
+        repositoryTop(of: workspace) != nil
+    }
+
+    /// The folder holding the `.git` entry of the repository `workspace` is in, or nil outside one.
+    /// The paths `git status --porcelain` prints are relative to it.
+    public static func repositoryTop(of workspace: URL) -> URL? {
         var path = (workspace.path as NSString).standardizingPath
         while true {
-            if FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".git")) { return true }
+            if FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".git")) {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
             let parent = (path as NSString).deletingLastPathComponent
-            if parent == path || parent.isEmpty { return false }
+            if parent == path || parent.isEmpty { return nil }
             path = parent
+        }
+    }
+
+    /// The paths a `git status --porcelain` output names; for a rename, the new path.
+    public static func modifiedFiles(inPorcelain porcelain: String) -> [String] {
+        porcelain.split(separator: "\n").compactMap { line in
+            let text = String(line)
+            guard text.count >= 4 else { return nil }
+            var path = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            if let arrow = path.range(of: " -> ") { path = String(path[arrow.upperBound...]) }
+            path = path.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            return path.isEmpty ? nil : path
         }
     }
 
