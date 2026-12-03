@@ -771,7 +771,7 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_complete_task",
-                "description": "Report the result of a task you were assigned. Commit first and pass that commit's sha. For a verified task linkC runs the tests itself and tells the delegator the outcome in one line.",
+                "description": "Report the result of a task you were assigned. Commit first and pass that commit's sha. For a verified task linkC runs the tests itself and decides the outcome. The delegator gets the outcome line with your summary in a `<report>` block under it, so write the summary for them.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [

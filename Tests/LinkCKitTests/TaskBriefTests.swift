@@ -456,6 +456,16 @@ final class TaskBriefTests: XCTestCase {
                        "Ask an agent in another project a question. It answers from its own context, and the answer (at most 1,000 characters) comes back to this session in a `<report>` block under a [linkC task …] line. Put the background the other agent cannot see in `context`, and what you need back in `output_format`. Use linkc_list_projects to see the projects.")
     }
 
+    func testLinkcCompleteTaskSaysTheOutcomeLineComesWithTheSummaryInAReportBlock() throws {
+        let request = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": "tools/list"])
+        let response = try XCTUnwrap(server().handleMessage(request))
+        let result = try XCTUnwrap((try JSONSerialization.jsonObject(with: response) as? [String: Any])?["result"] as? [String: Any])
+        let tools = try XCTUnwrap(result["tools"] as? [[String: Any]])
+        let complete = try XCTUnwrap(tools.first { $0["name"] as? String == "linkc_complete_task" })
+        XCTAssertEqual(complete["description"] as? String,
+                       "Report the result of a task you were assigned. Commit first and pass that commit's sha. For a verified task linkC runs the tests itself and decides the outcome. The delegator gets the outcome line with your summary in a `<report>` block under it, so write the summary for them.")
+    }
+
     // MARK: - linkc_ask
 
     func testAskStoresTheFieldsOnTheQuestion() throws {
