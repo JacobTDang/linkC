@@ -112,13 +112,15 @@ public enum RemoteControlScreen {
         let texts = rows.map(TerminalPreview.visibleText).filter { !$0.isEmpty }
         if let dialog = dialog(in: texts) { return .dialog(dialog) }
         if let panel = statusPanel(in: texts) { return .statusPanel(panel) }
-        if texts.suffix(recentRows).contains(where: { $0.hasPrefix(connectedLine) }) { return .connected }
         let reason = reasonLine(in: texts)
         switch pill(in: texts) {
         case .active: return .connected
         case .connecting: return .connecting
         case .failed: return .failed(reason ?? "Remote Control failed: the footer says /rc failed and no reason line is on screen")
-        case nil: return reason.map { .failed($0) } ?? .nothing
+        case nil:
+            // No pill is visible: the transcript's record of the connection is all there is.
+            if texts.suffix(recentRows).contains(where: { $0.hasPrefix(connectedLine) }) { return .connected }
+            return reason.map { .failed($0) } ?? .nothing
         }
     }
 
@@ -144,13 +146,14 @@ public enum RemoteControlScreen {
 
     // MARK: - Reason lines
 
-    /// The newest row that is a known reason, with the glyph the CLI leads it with removed.
+    /// The newest row that is a known reason, with the glyph the CLI leads it with removed. A row led by the
+    /// pointer of the user's own message or composer is theirs, not the CLI's.
     private static func reasonLine(in texts: [String]) -> String? {
         reasonLine(inRows: texts.suffix(recentRows))
     }
 
     private static func reasonLine(inRows rows: ArraySlice<String>) -> String? {
-        for text in rows.reversed() {
+        for text in rows.reversed() where !(text.first.map(pointers.contains) ?? false) {
             let line = String(text.drop { !$0.isLetter && $0 != "/" })
             let straight = line.replacingOccurrences(of: "’", with: "'")
             if reasonOpenings.contains(where: straight.hasPrefix)

@@ -99,8 +99,14 @@ final class RemoteControlScreenTests: XCTestCase {
         }
     }
 
-    func testTheTranscriptLineOutvotesAFailedFooter() {
-        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: ["  " + activeLine], pill: "/rc failed")), .connected)
+    /// The line is the transcript's record of an earlier connection; the footer is the state now. The line speaks
+    /// only when no pill is visible.
+    func testAVisibleFooterPillOutvotesTheTranscriptLine() {
+        let line = ["  " + activeLine]
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: line, pill: "/rc failed")), .failed(genericFailure))
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: line, pill: "/rc reconnecting")), .connecting)
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: line, pill: "/rc active")), .connected)
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: line, pill: nil)), .connected)
     }
 
     // MARK: - Failures
@@ -173,6 +179,17 @@ final class RemoteControlScreenTests: XCTestCase {
         let rows = ["⏺ linkc_remote_control", "  ⎿  linkC · Claude: failed: Remote Control requires a claude.ai subscription.",
                     "│ >            │", "  ? for shortcuts"]
         XCTAssertEqual(RemoteControlScreen.read(rows), .nothing)
+    }
+
+    /// A row the user's own message echoes (`> ...`, or the composer's own `❯ ...`) is the user's words, not the
+    /// CLI's: quoting a reason text there is not a failure.
+    func testTheUsersOwnEchoOfAReasonIsNotAReason() {
+        let echoes = ["> Remote Control requires a claude.ai subscription", "❯ Remote Control isn't connected.",
+                      "> /remote-control linkC · Remote Control stopped"]
+        for echo in echoes {
+            XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: [echo], pill: nil)), .nothing, echo)
+            XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: [echo], pill: "/rc failed")), .failed(genericFailure), echo)
+        }
     }
 
     func testAnOrdinaryIdleScreenReadsNothing() {
