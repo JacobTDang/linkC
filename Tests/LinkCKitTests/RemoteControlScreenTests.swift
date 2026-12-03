@@ -355,6 +355,45 @@ final class RemoteControlScreenTests: XCTestCase {
         XCTAssertEqual(asked, 1)
     }
 
+    /// The plain rows must line up with the rows, one for one: when they do not, the text is taken for a draft and
+    /// the command waits, whatever the plain rows say.
+    func testPlainRowsThatDoNotLineUpWithTheRowsLeaveTheTextADraft() throws {
+        let rows = try screen("placeholder")
+        let blanked = rows.map { $0.replacingOccurrences(of: "Try \"fix lint errors\"", with: String(repeating: " ", count: 21)) }
+        XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { blanked }), .empty)
+        XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { Array(blanked.dropLast()) }), .text, "one row short")
+        XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { blanked + ["extra"] }), .text, "one row over")
+        XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { [] }), .text, "none")
+    }
+
+    /// The box grows with a long draft: the bottom-most box that opens with the prompt is the composer, however
+    /// tall, and an empty box left higher up is not.
+    func testADraftTallerThanTenRowsIsTheComposer() {
+        let rule = String(repeating: "─", count: 30)
+        let older = ["╭\(rule)╮", "│ >                            │", "╰\(rule)╯"]
+        let box = ["╭\(rule)╮", "│ > line 1"] + (2...14).map { "│ line \($0)" } + ["╰\(rule)╯"]
+        XCTAssertEqual(RemoteControlScreen.input(in: older + box + ["  ? for shortcuts"]), .text)
+        XCTAssertEqual(RemoteControlScreen.input(in: box + ["  ? for shortcuts"]), .text)
+    }
+
+    /// The pill is on the footer line, which a tall status line pushes down from the box: it is looked for in every
+    /// row under the composer, not only the last few.
+    func testThePillSixRowsBelowTheBoxIsRead() {
+        let box = ["╭──────────────╮", "│ >            │", "╰──────────────╯"]
+        let status = (1...5).map { "  status row \($0)" }
+        let footer = "  ? for shortcuts" + String(repeating: " ", count: 40) + "/rc"
+        let rows = ["⏺ Done."] + box + status + [footer, "  ⏵⏵ bypass permissions on (shift+tab to cycle)", "  a hint", "  another hint"]
+        XCTAssertEqual(RemoteControlScreen.read(rows), .connected)
+        XCTAssertEqual(RemoteControlScreen.input(in: rows), .empty)
+    }
+
+    /// A pill's words above the box belong to the conversation.
+    func testPillWordsAboveTheBoxAreNotAPill() {
+        let box = ["╭──────────────╮", "│ >            │", "╰──────────────╯"]
+        let rows = ["⏺ It shows  /rc active"] + box + ["  status", "  more", "  ? for shortcuts"]
+        XCTAssertEqual(RemoteControlScreen.read(rows), .nothing)
+    }
+
     /// A status line under the box, six rows tall, then the permissions-mode line and the footer: the composer
     /// is found by its box, wherever in the bottom of the screen it sits.
     func testATallStatusLineUnderTheComposerDoesNotHideIt() throws {

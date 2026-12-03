@@ -68,10 +68,8 @@ public enum RemoteControlScreen {
         case unrecognized
     }
 
-    /// The most rows the composer's box holds between its edges.
-    private static let composerBodyRows = 10
-    /// How many rows at the bottom of the screen the footer pill is looked for in: its line, and a second line
-    /// or the input box above it.
+    /// How many rows at the bottom of the screen the footer pill is looked for in when no composer box is on screen:
+    /// its line, and a second line or the input box above it.
     private static let footerRows = 3
     /// How many rows at the bottom of the screen a reason line, the dialog or the panel is looked for in.
     private static let recentRows = 20
@@ -125,14 +123,16 @@ public enum RemoteControlScreen {
 
     public static func read(_ rows: [String]) -> Reading {
         let texts = rows.map(TerminalPreview.visibleText).filter { !$0.isEmpty }
+        let recent = Array(rows.suffix(recentRows))
+        let composer = composerBox(in: recent)
         // A dialog or panel stands where the composer was: with the composer on screen, lines that look like one are
         // the conversation's, whatever the user's draft says.
-        if composerBox(in: Array(rows.suffix(recentRows))) == nil {
+        if composer == nil {
             if let dialog = dialog(in: texts) { return .dialog(dialog) }
             if let panel = statusPanel(in: texts) { return .statusPanel(panel) }
         }
         let reason = reasonLine(in: texts)
-        switch pill(in: texts) {
+        switch pill(in: footer(under: composer, in: recent) ?? Array(texts.suffix(footerRows))) {
         case .active: return .connected
         case .connecting: return .connecting
         case .failed: return .failed(reason ?? "Remote Control failed: the footer says /rc failed and no reason line is on screen")
@@ -143,20 +143,32 @@ public enum RemoteControlScreen {
         }
     }
 
+    /// The rows under the composer's box, however many a status line makes of them: nil with no box on screen.
+    private static func footer(under composer: Range<Int>?, in recent: [String]) -> [String]? {
+        guard let composer else { return nil }
+        return recent[(composer.upperBound + 1)...].map(TerminalPreview.visibleText).filter { !$0.isEmpty }
+    }
+
     // MARK: - The composer
 
     /// What the bottom of the screen offers a typed command: the composer, empty or holding text, or option rows
     /// where it was. Option rows above a composer are output.
     ///
-    /// `plainRows` reads the same rows with the characters drawn dim or inverse left out (the placeholder the empty
-    /// box shows, the cursor), and is asked only when the composer shows text: what is left is what someone typed.
+    /// `plainRows` reads the same rows with the characters drawn dim left out (the example the empty box shows), and
+    /// is asked only when the composer shows text: what is left is what someone typed. When its rows do not line up
+    /// with `rows`, the text is taken for a draft.
     public static func input(in rows: [String], plainRows: (() -> [String])? = nil) -> Input {
         let recent = Array(rows.suffix(recentRows))
         if let composer = composerBox(in: recent) {
             var text = composerText(of: composer, in: recent)
             if !text.isEmpty, let plainRows {
                 let plain = plainRows()
-                if plain.count == rows.count { text = composerText(of: composer, in: Array(plain.suffix(recentRows))) }
+                if plain.count == rows.count {
+                    text = composerText(of: composer, in: Array(plain.suffix(recentRows)))
+                } else {
+                    NSLog("[linkC] the screen has %d rows and its plain reading %d — the text in the prompt is taken for a draft",
+                          rows.count, plain.count)
+                }
             }
             return text.isEmpty ? .empty : .text
         }
@@ -165,14 +177,15 @@ public enum RemoteControlScreen {
     }
 
     /// The rows between the two border lines of the prompt box, whose first row opens with the prompt pointer: the
-    /// bottom-most such box in `recent`, wherever it sits above the footer and the status rows. That row is the
-    /// composer's, whatever it says after the pointer: a draft that opens with `1.` is a draft, not an option.
+    /// bottom-most such box in `recent`, wherever it sits above the footer and the status rows, and however tall a
+    /// long draft has made it. That row is the composer's, whatever it says after the pointer: a draft that opens
+    /// with `1.` is a draft, not an option.
     private static func composerBox(in recent: [String]) -> Range<Int>? {
         let edges = recent.indices.filter { isEdge(recent[$0]) }
         guard edges.count >= 2 else { return nil }
         for index in stride(from: edges.count - 1, to: 0, by: -1) {
             let body = (edges[index - 1] + 1)..<edges[index]
-            guard !body.isEmpty, body.count <= composerBodyRows,
+            guard !body.isEmpty,
                   TerminalPreview.visibleText(recent[body.lowerBound]).first.map(pointers.contains) == true else { continue }
             return body
         }
@@ -207,9 +220,9 @@ public enum RemoteControlScreen {
 
     // MARK: - The footer pill
 
-    /// The state the footer's pill shows, from the bottom row up.
-    private static func pill(in texts: [String]) -> Pill? {
-        for text in texts.suffix(footerRows).reversed() {
+    /// The state the footer's pill shows, from the bottom of `footer` up.
+    private static func pill(in footer: [String]) -> Pill? {
+        for text in footer.reversed() {
             for (label, state) in pillLabels where isPill(label, endingRow: text) { return state }
             if isPill(barePill, endingRow: text) { return .active }
         }

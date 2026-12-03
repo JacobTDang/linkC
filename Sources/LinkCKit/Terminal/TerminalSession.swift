@@ -401,29 +401,32 @@ public final class TerminalSession {
     public func screenSnapshot() -> ScreenSnapshot {
         guard let view = _terminalView else { return .none }
         screenReadCount += 1
-        return ScreenSnapshot(rows: visibleRows(of: view))
+        let terminal = view.getTerminal()
+        var rows: [String] = []
+        for row in 0..<terminal.rows {
+            if let line = terminal.getLine(row: row)?.translateToString(trimRight: true),
+               !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                rows.append(line)
+            }
+        }
+        return ScreenSnapshot(rows: rows)
     }
 
-    /// The rows of `screenSnapshot()`, one for one, with every character drawn dim or inverse blanked: the
-    /// placeholder an empty prompt box shows and the cursor are not text anyone typed. Not a snapshot, and not
-    /// counted as a screen read: it is for the one check that has to tell a draft from the example.
+    /// The rows of `screenSnapshot()`, one for one, with every character drawn dim blanked and every empty cell a
+    /// space: the example an empty prompt box shows is not text anyone typed. The CLI draws a draft, a pasted chip
+    /// and the caret plain (the caret is the terminal's own cursor), so only dim is left out. Not a snapshot, and
+    /// not counted as a screen read: it is for the one check that has to tell a draft from the example.
     public func plainRows() -> [String] {
         guard let view = _terminalView else { return [] }
-        return visibleRows(of: view) { cell in
-            let style = cell.attribute.style
-            return style.contains(.dim) || style.contains(.inverse) ? " " : cell.getCharacter()
-        }
-    }
-
-    /// The non-blank rows of the visible screen, top to bottom. `characterProvider` draws a cell as something other
-    /// than its own character; which rows are blank is always decided by the characters themselves.
-    private func visibleRows(of view: LinkCTerminalView, characterProvider: ((CharData) -> Character)? = nil) -> [String] {
         let terminal = view.getTerminal()
         var rows: [String] = []
         for row in 0..<terminal.rows {
             guard let line = terminal.getLine(row: row),
                   !line.translateToString(trimRight: true).trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-            rows.append(line.translateToString(trimRight: true, characterProvider: characterProvider))
+            rows.append(line.translateToString(trimRight: true) { cell in
+                let character = cell.getCharacter()
+                return character == "\0" || cell.attribute.style.contains(.dim) ? " " : character
+            })
         }
         return rows
     }

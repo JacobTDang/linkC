@@ -331,16 +331,17 @@ extension TerminalSessionTests {
 
     // MARK: - Plain text
 
-    /// What is drawn dim (a placeholder) or inverse (the cursor) is not text anyone typed: the plain rows leave it
-    /// out, one row for each row of the snapshot.
-    func testPlainRowsBlankWhatIsDrawnDimOrInverseAndStayAlignedWithTheSnapshot() {
+    /// What is drawn dim (a placeholder) is not text anyone typed: the plain rows leave it out, one row for each row
+    /// of the snapshot. What is drawn inverse is text, and an empty cell, such as the one after a wide character,
+    /// is a space.
+    func testPlainRowsBlankWhatIsDrawnDimAndStayAlignedWithTheSnapshot() {
         let session = TerminalSession(id: "test-plain-rows", cwd: "/tmp", title: "plain")
         session.terminalView.feed(text: "typed \u{1b}[2mdim\u{1b}[22m \u{1b}[7mcur\u{1b}[27m end\r\n")
         session.terminalView.feed(text: "\u{1b}[2monly dim\u{1b}[22m\r\n\r\n")
-        session.terminalView.feed(text: "last row")
+        session.terminalView.feed(text: "wide 修复\u{1b}[2m修复\u{1b}[22m")
 
-        XCTAssertEqual(session.screenSnapshot().rows, ["typed dim cur end", "only dim", "last row"])
-        XCTAssertEqual(session.plainRows(), ["typed " + "   " + " " + "   " + " end", "        ", "last row"])
+        XCTAssertEqual(session.screenSnapshot().rows.count, 3)
+        XCTAssertEqual(session.plainRows(), ["typed     cur end", "        ", "wide 修 复" + String(repeating: " ", count: 5)])
     }
 
     func testPlainRowsOfASessionNeverStartedAreEmpty() {

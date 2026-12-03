@@ -699,13 +699,11 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         terminal.onUserInput?()
     }
 
-    /// The composer row drawn with `text` after the pointer as the agent CLI draws a placeholder: the first
-    /// character inverse (the cursor), the rest dim.
-    private func drawPlaceholder(_ text: String, on terminal: TerminalSession) throws {
-        let first = text.prefix(1), rest = text.dropFirst()
-        let row = "│ > \u{1b}[7m\(first)\u{1b}[27m\u{1b}[2m\(rest)\u{1b}[22m" + String(repeating: " ", count: 60) + "│"
+    /// The placeholder screen with its composer row holding `content` as the agent CLI writes it: the dim example of
+    /// a new session's empty box, or plain text, whose caret is the terminal's own cursor.
+    private func drawComposerRow(_ content: String, on terminal: TerminalSession) throws {
         terminal.terminalView.feed(text: try CodexScreenFixture.terminalInput(
-            "claude-remote-control-placeholder", replacing: "Try", with: row))
+            "claude-remote-control-placeholder", replacing: "Try", with: "│ > \(content)\u{1b}[96G│"))
     }
 
     /// Text in the composer that is not dim is the user's: the command would be appended to it and sent with it.
@@ -775,18 +773,48 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
     }
 
-    /// The empty box's example is drawn dim, its first character inverse for the cursor: not a draft.
+    /// The empty box's example is drawn dim, and no cell of it is inverse: not a draft.
     func testTheDimmedExampleInAnEmptyPromptIsNotADraft() async throws {
         let coordinator = makeCoordinator()
         defer { stopAll(coordinator) }
         let (session, terminal) = try await openSession(coordinator)
-        try drawPlaceholder("Try \"fix lint errors\"", on: terminal)
+        try drawComposerRow("\u{1b}[2mTry \"fix typecheck errors\"\u{1b}[22m", on: terminal)
         _ = try ask()
 
         coordinator.handleRemoteControl()
 
         let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
         XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    /// Nothing is typed into a composer holding `content`, and the notice says why.
+    private func assertDraftIsNeverTypedInto(_ content: String) async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        try drawComposerRow(content, on: terminal)
+        _ = try ask()
+
+        coordinator.handleRemoteControl()
+        clock.advance(30)
+        coordinator.handleRemoteControl()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(typed(session), "", content.debugDescription)
+
+        clock.advance(AppCoordinator.pasteNegotiationTimeout)
+        coordinator.handleRemoteControl()
+        XCTAssertEqual(typed(session), "")
+        XCTAssertEqual(sink.deliveries.first?.body, "\(projectName): unsent text in its prompt")
+    }
+
+    /// A single letter, with the terminal's cursor after it, is the user's text.
+    func testADraftOfOnePlainLetterIsNeverTypedInto() async throws {
+        try await assertDraftIsNeverTypedInto("a\u{1b}[?25h")
+    }
+
+    /// So is a letter drawn inverse: only dim is left out of what the screen shows.
+    func testADraftOfOneInverseLetterIsNeverTypedInto() async throws {
+        try await assertDraftIsNeverTypedInto("\u{1b}[7ma\u{1b}[27m")
     }
 
     /// A draft that something other than typing put in the prompt (a rewind, a history search) is still a draft:
@@ -827,6 +855,35 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         coordinator.handleRemoteControl()
         let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
         XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    /// A session still starting, or waiting for permission, has an empty prompt on screen and is not typed into
+    /// until it is ready.
+    private func assertASessionIn(_ state: SessionState) async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator, state: state)
+        drawIdle(on: terminal)
+        _ = try ask()
+
+        coordinator.handleRemoteControl()
+        clock.advance(30)
+        coordinator.handleRemoteControl()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(typed(session), "", "\(state) is not ready for typing")
+
+        coordinator.store.updateState(id: session.id, to: .ready)
+        coordinator.handleRemoteControl()
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand, "once ready, typed: \(typed(session).debugDescription)")
+    }
+
+    func testASessionStillStartingWithAnEmptyPromptIsNotTypedInto() async throws {
+        try await assertASessionIn(.starting)
+    }
+
+    func testASessionWaitingForPermissionWithAnEmptyPromptIsNotTypedInto() async throws {
+        try await assertASessionIn(.waitingPermission)
     }
 
     /// A help or status screen, or bash mode, has no prompt to type into: nothing is typed, and the notice says so.
