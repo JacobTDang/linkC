@@ -520,13 +520,15 @@ public final class InboxStore: Sendable {
     }
 
     /// What `createTask` refuses in a task's own text, with nothing stored: a prompt that begins with a frame
-    /// marker, and a `context` or `outputFormat` that does or is past its cap. A caller that would start an
-    /// agent for the task asks first, so a brief that cannot be recorded starts nothing. Returns the two fields
-    /// as they are stored.
+    /// marker or has no text left once it is made safe to paste, and a `context` or `outputFormat` that begins
+    /// with a marker or is past its cap. A caller that would start an agent for the task asks first, so a brief
+    /// that cannot be recorded starts nothing. Returns the two fields as they are stored.
     public static func checkedBrief(
         prompt: String, isQuestion: Bool = false, context: String?, outputFormat: String?
     ) throws -> (context: String?, outputFormat: String?) {
-        guard !LinkCFrame.beginsWithMarker(prompt) else { throw InboxError.framedBody(field: isQuestion ? "question" : "prompt") }
+        let name = isQuestion ? "question" : "prompt"
+        guard !LinkCFrame.beginsWithMarker(prompt) else { throw InboxError.framedBody(field: name) }
+        guard LinkCFrame.block("task", prompt) != nil else { throw InboxError.emptyPrompt(field: name) }
         return (try briefField(context, field: "context"), try briefField(outputFormat, field: "output_format"))
     }
 
@@ -739,6 +741,8 @@ public final class InboxStore: Sendable {
         let summary = report.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty else { throw InboxError.emptySummary }
         guard summary.count <= TaskReport.summaryLimit else { throw InboxError.summaryTooLong(count: summary.count) }
+        // The summary is pasted into the delegator, so it is held to the same rule as any text that reaches an agent.
+        guard !LinkCFrame.beginsWithMarker(summary) else { throw InboxError.framedBody(field: "summary") }
         guard report.status == "done" || report.status == "failed" else { throw InboxError.invalidReportStatus(report.status) }
         try transition(taskId: taskId, timeout: timeout, target: { task in
             if task.verification != nil && report.status == "done" && report.sha == nil { throw InboxError.shaRequired }

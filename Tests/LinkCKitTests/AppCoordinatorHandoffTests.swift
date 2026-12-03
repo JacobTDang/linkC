@@ -181,14 +181,17 @@ final class AppCoordinatorHandoffTests: XCTestCase {
     }
 
     /// A carried task whose prompt is blank is no goal: the prompt must not say "continue working on:" and
-    /// then nothing.
+    /// then nothing. `createTask` refuses a blank prompt now, so the task is one an earlier linkC wrote.
     func testACarriedTaskWithABlankPromptLeavesTheOpeningPromptWithNoGoal() throws {
         let coordinator = makeCoordinator()
         defer { stopAll(coordinator) }
 
         let s1 = try coordinator.newSession(cwd: folder, agent: .claude, mode: .new)
         let inbox = InboxStore(workspaceRoot: folder)
-        let own = try inbox.createTask(from: .codex, to: .claude, prompt: " \n ", files: [], context: "Background.")
+        let own = TaskRecord(fromAgent: .codex, toAgent: .claude, prompt: " \n ", state: .queued, context: "Background.")
+        var written = Inbox(workspacePath: folder)
+        written.tasks = [own]
+        try inbox.saveRaw(written)
         try inbox.markTaskDelivered(taskId: own.id, sessionId: s1.id)
 
         let s2 = try coordinator.handoff(from: s1.id, to: .codex)

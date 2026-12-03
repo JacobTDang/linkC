@@ -289,9 +289,10 @@ public enum LinkCFrame {
         taskPrefix, noticePrefix, peerNotePrefix, legacyCompletionPrefix, legacySystemNoticePrefix
     ]
 
-    /// True when the first non-whitespace characters of `text` are a marker.
+    /// True when the first non-whitespace characters of `text` are a marker, read the way `text` is pasted: with
+    /// its control characters gone (`pasteSafe`), so an escape in front of a marker does not hide it.
     public static func beginsWithMarker(_ text: String) -> Bool {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = pasteSafe(text).trimmingCharacters(in: .whitespacesAndNewlines)
         return allMarkers.contains { trimmed.hasPrefix($0) }
     }
 
@@ -439,6 +440,8 @@ public enum InboxError: Error, LocalizedError, Equatable {
     /// `argument` is named as a caller knows it (`output_format`).
     case argumentNotForKind(argument: String, belongsTo: MessageKind, given: MessageKind)
     case emptyPeerNote
+    /// A task's prompt with no text in it. `field` is its name as the sender knows it.
+    case emptyPrompt(field: String)
     case shaRequired
     case invalidReportStatus(String)
     case notVerified(String)
@@ -480,6 +483,8 @@ public enum InboxError: Error, LocalizedError, Equatable {
             return "Rejected: \(argument) is only for a \(owner.displayName) message, not a \(given.displayName)."
         case .emptyPeerNote:
             return "Rejected: a note needs a message."
+        case .emptyPrompt(let field):
+            return "Rejected: the \(field) has no text; state the request."
         case .briefFieldTooLong(let name, let count):
             return "Rejected: the \(name) is \(count) characters; the limit is \(TaskRecord.briefFieldLimit.withCommas). Put the long material in a file in the project and point to it."
         case .shaRequired:
