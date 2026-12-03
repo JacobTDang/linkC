@@ -691,4 +691,172 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         let delivered = try await waitUntil { typed(session).contains("build the thing") }
         XCTAssertTrue(delivered, "typed: \(typed(session).debugDescription)")
     }
+
+    // MARK: - A draft or a menu in the way
+
+    private func userTypes(_ text: String, in terminal: TerminalSession) {
+        terminal.onUserKeys?(Array(text.utf8)[...])
+    }
+
+    /// The user's unsent text is theirs: the command would be appended to it and sent with it. Nothing is typed,
+    /// and when the wait runs out the notice says what was in the way.
+    func testAnUnsentDraftInThePromptIsNeverTypedIntoAndTheFailureSaysSo() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        try draw("draft", on: terminal)
+        userTypes("fix the flaky relay test and then", in: terminal)
+        _ = try ask()
+
+        coordinator.handleRemoteControl()
+        clock.advance(30)
+        coordinator.handleRemoteControl()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(typed(session), "", "past the user's quiet time, the draft still holds the command back")
+        XCTAssertTrue(sink.deliveries.isEmpty)
+
+        clock.advance(AppCoordinator.pasteNegotiationTimeout)
+        coordinator.handleRemoteControl()
+
+        XCTAssertEqual(typed(session), "")
+        let notice = try XCTUnwrap(sink.deliveries.first)
+        XCTAssertEqual(notice.title, "linkC: Remote Control did not turn on")
+        XCTAssertEqual(notice.body, "\(projectName): unsent text in its prompt")
+    }
+
+    /// A draft sent while linkC waits lets the command go in.
+    func testADraftTheUserSendsLetsTheCommandGoIn() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        try draw("draft", on: terminal)
+        userTypes("fix the flaky relay test and then", in: terminal)
+        _ = try ask()
+        coordinator.handleRemoteControl()
+        clock.advance(30)
+        coordinator.handleRemoteControl()
+        XCTAssertEqual(typed(session), "")
+
+        userTypes("\r", in: terminal)
+        drawIdle(on: terminal)
+        clock.advance(11)
+        coordinator.handleRemoteControl()
+
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    /// A prompt that shows nothing in it holds no draft, whatever the user typed and erased.
+    func testAPromptSeenEmptyHoldsNoDraft() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        userTypes("oops", in: terminal)
+        _ = try ask()
+        coordinator.handleRemoteControl()
+        XCTAssertEqual(typed(session), "", "the user is typing")
+
+        clock.advance(11)
+        coordinator.handleRemoteControl()
+
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    /// The dimmed example in an empty prompt looks like text on screen: with nothing typed it is not a draft.
+    func testTheDimmedExampleInAnEmptyPromptIsNotADraft() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        try draw("placeholder", on: terminal)
+        _ = try ask()
+
+        coordinator.handleRemoteControl()
+
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    /// The user's own keys, however briefly ago, keep the command back for ten seconds.
+    func testTheCommandWaitsTenSecondsAfterTheUsersLastKey() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        userTypes("\r", in: terminal)
+        _ = try ask()
+
+        coordinator.handleRemoteControl()
+        clock.advance(9)
+        coordinator.handleRemoteControl()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(typed(session), "", "nine seconds is not ten")
+
+        clock.advance(1.5)
+        coordinator.handleRemoteControl()
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    /// Keys pressed while the agent asks its own question answer it: they leave no draft behind.
+    func testKeysThatAnswerTheAgentsOwnQuestionAreNoDraft() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator, state: .waitingPermission)
+        userTypes("1", in: terminal)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        try draw("placeholder", on: terminal)
+        _ = try ask()
+        coordinator.handleRemoteControl()
+        clock.advance(11)
+
+        coordinator.handleRemoteControl()
+
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
+
+    /// Another picker has the digits and Enter: nothing is typed, and the notice says a menu is open.
+    func testAnOpenMenuIsNeverTypedIntoAndTheFailureSaysSo() async throws {
+        for picker in ["model-picker", "resume-picker"] {
+            let coordinator = makeCoordinator()
+            defer { stopAll(coordinator) }
+            let (session, terminal) = try await openSession(coordinator)
+            try draw(picker, on: terminal)
+            _ = try ask()
+
+            coordinator.handleRemoteControl()
+            clock.advance(30)
+            coordinator.handleRemoteControl()
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(typed(session), "", picker)
+
+            clock.advance(AppCoordinator.pasteNegotiationTimeout)
+            coordinator.handleRemoteControl()
+
+            XCTAssertEqual(typed(session), "", picker)
+            let notice = try XCTUnwrap(sink.deliveries.last, picker)
+            XCTAssertEqual(notice.body, "\(projectName): a menu is open in it", picker)
+        }
+    }
+
+    /// The menu closes while linkC waits: the command goes in.
+    func testTheCommandIsTypedOnceTheMenuCloses() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        try draw("model-picker", on: terminal)
+        _ = try ask()
+        coordinator.handleRemoteControl()
+        clock.advance(5)
+        coordinator.handleRemoteControl()
+        XCTAssertEqual(typed(session), "")
+
+        drawIdle(on: terminal)
+        coordinator.handleRemoteControl()
+
+        let typedCommand = try await waitUntil { typed(session) == "/remote-control \(projectName)\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+    }
 }

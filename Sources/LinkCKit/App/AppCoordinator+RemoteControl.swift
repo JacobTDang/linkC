@@ -12,6 +12,8 @@ struct RemoteControlWork {
     /// One run per session, by session id. A session is typed into once, whoever asks.
     var runs: [String: RemoteControlRun] = [:]
     var answers: [Answer] = []
+    /// What the user has typed into each session, by session id.
+    var userTyping: [String: UserTyping] = [:]
 
     var isEmpty: Bool { runs.isEmpty && answers.isEmpty }
 
@@ -79,8 +81,16 @@ extension AppCoordinator {
             run.fail(RemoteControl.sessionClosed)
             return
         }
-        let reading = RemoteControlScreen.read(terminal.screenSnapshot().rows)
-        switch run.advance(reading: reading, isReadyToType: isReadyForTyping(session, terminal: terminal), now: now()) {
+        let rows = terminal.screenSnapshot().rows
+        let reading = RemoteControlScreen.read(rows)
+        // An idle session is still not typed into while the user's draft or another menu is on its screen, nor within
+        // `userQuiet` of their last key. The screen cannot tell a draft from the dimmed example an empty box shows,
+        // so a draft is what the user typed since they last sent one.
+        let typing = remoteControl.userTyping[id] ?? UserTyping()
+        let idle = isReadyForTyping(session, terminal: terminal)
+        let blocker = idle ? RemoteControlRun.Blocker(input: RemoteControlScreen.input(in: rows), typing: typing) : nil
+        let ready = idle && !typing.isTyping(at: now())
+        switch run.advance(reading: reading, isReadyToType: ready, blockedBy: blocker, now: now()) {
         case .none:
             break
         case .type(let command):

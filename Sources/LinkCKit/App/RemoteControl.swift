@@ -88,6 +88,8 @@ public enum RemoteControl {
     public static let answerWithin: TimeInterval = 20
     /// How long the tool waits for linkC's answer.
     public static let answerTimeout: TimeInterval = 30
+    /// How long after the user's last key a session counts as theirs, whatever its screen shows.
+    public static let userQuiet: TimeInterval = 10
     /// Why a run ends when its session is gone, closed by the user or ended on its own.
     public static let sessionClosed = "session closed"
 
@@ -133,10 +135,64 @@ public enum RemoteControl {
     }
 }
 
+/// What the user has typed into one session, to tell their draft from an empty prompt. The prompt holds a draft of
+/// theirs from the first key they press until Enter or Control-C. A key pressed while the agent starts or asks for
+/// permission answers the agent, and is no draft.
+public struct UserTyping: Equatable, Sendable {
+    /// When the user last pressed a key in the session.
+    public private(set) var lastKeysAt: Date?
+    public private(set) var hasUnsentText = false
+
+    public init() {}
+
+    /// Takes the bytes one key press or paste sent. Enter alone sends the prompt and Control-C clears it; any
+    /// other keys leave something in it: text, a paste, a line break, or a history recall.
+    public mutating func record(_ keys: ArraySlice<UInt8>, at date: Date, answersTheAgent: Bool = false) {
+        lastKeysAt = date
+        guard !answersTheAgent else { return }
+        hasUnsentText = !(keys.elementsEqual([0x0D]) || keys.elementsEqual([0x03]))
+    }
+
+    /// Whether the last key was within `RemoteControl.userQuiet` of `now`.
+    public func isTyping(at now: Date) -> Bool {
+        lastKeysAt.map { now.timeIntervalSince($0) < RemoteControl.userQuiet } ?? false
+    }
+}
+
 /// One session's run: waiting for it to be idle, typing the command, answering the dialog and watching
 /// its screen for the outcome. Pure: the caller reads the screen and the session's state, hands them to
 /// `advance`, and does what it answers.
 public struct RemoteControlRun: Equatable, Sendable {
+    /// What keeps an idle session from being typed into, which the wait for it ends by naming.
+    public enum Blocker: Equatable, Sendable {
+        /// The user's unsent text is in the prompt: the command would be appended to it and sent with it.
+        case unsentText
+        /// A menu or dialog is open: it would take the command's keys.
+        case menu
+
+        /// What stands in the way of an idle session, from what its bottom shows and what the user typed. A
+        /// prompt seen empty holds no draft; text in it is the user's draft only if they typed since they last sent
+        /// one, since the dimmed example an empty box shows looks the same in the rows.
+        public init?(input: RemoteControlScreen.Input, typing: UserTyping) {
+            switch input {
+            case .menu:
+                self = .menu
+            case .empty:
+                return nil
+            case .text, .unrecognized:
+                guard typing.hasUnsentText else { return nil }
+                self = .unsentText
+            }
+        }
+
+        var reason: String {
+            switch self {
+            case .unsentText: "unsent text in its prompt"
+            case .menu: "a menu is open in it"
+            }
+        }
+    }
+
     public enum Action: Equatable, Sendable {
         case none
         /// Type this line into the session and submit it.
@@ -184,15 +240,15 @@ public struct RemoteControlRun: Equatable, Sendable {
         if outcome == nil { outcome = .failed(reason) }
     }
 
-    /// Takes one look at the session: what its screen reads as, and whether it may be typed into now (idle,
-    /// with paste negotiated and settled). Answers what to do about it.
-    public mutating func advance(reading: RemoteControlScreen.Reading, isReadyToType: Bool, now: Date) -> Action {
+    /// Takes one look at the session: what its screen reads as, whether it may be typed into now (idle, with
+    /// paste negotiated and settled), and what keeps an idle one from it, if anything. Answers what to do about it.
+    public mutating func advance(reading: RemoteControlScreen.Reading, isReadyToType: Bool, blockedBy: Blocker? = nil, now: Date) -> Action {
         guard outcome == nil else { return .none }
-        guard let typedAt else { return wait(reading: reading, isReadyToType: isReadyToType, now: now) }
+        guard let typedAt else { return wait(reading: reading, isReadyToType: isReadyToType, blockedBy: blockedBy, now: now) }
         return watch(since: typedAt, reading: reading, now: now)
     }
 
-    private mutating func wait(reading: RemoteControlScreen.Reading, isReadyToType: Bool, now: Date) -> Action {
+    private mutating func wait(reading: RemoteControlScreen.Reading, isReadyToType: Bool, blockedBy: Blocker?, now: Date) -> Action {
         switch reading {
         case .connected:
             outcome = .alreadyConnected
@@ -205,13 +261,13 @@ public struct RemoteControlRun: Equatable, Sendable {
             // A dialog is the session waiting for its user: never typed into.
             break
         case .failed, .nothing, .connecting:
-            if isReadyToType {
+            if isReadyToType && blockedBy == nil {
                 typedAt = now
                 return .type(RemoteControl.command(named: name))
             }
         }
         if now.timeIntervalSince(startedAt) > RemoteControl.idleBound {
-            outcome = .failed("still busy after \(RemoteControl.durationText(RemoteControl.idleBound))")
+            outcome = .failed(blockedBy?.reason ?? "still busy after \(RemoteControl.durationText(RemoteControl.idleBound))")
         }
         return .none
     }

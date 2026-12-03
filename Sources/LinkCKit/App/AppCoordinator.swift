@@ -1056,6 +1056,7 @@ public final class AppCoordinator {
         usageTracker?.unbind(sessionId: sessionId)
         injectedText.removeValue(forKey: sessionId)
         lastInjectionAt.removeValue(forKey: sessionId)
+        remoteControl.userTyping.removeValue(forKey: sessionId)
         limitSignatures.removeValue(forKey: sessionId)
         limitScans.removeValue(forKey: sessionId)
         limitHolds.removeValue(forKey: sessionId)
@@ -1388,6 +1389,14 @@ public final class AppCoordinator {
                                        project: session.cwd, tone: .info)
                 }
                 adoptWorker(session.id)
+            }
+            // What the user typed tells a draft of theirs from an empty prompt, before Remote Control types into it.
+            // Keys pressed while the agent starts or asks for permission answer its own questions.
+            terminal.onUserKeys = { [weak self] keys in
+                guard let self else { return }
+                let state = store.session(id: session.id)?.state
+                remoteControl.userTyping[session.id, default: UserTyping()]
+                    .record(keys, at: now(), answersTheAgent: state == .starting || state == .waitingPermission)
             }
 
             let executable: String

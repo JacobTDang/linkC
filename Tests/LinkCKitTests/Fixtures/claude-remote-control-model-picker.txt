@@ -1,0 +1,17 @@
+ ▐▛███▜▌   Claude Code v2.1.335
+▝▜█████▛▘  ~/Projects/linkC
+  ▘▘ ▝▝
+
+> /remote-control linkC · Claude
+
+⏺ Done. Ran the checks and they pass.
+
+────────────────────────────────────────────────────────────────────────────────────────────────
+ Select model
+ Your pick is the default for new sessions. For other models, use --model.
+
+   1. Default (recommended) ✔     Opus 4.7 · Best for complex tasks
+ ❯ 2. Sonnet                      Sonnet 4.6 · Best for everyday tasks
+   3. Haiku                       Haiku 4.5 · Fastest for quick answers
+
+  Enter to confirm · Esc to exit

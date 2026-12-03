@@ -263,6 +263,82 @@ final class RemoteControlScreenTests: XCTestCase {
         XCTAssertEqual(RemoteControlScreen.read(["  ❯ 1. Enable Remote Control", "  Enter to confirm"]), .nothing)
     }
 
+    /// The same lines quoted above the user's own draft: the draft's row is the composer, so what is above it
+    /// is the conversation and not a dialog.
+    func testTheDialogsTextAboveADraftIsNotADialog() throws {
+        XCTAssertEqual(RemoteControlScreen.read(try screen("dialog-quoted-above-draft")), .nothing)
+        for draft in ["│ > what does it do │", "│ ❯ what does it do │", "│ >  │"] {
+            let rows = ["⏺ The first run asks:", "  ❯ 1. Enable Remote Control", "    2. Never mind",
+                        "╭─────────────╮", draft, "╰─────────────╯", "  ? for shortcuts"]
+            XCTAssertEqual(RemoteControlScreen.read(rows), .nothing, draft)
+        }
+    }
+
+    func testThePanelsTextAboveADraftIsNotThePanel() {
+        let rows = ["  Remote Control", "    Disconnect this session", "  ❯ Continue",
+                    "╭─────────────╮", "│ > a draft   │", "╰─────────────╯", "  ? for shortcuts"]
+        XCTAssertEqual(RemoteControlScreen.read(rows), .nothing)
+    }
+
+    // MARK: - What the bottom of the screen offers
+
+    private func input(_ fixture: String) throws -> RemoteControlScreen.Input {
+        RemoteControlScreen.input(in: try screen(fixture))
+    }
+
+    func testAnEmptyComposerIsEmpty() throws {
+        XCTAssertEqual(try input("composer-empty"), .empty)
+        XCTAssertEqual(try input("connected"), .empty)
+        XCTAssertEqual(try input("connecting"), .empty)
+        XCTAssertEqual(RemoteControlScreen.input(in: ScreenFixture.rows(spinnerSeconds: nil)), .empty)
+    }
+
+    /// The rows alone cannot tell a draft from the dimmed example an empty box shows: both are text.
+    func testAComposerHoldingTextIsText() throws {
+        XCTAssertEqual(try input("draft"), .text)
+        XCTAssertEqual(try input("placeholder"), .text)
+        XCTAssertEqual(RemoteControlScreen.input(in: idleScreen(pill: "/rc active").map { $0.replacingOccurrences(of: "│ >  ", with: "│ > hi") }), .text)
+    }
+
+    func testAMultiLineDraftIsText() {
+        let rows = ["╭────────────╮", "│ > first    │", "│   second   │", "╰────────────╯", "  ? for shortcuts"]
+        XCTAssertEqual(RemoteControlScreen.input(in: rows), .text)
+    }
+
+    /// The input box with only a rule above and below it, and no side bars.
+    func testAComposerDrawnBetweenTwoRulesIsRead() {
+        XCTAssertEqual(RemoteControlScreen.input(in: ["────────────", "❯", "────────────", "  ? for shortcuts"]), .empty)
+        XCTAssertEqual(RemoteControlScreen.input(in: ["────────────", "❯ a draft", "────────────", "  ? for shortcuts"]), .text)
+    }
+
+    /// A few rows of footer sit under the box: hints, a notice, the pill.
+    func testTheFooterRowsUnderTheComposerDoNotHideIt() {
+        let rows = ["╭────────────╮", "│ >          │", "╰────────────╯",
+                    "  ⚠ 5 MCP servers need authentication", "  ⏵⏵ bypass permissions on        /rc active", "  ? for shortcuts"]
+        XCTAssertEqual(RemoteControlScreen.input(in: rows), .empty)
+    }
+
+    /// Option rows in the conversation above a composer are output, not an open menu.
+    func testANumberedListAboveTheComposerIsNotAMenu() {
+        let rows = ["⏺ Three options:", "  1. one", "  2. two", "  ❯ 3. three"] + idleScreen(pill: nil)
+        XCTAssertEqual(RemoteControlScreen.input(in: rows), .empty)
+    }
+
+    /// Another picker or dialog stands where the composer was: its option rows are all there is.
+    func testAPickerOrDialogInPlaceOfTheComposerIsAMenu() throws {
+        XCTAssertEqual(try input("model-picker"), .menu)
+        XCTAssertEqual(try input("resume-picker"), .menu)
+        XCTAssertEqual(try input("dialog"), .menu)
+        XCTAssertEqual(try input("dialog-no-pointer"), .menu)
+        XCTAssertEqual(try input("status-panel"), .menu)
+    }
+
+    /// Nothing says what the bottom is: a banner, or a blank screen.
+    func testAScreenWithNeitherAComposerNorOptionsIsUnrecognized() {
+        XCTAssertEqual(RemoteControlScreen.input(in: []), .unrecognized)
+        XCTAssertEqual(RemoteControlScreen.input(in: [" ▐▛███▜▌   Claude Code v2.1.335", "▝▜█████▛▘  ~/Projects/linkC"]), .unrecognized)
+    }
+
     // MARK: - The panel a connected session opens
 
     func testThePanelOfAConnectedSessionIsReadWithContinueHighlighted() throws {

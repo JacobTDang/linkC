@@ -55,6 +55,24 @@ public enum RemoteControlScreen {
         }
     }
 
+    /// What the bottom of the screen offers a typed command.
+    public enum Input: Equatable, Sendable {
+        /// The composer is on screen with nothing in it.
+        case empty
+        /// The composer is on screen holding text: a draft, or the example the empty box shows dimmed, which the
+        /// rows cannot tell apart.
+        case text
+        /// No composer, and option rows near the bottom: a picker or a dialog stands where it was.
+        case menu
+        /// Neither a composer nor option rows: nothing says what the bottom is.
+        case unrecognized
+    }
+
+    /// How many rows at the bottom of the screen the composer's bottom edge is looked for in: the footer under the
+    /// box is a pill line, a hints line and a notice.
+    private static let composerFooterRows = 6
+    /// The most rows the composer's box holds between its edges.
+    private static let composerBodyRows = 10
     /// How many rows at the bottom of the screen the footer pill is looked for in: its line, and a second line
     /// or the input box above it.
     private static let footerRows = 3
@@ -124,6 +142,56 @@ public enum RemoteControlScreen {
         }
     }
 
+    // MARK: - The composer
+
+    /// What the bottom of the screen offers a typed command: the composer, empty or holding text, or option rows
+    /// where it was. Option rows above a composer are output; a composer is told by its box, whose bottom edge sits
+    /// a few footer rows above the bottom of the screen, with a row led by the prompt pointer inside it.
+    public static func input(in rows: [String]) -> Input {
+        let recent = Array(rows.suffix(recentRows))
+        if let text = composerText(in: recent) { return text.isEmpty ? .empty : .text }
+        let options = recent.map(TerminalPreview.visibleText).filter { !$0.isEmpty }.contains(where: isOptionRow)
+        return options ? .menu : .unrecognized
+    }
+
+    /// The text in the composer, or nil when no composer is on screen. The rows between the two edges of the
+    /// last box near the bottom are the composer when the first of them opens with the prompt pointer and is
+    /// not an option (`❯ 1. Yes`).
+    private static func composerText(in recent: [String]) -> String? {
+        guard let bottom = recent.indices.reversed().prefix(composerFooterRows).first(where: { isEdge(recent[$0]) }) else {
+            return nil
+        }
+        var top = bottom - 1
+        while top >= 0, !isEdge(recent[top]) {
+            top -= 1
+            if bottom - top > composerBodyRows + 1 { return nil }
+        }
+        guard top >= 0 else { return nil }
+        let body = recent[(top + 1)..<bottom].map(TerminalPreview.visibleText)
+        guard let first = body.first, !first.isEmpty else { return nil }
+        let head = OptionRow(first)
+        guard head.hasPointer, head.number == nil else { return nil }
+        return ([head.label] + body.dropFirst()).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// A row of a box's top or bottom border, or a rule: horizontal lines and nothing else. A row that is only
+    /// the box's side bars is part of its body.
+    private static func isEdge(_ row: String) -> Bool {
+        TerminalPreview.visibleText(row).isEmpty && row.unicodeScalars.contains { [0x2500, 0x2501, 0x2550].contains($0.value) }
+    }
+
+    private static func isOptionRow(_ text: String) -> Bool {
+        let row = OptionRow(text)
+        return row.hasPointer || row.number != nil
+    }
+
+    /// A row of the composer, or of any prompt: the pointer with nothing after it, or with the user's words.
+    private static func isComposerRow(_ text: String) -> Bool {
+        if TerminalPreview.isPromptRow(text) { return true }
+        let row = OptionRow(text)
+        return row.hasPointer && row.number == nil
+    }
+
     // MARK: - The footer pill
 
     /// The state the footer's pill shows, from the bottom row up.
@@ -187,10 +255,10 @@ public enum RemoteControlScreen {
     }
 
     /// Whether the rows under `index` are only a dialog's hint: a live session printing the same options
-    /// has its input box under them.
+    /// has its input box under them, empty or holding the user's draft.
     private static func ownsTheBottom(_ texts: [String], below index: Int) -> Bool {
         let below = texts[(index + 1)...]
-        return below.count <= rowsUnderDialog && !below.contains(where: TerminalPreview.isPromptRow)
+        return below.count <= rowsUnderDialog && !below.contains(where: isComposerRow)
     }
 
     private static func dialog(in texts: [String]) -> Dialog? {
