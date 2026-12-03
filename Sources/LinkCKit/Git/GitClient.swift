@@ -120,8 +120,10 @@ public struct GitClient: GitInspecting {
         }
     }
 
+    /// Takes no optional locks, so linkC's look never makes an agent's own commit fail on `index.lock`, and
+    /// names a path as it is spelled instead of as an escaped, quoted string when it has non-ASCII characters.
     public func statusPorcelain(in workspace: URL) throws -> String {
-        try output(["status", "--porcelain", "--", ".", ":(exclude).linkc"], in: workspace)
+        try output(["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain", "--", ".", ":(exclude).linkc"], in: workspace)
     }
 
     public func isAncestor(_ ancestor: String, of descendant: String, in workspace: URL) throws -> Bool {

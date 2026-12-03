@@ -61,6 +61,26 @@ final class GitClientTests: XCTestCase {
         XCTAssertEqual(try git.modifiedFiles(in: repo), ["Tests/Sub/X.swift"])
     }
 
+    /// Git prints a name with non-ASCII characters as an escaped, quoted string unless told not to; the paths it
+    /// names are looked up on disk, so they must come back as they are spelled.
+    func testStatusNamesANonAsciiFileAsItIsSpelled() throws {
+        try "x".write(to: repo.appendingPathComponent("café-naïve.swift"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(try git.modifiedFiles(in: repo), ["café-naïve.swift"])
+    }
+
+    /// `git status` refreshes the index and so takes `index.lock`, which would fail an agent's own commit that
+    /// lands at the same moment: status asks for no optional locks.
+    func testStatusTakesNoOptionalLocks() throws {
+        let log = repo.appendingPathComponent("git-args.txt")
+        let script = repo.appendingPathComponent("recording-git.sh")
+        try "#!/bin/sh\necho \"$@\" > '\(log.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        _ = try GitClient(gitPath: script.path).statusPorcelain(in: repo)
+        let arguments = try String(contentsOf: log, encoding: .utf8).split(separator: " ").map(String.init)
+        XCTAssertEqual(arguments.first, "--no-optional-locks")
+        XCTAssertTrue(arguments.contains("status"), "\(arguments)")
+    }
+
     func testIsAncestor() throws {
         let base = try git.headSha(in: repo)
         let next = try commitNewFile()
