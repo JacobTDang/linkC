@@ -22,8 +22,7 @@ struct PanelView: View {
                         width: geo.size.width, grid: TerminalStyle.grid(backingScale: displayScale),
                         // Only the tab row draws `»`, so the left column folds only while that row shows:
                         // on a screen or the launcher the tree stays, and the saved preference is unchanged.
-                        leftCollapsed: model.preferences.leftColumnCollapsed && model.activeScreen == nil
-                            && model.currentProject != nil,
+                        leftCollapsed: model.preferences.leftColumnCollapsed && model.leftColumnCanFold,
                         inspectorOn: model.preferences.showsInspector,
                         overlayOpen: model.inspectorOverlayOpen)
                     VStack(spacing: 0) {

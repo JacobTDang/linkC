@@ -4838,7 +4838,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         "input":{"description":"Survey","subagent_type":"Explore","prompt":"..."}}]}}
         """
         try (spawn + "\n").write(to: transcript, atomically: true, encoding: .utf8)
-        let tracker = UsageTracker(projectsDir: tempDir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L1", transcriptPath: transcript.path)
         tracker.refreshSession("L1")
         coordinator.usageTracker = tracker
@@ -4971,7 +4971,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         try #"{"toolUseId":"toolu_A"}"#.write(to: subagents.appendingPathComponent("agent-a.meta.json"), atomically: true, encoding: .utf8)
         try (#"{"type":"assistant","isSidechain":true,"timestamp":"2026-08-18T04:00:02Z","message":{"content":[{"type":"tool_use","id":"s1","name":"Read","input":{"file_path":"/p/Card.swift"}}]}}"# + "\n")
             .write(to: subagents.appendingPathComponent("agent-a.jsonl"), atomically: true, encoding: .utf8)
-        let tracker = UsageTracker(projectsDir: tempDir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L1", transcriptPath: transcript.path)
         tracker.refreshSession("L1")
         coordinator.usageTracker = tracker

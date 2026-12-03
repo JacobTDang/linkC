@@ -17,6 +17,14 @@ extension AppModel {
         return id
     }
 
+    /// Whether the left column can fold away beside the center: only the tab row draws the `»` that brings
+    /// it back, and the tab row shows only when no screen is open and a project is. On a screen or the
+    /// launcher the tree stays, and the saved fold is left as it was. The column's `«` and the panel's layout
+    /// both read this, so the button is drawn exactly where it works.
+    var leftColumnCanFold: Bool {
+        activeScreen == nil && currentProject != nil
+    }
+
     /// Every live session's row title, keyed by session id.
     var sessionTitles: [String: String] {
         SessionTitles.resolve(

@@ -276,17 +276,10 @@ final class UsageFormatTests: XCTestCase {
         XCTAssertEqual(UsageFormat.dollars(0.002), "~$0.01", "positive sub-cent floors at one cent")
         XCTAssertEqual(UsageFormat.dollars(0), "~$0.00")
     }
-
-    func testResetTime() {
-        // 09:00 UTC = 2am PDT; 14:30 UTC = 7:30am PDT.
-        let tz = TimeZone(identifier: "America/Los_Angeles")!
-        XCTAssertEqual(UsageFormat.resetTime(Date(timeIntervalSince1970: 1_784_710_800), timeZone: tz), "~2am")
-        XCTAssertEqual(UsageFormat.resetTime(Date(timeIntervalSince1970: 1_784_730_600), timeZone: tz), "~7:30am")
-    }
 }
 
 /// The composed tracker: sessions bind to transcript files via hook events; reads are
-/// incremental; the global window scan sweeps a projects directory.
+/// incremental.
 @MainActor
 final class UsageTrackerTests: XCTestCase {
 
@@ -318,7 +311,7 @@ final class UsageTrackerTests: XCTestCase {
         ].joined(separator: "\n") + "\n"
         try lines.data(using: .utf8)!.write(to: URL(fileURLWithPath: path))
 
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L1", transcriptPath: path)
         tracker.refreshSession("L1")
 
@@ -348,7 +341,7 @@ final class UsageTrackerTests: XCTestCase {
         """ + "\n"
         try lines.data(using: .utf8)!.write(to: URL(fileURLWithPath: path))
 
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L9", transcriptPath: path)
         tracker.refreshSession("L9")
 
@@ -368,23 +361,6 @@ final class UsageTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.sessionAgents("L9")[0].resultText, "found it")
     }
 
-    func testWindowScanSweepsProjectsDir() throws {
-        // Timestamps must be recent for the mtime + 7d filters — derive from now.
-        let iso = ISO8601DateFormatter()
-        let recent = iso.string(from: Date().addingTimeInterval(-120))
-        let line = transcriptLine(at: recent, output: 1000, context: 500)
-        try (line + "\n").data(using: .utf8)!
-            .write(to: dir.appendingPathComponent("proj-a/other.jsonl"))
-
-        let tracker = UsageTracker(projectsDir: dir)
-        tracker.refreshWindow()
-
-        let w = try XCTUnwrap(tracker.window)
-        XCTAssertEqual(w.weekTokens, 1500)
-        XCTAssertEqual(w.blockTokens, 1500)
-        XCTAssertNotNil(w.blockResetAt)
-    }
-
     /// A subscript write to an Observation-tracked dictionary notifies observers even when
     /// the value is equal. An unchanged refresh must not re-write accumulators, assemblers,
     /// activities, or titles, so open views observing them do not invalidate.
@@ -393,7 +369,7 @@ final class UsageTrackerTests: XCTestCase {
         let line = transcriptLine(at: "2026-07-22T05:00:00Z", output: 100, context: 50_000) + "\n"
         try line.data(using: .utf8)!.write(to: URL(fileURLWithPath: path))
 
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L1", transcriptPath: path)
         tracker.refreshSession("L1")
 
@@ -436,7 +412,7 @@ final class UsageTrackerTests: XCTestCase {
         let path = dir.appendingPathComponent("proj-a/empty.jsonl").path
         try "".data(using: .utf8)!.write(to: URL(fileURLWithPath: path))
 
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L1", transcriptPath: path)
         tracker.refreshSession("L1")
 

@@ -117,7 +117,7 @@ final class SubagentRobustnessTests: XCTestCase {
         """
         try (spawnLine + "\n").write(to: transcriptFile, atomically: true, encoding: .utf8)
 
-        let tracker = UsageTracker(projectsDir: tempDir)
+        let tracker = UsageTracker()
         let coordinator = AppCoordinator(
             terminals: TerminalSessionManager(),
             hookServer: HookServer.forTesting(),

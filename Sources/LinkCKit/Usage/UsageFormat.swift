@@ -24,16 +24,4 @@ public enum UsageFormat {
         if amount > 0, amount < 0.01 { return "~$0.01" }
         return String(format: "~$%.2f", amount)
     }
-
-    /// "~2am" / "~7:30am" — minutes only when non-zero.
-    public static func resetTime(_ date: Date, timeZone: TimeZone = .current) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let minute = calendar.component(.minute, from: date)
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = minute == 0 ? "ha" : "h:mma"
-        return "~" + formatter.string(from: date).lowercased()
-    }
 }

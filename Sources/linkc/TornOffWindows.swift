@@ -41,7 +41,8 @@ private struct TornOffTerminal: View {
     var body: some View {
         let host = model.host(of: id)
         let session = host == item ? model.terminalSession(id) : nil
-        let shownHere = session == nil ? nil : id
+        // The inspector is a session's: a plain shell has none, and no title-bar toggle to hide one.
+        let shownHere = session != nil && model.sessions.contains(where: { $0.id == id }) ? id : nil
         let fits = inspectorFits(paneWidth: pane.width, backingScale: displayScale)
         HStack(spacing: 0) {
             ZStack {

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Plan-window totals for the home footer — absolute numbers, no invented percentages
+/// Plan-window totals read from transcripts — absolute numbers, no invented percentages
 /// (Anthropic doesn't publish per-plan token limits).
 public struct WindowUsage: Equatable, Sendable {
     /// Tokens consumed in the current 5-hour block; 0 when no block is active.

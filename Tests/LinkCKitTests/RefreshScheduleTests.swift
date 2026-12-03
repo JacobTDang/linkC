@@ -23,7 +23,6 @@ final class RefreshScheduleTests: XCTestCase {
         // The show at 0 s, then one run per interval up to 300 s.
         XCTAssertEqual(runs[.sessions], 61, "every 5 s")
         XCTAssertEqual(runs[.servers], 21, "every 15 s")
-        XCTAssertEqual(runs[.window], 11, "every 30 s")
         XCTAssertEqual(runs[.updateCheck], 11, "every 30 s")
         XCTAssertEqual(runs[.codexUsage], 2, "every 300 s")
     }
@@ -55,19 +54,19 @@ final class RefreshScheduleTests: XCTestCase {
     }
 
     func testAPanelThatComesAndGoesStillRefreshesTheSlowSources() {
-        // Shown for 10 s out of every 20 s: no tick ever lands 30 s after a show, but the window usage and
-        // update check still run every 30 s.
+        // Shown for 10 s out of every 20 s: no tick ever lands 30 s after a show, but the update check
+        // still runs every 30 s.
         var schedule = RefreshSchedule.panel
-        var windowRuns: [TimeInterval] = []
+        var updateRuns: [TimeInterval] = []
         for cycle in 0..<9 {
             let shownAt = Double(cycle) * 20
             for offset in [0.0, 5.0, 10.0] {
-                if schedule.takeDue(at: at(shownAt + offset)).contains(.window) {
-                    windowRuns.append(shownAt + offset)
+                if schedule.takeDue(at: at(shownAt + offset)).contains(.updateCheck) {
+                    updateRuns.append(shownAt + offset)
                 }
             }
         }
-        XCTAssertEqual(windowRuns, [0, 30, 60, 90, 120, 150])
+        XCTAssertEqual(updateRuns, [0, 30, 60, 90, 120, 150])
     }
 
     func testATickThatRunsLateDoesNotPushTheNextRunAWholeIntervalBack() {

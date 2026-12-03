@@ -125,7 +125,7 @@ struct RestorableShellActions {
 
 /// The left column: the project tree with each session's model and activity, unfiled terminals, the
 /// attention list, earlier sessions, and the footer. `isSplit`: it sits beside the center, so it can
-/// collapse; in a narrow panel it fills the panel instead.
+/// collapse (where `leftColumnCanFold` says it can); in a narrow panel it fills the panel instead.
 struct Sidebar: View {
     let model: AppModel
     var isSplit: Bool
@@ -138,7 +138,7 @@ struct Sidebar: View {
                 Text("linkC").font(Theme.mono(weight: .semibold)).foregroundStyle(Theme.textPrimary)
                     .allowsHitTesting(false)
                 Spacer()
-                if isSplit {
+                if isSplit, model.leftColumnCanFold {
                     TUITextButton(label: "«", help: "Hide the project list") {
                         model.preferences.leftColumnCollapsed = true
                     }

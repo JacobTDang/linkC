@@ -4,7 +4,6 @@ import Foundation
 public enum PanelRefresh: CaseIterable, Hashable, Sendable {
     case sessions
     case servers
-    case window
     case updateCheck
     case codexUsage
 
@@ -14,8 +13,8 @@ public enum PanelRefresh: CaseIterable, Hashable, Sendable {
         case .sessions: 5
         // Docker state drifts slowly; every 15s keeps the Tool servers screen honest cheaply.
         case .servers: 15
-        // The global sweep is heavier: every 30s is live enough for a footer, and for noticing a fresh build.
-        case .window, .updateCheck: 30
+        // Every 30s is live enough for noticing a fresh build.
+        case .updateCheck: 30
         // Codex writes its snapshot every turn; five minutes is live enough to read it.
         case .codexUsage: 300
         }

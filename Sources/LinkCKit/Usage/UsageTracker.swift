@@ -2,9 +2,8 @@ import Foundation
 import Observation
 
 /// Live usage state for the panel, composed from the pure pieces: per-session context fill
-/// and token/dollar totals (from each session's own transcript), and the global plan-window
-/// figures (from a sweep of every recent transcript under `~/.claude/projects`). Fed by hook
-/// events; a timer while the panel is visible keeps it fresh between events.
+/// and token/dollar totals (from each session's own transcript). Fed by hook events; a timer
+/// while the panel is visible keeps it fresh between events.
 @MainActor
 @Observable
 public final class UsageTracker {
@@ -15,15 +14,11 @@ public final class UsageTracker {
         /// Approximate dollars; excludes messages from models missing in the pricing table.
         public let cost: Double
         public let hasUnpricedTokens: Bool
-        /// 0…1 against the model's window (200k, or 1M for "[1m]" models), for the hairline.
+        /// 0…1 against the model's window (200k, or 1M for "[1m]" models), for the context meter.
         public let contextFill: Double
     }
 
-    public private(set) var window: WindowUsage?
-
-    private let projectsDir: URL
     private let sessionReader = TranscriptTailReader()
-    private let scanReader = TranscriptTailReader()
     private var sessionPaths: [String: String] = [:]
     private var accumulators: [String: Accumulator] = [:]
     private var agentAssemblers: [String: AgentAssembler] = [:]
@@ -40,22 +35,10 @@ public final class UsageTracker {
     /// Each session's meta files and subagents folder already said to be unreadable, so each is said
     /// once. A folder's go when it does, and a session's with the session.
     private var unreadableMeta: [String: Set<String>] = [:]
-    private var scanRecords: [MessageUsage] = []
-
-    /// First-scan cost bound: only the trailing 4MB of a historical transcript is read, and
-    /// only files touched in the last 7 days are scanned at all. The footer is approximate
-    /// by design (see spec) — this keeps the first sweep from chewing through gigabytes.
-    private static let firstScanTailCap = 4 * 1024 * 1024
-    private static let scanWindow: TimeInterval = 7 * 24 * 3600
 
     private let log: (String) -> Void
 
-    public init(
-        projectsDir: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".claude/projects"),
-        log: @escaping (String) -> Void = { NSLog("[linkC] %@", $0) }
-    ) {
-        self.projectsDir = projectsDir
+    public init(log: @escaping (String) -> Void = { NSLog("[linkC] %@", $0) }) {
         self.log = log
     }
 
@@ -234,29 +217,6 @@ public final class UsageTracker {
 
     public func refreshAllSessions() {
         for id in sessionPaths.keys { refreshSession(id) }
-    }
-
-    // MARK: - Global window
-
-    public func refreshWindow(now: Date = Date()) {
-        let cutoff = now.addingTimeInterval(-Self.scanWindow)
-        guard let files = FileManager.default.enumerator(
-            at: projectsDir, includingPropertiesForKeys: [.contentModificationDateKey]
-        ) else { return }
-
-        for case let url as URL in files {
-            guard url.pathExtension == "jsonl" else { continue }
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate
-            guard let modified, modified >= cutoff else { continue }
-            for line in scanReader.readNewLines(at: url.path, firstReadTailCap: Self.firstScanTailCap) {
-                guard let usage = TranscriptUsage.parseLine(line) else { continue }
-                scanRecords.append(usage)
-            }
-        }
-        scanRecords.removeAll { $0.timestamp < cutoff }
-        let computed = UsageWindows.compute(scanRecords, now: now)
-        if window != computed { window = computed }
     }
 
     // MARK: - Accumulation

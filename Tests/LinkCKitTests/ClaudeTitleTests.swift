@@ -49,7 +49,7 @@ final class UsageTrackerTitleTests: XCTestCase {
         let path = dir.appendingPathComponent("s.jsonl").path
         try [titleLine("First name"), userLine, titleLine("Second name"), ""].joined(separator: "\n")
             .write(toFile: path, atomically: true, encoding: .utf8)
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L1", transcriptPath: path)
         tracker.refreshSession("L1")
         XCTAssertEqual(tracker.sessionTitle("L1"), "Second name")
@@ -62,7 +62,7 @@ final class UsageTrackerTitleTests: XCTestCase {
     func testANewReadWithNoTitleLineKeepsTheEarlierTitle() throws {
         let path = dir.appendingPathComponent("s.jsonl").path
         try (titleLine("Kept") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L1", transcriptPath: path)
         tracker.refreshSession("L1")
         try append(userLine + "\n", to: path)
@@ -73,7 +73,7 @@ final class UsageTrackerTitleTests: XCTestCase {
     func testATranscriptWithNoTitleLineHasNoTitle() throws {
         let path = dir.appendingPathComponent("s.jsonl").path
         try (userLine + "\n").write(toFile: path, atomically: true, encoding: .utf8)
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L1", transcriptPath: path)
         tracker.refreshSession("L1")
         XCTAssertNil(tracker.sessionTitle("L1"))
@@ -82,7 +82,7 @@ final class UsageTrackerTitleTests: XCTestCase {
     func testUnbindDropsTheTitle() throws {
         let path = dir.appendingPathComponent("s.jsonl").path
         try (titleLine("Gone soon") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "L1", transcriptPath: path)
         tracker.refreshSession("L1")
         tracker.unbind(sessionId: "L1")

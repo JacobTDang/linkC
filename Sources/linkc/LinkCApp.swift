@@ -193,7 +193,7 @@ final class AppModel {
         UserDefaults.standard.set(boardProject, forKey: "LinkCLastBoardProject")
     }
 
-    /// Live usage state: per-session context/tokens/cost, plus the global plan window.
+    /// Live usage state: per-session context, tokens and cost.
     let usage = UsageTracker()
     /// linkC's own settings (hotkey preset, panel toggles) — UserDefaults-backed.
     let preferences = AppPreferences()
@@ -1217,7 +1217,7 @@ final class AppModel {
 
     // MARK: - Usage
 
-    /// 0…1 context fill for a session's hairline bar; nil until its transcript has data.
+    /// 0…1 context fill for the inspector's context meter; nil until the session's transcript has data.
     func contextFill(_ id: String) -> Double? {
         usage.sessionUsage(id)?.contextFill
     }
@@ -1241,19 +1241,6 @@ final class AppModel {
         return "\(tokens) · \(UsageFormat.dollars(s.cost))"
     }
 
-    /// The sidebar's footer: `5h · 3.1M tok · resets ~2am · 7d · 41M`. Nil until the first scan.
-    var windowUsageLabel: String? {
-        guard let w = usage.window else { return nil }
-        var parts: [String] = []
-        if let reset = w.blockResetAt {
-            parts.append("5h · \(UsageFormat.tokens(w.blockTokens)) tok · resets \(UsageFormat.resetTime(reset))")
-        }
-        if w.weekTokens > 0 {
-            parts.append("7d · \(UsageFormat.tokens(w.weekTokens))")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: "  ·  ")
-    }
-
     private func runRefreshes(_ due: [PanelRefresh]) {
         for refresh in due {
             switch refresh {
@@ -1261,8 +1248,6 @@ final class AppModel {
                 usage.refreshAllSessions()
             case .servers:
                 refreshServers()
-            case .window:
-                usage.refreshWindow()
             case .updateCheck:
                 checkForUpdate()
             case .codexUsage:

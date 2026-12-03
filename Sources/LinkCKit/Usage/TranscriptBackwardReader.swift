@@ -14,7 +14,7 @@ import Foundation
 /// proven and the caller must say so rather than presenting the sum as exact.
 ///
 /// This is deliberately separate from `TranscriptTailReader`: that class does forward,
-/// offset-tracked incremental reads for the app's live usage footer, and must not change. This
+/// offset-tracked incremental reads for the app's live per-session usage, and must not change. This
 /// is a one-shot, stateless, backward scan built for a single MCP tool call.
 public enum TranscriptBackwardReader {
     /// One backward pass over part of a file. A single file can need more than one pass — its

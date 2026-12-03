@@ -190,7 +190,7 @@ final class AgentSweepTrackerTests: XCTestCase {
         """
         try (spawn + "\n").write(to: transcript, atomically: true, encoding: .utf8)
 
-        let tracker = UsageTracker(projectsDir: dir)
+        let tracker = UsageTracker()
         tracker.bind(sessionId: "S1", transcriptPath: transcript.path)
         tracker.refreshSession("S1")
         XCTAssertTrue(tracker.sessionAgents("S1").contains(where: \.isRunning))

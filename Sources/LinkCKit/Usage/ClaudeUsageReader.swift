@@ -1,8 +1,8 @@
 import Foundation
 
 /// Reads what Claude has left from its own transcripts under `~/.claude/projects`. Delegates
-/// the arithmetic to the same pure pieces the panel footer uses (`TranscriptUsage`,
-/// `UsageWindows`), and the byte-level reading to `TranscriptBackwardReader` — both are plain
+/// the arithmetic to pure pieces (`TranscriptUsage`, `UsageWindows`), and the byte-level
+/// reading to `TranscriptBackwardReader` — both are plain
 /// `Sendable` and hold no state, so this runs unchanged in the MCP server's separate process.
 ///
 /// A real `~/.claude/projects` can hold thousands of transcripts and a gigabyte or more.
