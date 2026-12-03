@@ -249,6 +249,23 @@ final class MCPServerCrossProjectChatTests: XCTestCase {
         XCTAssertTrue(try homeInbox.fetchPending().isEmpty)
     }
 
+    /// The caps count what is pasted, which is the trimmed text: the same for the message as for the fields.
+    func testTheMessageCapCountsTheTextThatIsPastedNotTheWhitespaceAroundIt() throws {
+        let cap = PendingMessage.crossProjectMessageLimit
+        let padded = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": "  " + String(repeating: "m", count: cap) + "\n\n"
+        ])
+        XCTAssertFalse(padded.isError, padded.text)
+        XCTAssertEqual(try awayInbox.fetchPending().count, 1)
+
+        let over = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": "  " + String(repeating: "n", count: cap + 1) + "\n\n"
+        ])
+        XCTAssertTrue(over.isError)
+        XCTAssertEqual(over.text, Self.sizeRefusal)
+        XCTAssertEqual(try awayInbox.fetchPending().count, 1, "a refused note is not written")
+    }
+
     func testALocalMessageOverTwoThousandCharactersIsStillAccepted() throws {
         let long = String(repeating: "x", count: PendingMessage.crossProjectMessageLimit + 1)
         let result = try call(homeServer(), "linkc_send_message", ["to": "codex", "message": long])

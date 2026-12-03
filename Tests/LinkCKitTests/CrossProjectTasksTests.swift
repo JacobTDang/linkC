@@ -303,6 +303,15 @@ final class CrossProjectTasksTests: XCTestCase {
         XCTAssertTrue(message.prompt.contains("money-printer"), message.prompt)
     }
 
+    func testTheCapOnAMessageToASentTasksWorkerCountsTheTrimmedText() throws {
+        let task = try delegateToAway()
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "away-worker")
+        let padded = "  " + String(repeating: "x", count: PendingMessage.crossProjectMessageLimit) + "\n\n"
+        let result = try call(homeServer(), "linkc_send_message", ["to": "codex", "message": padded, "task_id": task.shortId])
+        XCTAssertFalse(result.isError, result.text)
+        XCTAssertEqual(try awayInbox.fetchPending().count, 1)
+    }
+
     func testAMessageToTheWorkerOfASentTaskCarriesItsContextAndOutputFormatAndTheirCap() throws {
         let task = try delegateToAway()
         try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "away-worker")

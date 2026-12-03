@@ -105,6 +105,13 @@ final class TaskBriefTests: XCTestCase {
         XCTAssertTrue(frame.contains("<output_format>\n[201~Short.\n\nReport with"), frame)
     }
 
+    func testALimitIsWrittenInTheMessagesThatStateItWithItsThousandsSeparator() {
+        XCTAssertEqual(TaskRecord.briefFieldLimit.withCommas, "8,000")
+        XCTAssertEqual(PendingMessage.crossProjectMessageLimit.withCommas, "2,000")
+        XCTAssertEqual(InboxError.briefFieldTooLong(name: "context", count: 8_001).errorDescription,
+                       "Rejected: the context is 8001 characters; the limit is \(TaskRecord.briefFieldLimit.withCommas). Put the long material in a file in the project and point to it.")
+    }
+
     @MainActor
     func testAnOrdinaryTaskFromAnotherProjectNamesIt() {
         let frame = AppCoordinator.deliveryFrame(for: task(context: "Background.", fromProject: "/p/money-printer"))

@@ -374,6 +374,11 @@ public enum LinkCFrame {
     }
 }
 
+extension Int {
+    /// A limit as the errors and tool descriptions that state it write it: `8000` as "8,000".
+    var withCommas: String { formatted(.number.locale(Locale(identifier: "en_US"))) }
+}
+
 /// Errors surfaced to callers as tool `isError` results.
 public enum InboxError: Error, LocalizedError, Equatable {
     case leaseConflict(holders: [TaskRecord])
@@ -433,7 +438,7 @@ public enum InboxError: Error, LocalizedError, Equatable {
         case .emptyPeerNote:
             return "Rejected: a note needs a message."
         case .briefFieldTooLong(let name, let count):
-            return "Rejected: the \(name) is \(count) characters; the limit is 8,000. Put the long material in a file in the project and point to it."
+            return "Rejected: the \(name) is \(count) characters; the limit is \(TaskRecord.briefFieldLimit.withCommas). Put the long material in a file in the project and point to it."
         case .shaRequired:
             return "Rejected: this task is verified; report the sha of your commit."
         case .invalidReportStatus(let status):

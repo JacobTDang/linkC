@@ -661,8 +661,8 @@ public final class MCPServer: Sendable {
                     "properties": [
                         "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)), or \"auto\" to let linkC route; omitting it routes too. An empty to is an error."],
                         "prompt": ["type": "string", "description": "The request, stated as an action (\"Fix …\", \"Find …\"). Put background in context, not here."],
-                        "context": ["type": "string", "description": "Optional. Background the worker cannot see: files, what you tried, constraints and why. Put long material here. At most 8,000 characters."],
-                        "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most 8,000 characters."],
+                        "context": ["type": "string", "description": "Optional. Background the worker cannot see: files, what you tried, constraints and why. Put long material here. At most \(TaskRecord.briefFieldLimit.withCommas) characters."],
+                        "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most \(TaskRecord.briefFieldLimit.withCommas) characters."],
                         "files": ["type": "array", "items": ["type": "string"], "description": "Optional list of files the delegated task will touch"],
                         "from": ["type": "string", "description": "Sender agent kind (optional, defaults to claude)"],
                         "pid": ["type": "integer", "description": "Process ID of the sender"],
@@ -699,8 +699,8 @@ public final class MCPServer: Sendable {
                     "properties": [
                         "project": ["type": "string", "description": "Target project's folder name or path"],
                         "question": ["type": "string", "description": "The question, stated plainly. Put background in context, not here."],
-                        "context": ["type": "string", "description": "Optional. Background the other agent cannot see: files, what you tried, constraints and why. Put long material here. At most 8,000 characters."],
-                        "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most 8,000 characters."],
+                        "context": ["type": "string", "description": "Optional. Background the other agent cannot see: files, what you tried, constraints and why. Put long material here. At most \(TaskRecord.briefFieldLimit.withCommas) characters."],
+                        "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most \(TaskRecord.briefFieldLimit.withCommas) characters."],
                         "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)); defaults to claude"],
                         "tier": ["type": "string", "description": "Model tier: light, standard or deep"]
                     ],
@@ -714,9 +714,9 @@ public final class MCPServer: Sendable {
                     "type": "object",
                     "properties": [
                         "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)). Optional with reply_to (taken from the original message)."],
-                        "message": ["type": "string", "description": "The note, stated plainly. Put background in context, not here. At most 2,000 characters to another project."],
-                        "context": ["type": "string", "description": "Optional. Background the reader cannot see: files, what you tried, constraints and why. At most 2,000 characters to another project."],
-                        "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most 2,000 characters to another project."],
+                        "message": ["type": "string", "description": "The note, stated plainly. Put background in context, not here. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
+                        "context": ["type": "string", "description": "Optional. Background the reader cannot see: files, what you tried, constraints and why. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
+                        "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
                         "from": ["type": "string", "description": "Sender agent kind (optional, defaults to claude)"],
                         "task_id": ["type": "string", "description": "Optional. The message goes to the worker holding this task, not the first session of the agent. Refused while the task has no worker yet."],
                         "project": ["type": "string", "description": "Optional. Another project's folder name or path; the message is delivered there."],
@@ -1014,6 +1014,8 @@ public final class MCPServer: Sendable {
                 guard let messageText = args["message"] as? String, !messageText.isEmpty else {
                     return toolResultResponse(id: id, text: "Error: Missing required argument 'message'.", isError: true)
                 }
+                // The caps count the text that is pasted, which is the trimmed text, as they do for the fields.
+                let pastedMessageLength = messageText.trimmingCharacters(in: .whitespacesAndNewlines).count
                 let note: NoteFields
                 do {
                     note = try noteFields(args)
@@ -1036,12 +1038,8 @@ public final class MCPServer: Sendable {
                     if taskIdGiven {
                         return toolResultResponse(id: id, text: "task_id cannot be combined with project or reply_to.", isError: true)
                     }
-                    if messageText.count > PendingMessage.crossProjectMessageLimit {
-                        return toolResultResponse(
-                            id: id,
-                            text: "Messages to another project are at most 2,000 characters. Point to a file path instead; both projects are on this Mac.",
-                            isError: true
-                        )
+                    if pastedMessageLength > PendingMessage.crossProjectMessageLimit {
+                        return toolResultResponse(id: id, text: Self.messageSizeRefusal, isError: true)
                     }
                     if let refusal = note.crossProjectRefusal {
                         return toolResultResponse(id: id, text: refusal, isError: true)
@@ -1080,12 +1078,8 @@ public final class MCPServer: Sendable {
                     // projects, so it carries its origin and keeps to the cross-project size (spec §6.1, §6.3).
                     let ownRoot = ProjectPath.canonical(workspaceRoot)
                     let crossesProjects = worker.map { ProjectPath.canonical($0.root) != ownRoot } ?? false
-                    if crossesProjects, messageText.count > PendingMessage.crossProjectMessageLimit {
-                        return toolResultResponse(
-                            id: id,
-                            text: "Messages to another project are at most 2,000 characters. Point to a file path instead; both projects are on this Mac.",
-                            isError: true
-                        )
+                    if crossesProjects, pastedMessageLength > PendingMessage.crossProjectMessageLimit {
+                        return toolResultResponse(id: id, text: Self.messageSizeRefusal, isError: true)
                     }
                     if crossesProjects, let refusal = note.crossProjectRefusal {
                         return toolResultResponse(id: id, text: refusal, isError: true)
@@ -2637,6 +2631,11 @@ public final class MCPServer: Sendable {
         return toolResultResponse(id: id, text: lines.joined(separator: "\n"))
     }
 
+    /// Why a message to another project is refused when its text is past `PendingMessage.crossProjectMessageLimit`.
+    private static var messageSizeRefusal: String {
+        "Messages to another project are at most \(PendingMessage.crossProjectMessageLimit.withCommas) characters. Point to a file path instead; both projects are on this Mac."
+    }
+
     /// The `context` and `output_format` a `linkc_send_message` call gives its note, trimmed as the store keeps them.
     private struct NoteFields {
         let context: String?
@@ -2647,7 +2646,7 @@ public final class MCPServer: Sendable {
         var crossProjectRefusal: String? {
             for (name, text) in [("context", context), ("output_format", outputFormat)] {
                 guard let text, text.count > PendingMessage.crossProjectMessageLimit else { continue }
-                return "The \(name) of a message to another project is at most 2,000 characters; this one is \(text.count). Point to a file path instead; both projects are on this Mac."
+                return "The \(name) of a message to another project is at most \(PendingMessage.crossProjectMessageLimit.withCommas) characters; this one is \(text.count). Point to a file path instead; both projects are on this Mac."
             }
             return nil
         }
