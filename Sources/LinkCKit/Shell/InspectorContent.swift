@@ -136,7 +136,7 @@ public struct InspectorContent: Equatable, Sendable {
         if let cap, cap.cooldownExpiresAt > now {
             usage.append(InspectorMeter(
                 label: "", percent: nil,
-                text: "⊘ limit · retry \(AgeFormat.compact(from: now, to: cap.cooldownExpiresAt))",
+                text: UsageRows.capText(retryAt: cap.cooldownExpiresAt, now: now),
                 tone: .working, isStale: false, help: cap.reason))
         }
         usage += limits.map { limit in

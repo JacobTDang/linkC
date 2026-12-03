@@ -104,7 +104,7 @@ public enum UsageRows {
         if let resetsAt, resetsAt <= now {
             return UsageLine(
                 window: window, percent: 0, text: "0% · reset", tone: nil, isStale: false,
-                help: "window reset \(AgeFormat.compact(from: resetsAt, to: now)) ago; nothing read since")
+                help: "window reset \(span(now.timeIntervalSince(resetsAt))) ago; nothing read since")
         }
 
         // Rounded once, so the figure printed and the figure compared against a threshold always
@@ -112,10 +112,10 @@ public enum UsageRows {
         let whole = Int(percent.rounded())
         var help: [String] = []
         if let plan, !plan.isEmpty { help.append(plan) }
-        if let readAge { help.append("read \(AgeFormat.compact(readAge)) ago") }
+        if let readAge { help.append("read \(span(readAge)) ago") }
         return UsageLine(
             window: window, percent: whole,
-            text: "\(whole)%" + (resetsAt.map { " · \(wait(until: $0, now: now))" } ?? ""),
+            text: "\(whole)%" + (resetsAt.map { " · \(span($0.timeIntervalSince(now)))" } ?? ""),
             tone: !isStale && whole >= Int(AgentUsage.warnThreshold) ? .working : nil,
             isStale: isStale, help: help.joined(separator: " · "))
     }
@@ -132,10 +132,15 @@ public enum UsageRows {
             + windows.filter { !known.contains($0.label) }
     }
 
-    /// Under a day the wait reads in minutes or hours; from a day on, in days, so a weekly reset never reads "72h".
-    private static func wait(until resetsAt: Date, now: Date) -> String {
-        let remaining = resetsAt.timeIntervalSince(now)
-        return remaining < 86_400 ? AgeFormat.compact(remaining) : AgeFormat.longSpan(remaining)
+    /// A span as a usage line says it, whether a wait or an age: under a day in seconds, minutes or hours; from
+    /// a day on, in days, so a weekly reset never reads "72h". The one place that split is made.
+    static func span(_ seconds: TimeInterval) -> String {
+        seconds < 86_400 ? AgeFormat.compact(seconds) : AgeFormat.longSpan(seconds)
+    }
+
+    /// What a cap line says on the right: "⊘ limit · retry 15m". The overview and the session view both use it.
+    static func capText(retryAt: Date, now: Date) -> String {
+        "⊘ limit · retry \(span(retryAt.timeIntervalSince(now)))"
     }
 
     private static func failedReadLine(_ usage: AgentUsage) -> UsageLine {
@@ -148,9 +153,9 @@ public enum UsageRows {
         let pool = limit.pool.map { ModelPool.displayName($0) }
         return UsageLine(
             window: nil, percent: nil,
-            text: "⊘ limit · retry \(AgeFormat.compact(from: now, to: limit.cooldownExpiresAt))",
+            text: capText(retryAt: limit.cooldownExpiresAt, now: now),
             tone: .working, isStale: false,
             help: (pool.map { "\($0) pool: " } ?? "")
-                + "\(limit.reason) · seen \(AgeFormat.compact(from: limit.limitedAt, to: now)) ago · retry is linkC's own wait, not the provider's reset")
+                + "\(limit.reason) · seen \(span(now.timeIntervalSince(limit.limitedAt))) ago · retry is linkC's own wait, not the provider's reset")
     }
 }

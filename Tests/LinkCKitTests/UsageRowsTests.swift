@@ -83,6 +83,16 @@ final class UsageRowsTests: XCTestCase {
                        ["window reset 2h ago; nothing read since", "window reset 30m ago; nothing read since"])
     }
 
+    /// The help of a window that rolled over days ago reads in days, as a wait does: never "72h".
+    func testAWindowThatResetDaysAgoSaysSoInDays() {
+        func help(_ resetsIn: TimeInterval) -> String? {
+            lines(build(codex: reading([window("7d", 91, resetsIn: resetsIn)])), .codex).first?.help
+        }
+        XCTAssertEqual(help(-(day - 1)), "window reset 23h ago; nothing read since")
+        XCTAssertEqual(help(-3 * day), "window reset 3d ago; nothing read since")
+        XCTAssertEqual(help(-9 * day), "window reset 1w 2d ago; nothing read since")
+    }
+
     func testAWindowResettingRightNowHasReset() {
         let result = build(codex: reading([window("5h", 40, resetsIn: 0)]))
         XCTAssertEqual(lines(result, .codex).map(\.text), ["0% · reset"])
@@ -173,6 +183,12 @@ final class UsageRowsTests: XCTestCase {
         XCTAssertEqual(lines(emptyPlan, .codex).first?.help, "read 2m ago")
     }
 
+    /// The age of a reading that is days old reads in days too.
+    func testTheAgeOfAReadingDaysOldReadsInDays() {
+        let result = build(codex: reading([window("7d", 10, resetsIn: day)], observedAgo: 3 * day))
+        XCTAssertEqual(lines(result, .codex).map(\.help), ["pro · read 3d ago"])
+    }
+
     /// A reading with no time cannot be shown to be current: it is stale, so it dims and is never
     /// amber, and its help has no age to give.
     func testAReadingWithNoTimeHasNoAgeAndIsStale() {
@@ -239,6 +255,24 @@ final class UsageRowsTests: XCTestCase {
         XCTAssertEqual(codex.first?.isStale, false)
         XCTAssertEqual(codex.first?.help,
                        "usage cap · seen 1m ago · retry is linkC's own wait, not the provider's reset")
+    }
+
+    /// A retry that is days away reads in days, as a wait does: never "72h".
+    func testACapThatClearsInDaysReadsInDays() {
+        func text(_ clearsIn: TimeInterval) -> String? {
+            lines(build(limits: [.cursor: cap(.cursor, clearsIn: clearsIn)]), .cursor).first?.text
+        }
+        XCTAssertEqual(text(day - 1), "⊘ limit · retry 23h")
+        XCTAssertEqual(text(3 * day), "⊘ limit · retry 3d")
+    }
+
+    /// How long ago a cap was seen reads in days too.
+    func testACapSeenDaysAgoSaysSoInDays() {
+        let old = AgentLimitStatus(
+            agent: .cursor, reason: "usage cap", limitedAt: now.addingTimeInterval(-3 * day),
+            cooldownExpiresAt: now.addingTimeInterval(day))
+        XCTAssertEqual(lines(build(limits: [.cursor: old]), .cursor).first?.help,
+                       "usage cap · seen 3d ago · retry is linkC's own wait, not the provider's reset")
     }
 
     func testACapOnAnAgentWithNoSourceIsItsOnlyLine() {

@@ -172,6 +172,13 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["⊘ limit · retry 15m"])
     }
 
+    /// A wait of days reads in days, as in the overview: never "72h".
+    func testACapThatClearsInDaysReadsInDays() {
+        let cap = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 60,
+                                   cooldownExpiresAt: now + 3 * 86_400)
+        XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["⊘ limit · retry 3d"])
+    }
+
     func testAnExpiredCapIsNotShown() {
         let expired = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 7200,
                                        cooldownExpiresAt: now - 60)
@@ -365,6 +372,20 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(content.usage.map(\.text),
                        ["0%", "29% · 4d", "0% · reset", "0% · reset", "⊘ limit · retry 15m"])
         XCTAssertEqual(content.usage.map(\.percent), [0, 29, 0, 0, nil])
+    }
+
+    /// What the agent CLI's status line sends when only the weekly window is known, from its body to
+    /// the overview: one line, labelled by the agent and the window, with the wait in days.
+    func testAWeeklyOnlyStatusBodyIsOneLineInTheOverview() throws {
+        let body = Data(#"{"rate_limits":{"seven_day":{"used_percentage":29,"resets_at":\#(Int(now.timeIntervalSince1970) + 4 * 86_400)}}}"#.utf8)
+        let claude = try XCTUnwrap(try ClaudeRateLimits.decode(body, receivedAt: now - 120))
+
+        let usage = UsageRows.build(claude: claude, codex: nil, limits: [:], now: now)
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+
+        XCTAssertEqual(content.usage.map(\.label), ["claude wk"])
+        XCTAssertEqual(content.usage.map(\.text), ["29% · 4d"])
+        XCTAssertEqual(content.usage.map(\.percent), [29])
     }
 
     func testRepoRowsComeFromTheCardsInTheirOrder() throws {
