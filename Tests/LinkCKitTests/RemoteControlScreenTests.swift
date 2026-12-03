@@ -342,17 +342,20 @@ final class RemoteControlScreenTests: XCTestCase {
         XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { dimTail }), .text, "the plain part is still a draft")
     }
 
-    /// The plain rows are read only when the composer shows text, and only if they line up with the rows.
-    func testThePlainRowsAreAskedForOnlyWhenTheComposerShowsText() throws {
+    /// With a composer on screen the plain rows decide whether it holds text, whatever the rows show: the rows read
+    /// a character they cannot draw as a blank. A screen with no composer never asks.
+    func testThePlainRowsAreAskedForWheneverAComposerIsOnScreen() throws {
         var asked = 0
         func plain(_ rows: [String]) -> () -> [String] { { asked += 1; return rows } }
         let empty = try screen("composer-empty")
         XCTAssertEqual(RemoteControlScreen.input(in: empty, plainRows: plain(empty)), .empty)
-        XCTAssertEqual(RemoteControlScreen.input(in: try screen("model-picker"), plainRows: plain([])), .menu)
-        XCTAssertEqual(asked, 0)
-        let draft = try screen("draft")
-        XCTAssertEqual(RemoteControlScreen.input(in: draft, plainRows: plain(["not", "aligned"])), .text, "misaligned rows change nothing")
         XCTAssertEqual(asked, 1)
+        XCTAssertEqual(RemoteControlScreen.input(in: try screen("model-picker"), plainRows: plain([])), .menu)
+        XCTAssertEqual(asked, 1, "no composer, nothing to ask")
+        var drafted = empty
+        drafted[drafted.lastIndex { $0.hasPrefix("│ >") }!] = "│ > 🙂" + String(repeating: " ", count: 80) + "│"
+        let plainDraft = drafted
+        XCTAssertEqual(RemoteControlScreen.input(in: empty, plainRows: { plainDraft }), .text, "the plain rows hold text the rows cannot show")
     }
 
     /// The plain rows must line up with the rows, one for one: when they do not, the text is taken for a draft and
@@ -364,6 +367,8 @@ final class RemoteControlScreenTests: XCTestCase {
         XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { Array(blanked.dropLast()) }), .text, "one row short")
         XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { blanked + ["extra"] }), .text, "one row over")
         XCTAssertEqual(RemoteControlScreen.input(in: rows, plainRows: { [] }), .text, "none")
+        let empty = try screen("composer-empty")
+        XCTAssertEqual(RemoteControlScreen.input(in: empty, plainRows: { Array(empty.dropLast()) }), .text, "an empty box, but unread")
     }
 
     /// The box grows with a long draft: the bottom-most box that opens with the prompt is the composer, however

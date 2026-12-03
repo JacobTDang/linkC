@@ -59,8 +59,8 @@ public enum RemoteControlScreen {
     public enum Input: Equatable, Sendable {
         /// The composer is on screen with nothing in it.
         case empty
-        /// The composer is on screen holding text: a draft, or the example the empty box shows dimmed, which the
-        /// rows cannot tell apart; `input(in:plainRows:)` leaves what is drawn dim out.
+        /// The composer is on screen holding text: a draft. With the plain rows given, the example the empty box
+        /// shows dimmed is not text.
         case text
         /// No composer, and option rows near the bottom: a picker or a dialog stands where it was.
         case menu
@@ -155,20 +155,21 @@ public enum RemoteControlScreen {
     /// where it was. Option rows above a composer are output.
     ///
     /// `plainRows` reads the same rows with the characters drawn dim left out (the example the empty box shows), and
-    /// is asked only when the composer shows text: what is left is what someone typed. When its rows do not line up
-    /// with `rows`, the text is taken for a draft.
+    /// is asked whenever a composer is on screen: the rows draw a character outside the basic plane, or a cluster,
+    /// as a blank, so only the plain reading can say the composer is empty. What is left is what someone typed. When
+    /// its rows do not line up with `rows`, the composer is taken to hold a draft.
     public static func input(in rows: [String], plainRows: (() -> [String])? = nil) -> Input {
         let recent = Array(rows.suffix(recentRows))
         if let composer = composerBox(in: recent) {
             var text = composerText(of: composer, in: recent)
-            if !text.isEmpty, let plainRows {
+            if let plainRows {
                 let plain = plainRows()
-                if plain.count == rows.count {
-                    text = composerText(of: composer, in: Array(plain.suffix(recentRows)))
-                } else {
-                    NSLog("[linkC] the screen has %d rows and its plain reading %d — the text in the prompt is taken for a draft",
+                guard plain.count == rows.count else {
+                    NSLog("[linkC] the screen has %ld rows and its plain reading %ld — the prompt is taken for a draft",
                           rows.count, plain.count)
+                    return .text
                 }
+                text = composerText(of: composer, in: Array(plain.suffix(recentRows)))
             }
             return text.isEmpty ? .empty : .text
         }

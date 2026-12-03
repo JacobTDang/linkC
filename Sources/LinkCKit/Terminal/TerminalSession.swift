@@ -414,7 +414,9 @@ public final class TerminalSession {
 
     /// The rows of `screenSnapshot()`, one for one, with every character drawn dim blanked and every empty cell a
     /// space: the example an empty prompt box shows is not text anyone typed. The CLI draws a draft, a pasted chip
-    /// and the caret plain (the caret is the terminal's own cursor), so only dim is left out. Not a snapshot, and
+    /// and the caret plain (the caret is the terminal's own cursor), so only dim is left out. Each character is read
+    /// through the terminal, which keeps the ones outside the basic plane and the clusters the snapshot shows as
+    /// blanks. Not a snapshot, and
     /// not counted as a screen read: it is for the one check that has to tell a draft from the example.
     public func plainRows() -> [String] {
         guard let view = _terminalView else { return [] }
@@ -424,7 +426,7 @@ public final class TerminalSession {
             guard let line = terminal.getLine(row: row),
                   !line.translateToString(trimRight: true).trimmingCharacters(in: .whitespaces).isEmpty else { continue }
             rows.append(line.translateToString(trimRight: true) { cell in
-                let character = cell.getCharacter()
+                let character = terminal.getCharacter(for: cell)
                 return character == "\0" || cell.attribute.style.contains(.dim) ? " " : character
             })
         }

@@ -44,6 +44,20 @@ final class RemoteControlComposerTests: XCTestCase {
         XCTAssertEqual(input(drawing: "\(dim)🙂 fix it\(undim)"), .empty)
     }
 
+    /// SwiftTerm keeps a character outside the basic plane, or one made of several scalars, as an index into a table
+    /// and not as the character: a draft of only those is a draft all the same.
+    func testADraftOfOnlyEmojiOrClustersIsADraft() {
+        let drafts = ["🙂", "👍", "👍🏽", "🇺🇸", "❤\u{fe0f}", "e\u{301}", "𠀀"]
+        for draft in drafts {
+            XCTAssertEqual(input(drawing: draft), .text, "\(draft.unicodeScalars.map { String($0.value, radix: 16) })")
+        }
+    }
+
+    func testADimExampleOutsideTheBasicPlaneReadsAsEmpty() {
+        XCTAssertEqual(input(drawing: "\(dim)𠀀𠀁\(undim)"), .empty)
+        XCTAssertEqual(input(drawing: "\(dim)👍🏽 🇺🇸\(undim)"), .empty)
+    }
+
     func testWideCharactersTypedAreADraft() {
         XCTAssertEqual(input(drawing: "修复"), .text)
     }
