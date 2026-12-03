@@ -1760,8 +1760,9 @@ extension AppCoordinator {
 
 extension AppCoordinator {
     /// The reroute copy of `task` for `target`: the same work from the same place, so it keeps the return
-    /// address, the sender's context and output format and, for an ask, stays a question. Returns the copy's id. Kept out of line: inlined into
-    /// `checkLimitsAndReroute`, Swift 6.3.3's release optimizer (CopyPropagation) crashes on it.
+    /// address, the sender's context and output format and, for an ask, stays a question. Returns the
+    /// copy's id. Kept out of line: inlined into `checkLimitsAndReroute`, Swift 6.3.3's release optimizer
+    /// (CopyPropagation) crashes on it.
     @inline(never)
     fileprivate func createRerouteCopy(of task: TaskRecord, to target: AgentKind, hop: Int,
                                        in inboxStore: InboxStore) throws -> String {
