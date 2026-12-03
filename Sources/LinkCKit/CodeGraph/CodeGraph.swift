@@ -21,6 +21,8 @@ public struct CodeGraphLocation: Equatable, Sendable {
     public var output: URL { directory.appendingPathComponent("graphify-out", isDirectory: true) }
     /// Who is building the graph, and from what; there only while a build is under way or unreported.
     public var buildRecord: URL { directory.appendingPathComponent("build.json") }
+    /// Why the last build failed and from what, until a build starts again.
+    public var failure: URL { directory.appendingPathComponent("failure.json") }
 
     /// Where the build `id` writes, until its graph is swapped into place.
     public func staging(id: String) -> URL { directory.appendingPathComponent("build-\(id)", isDirectory: true) }
@@ -104,6 +106,10 @@ public struct CodeGraph: Sendable {
 
     /// The most an answer's text may run to, the header and the last line apart, so one call cannot fill an agent's context.
     public static let outputLimit = 12_000
+
+    /// How long after a build fails none starts for the same commit and working tree, so a build that always fails
+    /// is not started again at every call.
+    public static let failureBackoff: TimeInterval = 60
 
     public let graphsDirectory: URL
     public let git: any GitInspecting
@@ -212,8 +218,8 @@ public struct CodeGraph: Sendable {
 
     /// What a call found: a graph to answer from, or none yet.
     private enum Standing {
-        /// `rebuilding`: the graph is behind and a build of its replacement is under way.
-        case answerable(CodeGraphSidecar, rebuilding: Bool)
+        /// `note`: what to add to the header when the graph is behind, empty when it is not.
+        case answerable(CodeGraphSidecar, note: String)
         case building(since: Date)
     }
 
@@ -233,7 +239,9 @@ public struct CodeGraph: Sendable {
     /// A graph that matches the commit and working tree answers at once. One that is behind answers at once too,
     /// its first line saying so, while a detached build replaces it. With no graph to answer from, the call starts
     /// a build and waits for it up to `buildWait`; if the build is still running then, the text says so. A root has
-    /// one build at a time, across processes. Throws when `root` is not in a git repository, a build failed, a
+    /// one build at a time, across processes. After a build fails, no other starts for the same commit and working
+    /// tree for `failureBackoff`: a graph that is behind answers with the failure in its first line, and with no
+    /// graph the failure is the call's error. Throws when `root` is not in a git repository, a build failed, a
     /// question fails, or git does not answer.
     public func answer(_ request: CodeGraphRequest, root: String, graphify: String) throws -> String {
         let rootURL = URL(fileURLWithPath: root, isDirectory: true)
@@ -259,13 +267,13 @@ public struct CodeGraph: Sendable {
         case .building(let since):
             return "The code graph for \(subject.project) is being built (started \(AgeFormat.compact(from: since, to: now())) ago). "
                 + "Use search for now and call again shortly."
-        case .answerable(let sidecar, let rebuilding):
-            return try ask(request, of: sidecar, rebuilding: rebuilding, subject)
+        case .answerable(let sidecar, let note):
+            return try ask(request, of: sidecar, note: note, subject)
         }
     }
 
     /// Asks `sidecar`'s graph. A graph Graphify cannot load loses its record, so the next call builds it again.
-    private func ask(_ request: CodeGraphRequest, of sidecar: CodeGraphSidecar, rebuilding: Bool, _ subject: Subject) throws -> String {
+    private func ask(_ request: CodeGraphRequest, of sidecar: CodeGraphSidecar, note: String, _ subject: Subject) throws -> String {
         let arguments = request.graphifyArguments(graph: subject.location.graph.path)
         let command = Self.display(subject.graphify, arguments)
         let result: ProcessResult
@@ -283,7 +291,7 @@ public struct CodeGraph: Sendable {
         }
         let header = Self.header(
             project: subject.project, head: sidecar.head, uncommitted: !sidecar.fingerprint.isEmpty, builtAt: sidecar.builtAt, now: now())
-        return try Self.text(header: header + (rebuilding ? Self.rebuildingNote : ""), result: result, command: command)
+        return try Self.text(header: header + note, result: result, command: command)
     }
 
     /// The version `graphify --version` prints, such as `graphify 0.9.125`.
@@ -304,9 +312,9 @@ public struct CodeGraph: Sendable {
 
     // MARK: - Builds
 
-    /// Under the lock, which is held only for this: settles the build on record (swaps in a finished one, reports
+    /// Under the lock, which is held only for this: settles the build on record (swaps in a finished one, records
     /// a failed one), compares the graph in use with the commit and working tree, and starts a build when the
-    /// graph is not fresh and none is running.
+    /// graph is not fresh, none is running, and the last one for this state did not fail within `failureBackoff`.
     private func settle(_ subject: Subject) throws -> Standing {
         try Self.withLock(at: subject.location.lock, timeout: Self.lockTimeout, project: subject.project) {
             let running = try settleRecordedBuild(in: subject.location)
@@ -314,16 +322,49 @@ public struct CodeGraph: Sendable {
             let standing = CodeGraphSidecar.standing(
                 of: sidecar, graphExists: FileManager.default.fileExists(atPath: subject.location.graph.path),
                 head: subject.head, fingerprint: subject.fingerprint, graphifyVersion: subject.version)
-            if standing == .fresh, let sidecar { return .answerable(sidecar, rebuilding: false) }
+            if standing == .fresh, let sidecar { return .answerable(sidecar, note: "") }
+            if running == nil, let failure = try recentFailure(for: subject) {
+                guard standing == .stale, let sidecar else { throw LinkCError.process("could not build the code graph: \(failure.reason)") }
+                return .answerable(sidecar, note: failureNote(failure))
+            }
             let build = try running ?? startBuild(subject, from: standing == .stale ? subject.location.output : nil)
-            if standing == .stale, let sidecar { return .answerable(sidecar, rebuilding: true) }
+            if standing == .stale, let sidecar { return .answerable(sidecar, note: Self.rebuildingNote) }
             return .building(since: build.startedAt)
         }
+    }
+
+    /// The failure on record when it is of this commit and working tree, by this Graphify, and is within the backoff.
+    private func recentFailure(for subject: Subject) throws -> CodeGraphFailure? {
+        let failure: CodeGraphFailure
+        do {
+            guard let recorded = try CodeGraphFailure.read(at: subject.location.failure) else { return nil }
+            failure = recorded
+        } catch is DecodingError {
+            NSLog("[linkC code graph] %@ cannot be decoded, so the failure it named is dropped", subject.location.failure.path)
+            discard(subject.location.failure)
+            return nil
+        }
+        guard failure.head == subject.head, failure.fingerprint == subject.fingerprint, failure.graphifyVersion == subject.version,
+              now().timeIntervalSince(failure.failedAt) < Self.failureBackoff else { return nil }
+        return failure
+    }
+
+    /// What the first line of an answer from a graph that is behind says of the failed rebuild: what happened to
+    /// the build (its command left out, as the reason starts with it) and when it is tried again.
+    private func failureNote(_ failure: CodeGraphFailure) -> String {
+        var reason = failure.reason.split(whereSeparator: \.isNewline).joined(separator: " ")
+        if reason.hasPrefix("`"), let end = reason.dropFirst().firstIndex(of: "`") {
+            reason = reason[reason.index(after: end)...].trimmingCharacters(in: .whitespaces)
+        }
+        let shown = reason.count > 160 ? "…" + reason.suffix(160) : reason
+        let seconds = Int((Self.failureBackoff - now().timeIntervalSince(failure.failedAt)).rounded(.up))
+        return " The rebuild failed (\(shown)); it is tried again in \(seconds) s."
     }
 
     private func startBuild(_ subject: Subject, from seed: URL?) throws -> CodeGraphBuildRecord {
         pruneGraphsOfRemovedRoots(besides: subject.location)
         removeAbandonedBuilds(in: subject.location)
+        discard(subject.location.failure)
         let id = UUID().uuidString
         let build = CodeGraphBuild(graphify: subject.graphify, root: subject.root, staging: subject.location.staging(id: id), seed: seed)
         try FileManager.default.createDirectory(at: build.staging, withIntermediateDirectories: true)
@@ -347,8 +388,7 @@ public struct CodeGraph: Sendable {
     }
 
     /// The build on record, if it is still running. A finished one is swapped into place, and one that failed,
-    /// stopped without finishing or ran too long is cleaned up and thrown as an error: the failure reaches the
-    /// first call that looks.
+    /// stopped without finishing or ran too long is cleaned up and its failure recorded, for `settle` to report.
     private func settleRecordedBuild(in location: CodeGraphLocation) throws -> CodeGraphBuildRecord? {
         let record: CodeGraphBuildRecord
         do {
@@ -365,30 +405,33 @@ public struct CodeGraph: Sendable {
             if processes.isRunning(record.pgid) {
                 guard now().timeIntervalSince(record.startedAt) > buildTimeout else { return record }
                 processes.terminate(record.pgid)
-                try finishReporting(record, in: location, "`\(build.command)` did not finish within \(Int(buildTimeout)) seconds")
+                return try recordFailure(of: record, in: location, "`\(build.command)` did not finish within \(Int(buildTimeout)) seconds")
             }
             status = try Self.exitStatus(of: build)   // it may have ended between the two looks
         }
         guard let status else {
             let output = try Self.outputTail(of: build)
-            try finishReporting(record, in: location, "`\(build.command)` stopped before it finished" + (output.isEmpty ? "" : ": \(output)"))
+            return try recordFailure(of: record, in: location, "`\(build.command)` stopped before it finished" + (output.isEmpty ? "" : ": \(output)"))
         }
         guard status == 0 else {
             let result = ProcessResult(status: status, stdout: try Self.tail(of: build.stdoutFile), stderr: try Self.tail(of: build.stderrFile))
-            try finishReporting(record, in: location, Self.failure(of: build.command, result))
+            return try recordFailure(of: record, in: location, Self.failure(of: build.command, result))
         }
         guard FileManager.default.fileExists(atPath: build.graph.path) else {
-            try finishReporting(record, in: location, "`\(build.command)` exited 0 but wrote no graph at \(build.graph.path)")
+            return try recordFailure(of: record, in: location, "`\(build.command)` exited 0 but wrote no graph at \(build.graph.path)")
         }
         try swapIn(build, of: record, in: location)
         return nil
     }
 
-    /// Cleans up after a build that did not produce a graph, then throws `reason` as the call's error.
-    private func finishReporting(_ record: CodeGraphBuildRecord, in location: CodeGraphLocation, _ reason: String) throws -> Never {
+    /// Records why a build made no graph, as of now, and cleans up after it. No build is running then.
+    private func recordFailure(of record: CodeGraphBuildRecord, in location: CodeGraphLocation, _ reason: String) throws -> CodeGraphBuildRecord? {
+        try CodeGraphFailure(
+            head: record.head, fingerprint: record.fingerprint, graphifyVersion: record.graphifyVersion, reason: reason, failedAt: now())
+            .write(to: location.failure)
         discard(location.buildRecord)
         discard(location.staging(id: record.id))
-        throw LinkCError.process("could not build the code graph: \(reason)")
+        return nil
     }
 
     /// Puts the finished build's graph in use and records what it was built from. The graph goes first and in one

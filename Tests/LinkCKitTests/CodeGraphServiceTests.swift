@@ -587,23 +587,69 @@ final class CodeGraphServiceTests: XCTestCase {
         }
     }
 
-    /// The graph in use is not overwritten by a build, so a failed rebuild leaves it as it was: the next call tries again.
-    func testAFailedRebuildIsReportedOnceAndLeavesTheEarlierGraphToTheNextCall() throws {
+    /// The graph in use is not overwritten by a build, so a failed rebuild leaves it as it was: it answers, its first
+    /// line saying the rebuild failed, and no other build starts until the backoff is over.
+    func testAFailedRebuildAnswersFromTheEarlierGraphNamingTheFailureAndBuildsAgainOnlyAfterTheBackoff() throws {
         let service = codeGraph(git: ScriptedGit(heads: [head, otherHead]))
         _ = try ask(service)
         builds.endsAtOnce = nil
         _ = try ask(service)
         try builds.finish(.fails(status: 1, stdout: "", stderr: "boom"))
 
-        XCTAssertThrowsError(try ask(service)) {
-            XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: boom"), $0.localizedDescription)
-        }
+        let first = try ask(service)
+        let firstLine = try XCTUnwrap(first.components(separatedBy: "\n").first)
+        XCTAssertTrue(firstLine.hasPrefix("Graph of money-printer at 13d50ff, built "), firstLine)
+        XCTAssertTrue(firstLine.hasSuffix(" The rebuild failed (exited 1: boom); it is tried again in 60 s."), firstLine)
+        XCTAssertFalse(first.contains(rebuilding), first)
+        XCTAssertTrue(first.hasSuffix("\nNODE greet"), "the graph in use still answers: \(first)")
         XCTAssertEqual(try graphInUse(), "{\"build\": 1}")
         XCTAssertEqual(builds.started.count, 2)
 
-        let text = try ask(service)
-        XCTAssertEqual(builds.started.count, 3, "the next call starts another build")
-        XCTAssertTrue(text.contains(rebuilding), text)
+        clock.now = clock.now.addingTimeInterval(CodeGraph.failureBackoff - 15)
+        let later = try ask(service)
+        XCTAssertTrue(later.components(separatedBy: "\n")[0].hasSuffix("it is tried again in 15 s."), later)
+        XCTAssertEqual(builds.started.count, 2, "no build starts during the backoff")
+
+        clock.now = clock.now.addingTimeInterval(15)
+        let after = try ask(service)
+        XCTAssertEqual(builds.started.count, 3, "a build starts once the backoff is over")
+        XCTAssertTrue(after.contains(rebuilding), after)
+    }
+
+    func testTheBackoffIsSixtySeconds() {
+        XCTAssertEqual(CodeGraph.failureBackoff, 60)
+    }
+
+    /// With no graph to answer from, the failure is the call's error each time, and nothing is built meanwhile.
+    func testAFailedFirstBuildIsTheErrorOfEveryCallDuringTheBackoffAndBuildsAgainAfterIt() throws {
+        builds.endsAtOnce = .fails(status: 1, stdout: "", stderr: "error: path not found: /x\n")
+        let service = codeGraph(git: ScriptedGit(heads: [head]))
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try ask(service)) {
+                XCTAssertTrue($0.localizedDescription.hasPrefix("could not build the code graph: `"), $0.localizedDescription)
+                XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: error: path not found: /x"), $0.localizedDescription)
+            }
+        }
+        XCTAssertEqual(builds.started.count, 1)
+
+        clock.now = clock.now.addingTimeInterval(CodeGraph.failureBackoff)
+        builds.endsAtOnce = .succeeds
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
+        XCTAssertFalse(exists(location().failure), "a build that starts clears the failure")
+    }
+
+    /// The backoff is for the same state: a new commit or an edit is a new reason to build.
+    func testAChangedCommitIsBuiltAtOnceDuringTheBackoff() throws {
+        builds.endsAtOnce = .fails(status: 1, stdout: "", stderr: "boom")
+        let service = codeGraph(git: ScriptedGit(heads: [head, head, otherHead]))
+        XCTAssertThrowsError(try ask(service))
+        XCTAssertThrowsError(try ask(service))
+        XCTAssertEqual(builds.started.count, 1)
+
+        builds.endsAtOnce = .succeeds
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
     }
 
     func testABuildThatExitsCleanlyButWritesNoGraphIsAnError() {
@@ -627,8 +673,9 @@ final class CodeGraphServiceTests: XCTestCase {
         }
         XCTAssertFalse(exists(staging))
         XCTAssertFalse(exists(location().buildRecord))
+        clock.now = clock.now.addingTimeInterval(CodeGraph.failureBackoff)
         _ = try ask(service)
-        XCTAssertEqual(builds.started.count, 2, "the next call starts a build of its own")
+        XCTAssertEqual(builds.started.count, 2, "once the backoff is over, the next call starts a build of its own")
     }
 
     func testABuildThatRunsPastTheBuildTimeoutIsStoppedAndIsAnError() throws {

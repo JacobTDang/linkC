@@ -84,6 +84,40 @@ public struct CodeGraphBuildRecord: Codable, Equatable, Sendable {
     }
 }
 
+/// What `failure.json` says about the last build of a root that made no graph: what it was building from, why it
+/// failed and when it was found failed. While the backoff lasts, a call for the same state is told of it instead
+/// of starting another build.
+public struct CodeGraphFailure: Codable, Equatable, Sendable {
+    public let head: String
+    public let fingerprint: String
+    public let graphifyVersion: String
+    public let reason: String
+    public let failedAt: Date
+
+    public init(head: String, fingerprint: String, graphifyVersion: String, reason: String, failedAt: Date) {
+        self.head = head
+        self.fingerprint = fingerprint
+        self.graphifyVersion = graphifyVersion
+        self.reason = reason
+        self.failedAt = failedAt
+    }
+
+    /// The failure at `url`, nil when there is none. Throws when the file is there and cannot be decoded.
+    public static func read(at url: URL) throws -> CodeGraphFailure? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(CodeGraphFailure.self, from: Data(contentsOf: url))
+    }
+
+    func write(to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(self).write(to: url, options: .atomic)
+    }
+}
+
 /// Starting a build as a detached process, and asking after it or stopping it: faked in tests.
 public struct CodeGraphProcesses: Sendable {
     /// Starts `build` and returns the pid of its leader, which is its process group.
