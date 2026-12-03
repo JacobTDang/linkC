@@ -21,7 +21,7 @@ final class BundledModsTests: XCTestCase {
 
     func testFreshInstallCopiesShippedFiles() throws {
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "hooks/hooks.json": #"{"hooks":[]}"#,
                 "README.md": "hello",
@@ -30,7 +30,7 @@ final class BundledModsTests: XCTestCase {
 
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let installed = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         XCTAssertEqual(
             try String(contentsOf: installed.appendingPathComponent("hooks/hooks.json"), encoding: .utf8),
             #"{"hooks":[]}"#
@@ -43,12 +43,12 @@ final class BundledModsTests: XCTestCase {
 
     func testEngineTypesDirectoryIsKept() throws {
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["README.md": "v1"]
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let typesFile = modRoot.appendingPathComponent(".claude-plugin/types/generated.d.ts")
         try FileManager.default.createDirectory(
             at: typesFile.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -62,7 +62,7 @@ final class BundledModsTests: XCTestCase {
         try manifest.write(to: modRoot.appendingPathComponent(".linkc-shipped.json"))
 
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["README.md": "v2"]
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
@@ -72,7 +72,7 @@ final class BundledModsTests: XCTestCase {
 
     func testBundledTypesFolderIsNotInstalled() throws {
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "README.md": "shipped",
                 ".claude-plugin/types/from-bundle.d.ts": "must-not-copy",
@@ -80,7 +80,7 @@ final class BundledModsTests: XCTestCase {
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let installed = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         XCTAssertEqual(
             try String(contentsOf: installed.appendingPathComponent("README.md"), encoding: .utf8),
             "shipped"
@@ -96,7 +96,7 @@ final class BundledModsTests: XCTestCase {
     func testUnwritableTargetIsReported() throws {
         try XCTSkipIf(getuid() == 0, "root ignores POSIX write permissions, so this cannot be exercised as root")
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["README.md": "hello"]
         )
         // Parent exists but is not writable — install must fail loud.
@@ -115,17 +115,17 @@ final class BundledModsTests: XCTestCase {
         ) { error in
             let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
             XCTAssertTrue(
-                message.contains("Couldn't install the linkc-agents mod"),
+                message.contains("Couldn't install the example-mod mod"),
                 "expected a clear install failure, got: \(message)"
             )
         }
     }
 
     func testHostileManifestEntriesAreRejectedAndDeleteNothing() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "safe"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "safe"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let typesFile = modRoot.appendingPathComponent(".claude-plugin/types/generated.d.ts")
         try FileManager.default.createDirectory(
             at: typesFile.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -145,7 +145,7 @@ final class BundledModsTests: XCTestCase {
             ) { error in
                 let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
                 XCTAssertTrue(
-                    message.contains("Couldn't install the linkc-agents mod"),
+                    message.contains("Couldn't install the example-mod mod"),
                     "expected a clear install failure for \(hostile.debugDescription), got: \(message)"
                 )
             }
@@ -161,10 +161,10 @@ final class BundledModsTests: XCTestCase {
     }
 
     func testDotEntryDoesNotDeleteModFolder() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "safe"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "safe"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let typesFile = modRoot.appendingPathComponent(".claude-plugin/types/generated.d.ts")
         try FileManager.default.createDirectory(
             at: typesFile.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -181,10 +181,10 @@ final class BundledModsTests: XCTestCase {
     }
 
     func testEngineTypesWithoutTrailingSlashIsNotPruned() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "v1"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "v1"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let typesFile = modRoot.appendingPathComponent(".claude-plugin/types/generated.d.ts")
         try FileManager.default.createDirectory(
             at: typesFile.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -193,7 +193,7 @@ final class BundledModsTests: XCTestCase {
         try JSONEncoder().encode(["README.md", ".claude-plugin/types"])
             .write(to: modRoot.appendingPathComponent(".linkc-shipped.json"))
 
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "v2"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "v2"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
         XCTAssertEqual(try String(contentsOf: typesFile, encoding: .utf8), "generated")
@@ -204,10 +204,10 @@ final class BundledModsTests: XCTestCase {
     }
 
     func testEngineTypesCaseInsensitiveIsNotPruned() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "v1"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "v1"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let typesFile = modRoot.appendingPathComponent(".claude-plugin/types/generated.d.ts")
         try FileManager.default.createDirectory(
             at: typesFile.deletingLastPathComponent(), withIntermediateDirectories: true
@@ -216,17 +216,17 @@ final class BundledModsTests: XCTestCase {
         try JSONEncoder().encode(["README.md", ".claude-plugin/Types/generated.d.ts"])
             .write(to: modRoot.appendingPathComponent(".linkc-shipped.json"))
 
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "v2"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "v2"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
         XCTAssertEqual(try String(contentsOf: typesFile, encoding: .utf8), "generated")
     }
 
     func testDirectoryManifestEntryIsNotRemovedRecursively() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "safe"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "safe"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let userdata = modRoot.appendingPathComponent("userdata", isDirectory: true)
         try FileManager.default.createDirectory(at: userdata, withIntermediateDirectories: true)
         let keep = userdata.appendingPathComponent("keep.txt")
@@ -234,7 +234,7 @@ final class BundledModsTests: XCTestCase {
         try JSONEncoder().encode(["README.md", "userdata/"])
             .write(to: modRoot.appendingPathComponent(".linkc-shipped.json"))
 
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "safe"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "safe"])
         // May reject the trailing-slash entry or skip the directory — either way userdata stays.
         _ = try? BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
@@ -245,10 +245,10 @@ final class BundledModsTests: XCTestCase {
     /// "userdata" without a trailing slash passes the path check, so it reaches the prune. Only
     /// regular files are pruned: the folder and what is inside it stay.
     func testADirectoryEntryWithoutATrailingSlashIsNotPruned() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "safe"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "safe"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let userdata = modRoot.appendingPathComponent("userdata", isDirectory: true)
         try FileManager.default.createDirectory(at: userdata, withIntermediateDirectories: true)
         let keep = userdata.appendingPathComponent("keep.txt")
@@ -265,9 +265,9 @@ final class BundledModsTests: XCTestCase {
     /// tracked before its copy starts. (A real copy of an unreadable source fails before it
     /// creates anything, so the partial temp comes from the copy seam.)
     func testACopyThatFailsPartwayLeavesNoTemp() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["a.txt": "old-a", "b.txt": "old-b"])
+        try writeBundleMod(name: "example-mod", files: ["a.txt": "old-a", "b.txt": "old-b"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
-        try writeBundleMod(name: "linkc-agents", files: ["a.txt": "new-a", "b.txt": "new-b"])
+        try writeBundleMod(name: "example-mod", files: ["a.txt": "new-a", "b.txt": "new-b"])
         let failing = BundledMods(
             bundleModsDirectory: bundleMods, installDirectory: installRoot,
             copyFile: { from, to in
@@ -280,17 +280,17 @@ final class BundledModsTests: XCTestCase {
 
         XCTAssertThrowsError(try failing.install())
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let temps = try FileManager.default.contentsOfDirectory(atPath: modRoot.path).filter { $0.hasPrefix(".linkc-new-") }
         XCTAssertEqual(temps, [], "a failed copy's partial temp is removed")
         XCTAssertEqual(try String(contentsOf: modRoot.appendingPathComponent("a.txt"), encoding: .utf8), "old-a")
     }
 
     func testManifestPathThroughSymlinkIsRejected() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "safe"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "safe"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let outside = root.appendingPathComponent("outside", isDirectory: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         let victim = outside.appendingPathComponent("victim.txt")
@@ -308,12 +308,12 @@ final class BundledModsTests: XCTestCase {
 
     func testDoubleDotInFilenameIsAllowed() throws {
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["lib/a..b.js": "ok"]
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents/lib/a..b.js")
+        let installed = installRoot.appendingPathComponent("example-mod/lib/a..b.js")
         XCTAssertEqual(try String(contentsOf: installed, encoding: .utf8), "ok")
 
         // A later launch reloads the manifest — must not treat ".." inside a component as hostile.
@@ -323,7 +323,7 @@ final class BundledModsTests: XCTestCase {
 
     func testFileDroppedFromBundleIsRemoved() throws {
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "hooks/keep.tsx": "keep",
                 "hooks/drop.tsx": "drop",
@@ -332,11 +332,11 @@ final class BundledModsTests: XCTestCase {
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
         try FileManager.default.removeItem(
-            at: bundleMods.appendingPathComponent("linkc-agents/hooks/drop.tsx")
+            at: bundleMods.appendingPathComponent("example-mod/hooks/drop.tsx")
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let installed = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: installed.appendingPathComponent("hooks/keep.tsx").path)
         )
@@ -346,10 +346,10 @@ final class BundledModsTests: XCTestCase {
     }
 
     func testLeftoverStageTempsAreSweptAtStart() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "same"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "same"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let rootTemp = modRoot.appendingPathComponent(".linkc-new-\(UUID().uuidString)")
         try Data("orphan".utf8).write(to: rootTemp)
 
@@ -365,9 +365,9 @@ final class BundledModsTests: XCTestCase {
     /// the mod root where staging happens, is the install's to delete. Everything else that has
     /// ".linkc-new-" in its name is the user's, or the engine's.
     func testOnlyAStagingTempIsSweptAndNothingElseWithTheSameWords() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "same"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "same"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let fm = FileManager.default
         let uuid = UUID().uuidString
 
@@ -410,9 +410,9 @@ final class BundledModsTests: XCTestCase {
     /// A temp that cannot be removed is said, with its name, and stops the install.
     func testALeftoverTempThatCannotBeRemovedIsReported() throws {
         try XCTSkipIf(getuid() == 0, "root ignores POSIX write permissions, so this cannot be exercised as root")
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "same"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "same"])
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
-        let modRoot = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let modRoot = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let tempName = ".linkc-new-\(UUID().uuidString)"
         try Data("orphan".utf8).write(to: modRoot.appendingPathComponent(tempName))
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: modRoot.path)
@@ -422,7 +422,7 @@ final class BundledModsTests: XCTestCase {
             try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
         ) { error in
             let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-            XCTAssertTrue(message.contains("linkc-agents"), message)
+            XCTAssertTrue(message.contains("example-mod"), message)
             XCTAssertTrue(message.contains(tempName), "names the file it could not remove: \(message)")
         }
     }
@@ -430,7 +430,7 @@ final class BundledModsTests: XCTestCase {
     func testFailedUpdateDoesNotClearBlockingFileDuringStaging() throws {
         try XCTSkipIf(getuid() == 0, "root ignores POSIX write permissions, so this cannot be exercised as root")
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "foo": "was-a-file",
                 "skills/keep.md": "old-skills",
@@ -438,11 +438,11 @@ final class BundledModsTests: XCTestCase {
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let installed = installRoot.appendingPathComponent("example-mod", isDirectory: true)
 
-        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("linkc-agents"))
+        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("example-mod"))
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "foo/bar.txt": "now-nested",
                 "skills/keep.md": "new-skills",
@@ -450,7 +450,7 @@ final class BundledModsTests: XCTestCase {
         )
         // Staging sorts paths: foo/bar.txt copies first, then skills/keep.md. Make the later
         // source unreadable so staging fails before commit clears the blocking file.
-        let sourceSkills = bundleMods.appendingPathComponent("linkc-agents/skills/keep.md")
+        let sourceSkills = bundleMods.appendingPathComponent("example-mod/skills/keep.md")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: sourceSkills.path)
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: sourceSkills.path)
@@ -476,7 +476,7 @@ final class BundledModsTests: XCTestCase {
     func testMidwayStagingFailureLeavesOldVersionIntact() throws {
         try XCTSkipIf(getuid() == 0, "root ignores POSIX write permissions, so this cannot be exercised as root")
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "hooks/keep.tsx": "old-hooks",
                 "skills/keep.md": "old-skills",
@@ -484,17 +484,17 @@ final class BundledModsTests: XCTestCase {
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let installed = installRoot.appendingPathComponent("example-mod", isDirectory: true)
 
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "hooks/keep.tsx": "new-hooks",
                 "skills/keep.md": "new-skills",
             ]
         )
         // Fail while staging the later sorted path so commit never runs.
-        let sourceSkills = bundleMods.appendingPathComponent("linkc-agents/skills/keep.md")
+        let sourceSkills = bundleMods.appendingPathComponent("example-mod/skills/keep.md")
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: sourceSkills.path)
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: sourceSkills.path)
@@ -517,7 +517,7 @@ final class BundledModsTests: XCTestCase {
     func testCommitPhaseFailureLeavesAlreadySwappedFileWhole() throws {
         try XCTSkipIf(getuid() == 0, "root ignores POSIX write permissions, so this cannot be exercised as root")
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "hooks/keep.tsx": "old-hooks",
                 "skills/keep.md": "old-skills",
@@ -525,7 +525,7 @@ final class BundledModsTests: XCTestCase {
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let installed = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let skillsDir = installed.appendingPathComponent("skills", isDirectory: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: skillsDir.path)
         defer {
@@ -533,7 +533,7 @@ final class BundledModsTests: XCTestCase {
         }
 
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "hooks/keep.tsx": "new-hooks",
                 "skills/keep.md": "new-skills",
@@ -556,19 +556,19 @@ final class BundledModsTests: XCTestCase {
 
     func testShippedFileInTheWayOfAFolderIsRemoved() throws {
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["foo": "was-a-file"]
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let installed = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: installed.appendingPathComponent("foo").path)
         )
 
-        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("linkc-agents"))
+        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("example-mod"))
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["foo/bar.txt": "now-nested"]
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
@@ -588,17 +588,17 @@ final class BundledModsTests: XCTestCase {
 
     func testUnshippedFileInTheWayOfAFolderIsLeftAlone() throws {
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["README.md": "ok"]
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents", isDirectory: true)
+        let installed = installRoot.appendingPathComponent("example-mod", isDirectory: true)
         let blocker = installed.appendingPathComponent("foo")
         try Data("user-owned".utf8).write(to: blocker)
 
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: [
                 "README.md": "ok",
                 "foo/bar.txt": "nested",
@@ -612,30 +612,30 @@ final class BundledModsTests: XCTestCase {
 
     func testChangedFileIsReplaced() throws {
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["README.md": "old"]
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["README.md": "new"]
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
-        let installed = installRoot.appendingPathComponent("linkc-agents/README.md")
+        let installed = installRoot.appendingPathComponent("example-mod/README.md")
         XCTAssertEqual(try String(contentsOf: installed, encoding: .utf8), "new")
     }
 
     func testUnchangedCopyLeavesModificationTimeAlone() throws {
         try writeBundleMod(
-            name: "linkc-agents",
+            name: "example-mod",
             files: ["README.md": "same"]
         )
         try BundledMods(bundleModsDirectory: bundleMods, installDirectory: installRoot).install()
 
         let installedFile = installRoot
-            .appendingPathComponent("linkc-agents/README.md")
+            .appendingPathComponent("example-mod/README.md")
         // Stamp a distinctive mtime: a rewrite from the bundle would replace it.
         let stamped = Date(timeIntervalSince1970: 1_000_000)
         try FileManager.default.setAttributes(
@@ -651,7 +651,7 @@ final class BundledModsTests: XCTestCase {
     // MARK: - What the user has at a shipped path
 
     private func installed(_ relative: String) -> URL {
-        installRoot.appendingPathComponent("linkc-agents").appendingPathComponent(relative)
+        installRoot.appendingPathComponent("example-mod").appendingPathComponent(relative)
     }
 
     @discardableResult
@@ -661,11 +661,11 @@ final class BundledModsTests: XCTestCase {
 
     /// A shipped file does not replace a folder of the user's: `replaceItemAt` would delete it.
     func testAShippedFileWhereAnUnshippedFolderSitsIsRefusedAndTheFolderKept() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "old"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "old"])
         try install()
         try FileManager.default.createDirectory(at: installed("foo"), withIntermediateDirectories: true)
         try Data("mine".utf8).write(to: installed("foo/user.txt"))
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "new", "foo": "a file now"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "new", "foo": "a file now"])
 
         XCTAssertThrowsError(try install()) { error in
             let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
@@ -680,10 +680,10 @@ final class BundledModsTests: XCTestCase {
 
     /// A folder that holds only what linkC shipped is its own to turn into a file.
     func testAShippedFileMayReplaceAFolderThatHoldsOnlyWhatWasShipped() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["foo/bar.txt": "was nested"])
+        try writeBundleMod(name: "example-mod", files: ["foo/bar.txt": "was nested"])
         try install()
-        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("linkc-agents"))
-        try writeBundleMod(name: "linkc-agents", files: ["foo": "a file now"])
+        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("example-mod"))
+        try writeBundleMod(name: "example-mod", files: ["foo": "a file now"])
 
         try install()
 
@@ -691,11 +691,11 @@ final class BundledModsTests: XCTestCase {
     }
 
     func testAFolderThatHoldsAFileOfTheUsersBesideWhatWasShippedIsKept() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["foo/bar.txt": "was nested"])
+        try writeBundleMod(name: "example-mod", files: ["foo/bar.txt": "was nested"])
         try install()
         try Data("mine".utf8).write(to: installed("foo/user.txt"))
-        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("linkc-agents"))
-        try writeBundleMod(name: "linkc-agents", files: ["foo": "a file now"])
+        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("example-mod"))
+        try writeBundleMod(name: "example-mod", files: ["foo": "a file now"])
 
         XCTAssertThrowsError(try install())
 
@@ -706,19 +706,19 @@ final class BundledModsTests: XCTestCase {
     /// The user's link at a shipped path is theirs: left as it is, said once with the path and what
     /// to do, and the rest of the mod still updates. A throw each launch would stop it for good.
     func testAUsersLinkAtAShippedPathIsLeftAloneSaidOnceAndTheRestUpdates() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "old", "other.md": "old"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "old", "other.md": "old"])
         try install()
         let mine = root.appendingPathComponent("my-readme.md")
         try Data("my own".utf8).write(to: mine)
         try FileManager.default.removeItem(at: installed("README.md"))
         try FileManager.default.createSymbolicLink(at: installed("README.md"), withDestinationURL: mine)
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "new", "other.md": "new"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "new", "other.md": "new"])
 
         for launch in 1...2 {
             let notices = try install()
 
             XCTAssertEqual(notices.count, 1, "launch \(launch): \(notices)")
-            XCTAssertTrue(notices[0].contains("linkc-agents/README.md"), "names the path: \(notices[0])")
+            XCTAssertTrue(notices[0].contains("example-mod/README.md"), "names the path: \(notices[0])")
             XCTAssertTrue(notices[0].contains("link"), notices[0])
             XCTAssertTrue(notices[0].contains("Remove the link"), "says what to do: \(notices[0])")
             XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: installed("README.md").path), mine.path)
@@ -728,7 +728,7 @@ final class BundledModsTests: XCTestCase {
     }
 
     func testAUsersLinkAtAShippedPathNeverInstalledIsLeftAloneToo() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "new", "other.md": "new"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "new", "other.md": "new"])
         let mine = root.appendingPathComponent("my-readme.md")
         try Data("my own".utf8).write(to: mine)
         try FileManager.default.createDirectory(
@@ -744,14 +744,14 @@ final class BundledModsTests: XCTestCase {
 
     /// A file linkC no longer ships, which the user has since linked to their own, is not linkC's to delete.
     func testADroppedFileThatTheUserHasLinkedIsLeftAloneWithoutAThrow() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "same", "old.md": "old"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "same", "old.md": "old"])
         try install()
         let mine = root.appendingPathComponent("my-old.md")
         try Data("my own".utf8).write(to: mine)
         try FileManager.default.removeItem(at: installed("old.md"))
         try FileManager.default.createSymbolicLink(at: installed("old.md"), withDestinationURL: mine)
-        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("linkc-agents"))
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "same"])
+        try FileManager.default.removeItem(at: bundleMods.appendingPathComponent("example-mod"))
+        try writeBundleMod(name: "example-mod", files: ["README.md": "same"])
 
         try install()
 
@@ -762,12 +762,12 @@ final class BundledModsTests: XCTestCase {
     /// A folder of the user's that is a link: a shipped path under it would be written outside the
     /// mod folder. Refused, naming the link and what to do; nothing is written.
     func testAShippedPathUnderAFolderLinkOfTheUsersIsRefused() throws {
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "old"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "old"])
         try install()
         let outside = root.appendingPathComponent("outside", isDirectory: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: installed("lib"), withDestinationURL: outside)
-        try writeBundleMod(name: "linkc-agents", files: ["README.md": "new", "lib/x.js": "shipped", "lib/deep/y.js": "shipped"])
+        try writeBundleMod(name: "example-mod", files: ["README.md": "new", "lib/x.js": "shipped", "lib/deep/y.js": "shipped"])
 
         XCTAssertThrowsError(try install()) { error in
             let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)

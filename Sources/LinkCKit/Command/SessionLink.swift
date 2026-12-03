@@ -1,8 +1,7 @@
 import Foundation
 
 /// `linkc://session/<id>`: a link that opens one session in linkC, as clicking its tab does. Anything
-/// outside the app can follow it with `open`, which starts linkC when it isn't running; the
-/// linkc-agents mod's cards do.
+/// outside the app can follow it with `open`, which starts linkC when it isn't running.
 public enum SessionLink {
     public static let scheme = "linkc"
     private static let host = "session"

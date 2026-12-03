@@ -1366,7 +1366,7 @@ final class AppModel {
         coordinator?.focusSession(id)
     }
 
-    /// A `linkc://session/<id>` link followed from outside, such as a linkc-agents card: select that
+    /// A `linkc://session/<id>` link followed from outside (`open linkc://session/<id>`): select that
     /// session as its tab would. A link to a session that is no longer live says so. Called once
     /// start-up has finished (`AppDelegate` holds links that arrive before), so a session start-up
     /// brought back is found; the caller then shows the panel.

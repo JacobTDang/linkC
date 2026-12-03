@@ -46,9 +46,8 @@ meter per plan window; its **tasks**; and **in this repo**, the agent cards of e
 session's repo, its worktrees included, one line each with what needs you first. Click a row to go
 to that session.
 With no session selected it shows every agent's usage and the open tasks across your projects.
-Claude Code shows the same cards through the [linkc-agents mod](mods/linkc-agents). **▐** at the
-right of the hint bar turns the inspector on or off. In a panel too narrow to leave the terminal
-80 columns beside it, **▐** opens the inspector over the terminal's right edge instead.
+**▐** at the right of the hint bar turns the inspector on or off. In a panel too narrow to leave the
+terminal 80 columns beside it, **▐** opens the inspector over the terminal's right edge instead.
 
 The hint bar along the bottom names what has the keyboard (**TERM**, **PROMPT**, **BOARD** or
 **SCREEN**) and lists linkC's shortcuts for it, dropping hints from the right when the panel is
@@ -373,11 +372,11 @@ The sidebar's **≡ menu** opens these:
 
 5. Allow the notification permission when macOS asks for it.
 
-linkC ships its Claude Code mods (`linkc-agents`, and [`inline-images`](mods/inline-images), which
-draws pictures in the chat) inside the app and, on launch, installs each to
-`~/Library/Application Support/linkC/mods/<mod>`. To load them in every Claude Code session, set
-`env.CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json` to those folders (separate several
-plugin folders with `:`).
+linkC ships one Claude Code mod, [`inline-images`](mods/inline-images), which draws pictures in the
+chat. It is inside the app, and on launch linkC installs it to
+`~/Library/Application Support/linkC/mods/inline-images`. Claude Code loads no mod from linkC unless
+you ask: to load it in every session, add that folder to `env.CLAUDE_CODE_PLUGIN_DIRS` in
+`~/.claude/settings.json` (separate several plugin folders with `:`).
 
 linkC's terminals tell Claude Code they can draw pictures (`CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1`):
 SwiftTerm speaks the kitty graphics protocol, but Claude Code only draws pictures in a terminal

@@ -1,9 +1,8 @@
 # `projects.json`
 
 linkC writes `~/Library/Application Support/linkC/projects.json` while it runs, and removes it when
-it quits. Its MCP servers read it to reach other projects, and panels draw cards from it (the
-`linkc-agents` mod, and linkC's own native cards). linkC rewrites it in one step whenever its
-contents change.
+it quits. Its MCP servers read it to reach other projects. linkC rewrites it in one step whenever
+its contents change.
 
 Every field after `id`, `agent` and `activity` is optional: a file an older linkC wrote has none of
 them, and a field is absent when linkC knows nothing for it. A reader must draw what is there and

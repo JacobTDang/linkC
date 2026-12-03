@@ -34,7 +34,7 @@ mod folders, separated by `:`.
 ```json
 {
   "env": {
-    "CLAUDE_CODE_PLUGIN_DIRS": "~/Library/Application Support/linkC/mods/linkc-agents:~/Library/Application Support/linkC/mods/inline-images"
+    "CLAUDE_CODE_PLUGIN_DIRS": "~/Library/Application Support/linkC/mods/inline-images"
   }
 }
 ```
