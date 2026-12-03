@@ -388,11 +388,10 @@ final class SettingsComposerTests: XCTestCase {
         XCTAssertEqual(try composedStatusLine(user: null, project: null, local: null)?["command"] as? String, silent)
     }
 
-    /// A `statusLine` the CLI could not run is a configuration error, named by layer, not a status
+    /// A `statusLine` with no command to run is a configuration error, named by layer, not a status
     /// line to guess a command for. Only the layer the CLI would use is checked.
     func testAnOwnStatusLineWithoutACommandNamesItsLayerAndThrows() {
-        let broken = [#"{"type": "command"}"#, #""echo hi""#, #"{"command": 5}"#, #"{"command": null}"#,
-                      #"{"command": ""}"#, #"{"command": " \n"}"#, "[]", "7"]
+        let broken = [#"{"type": "command"}"#, #""echo hi""#, #"{"command": 5}"#, #"{"command": null}"#, "[]", "7"]
         for statusLine in broken {
             let settings = #"{"statusLine": \#(statusLine)}"#
             XCTAssertThrowsError(try composedStatusLine(user: settings), statusLine) {
@@ -405,6 +404,34 @@ final class SettingsComposerTests: XCTestCase {
                 XCTAssertEqual($0 as? LinkCError, .parse("the project local settings' statusLine has no command"), statusLine)
             }
         }
+    }
+
+    /// A command that is empty or only whitespace says the user has no status line of their own, so
+    /// linkC adds its silent writer, as when no layer sets one.
+    func testABlankStatusLineCommandLeavesLinkCsSilentWriter() throws {
+        let silent = SettingsComposer.statusLineCommand(writingTo: statusFile)
+        for command in [#""""#, #"" ""#, #""\n\t \n""#] {
+            let blank = #"{"statusLine": {"type": "command", "command": \#(command), "padding": 2}}"#
+            for statusLine in [try composedStatusLine(user: blank), try composedStatusLine(project: blank),
+                               try composedStatusLine(local: blank)] {
+                XCTAssertEqual(statusLine?["command"] as? String, silent, command)
+                XCTAssertEqual(statusLine?["type"] as? String, "command", command)
+                XCTAssertNil(statusLine?["padding"], "the writer is linkC's own, not the blank one with its other keys")
+            }
+        }
+    }
+
+    /// The highest layer that sets a status line decides, and a blank command is a status line set
+    /// to nothing: no layer below it is run in its place.
+    func testABlankStatusLineCommandInAHigherLayerBeatsTheLayerBelow() throws {
+        let hud = #"{"statusLine": {"type": "command", "command": "~/hud.sh"}}"#
+        let blank = #"{"statusLine": {"type": "command", "command": "  "}}"#
+        let silent = SettingsComposer.statusLineCommand(writingTo: statusFile)
+
+        XCTAssertEqual(try composedStatusLine(user: hud, project: blank)?["command"] as? String, silent)
+        XCTAssertEqual(try composedStatusLine(user: hud, project: hud, local: blank)?["command"] as? String, silent)
+        // A blank command below a working one is not the CLI's to run.
+        XCTAssertEqual(try composedStatusLine(user: blank, project: hud)?["command"] as? String, passedThrough("~/hud.sh"))
     }
 
     func testABrokenStatusLineBelowAWorkingOneIsNotTheCLIsToRun() throws {
