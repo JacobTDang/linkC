@@ -252,6 +252,11 @@ public final class InboxStore: Sendable {
     /// `toSessionId` addresses it to one session (`PendingMessage.toSessionId`).
     /// `fromProject` / `fromSessionId` / `chainDepth` stamp a cross-project peer note (spec §6); a
     /// duplicate must match all three, so two senders of one text are two messages.
+    /// `report` is the worker's report for a `.completion`: its summary rides under the marker line in a
+    /// `<report>` block (`LinkCFrame.completionPrompt`). The loop guard reads `body` alone, so a report
+    /// never trips it. `context` and `outputFormat` are the sender's for a `.peerNote`, each in a block of its
+    /// own beside the `<message>` (`LinkCFrame.peerNotePrompt`); like the body they are refused when they
+    /// begin with a frame marker. An argument given to a kind it does not belong to is refused, not dropped.
     public func enqueue(
         from: AgentKind,
         to: AgentKind,
@@ -262,10 +267,26 @@ public final class InboxStore: Sendable {
         fromProject: String? = nil,
         fromSessionId: String? = nil,
         chainDepth: Int = 0,
+        context: String? = nil,
+        outputFormat: String? = nil,
+        report: TaskReport? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> PendingMessage {
         guard kind != .task else { throw InboxError.kindNotAllowed(.task) }
-        guard !LinkCFrame.beginsWithMarker(body) else { throw InboxError.framedBody }
+        let forOneKind: [(argument: String, owner: MessageKind, isGiven: Bool)] = [
+            ("report", .completion, report != nil),
+            ("context", .peerNote, context != nil),
+            ("output_format", .peerNote, outputFormat != nil),
+            ("fromProject", .peerNote, fromProject != nil),
+            ("fromSessionId", .peerNote, fromSessionId != nil),
+            ("chainDepth", .peerNote, chainDepth != 0),
+        ]
+        if let misplaced = forOneKind.first(where: { $0.isGiven && $0.owner != kind }) {
+            throw InboxError.argumentNotForKind(argument: misplaced.argument, belongsTo: misplaced.owner, given: kind)
+        }
+        guard !LinkCFrame.beginsWithMarker(body) else { throw InboxError.framedBody(field: "message") }
+        let context = try Self.senderField(context, field: "context")
+        let outputFormat = try Self.senderField(outputFormat, field: "output_format")
 
         let id = UUID().uuidString
         let prompt: String
@@ -273,21 +294,19 @@ public final class InboxStore: Sendable {
         switch kind {
         case .completion:
             guard let taskId else { throw InboxError.missingTaskId }
-            prompt = "\(LinkCFrame.taskPrefix) \(taskId.prefix(8))] \(body)"
+            prompt = LinkCFrame.completionPrompt(taskId: taskId, body: body, report: report, from: from)
             hashPrompt = prompt
         case .notice:
             prompt = "\(LinkCFrame.noticePrefix) \(body)"
             hashPrompt = prompt
         case .peerNote:
-            if let fromProject {
-                let projectName = URL(fileURLWithPath: fromProject).lastPathComponent
-                let base = "\(LinkCFrame.peerNotePrefix) \(from.displayName) · \(projectName)]: \(body)"
-                hashPrompt = base
-                prompt = base + "\nReply with linkc_send_message(project: \"\(projectName)\", reply_to: \"\(id.prefix(8))\")"
-            } else {
-                prompt = "\(LinkCFrame.peerNotePrefix) \(from.displayName)]: \(body)"
-                hashPrompt = prompt
-            }
+            guard LinkCFrame.block("message", body) != nil else { throw InboxError.emptyPeerNote }
+            let project = fromProject.map { URL(fileURLWithPath: $0).lastPathComponent }
+            // The reply instructions carry this message's own id, so the hash that merges a resend leaves them out.
+            hashPrompt = LinkCFrame.peerNotePrompt(from: from, project: project, body: body, context: context,
+                                                   outputFormat: outputFormat, replyId: nil)
+            prompt = LinkCFrame.peerNotePrompt(from: from, project: project, body: body, context: context,
+                                               outputFormat: outputFormat, replyId: String(id.prefix(8)))
         case .command:
             prompt = body
             hashPrompt = prompt
@@ -480,12 +499,45 @@ public final class InboxStore: Sendable {
 
     // MARK: - Task lifecycle
 
+    /// A sender's optional `context` or `outputFormat` as stored: trimmed, and nil when nothing is left.
+    /// Refused when it begins with a linkC frame marker, as a prompt or a message body is, so a pasted
+    /// linkC message cannot become part of another. `field` is the name the sender knows it by.
+    private static func senderField(_ text: String?, field: String) throws -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        guard !LinkCFrame.beginsWithMarker(trimmed) else { throw InboxError.framedBody(field: field) }
+        return trimmed
+    }
+
+    /// A task's `context` or `outputFormat` as stored: `senderField`, and refused when it is past
+    /// `TaskRecord.briefFieldLimit`. `field` is the name the sender knows it by; the refusal for its
+    /// length reads it as words ("output format").
+    private static func briefField(_ text: String?, field: String) throws -> String? {
+        guard let stored = try senderField(text, field: field) else { return nil }
+        guard stored.count <= TaskRecord.briefFieldLimit else {
+            throw InboxError.briefFieldTooLong(name: field.replacingOccurrences(of: "_", with: " "), count: stored.count)
+        }
+        return stored
+    }
+
+    /// What `createTask` refuses in a task's own text, with nothing stored: a prompt that begins with a frame
+    /// marker or has no text left once it is made safe to paste, and a `context` or `outputFormat` that begins
+    /// with a marker or is past its cap. A caller that would start an agent for the task asks first, so a brief
+    /// that cannot be recorded starts nothing. Returns the two fields as they are stored.
+    public static func checkedBrief(
+        prompt: String, isQuestion: Bool = false, context: String?, outputFormat: String?
+    ) throws -> (context: String?, outputFormat: String?) {
+        let name = isQuestion ? "question" : "prompt"
+        guard !LinkCFrame.beginsWithMarker(prompt) else { throw InboxError.framedBody(field: name) }
+        guard LinkCFrame.block("task", prompt) != nil else { throw InboxError.emptyPrompt(field: name) }
+        return (try briefField(context, field: "context"), try briefField(outputFormat, field: "output_format"))
+    }
+
     /// Creates a task with an exclusive lease on `files`. A task with a verification starts in
     /// `gating`; linkC delivers it only after confirming its tests fail at base. Given the gate
     /// it already passed (a rerouted copy), it starts `queued` and keeps that gate. Refuses when
     /// another assignee holds an open lease on any of the files unless `force`. Idempotent for
-    /// an identical assignee, prompt, base and session pin; the same work pinned to another session
-    /// is a new task.
+    /// an identical assignee, prompt, context, output format, base and session pin; the same work
+    /// pinned to another session is a new task.
     public func createTask(
         from: AgentKind,
         to: AgentKind,
@@ -502,10 +554,13 @@ public final class InboxStore: Sendable {
         gate: Verdict? = nil,
         fromProject: String? = nil,
         isQuestion: Bool = false,
+        context: String? = nil,
+        outputFormat: String? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> TaskRecord {
         guard hop <= 2 else { throw InboxError.hopLimit(hop) }
-        guard !LinkCFrame.beginsWithMarker(prompt) else { throw InboxError.framedBody }
+        let (context, outputFormat) = try Self.checkedBrief(prompt: prompt, isQuestion: isQuestion, context: context,
+                                                            outputFormat: outputFormat)
         if let reason = verification?.validationError { throw InboxError.invalidVerification(reason) }
         if let gate {
             guard let verification else { throw InboxError.invalidVerification("a gate needs a verification") }
@@ -523,6 +578,7 @@ public final class InboxStore: Sendable {
                     && $0.targetSessionId == targetSessionId
                     && $0.model == model
                     && $0.fromProject == fromProject
+                    && $0.context == context && $0.outputFormat == outputFormat
             }) {
                 return existing
             }
@@ -540,7 +596,8 @@ public final class InboxStore: Sendable {
                 prompt: prompt, files: normalized,
                 state: verification == nil || gate != nil ? .queued : .gating, hop: hop,
                 verification: verification, gate: gate, targetSessionId: targetSessionId,
-                fromProject: fromProject, isQuestion: isQuestion
+                fromProject: fromProject, isQuestion: isQuestion,
+                context: context, outputFormat: outputFormat
             )
             inbox.tasks.append(task)
             inbox.updatedAt = Date()
@@ -684,6 +741,8 @@ public final class InboxStore: Sendable {
         let summary = report.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !summary.isEmpty else { throw InboxError.emptySummary }
         guard summary.count <= TaskReport.summaryLimit else { throw InboxError.summaryTooLong(count: summary.count) }
+        // The summary is pasted into the delegator, so it is held to the same rule as any text that reaches an agent.
+        guard !LinkCFrame.beginsWithMarker(summary) else { throw InboxError.framedBody(field: "summary") }
         guard report.status == "done" || report.status == "failed" else { throw InboxError.invalidReportStatus(report.status) }
         try transition(taskId: taskId, timeout: timeout, target: { task in
             if task.verification != nil && report.status == "done" && report.sha == nil { throw InboxError.shaRequired }
@@ -805,9 +864,9 @@ public final class InboxStore: Sendable {
 
     // MARK: - Combined transition + notify
 
-    /// Expires a task and enqueues the delegator's one-line outcome as a single locked write.
+    /// Expires a task and enqueues the delegator's outcome message as a single locked write.
     /// See `transitionAndNotify` — a lock timeout here can no longer land the state change while
-    /// losing the line, the way two separate calls could.
+    /// losing the message, the way two separate calls could.
     public func expireTaskAndNotify(taskId: String, reason: String, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         try transitionAndNotify(taskId: taskId, timeout: timeout, target: { _ in .expired }, mutate: { task in
             task.cancelReason = reason
@@ -815,7 +874,7 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Fails a task and enqueues the delegator's one-line outcome as a single locked write.
+    /// Fails a task and enqueues the delegator's outcome message as a single locked write.
     public func failTaskAndNotify(taskId: String, reason: String, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         try transitionAndNotify(taskId: taskId, timeout: timeout, target: { task in
             guard task.state == .delivered || task.state == .started || task.state == .queued else {
@@ -828,7 +887,7 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Records a gate verdict and enqueues the delegator's one-line outcome as a single locked
+    /// Records a gate verdict and enqueues the delegator's outcome message as a single locked
     /// write.
     public func resolveGateAndNotify(taskId: String, verdict: Verdict, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         let next: TaskState = verdict.passed ? .queued : .cancelled
@@ -846,7 +905,7 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Records linkC's verdict on a verified task and enqueues the delegator's one-line outcome
+    /// Records linkC's verdict on a verified task and enqueues the delegator's outcome message
     /// as a single locked write.
     public func adjudicateAndNotify(taskId: String, verdict: Verdict, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         let next: TaskState = verdict.passed ? .done : .failed
@@ -860,8 +919,8 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Settles an unverified task on the worker's word and enqueues the delegator's one-line
-    /// outcome as a single locked write.
+    /// Settles an unverified task on the worker's word and enqueues the delegator's outcome
+    /// message as a single locked write.
     public func acceptUnverifiedAndNotify(taskId: String, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         try transitionAndNotify(taskId: taskId, timeout: timeout, target: { task in
             let next: TaskState = task.report?.status == "done" ? .done : .failed
@@ -873,10 +932,11 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Transitions a task and appends the delegator's one-line completion message under the
+    /// Transitions a task and appends the delegator's completion message (the `notifyBody` outcome
+    /// line, with the worker's summary under it when the task has a report) under the
     /// *same* locked write. The relay used to make this transition, then separately call
-    /// `enqueue` to send the delegator's line — two lock acquisitions, so a timeout on the
-    /// second one could drop the line even though the state change it describes had already
+    /// `enqueue` to send the delegator's message — two lock acquisitions, so a timeout on the
+    /// second one could drop the message even though the state change it describes had already
     /// committed, with nothing left to retry it (the task was already closed). Folding both into
     /// one `withFileLock` call removes that window: either the whole write lands, or neither
     /// half does and the task stays in its prior (open) state, so the next tick retries the
@@ -910,7 +970,7 @@ public final class InboxStore: Sendable {
     /// as `enqueue(kind: .completion)`. Used only from inside a region already holding the file
     /// lock — `enqueue` itself cannot be called there without deadlocking on the same lock.
     private func appendCompletion(to inbox: inout Inbox, task: TaskRecord, body: String) {
-        let prompt = "\(LinkCFrame.taskPrefix) \(task.id.prefix(8))] \(body)"
+        let prompt = LinkCFrame.completionPrompt(taskId: task.id, body: body, report: task.report, from: task.toAgent)
         let hash = LinkCFrame.contentHash(from: task.toAgent, to: task.fromAgent, kind: .completion, prompt: prompt)
         let dedupeCutoff = Date().addingTimeInterval(-24 * 3600)
         let alreadyQueued = inbox.messages.contains {

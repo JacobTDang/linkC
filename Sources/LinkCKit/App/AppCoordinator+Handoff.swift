@@ -94,7 +94,9 @@ extension AppCoordinator {
         let memo = HandoffComposer.compose(
             workspacePath: folder,
             sourceAgent: sourceSession.agentKind,
-            lastGoal: resolvedGoal,
+            lastGoal: resolvedGoal?.goal,
+            context: resolvedGoal?.context,
+            outputFormat: resolvedGoal?.outputFormat,
             gitSummary: gitSummary,
             recentTerminalOutput: recentOutput
         )
@@ -117,23 +119,26 @@ extension AppCoordinator {
             throw LinkCError.process("the handoff memo \(memoPath) could not be written, so the new session was closed — \(error)")
         }
 
-        let promptText: String
-        if let resolvedGoal, !resolvedGoal.isEmpty {
-            promptText = "Please read \(memoPath) and continue working on: \(resolvedGoal)"
-        } else {
-            promptText = "Please read \(memoPath) and continue."
-        }
+        // A goal of nothing but whitespace is no goal, as the memo reads it.
+        let goal = resolvedGoal?.goal.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let request = goal.isEmpty ? "Read that file, then continue where it left off." : "Read that file, then continue working on: \(goal)"
+        let promptText = LinkCFrame.compose(blocks: [
+            LinkCFrame.block("context", "\(memoPath) holds the previous session's goal, git status and recent terminal output."),
+            LinkCFrame.block("task", request),
+        ])
         openingPrompts[newSession.id] = OpeningPrompt(text: promptText, since: now())
 
         return newSession
     }
 
     /// The goal a handoff from `session` continues: the one given, else the newest task the session
-    /// carries. Never another session's task or the board's goal, which are other agents' work, and
-    /// never the session's title, which is its folder's name.
-    private func handoffGoal(of session: Session, in folder: String, explicit: String?) throws -> String? {
+    /// carries, with the `context` and `outputFormat` its sender gave. Never another session's task or the
+    /// board's goal, which are other agents' work, and never the session's title, which is its folder's name.
+    private func handoffGoal(
+        of session: Session, in folder: String, explicit: String?
+    ) throws -> (goal: String, context: String?, outputFormat: String?)? {
         if let explicit = explicit?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-            return explicit
+            return (explicit, nil, nil)
         }
         let carried: [TaskRecord]
         do {
@@ -142,7 +147,7 @@ extension AppCoordinator {
         } catch {
             throw LinkCError.process("could not read the tasks \(session.agentKind.displayName) carries — \(error)")
         }
-        return carried.last?.prompt
+        return carried.last.map { ($0.prompt, $0.context, $0.outputFormat) }
     }
 
     /// Deletes the memo a handoff wrote for `session`, now that the session it was for has ended:

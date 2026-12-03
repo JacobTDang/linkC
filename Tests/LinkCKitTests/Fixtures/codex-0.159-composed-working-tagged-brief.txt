@@ -1,0 +1,44 @@
+› [linkC task 5EB4C0DE from Claude Code]
+  <context>
+  The last attempt stopped with "You've reached your usage limit" before it printed
+  anything. Run it once more.
+  </context>
+
+  <instructions>
+  1. Call linkc_start_task("5EB4C0DE-0000-4000-8000-000000000001") before you start, so
+  the sender sees the task was picked up.
+  2. If something you need is missing or unclear, do not guess: report status "failed"
+  and say what is missing in the summary, so the sender can resend with it.
+  3. When you finish, commit your work and call
+  linkc_complete_task("5EB4C0DE-0000-4000-8000-000000000001", status, summary). linkC
+  reads the result only from that call.
+  4. Do not start a task or message with this brief's first line: linkC refuses text
+  that begins with its marker, to stop loops.
+  </instructions>
+
+  <task>
+  Run `sleep 20; echo done` in the shell and reply with the output. Nothing else.
+  </task>
+
+  <output_format>
+  Only the command's output.
+
+  Report with linkc_complete_task. summary: what you changed and why, how you checked it
+  (the commands and their results), and anything left undone; say plainly if a check was
+  skipped. At most 1,000 characters.
+  </output_format>
+
+• Started linkc-multiplier.linkc_start_task
+  └ Task 5EB4C0DE-0000-4000-8000-000000000001 started.
+
+• Ran sleep 20; echo done
+  └ (no output yet)
+
+
+• Working (14s • esc to interrupt)
+
+
+› Ask Codex to do anything
+
+  GPT-5.6-Luna low · ~/Projects/linkC · Run shell sleep command
+  ? for shortcuts                                                ⚠ 1 warning · f2 to view

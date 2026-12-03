@@ -200,6 +200,10 @@ public final class AppCoordinator {
     /// `dispatchMessages` to the ids still `.queued` in that workspace's inbox, so a notice that
     /// is later delivered or expires is forgotten rather than tracked for the app's whole lifetime.
     var undeliveredNoticesReported: [String: Set<String>] = [:]
+    /// Messages already logged as held back until their session accepts paste, by message id, keyed by
+    /// workspace: the log says it once, not once a tick. Pruned by `dispatchMessages` like
+    /// `undeliveredNoticesReported`.
+    var messagesHeldForPaste: [String: Set<String>] = [:]
     /// Per workspace, the queued tasks whose delegator was told that a limit holds them, and the end
     /// the notice named. A task stays marked only while it is held, so one pass says it once and the
     /// next says nothing, until the end it was told moves.
@@ -1113,10 +1117,12 @@ public final class AppCoordinator {
     // MARK: - UI commands
 
     /// Spawns a teammate agent session in `workspacePath`, automatically synthesizing
-    /// and writing a handoff memo to `<workspacePath>/.linkc/HANDOFF.md`.
+    /// and writing a handoff memo to `<workspacePath>/.linkc/HANDOFF.md`. `context` and `outputFormat` are
+    /// what the sender of the task `goal` is the prompt of gave beside it; the memo carries them.
     @discardableResult
     public func spawnTeammate(
-        in workspacePath: String, agent: AgentKind = .claude, goal: String? = nil, tier: ModelTier? = nil,
+        in workspacePath: String, agent: AgentKind = .claude, goal: String? = nil, context: String? = nil,
+        outputFormat: String? = nil, tier: ModelTier? = nil,
         model: String? = nil,
         effort: ReasoningEffort? = nil,
         asWorker: Bool = false
@@ -1139,12 +1145,14 @@ public final class AppCoordinator {
 
         let gitSummary = gitStatusSummary(in: norm)
 
-        let lastGoal = resolveHandoffGoal(workspacePath: norm, explicit: goal)
+        let handoffGoal = resolveHandoffGoal(workspacePath: norm, explicit: goal, context: context, outputFormat: outputFormat)
 
         try HandoffComposer.writeHandoffSync(
             workspacePath: workspacePath,
             sourceAgent: sourceAgent,
-            lastGoal: lastGoal,
+            lastGoal: handoffGoal?.goal,
+            context: handoffGoal?.context,
+            outputFormat: handoffGoal?.outputFormat,
             gitSummary: gitSummary,
             recentTerminalOutput: recentOutput
         )

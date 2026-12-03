@@ -1,11 +1,11 @@
 import Foundation
 
-/// The `linkc` command: `linkc <agent> [--tier T] [--task] [prompt ...]` asks linkC to open the agent in a
-/// new window, in the current folder, with the prompt typed in. Parsing and running are here, with the
-/// outside world injected; the executable only wires the real one in.
+/// The `linkc` command: `linkc <agent> [--tier T] [--task [--context TEXT] [--output-format TEXT]] [prompt ...]`
+/// asks linkC to open the agent in a new window, in the current folder, with the prompt typed in. Parsing
+/// and running are here, with the outside world injected; the executable only wires the real one in.
 public enum LinkCCommand {
     public static let usage = """
-        Usage: linkc <agent> [--tier light|standard|deep] [--task] [--] [prompt ...]
+        Usage: linkc <agent> [--tier light|standard|deep] [--task] [--context TEXT] [--output-format TEXT] [--] [prompt ...]
 
         Opens <agent> in a new linkC window, in the current folder, with the prompt typed in.
           <agent>   claude, codex, agy, cursor, grok, opencode, freebuff, kilo or crush
@@ -14,10 +14,21 @@ public enum LinkCCommand {
           --task    for an agent handing off work: the new session carries the prompt as a task
                     the calling agent can follow (linkc_get_task) and close (linkc_close_worker);
                     it opens as a worker in linkC's panel, not in a window
+          --context TEXT
+                    with --task: the background the worker cannot see (files, what was tried,
+                    constraints and why)
+          --output-format TEXT
+                    with --task: what you need back, and in what shape
           --        the rest is the prompt, even words that start with -
           -h, --help
                     show this help
         """
+
+    /// The options that give a task more than its prompt, each with what its value is.
+    private static let taskTextOptions = [
+        "--context": "the background the worker cannot see",
+        "--output-format": "what you need back",
+    ]
 
     /// The agents the command opens: every kind but the shell.
     static let agents: [AgentKind] = [.claude, .codex, .agy, .cursor, .grok, .opencode, .freebuff, .kilo, .crush]
@@ -27,6 +38,8 @@ public enum LinkCCommand {
         public let tier: ModelTier?
         public let task: Bool
         public let prompt: String?
+        public let context: String?
+        public let outputFormat: String?
     }
 
     public enum Parsed: Equatable, Sendable {
@@ -49,6 +62,7 @@ public enum LinkCCommand {
         var agent: AgentKind?
         var tier: ModelTier?
         var task = false
+        var taskText: [String: String] = [:]
         var words: [String] = []
         var index = 0
         while index < arguments.count {
@@ -74,6 +88,10 @@ public enum LinkCCommand {
                 }
                 tier = value
                 index += 1
+            } else if let meaning = Self.taskTextOptions[argument] {
+                guard index < arguments.count else { throw UsageError(description: "\(argument) needs a value: \(meaning)") }
+                taskText[argument] = arguments[index]
+                index += 1
             } else if (argument.hasPrefix("-") && agent == nil) || argument.hasPrefix("--") {
                 throw UsageError(description: "unknown option \(argument)")
             } else if agent == nil {
@@ -89,7 +107,13 @@ public enum LinkCCommand {
         let text = words.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let prompt = text.isEmpty ? nil : text
         if task && prompt == nil { throw UsageError(description: "--task needs a prompt: the work to hand off") }
-        return .open(Invocation(agent: agent, tier: tier, task: task, prompt: prompt))
+        if !task, let option = taskText.keys.min() { throw UsageError(description: "\(option) is for a task: add --task") }
+        func given(_ option: String) -> String? {
+            let text = taskText[option]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text?.isEmpty == false ? text : nil
+        }
+        return .open(Invocation(agent: agent, tier: tier, task: task, prompt: prompt,
+                                context: given("--context"), outputFormat: given("--output-format")))
     }
 
     /// The agent the command runs under and its linkC session. `detected` is the agent found among the
@@ -148,7 +172,8 @@ public enum LinkCCommand {
             origin = OpenRequest.TaskOrigin(fromAgent: caller.agent, fromSessionId: caller.sessionId)
         }
         let request = OpenRequest(agent: invocation.agent, folder: ProjectPath.canonical(env.folder),
-                                  prompt: invocation.prompt, tier: invocation.tier, task: origin, createdAt: env.now())
+                                  prompt: invocation.prompt, tier: invocation.tier, task: origin, createdAt: env.now(),
+                                  context: invocation.context, outputFormat: invocation.outputFormat)
         do {
             try env.store.submit(request)
         } catch {
