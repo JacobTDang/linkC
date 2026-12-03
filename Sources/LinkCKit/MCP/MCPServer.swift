@@ -693,7 +693,7 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_ask",
-                "description": "Ask an agent in another project a question. It answers from its own context, and the answer (at most 1,000 characters) comes back to this session in a `<report>` block under a [linkC task …] line. Put the background the other agent cannot see in `context`, and what you need back in `output_format`. Use linkc_list_projects to see the projects.",
+                "description": "Ask an agent in another project a question. It answers from its own context, and the answer (at most \(TaskReport.summaryLimit.withCommas) characters) comes back to this session in a `<report>` block under a [linkC task …] line. Put the background the other agent cannot see in `context`, and what you need back in `output_format`. Use linkc_list_projects to see the projects.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -777,7 +777,7 @@ public final class MCPServer: Sendable {
                     "properties": [
                         "task_id": ["type": "string"],
                         "status": ["type": "string", "enum": ["done", "failed"]],
-                        "summary": ["type": "string", "description": "What changed, at most 1,000 characters"],
+                        "summary": ["type": "string", "description": "What changed, at most \(TaskReport.summaryLimit.withCommas) characters"],
                         "sha": ["type": "string", "description": "The commit holding your work; required for a verified task reported done"],
                         "commits": ["type": "array", "items": ["type": "string"]],
                         "tests": ["type": "array", "items": ["type": "string"], "description": "Deprecated; ignored"],

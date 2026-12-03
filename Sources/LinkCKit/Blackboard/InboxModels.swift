@@ -478,7 +478,7 @@ public enum InboxError: Error, LocalizedError, Equatable {
         case .invalidVerification(let reason):
             return "Rejected: invalid verify — \(reason)."
         case .summaryTooLong(let count):
-            return "Rejected: summary is \(count) characters; the limit is 1,000."
+            return "Rejected: summary is \(count) characters; the limit is \(TaskReport.summaryLimit.withCommas)."
         case .argumentNotForKind(let argument, let owner, let given):
             return "Rejected: \(argument) is only for a \(owner.displayName) message, not a \(given.displayName)."
         case .emptyPeerNote:
