@@ -395,6 +395,28 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
     // MARK: - Test Cases
 
+    /// The worker started for a task gets that task's context and output format in its memo. A newer open task
+    /// with other fields is in the folder, so the memo cannot be right by reading the newest task instead.
+    @MainActor
+    func testAWorkerStartedForATaskGetsThatTasksContextAndOutputFormatInItsMemo() throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        _ = try inbox.createTask(from: .claude, to: .codex, prompt: "Refactor database migrations", files: [],
+                                 context: "The migrations live in db/migrations.", outputFormat: "List the files you changed.")
+        let newer = try inbox.createTask(from: .claude, to: .agy, prompt: "Review the router", files: [],
+                                         context: "Other background.", outputFormat: "Other format.")
+        try inbox.markTaskDelivered(taskId: newer.id, sessionId: "elsewhere")
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        coordinator.dispatchTasks(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertNotNil(coordinator.store.sessions.first { $0.agentKind == .codex && $0.isWorker }, "a worker was started for the task")
+        let memo = try String(contentsOf: URL(fileURLWithPath: ws).appendingPathComponent(".linkc/HANDOFF.md"), encoding: .utf8)
+        XCTAssertTrue(memo.contains("## Goal\nRefactor database migrations\n\n## Context\nThe migrations live in db/migrations.\n\n## Output format\nList the files you changed.\n\n## Git Status Summary"), memo)
+        XCTAssertFalse(memo.contains("Other"), memo)
+    }
+
     /// Test 1: A queued task auto-spawns the assignee but waits for it to come up before injecting.
     /// A CLI needs seconds to reach its prompt; a frame typed into a booting TUI is lost, and the
     /// worker never sees the task.
