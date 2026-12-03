@@ -89,13 +89,24 @@ public enum RemoteControl {
     /// How long the tool waits for linkC's answer.
     public static let answerTimeout: TimeInterval = 30
 
-    /// The name a session shows on the other device: its project, then its title when it has one. The
-    /// name is typed on one line, so a title that spans lines or pads itself is kept to one.
+    /// The name a session shows on the other device: its project, then its title when it has one. The name
+    /// is pasted into a composer on one line, so a title that spans lines or pads itself is kept to one, and
+    /// no control character reaches the terminal: an escape in a title could end the paste and run as keys.
     public static func name(cwd: String, title: String?) -> String {
         let last = URL(fileURLWithPath: cwd).lastPathComponent
-        let project = last.isEmpty ? cwd : last
-        let words = (title ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let project = oneLine(last.isEmpty ? cwd : last)
+        let words = oneLine(title ?? "")
         return words.isEmpty ? project : "\(project) · \(words)"
+    }
+
+    /// `text` with its control characters dropped, its line breaks turned into spaces, and each run of
+    /// white space made one space.
+    private static func oneLine(_ text: String) -> String {
+        let kept = text.unicodeScalars.compactMap { scalar -> Unicode.Scalar? in
+            guard scalar.properties.generalCategory == .control else { return scalar }
+            return scalar.properties.isWhitespace ? " " : nil
+        }
+        return String(String.UnicodeScalarView(kept)).split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     public static func command(named name: String) -> String {

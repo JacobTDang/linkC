@@ -22,6 +22,18 @@ final class RemoteControlTests: XCTestCase {
         XCTAssertEqual(RemoteControl.name(cwd: "/p/linkC", title: "  Fix the\nrelay\t now  "), "linkC · Fix the relay now")
     }
 
+    /// The name is pasted into a session's composer: an escape, DEL or a C1 control in a title or a folder name
+    /// could end the paste early and run as keys, so none of them is typed. Line breaks still separate words.
+    func testControlCharactersAreNotTyped() {
+        let escape = "\u{1b}[201~"
+        XCTAssertEqual(RemoteControl.name(cwd: "/p/linkC", title: "a\(escape)b"), "linkC · a[201~b")
+        XCTAssertEqual(RemoteControl.name(cwd: "/p/linkC", title: "x\u{7f}y\u{9b}z\u{0}w\u{7}"), "linkC · xyzw")
+        XCTAssertEqual(RemoteControl.name(cwd: "/p/linkC", title: "one\r\ntwo\u{85}three"), "linkC · one two three")
+        XCTAssertEqual(RemoteControl.name(cwd: "/p/a\(escape)b", title: nil), "a[201~b")
+        XCTAssertEqual(RemoteControl.name(cwd: "/p/lin\nkC", title: "t"), "lin kC · t")
+        XCTAssertEqual(RemoteControl.name(cwd: "/p/linkC", title: "\u{1b}\u{7f}"), "linkC")
+    }
+
     func testTheProjectIsTheFoldersLastComponent() {
         XCTAssertEqual(RemoteControl.name(cwd: "/Users/me/Projects/linkC/", title: "x"), "linkC · x")
         XCTAssertEqual(RemoteControl.name(cwd: "/", title: nil), "/")
