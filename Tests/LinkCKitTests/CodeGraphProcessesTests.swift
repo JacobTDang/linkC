@@ -33,7 +33,7 @@ final class CodeGraphProcessesTests: XCTestCase {
     private func waitForExit(of build: CodeGraphBuild) throws -> String {
         let deadline = Date().addingTimeInterval(15)
         while !FileManager.default.fileExists(atPath: build.exitFile.path) {
-            guard Date() < deadline else { throw XCTSkip("the build wrote no exit file within 15 seconds") }
+            guard Date() < deadline else { throw LinkCError.process("the build did not finish within 15 seconds: no exit file at \(build.exitFile.path)") }
             Thread.sleep(forTimeInterval: 0.05)
         }
         return try String(contentsOf: build.exitFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)

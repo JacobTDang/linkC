@@ -100,7 +100,7 @@ final class CodeGraphLiveTests: XCTestCase {
         while true {
             let text = try ask(request)
             if !text.contains("It is being rebuilt") { return text }
-            guard Date() < deadline else { throw XCTSkip("the rebuild did not finish within 90 seconds: \(text)") }
+            guard Date() < deadline else { throw LinkCError.process("the rebuild of the graph did not finish within 90 seconds; the last answer was: \(text)") }
             Thread.sleep(forTimeInterval: 0.5)
         }
     }
