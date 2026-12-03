@@ -117,18 +117,6 @@ extension AppModel {
         sessions.count { rowStatus($0).tone == .attention }
     }
 
-    /// Running compose projects plus standalone containers, or nil when the Servers section hides.
-    var serverSummary: Int? {
-        let running = runningProjectsByPower.count + runningStandaloneByPower.count
-        return (running > 0 || dockerVmCpu != nil) ? running : nil
-    }
-
-    /// Oracle, Supabase, and watched rows, or nil when the Cloud section hides.
-    var cloudSummary: Int? {
-        let rows = cloudInstances.count + supabaseProjects.count + configuredEndpoints.count
-        return (rows > 0 || supabaseNeedsLogin || !cloudErrors.isEmpty) ? rows : nil
-    }
-
     /// Once a second while the panel is visible or a torn-off window is open (`syncSweepVisibility()`),
     /// and once as the panel opens: keep a showing split's selection on its panes, forget ended
     /// sessions, drop split members that are gone, mark what is on screen as seen, keep the project

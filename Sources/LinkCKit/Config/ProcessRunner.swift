@@ -118,10 +118,9 @@ public struct LiveProcessRunner: ProcessRunner {
     /// On timeout the command's process group gets SIGTERM, then SIGKILL after this long.
     static let terminationGrace: TimeInterval = 2
 
-    /// The actionable part of stderr. CLIs prepend advisory banners (the `oci` key-
-    /// permissions warning fires on every call — though D26b now asks `oci` to suppress that
-    /// one at the source) and put the real reason LAST, so the cap keeps the tail — capping the
-    /// head would drop exactly the line worth reading.
+    /// The actionable part of stderr. CLIs prepend advisory banners (a key-permissions
+    /// warning on every call, say) and put the real reason LAST, so the cap keeps the tail —
+    /// capping the head would drop exactly the line worth reading.
     static func meaningfulStderr(_ data: Data) -> String {
         // Decode the tail; a multi-byte character split by the cut is dropped by the
         // lossy conversion rather than failing the whole decode.

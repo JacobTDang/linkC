@@ -306,11 +306,6 @@ final class AppModel {
     /// Refreshes usage while the panel is visible; hook events cover the rest of the time.
     @ObservationIgnored private var usageTimer: Timer?
     @ObservationIgnored private var refreshSchedule = RefreshSchedule.panel
-    /// Health checks run on their OWN timer, deliberately independent of `panelVisible`:
-    /// an outage that starts and ends while the panel is closed would otherwise never
-    /// notify, making the alert only ever restate a row the user is already looking at.
-    /// The cost is a few HTTP HEADs a minute — nothing like a polling loop.
-    @ObservationIgnored private var healthTimer: Timer?
     @ObservationIgnored private var cachedInboxes: [String: Inbox] = [:]
     @ObservationIgnored private var lastInboxFetch: [String: Date] = [:]
 
@@ -442,11 +437,6 @@ final class AppModel {
             }
             self.toolServers = ToolServerService()
             self.recents = RecentFoldersStore(directory: linkCSupport)
-            self.oracle = OracleService()
-            self.supabase = SupabaseService()
-            self.watchedEndpointsStore = WatchedEndpointsStore(directory: linkCSupport)
-            reloadConfiguredEndpoints()
-            startHealthTimer()
             // Ship each bundled mod into Application Support before the rest of start continues;
             // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)
@@ -474,129 +464,6 @@ final class AppModel {
     private(set) var toolServers: ToolServerService?
     /// Folders sessions/terminals were launched in — backs the empty state's one-tap chips.
     private(set) var recents: RecentFoldersStore?
-    /// Oracle compute through the user's own `oci` CLI — a permanent quiet no-op when
-    /// the CLI or its config is absent.
-    private(set) var oracle: OracleService?
-    /// Supabase projects through the user's own CLI — the second CLOUD provider.
-    private(set) var supabase: SupabaseService?
-    /// Liveness of the services worth watching — a VM being RUNNING says nothing about
-    /// whether the thing on it is answering.
-    let health = HealthMonitor()
-    private var watchedEndpointsStore: WatchedEndpointsStore?
-
-    var cloudInstances: [OracleInstance] { oracle?.instances ?? [] }
-    var cloudRegion: String? { oracle?.region }
-    var supabaseProjects: [SupabaseProject] { supabase?.projects ?? [] }
-
-    /// Everything being health-checked: each live Supabase project (URL derived from its
-    /// ref — no configuration) plus whatever the user listed in endpoints.json. A paused
-    /// project is skipped; the row already explains that state.
-    ///
-    /// The rule lives in WatchList (and is tested there): a Supabase listing too old to
-    /// trust stops driving probes, but never takes the user's own endpoints with it.
-    var watchedEndpoints: [WatchedEndpoint] {
-        // configuredEndpoints is the cache, not another disk read —
-        // reloadConfiguredEndpoints() is what refreshes it, once per health beat.
-        WatchList.endpoints(
-            supabaseProjects: supabaseProjects,
-            lastListedAt: supabase?.lastListedAt,
-            configured: configuredEndpoints
-        )
-    }
-
-    func serviceHealth(_ endpointId: String) -> HealthStatus? { health.status(of: endpointId) }
-    func supabaseHealth(_ project: SupabaseProject) -> HealthStatus? {
-        health.status(of: WatchList.supabaseEndpointId(project))
-    }
-    /// Endpoints from endpoints.json that aren't tied to a provider row — the mp3 server
-    /// and anything else the user named. Cached: this is read by the sidebar's body, and
-    /// re-parsing the file on every re-render (expand, hover, each 5s tick) would put a
-    /// synchronous disk read on the main thread. Refreshed on the health beat.
-    private(set) var configuredEndpoints: [WatchedEndpoint] = []
-
-    private func reloadConfiguredEndpoints() {
-        let next = watchedEndpointsStore?.load() ?? []
-        if next != configuredEndpoints { configuredEndpoints = next }
-    }
-    var endpointsConfigPath: String? { watchedEndpointsStore?.path }
-    /// Create the file on demand so "reveal" in Settings always lands somewhere real.
-    func revealEndpointsConfig() -> String? {
-        guard let store = watchedEndpointsStore else { return nil }
-        do {
-            let path = try store.ensureExists()
-            reloadConfiguredEndpoints()
-            lastError = nil
-            return path
-        } catch {
-            // Fail loud rather than send Finder to a path that was never written.
-            lastError = "Couldn't create endpoints.json: \(error.localizedDescription)"
-            return nil
-        }
-    }
-
-    /// The background health beat. Runs for the app's lifetime, not the panel's.
-    private func startHealthTimer() {
-        guard healthTimer == nil else { return }
-        checkHealth()
-        healthTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.checkHealth() }
-        }
-    }
-
-    /// Probe the watched services and announce anything that CHANGED.
-    private func checkHealth() {
-        reloadConfiguredEndpoints()
-        // The Supabase half of the watch list comes from the project listing, which the
-        // panel-gated refresh populates — with the panel closed the background beat would
-        // otherwise check nothing at all, which is exactly the outage window this timer
-        // exists to cover. refreshIfStale keeps it current on its own cadence.
-        if let supabase { Task { await supabase.refreshIfStale() } }
-        let endpoints = watchedEndpoints
-        // Emptying the watch list must clear stale readings rather than freeze them for
-        // the life of the process.
-        guard !endpoints.isEmpty else {
-            health.prune(to: [])
-            return
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            // check() prunes internally, against the list it actually probed.
-            let changes = await self.health.check(endpoints)
-            for change in changes {
-                self.coordinator?.notify(
-                    id: "health:\(change.endpointId)", title: change.title, body: change.body, tone: change.tone
-                )
-            }
-        }
-    }
-    /// The CLI is installed but not authenticated — an invitation, not a failure.
-    var supabaseNeedsLogin: Bool { supabase?.needsLogin ?? false }
-    /// Real cloud failures worth showing. Both providers can fail at once, so neither
-    /// hides behind the other.
-    var cloudErrors: [String] {
-        [oracle?.lastError, supabase?.lastError].compactMap { $0 }
-    }
-
-    /// A cloud instance's drill-in (IP, CPU), once its row has been expanded.
-    func cloudDetail(_ id: String) -> OracleDetail? { oracle?.detail(for: id) }
-
-    /// Fetch a drill-in on expand — never on the poll path. `force` is the row's own
-    /// refresh action; a plain expand reuses the cached figures.
-    func loadCloudDetail(_ id: String, force: Bool = false) {
-        guard let oracle else { return }
-        Task { await oracle.loadDetail(for: id, force: force) }
-    }
-
-    /// Cloud calls are slow and rate-limited — at most every ~120s while the panel is on screen,
-    /// never the local 15s loop.
-    private func refreshCloud() {
-        if let oracle, oracle.ociPath != nil {
-            Task { await oracle.refresh() }
-        }
-        if let supabase, supabase.cliPath != nil {
-            Task { await supabase.refresh() }
-        }
-    }
 
     /// Guards `refreshCodexUsage` against overlapping reads — the panel-open trigger and the
     /// 5-minute timer tick can otherwise land close enough together that a slow read (a large
@@ -1437,12 +1304,8 @@ final class AppModel {
                 usage.refreshWindow()
             case .updateCheck:
                 checkForUpdate()
-            case .cloud:
-                refreshCloud()
             case .codexUsage:
                 refreshCodexUsage()
-            case .health:
-                checkHealth()
             }
         }
     }
@@ -1450,11 +1313,11 @@ final class AppModel {
     private func updateUsageTimer() {
         if panelVisible, usageTimer == nil {
             // Showing the panel now runs only what has gone stale, and the first show runs everything.
-            runRefreshes(refreshSchedule.takeDue(at: Date(), showing: true))
+            runRefreshes(refreshSchedule.takeDue(at: Date()))
             usageTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.runRefreshes(self.refreshSchedule.takeDue(at: Date(), showing: false))
+                    self.runRefreshes(self.refreshSchedule.takeDue(at: Date()))
                 }
             }
         } else if !panelVisible {
@@ -1467,8 +1330,6 @@ final class AppModel {
         discord?.shutdown()
         LinkCAppProcess.stopAll(Array(appProcesses.values))
         appProcesses = [:]
-        healthTimer?.invalidate()
-        healthTimer = nil
         // Terminals are only sampled while the panel is visible or a torn-off window is open, so one that
         // changed folder or agent since then would be remembered as it was. Take the last look before
         // the snapshot below.

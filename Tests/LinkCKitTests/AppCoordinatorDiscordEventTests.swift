@@ -153,12 +153,4 @@ final class AppCoordinatorDiscordEventTests: XCTestCase {
         coordinator.postLocalNotification(title: "linkC update", body: "installed")
         XCTAssertTrue(box.events.isEmpty)
     }
-
-    func testAServiceAlertRaisesAServiceEvent() {
-        let (coordinator, box) = makeCoordinator()
-        defer { stopAll(coordinator) }
-        coordinator.notify(id: "health:api", title: "api", body: "api is not responding", tone: .failed)
-        XCTAssertEqual(box.events.map(\.kind), [.service])
-        XCTAssertEqual(box.events.map(\.tone), [.failed])
-    }
 }
