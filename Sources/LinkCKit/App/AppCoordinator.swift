@@ -200,6 +200,10 @@ public final class AppCoordinator {
     /// `dispatchMessages` to the ids still `.queued` in that workspace's inbox, so a notice that
     /// is later delivered or expires is forgotten rather than tracked for the app's whole lifetime.
     var undeliveredNoticesReported: [String: Set<String>] = [:]
+    /// Messages already logged as held back until their session accepts paste, by message id, keyed by
+    /// workspace: the log says it once, not once a tick. Pruned by `dispatchMessages` like
+    /// `undeliveredNoticesReported`.
+    var messagesHeldForPaste: [String: Set<String>] = [:]
     /// Per workspace, the queued tasks whose delegator was told that a limit holds them, and the end
     /// the notice named. A task stays marked only while it is held, so one pass says it once and the
     /// next says nothing, until the end it was told moves.
@@ -332,10 +336,16 @@ public final class AppCoordinator {
     let openRequests: OpenRequestStore?
     /// Where `linkc_handoff` leaves its requests; nil turns handoff requests off.
     let handoffRequests: OpenRequestStore?
+    /// Where `linkc_remote_control` leaves its requests; nil turns Remote Control requests off.
+    let remoteControlRequests: OpenRequestStore?
+    /// What Remote Control is being turned on in, and the requests waiting for it (`AppCoordinator+RemoteControl.swift`).
+    var remoteControl = RemoteControlWork()
     /// Wakes a pass when the `linkc` command leaves a request.
     private var openRequestWatcher: FolderWatcher?
     /// Wakes a pass when `linkc_handoff` leaves a request.
     private var handoffRequestWatcher: FolderWatcher?
+    /// Wakes a pass when `linkc_remote_control` leaves a request.
+    private(set) var remoteControlRequestWatcher: FolderWatcher?
     /// Prompts the `linkc` command asked for, by session id, waiting for their agent to be ready (`typeOpeningPrompts`).
     var openingPrompts: [String: OpeningPrompt] = [:]
     /// What the last relay pass found in each workspace, so choosing the next interval reads
@@ -388,6 +398,7 @@ public final class AppCoordinator {
         sidebarProjects: @escaping @MainActor @Sendable () -> [String] = { [] },
         openRequests: OpenRequestStore? = nil,
         handoffRequests: OpenRequestStore? = nil,
+        remoteControlRequests: OpenRequestStore? = nil,
         openCodeModels: @escaping OpenCodeModelLister = { folder in
             try await Task.detached {
                 try MCPServer.listOpenCodeModels(in: folder, timeout: AppCoordinator.openCodeModelListingTimeout)
@@ -435,6 +446,7 @@ public final class AppCoordinator {
         self.sidebarProjects = sidebarProjects
         self.openRequests = openRequests
         self.handoffRequests = handoffRequests
+        self.remoteControlRequests = remoteControlRequests
         self.openCodeModels = openCodeModels
         self.kiloModels = kiloModels
         self.openCodeConversations = openCodeConversations
@@ -597,6 +609,7 @@ public final class AppCoordinator {
             sidebarProjects: sidebarProjects,
             openRequests: .applicationSupport,
             handoffRequests: .handoffApplicationSupport,
+            remoteControlRequests: .remoteControlApplicationSupport,
             openCodeConversations: .live(timeout: AppCoordinator.openCodeModelListingTimeout),
             isWatching: isWatching
         )
@@ -713,6 +726,17 @@ public final class AppCoordinator {
                       handoffRequests.directory.path, String(describing: error))
             }
         }
+        if let remoteControlRequests {
+            do {
+                try remoteControlRequests.prepare()
+                remoteControlRequestWatcher = try FolderWatcher(directory: remoteControlRequests.directory) { [weak self] in
+                    Task { @MainActor in self?.sweepTicker?.wake() }
+                }
+            } catch {
+                NSLog("[linkC] the Remote Control request folder %@ can't be watched; requests are read on each sweep — %@",
+                      remoteControlRequests.directory.path, String(describing: error))
+            }
+        }
         // The ticker sleeps before its first pass. A folder where only an MCP server runs, or a sidebar
         // project with no session yet, may already hold tasks queued while linkC was not running, and the
         // `linkc` command may have left a request (it can be what launched linkC): serve them now, not an
@@ -722,7 +746,8 @@ public final class AppCoordinator {
             || !mcpWorkspaces().isEmpty
             || !sidebarProjects().isEmpty
             || openRequests.map({ !$0.pending().isEmpty }) == true
-            || handoffRequests.map({ !$0.pending().isEmpty }) == true {
+            || handoffRequests.map({ !$0.pending().isEmpty }) == true
+            || remoteControlRequests.map({ !$0.pending().isEmpty }) == true {
             ticker.wake()
         }
         if let modelListRefresher {
@@ -752,7 +777,7 @@ public final class AppCoordinator {
         TickCadence.interval(
             panelVisible: panelVisible,
             sessionStates: store.sessions.map(\.state),
-            hasRelayWork: !relayWork.isEmpty || !openingPrompts.isEmpty
+            hasRelayWork: !relayWork.isEmpty || !openingPrompts.isEmpty || !remoteControl.isEmpty
         )
     }
 
@@ -802,6 +827,7 @@ public final class AppCoordinator {
         }
         handleOpenRequests()
         typeOpeningPrompts()
+        handleRemoteControl()
         if let sharedBrowser { Task { await sharedBrowser.trackTabs() } }
         if panelVisible { await panelSweep?() }
     }
@@ -882,6 +908,8 @@ public final class AppCoordinator {
         openRequestWatcher = nil
         handoffRequestWatcher?.stop()
         handoffRequestWatcher = nil
+        remoteControlRequestWatcher?.stop()
+        remoteControlRequestWatcher = nil
         modelListRefresher?.stop()
         hookServer.stop()
         statusLines.sweep()
@@ -1032,6 +1060,7 @@ public final class AppCoordinator {
         usageTracker?.unbind(sessionId: sessionId)
         injectedText.removeValue(forKey: sessionId)
         lastInjectionAt.removeValue(forKey: sessionId)
+        remoteControl.lastUserInput.removeValue(forKey: sessionId)
         limitSignatures.removeValue(forKey: sessionId)
         limitScans.removeValue(forKey: sessionId)
         limitHolds.removeValue(forKey: sessionId)
@@ -1088,10 +1117,12 @@ public final class AppCoordinator {
     // MARK: - UI commands
 
     /// Spawns a teammate agent session in `workspacePath`, automatically synthesizing
-    /// and writing a handoff memo to `<workspacePath>/.linkc/HANDOFF.md`.
+    /// and writing a handoff memo to `<workspacePath>/.linkc/HANDOFF.md`. `context` and `outputFormat` are
+    /// what the sender of the task `goal` is the prompt of gave beside it; the memo carries them.
     @discardableResult
     public func spawnTeammate(
-        in workspacePath: String, agent: AgentKind = .claude, goal: String? = nil, tier: ModelTier? = nil,
+        in workspacePath: String, agent: AgentKind = .claude, goal: String? = nil, context: String? = nil,
+        outputFormat: String? = nil, tier: ModelTier? = nil,
         model: String? = nil,
         effort: ReasoningEffort? = nil,
         asWorker: Bool = false
@@ -1114,12 +1145,14 @@ public final class AppCoordinator {
 
         let gitSummary = gitStatusSummary(in: norm)
 
-        let lastGoal = resolveHandoffGoal(workspacePath: norm, explicit: goal)
+        let handoffGoal = resolveHandoffGoal(workspacePath: norm, explicit: goal, context: context, outputFormat: outputFormat)
 
         try HandoffComposer.writeHandoffSync(
             workspacePath: workspacePath,
             sourceAgent: sourceAgent,
-            lastGoal: lastGoal,
+            lastGoal: handoffGoal?.goal,
+            context: handoffGoal?.context,
+            outputFormat: handoffGoal?.outputFormat,
             gitSummary: gitSummary,
             recentTerminalOutput: recentOutput
         )
@@ -1353,6 +1386,8 @@ public final class AppCoordinator {
             // A worker the user types into is theirs, on screen or not.
             terminal.onUserInput = { [weak self] in
                 guard let self else { return }
+                // Remote Control waits for the user to be quiet before it types into the session.
+                remoteControl.lastUserInput[session.id] = now()
                 // Typing into the agent's composer makes it the user's: a `linkc` prompt still waiting is
                 // not pasted after it. Keys pressed while the agent starts answer its own questions, so the
                 // prompt waits.

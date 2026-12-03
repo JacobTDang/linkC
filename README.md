@@ -39,8 +39,9 @@ Settings. **↓ update** appears beside them while a newer build waits. Hover a 
 **+** to add another agent, a terminal or an app to it. Right-click a live session and choose
 **Hand off to** to pass its work to another agent: pick an agent, then one of its model tiers
 (labelled with its configured model) or **Default**. linkC opens a new session in the same folder on
-that model, writes a handoff memo to `.linkc/handoffs/<new session id>.md` (goal, git status summary
-and recent terminal output) and types an opening prompt telling it to read the memo and continue.
+that model, writes a handoff memo to `.linkc/handoffs/<new session id>.md` (goal, the context and
+output format its task came with, git status summary and recent terminal output) and types an
+opening prompt telling it to read the memo and continue.
 The original session keeps running. Sessions and terminals that end are listed under **+ new** >
 **Restore earlier**: restore one, restore a session as another agent, forget it, or choose
 **Restore all**. Quitting linkC asks first if anything is still running, and quitting stops it.
@@ -151,9 +152,10 @@ hand off work and share context with each other:
 
 | Tool | Purpose |
 |---|---|
-| `linkc_delegate_task` | Give a task to another agent, with an optional model tier or one of the agent's listed models, optional reasoning effort, and optional verification. Omit `to` (or pass `auto`) to let linkC pick the agent, tier and effort from the prompt and live limits. With `project`, the task goes to an agent in another project. |
+| `linkc_delegate_task` | Give a task to another agent, with an optional model tier or one of the agent's listed models, optional reasoning effort, and optional verification. Omit `to` (or pass `auto`) to let linkC pick the agent, tier and effort from the prompt and live limits. With `project`, the task goes to an agent in another project. `prompt` is the request stated as an action; optional `context` holds the background the worker cannot see and optional `output_format` what the sender needs back, each at most 8,000 characters. linkC pastes them into the worker in tagged blocks beside its own rules. |
 | `linkc_handoff` | Hand off the calling session to another agent, with an optional model tier, specific model, or explicit goal. linkC opens the new session in a window of its own, writes the memo to `.linkc/handoffs/<new session id>.md` and types an opening prompt to continue. |
-| `linkc_ask` | Ask an agent in another project a question. The answer, at most 1,000 characters, comes back to the session that asked. |
+| `linkc_remote_control` | Turn on Claude Code's Remote Control in every Claude Code session linkC runs, so you can drive them from claude.ai or the Claude app on another device. Each session is named `<project> · <session title>`, as in the panel. |
+| `linkc_ask` | Ask an agent in another project a question, with the same optional `context` and `output_format`. The answer, at most 1,000 characters, comes back to the session that asked. |
 | `linkc_list_projects` | List the other projects linkC knows, with each open session's agent and whether it is idle or busy. |
 | `linkc_start_task` | Accept a task that linkC delivered. |
 | `linkc_complete_task` | Report a task as done or failed. With `close_session`, also ask linkC to close the reporting worker. |
@@ -161,7 +163,7 @@ hand off work and share context with each other:
 | `linkc_close_worker` | Close the worker that carried a task you delegated. |
 | `linkc_get_task` | Show the full record of a task. |
 | `linkc_my_tasks` | List your open tasks. |
-| `linkc_send_message` | Send a message to another agent. With `task_id`, it goes to the worker holding that task. With `project`, it goes to an open session in another project; `reply_to` answers a message that came from another project. |
+| `linkc_send_message` | Send a message to another agent. With `task_id`, it goes to the worker holding that task. With `project`, it goes to an open session in another project; `reply_to` answers a message that came from another project. Optional `context` holds the background the reader cannot see and optional `output_format` what the sender needs back; to another project each is at most 2,000 characters, as `message` is. linkC pastes them in tagged blocks beside the message. |
 | `linkc_get_inbox` | Show the queued messages and the active agent limits. |
 | `linkc_post_note` | Post a note that all agents in the project can read. |
 | `linkc_broadcast_intent` | Tell the other agents your goal and your files. |
@@ -171,6 +173,12 @@ hand off work and share context with each other:
 | `linkc_get_models`, `linkc_switch_model` | List the models each agent offers (with the tier using each, agy's quota pool and the active limits), or change one. With `task_id`, `linkc_switch_model` changes the worker holding that task. |
 | `linkc_get_usage_status` | Show the usage each agent has left. |
 | `linkc_code_graph` | Ask a local graph of the project's code where something is defined, what calls it, how two parts connect, or what a change affects. Listed only while **Settings > Code graph (Graphify)** is on and Graphify is installed. |
+
+`linkc_remote_control` types `/remote-control <project> · <session title>` into each running Claude Code session
+once it is idle, and accepts the first-run "Enable Remote Control" dialog for you. It reaches only the Claude Code
+sessions linkC runs in its own terminals, not Claude Code started anywhere else. The tool returns one line per
+session. A session still busy when the call returns is listed as in progress; a failure is in the result, or a
+notification if it comes after.
 
 linkC delivers tasks and messages by typing them into the receiving agent's terminal — every
 message queued for one agent goes in as a single paste. A task can carry a model tier (light,
@@ -279,8 +287,9 @@ agy, cursor, grok, opencode or crush in a new linkC window, in the folder you ra
 typed in. Exiting the agent closes the window. `--tier light|standard|deep` picks the model tier.
 An agent can add `--task` to hand the prompt off as a task: the new session is a worker it can
 follow with `linkc_get_task` and close with `linkc_close_worker`. A task worker opens in the panel,
-under its project, like a delegated worker, not in a window of its own. If linkC isn't running, the
-command starts it.
+under its project, like a delegated worker, not in a window of its own. `--context TEXT` and
+`--output-format TEXT`, valid with `--task`, give the task the same background and wanted output
+as the tool's fields. If linkC isn't running, the command starts it.
 The task is recorded in the folder you run the command from, so an agent hands work off from the
 folder it started in: that is the folder its `linkc_get_task` reads.
 

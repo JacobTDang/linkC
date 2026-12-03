@@ -5,11 +5,15 @@ import Foundation
 public struct HandoffComposer: Sendable {
     private static let placeholder = "(None recorded)"
 
-    /// Composes a markdown handoff memo for passing context to another agent session.
+    /// Composes a markdown handoff memo for passing context to another agent session. `context` and
+    /// `outputFormat` are what the sender of the task being handed over gave beside its prompt (the goal);
+    /// each gets a section under the goal when present, so nothing the sender wrote is lost in the handoff.
     public static func compose(
         workspacePath: String,
         sourceAgent: AgentKind?,
         lastGoal: String?,
+        context: String? = nil,
+        outputFormat: String? = nil,
         gitSummary: String?,
         recentTerminalOutput: String?,
         timestamp: Date = Date()
@@ -32,6 +36,11 @@ public struct HandoffComposer: Sendable {
         } else {
             resolvedGoal = placeholder
         }
+
+        let sections = [("Context", context), ("Output format", outputFormat)].compactMap { title, text -> String? in
+            guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            return "## \(title)\n\(text)\n\n"
+        }.joined()
 
         let resolvedGit: String
         if let gitSummary = gitSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !gitSummary.isEmpty {
@@ -57,7 +66,7 @@ public struct HandoffComposer: Sendable {
         ## Goal
         \(resolvedGoal)
 
-        ## Git Status Summary
+        \(sections)## Git Status Summary
         \(resolvedGit)
 
         ## Recent Terminal Output
@@ -98,6 +107,8 @@ public struct HandoffComposer: Sendable {
         workspacePath: String,
         sourceAgent: AgentKind?,
         lastGoal: String?,
+        context: String? = nil,
+        outputFormat: String? = nil,
         gitSummary: String?,
         recentTerminalOutput: String?,
         timestamp: Date = Date()
@@ -106,6 +117,8 @@ public struct HandoffComposer: Sendable {
             workspacePath: workspacePath,
             sourceAgent: sourceAgent,
             lastGoal: lastGoal,
+            context: context,
+            outputFormat: outputFormat,
             gitSummary: gitSummary,
             recentTerminalOutput: recentTerminalOutput,
             timestamp: timestamp

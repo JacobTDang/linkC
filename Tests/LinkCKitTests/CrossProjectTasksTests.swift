@@ -106,18 +106,36 @@ final class CrossProjectTasksTests: XCTestCase {
             fromProject: "/p/money-printer", isQuestion: true
         )
         let frame = AppCoordinator.deliveryFrame(for: task)
-        XCTAssertTrue(frame.hasPrefix("\(LinkCFrame.taskPrefix) \(task.shortId) from money-printer · Claude Code]"), frame)
-        XCTAssertTrue(frame.contains("This is a question from money-printer."), frame)
+        XCTAssertTrue(frame.hasPrefix("\(LinkCFrame.taskPrefix) \(task.shortId) from money-printer · Claude Code]\n<instructions>\n"), frame)
+        XCTAssertTrue(frame.contains("2. Do not change any files: this is a question from money-printer, not a work request.\n"), frame)
         XCTAssertTrue(frame.contains("linkc_complete_task(\"\(task.id)\""), frame)
+        XCTAssertTrue(frame.contains("<task>\nWhat is the ledger?\n</task>"), frame)
         XCTAssertFalse(frame.contains("commit your work"), frame)
 
         let local = TaskRecord(fromAgent: .claude, toAgent: .codex, prompt: "work")
         let localFrame = AppCoordinator.deliveryFrame(for: local)
-        XCTAssertTrue(localFrame.hasPrefix("\(LinkCFrame.taskPrefix) \(local.shortId) from Claude Code]"), localFrame)
+        XCTAssertTrue(localFrame.hasPrefix("\(LinkCFrame.taskPrefix) \(local.shortId) from Claude Code]\n<instructions>\n"), localFrame)
         XCTAssertTrue(localFrame.contains("commit your work"), localFrame)
     }
 
     // MARK: - linkc_delegate_task(project:)
+
+    @MainActor
+    func testDelegateTaskWithProjectCarriesContextAndOutputFormatToTheTargetsInbox() throws {
+        let result = try call(homeServer(), "linkc_delegate_task", [
+            "project": "away", "to": "codex", "prompt": "fix the ledger",
+            "context": "The refund path credits twice.", "output_format": "List the files you touched."
+        ])
+        XCTAssertFalse(result.isError, result.text)
+
+        let task = try XCTUnwrap(awayInbox.openTasks().first)
+        XCTAssertEqual(task.context, "The refund path credits twice.")
+        XCTAssertEqual(task.outputFormat, "List the files you touched.")
+        XCTAssertEqual(
+            AppCoordinator.deliveryFrame(for: task).components(separatedBy: "\n").prefix(4).joined(separator: "\n"),
+            "[linkC task \(task.shortId) from money-printer · Claude Code]\n<context>\nThe refund path credits twice.\n</context>")
+        XCTAssertTrue(try homeInbox.load().tasks.isEmpty, "the sending project holds only the pointer")
+    }
 
     func testDelegateTaskWithProjectWritesTargetAndPointer() throws {
         let result = try call(homeServer(), "linkc_delegate_task", [
@@ -283,6 +301,54 @@ final class CrossProjectTasksTests: XCTestCase {
         XCTAssertEqual(message.fromProject, ProjectPath.canonical(home.path))
         XCTAssertEqual(message.fromSessionId, "home-claude")
         XCTAssertTrue(message.prompt.contains("money-printer"), message.prompt)
+    }
+
+    func testTheCapOnAMessageToASentTasksWorkerCountsTheTrimmedText() throws {
+        let task = try delegateToAway()
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "away-worker")
+        let padded = "  " + String(repeating: "x", count: PendingMessage.crossProjectMessageLimit) + "\n\n"
+        let result = try call(homeServer(), "linkc_send_message", ["to": "codex", "message": padded, "task_id": task.shortId])
+        XCTAssertFalse(result.isError, result.text)
+        XCTAssertEqual(try awayInbox.fetchPending().count, 1)
+    }
+
+    func testAMessageToTheWorkerOfASentTaskCarriesItsContextAndOutputFormatAndTheirCap() throws {
+        let task = try delegateToAway()
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "away-worker")
+
+        let tooLong = String(repeating: "c", count: PendingMessage.crossProjectMessageLimit + 1)
+        let refused = try call(homeServer(), "linkc_send_message", [
+            "to": "codex", "message": "nudge", "task_id": task.shortId, "context": tooLong
+        ])
+        XCTAssertTrue(refused.isError)
+        XCTAssertEqual(refused.text, "The context of a message to another project is at most 2,000 characters; this one is 2001. Point to a file path instead; both projects are on this Mac.")
+        XCTAssertTrue(try awayInbox.fetchPending().isEmpty)
+
+        let sent = try call(homeServer(), "linkc_send_message", [
+            "to": "codex", "message": "nudge", "task_id": task.shortId,
+            "context": "The parser is in Parser.swift.", "output_format": "One line."
+        ])
+        XCTAssertFalse(sent.isError, sent.text)
+        let message = try XCTUnwrap(awayInbox.fetchPending().first)
+        XCTAssertEqual(message.toSessionId, "away-worker")
+        XCTAssertEqual(message.prompt, """
+        [Peer Note from Claude Code · money-printer]
+        <context>
+        The parser is in Parser.swift.
+        </context>
+
+        <message>
+        nudge
+        </message>
+
+        <output_format>
+        One line.
+        </output_format>
+
+        <instructions>
+        Reply with linkc_send_message(project: "money-printer", reply_to: "\(message.id.prefix(8))"). linkC uses reply_to to send your answer back to the session that wrote this note.
+        </instructions>
+        """)
     }
 
     func testSwitchModelWithTaskIdEnqueuesInAwayOrCallsSwitcherWithAwayPath() throws {

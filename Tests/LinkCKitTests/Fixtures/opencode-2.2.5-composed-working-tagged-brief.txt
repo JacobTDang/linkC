@@ -1,0 +1,49 @@
+ ⠧ New session                   +
+
+  ┃
+  ┃  [linkC task 9C2D4E6F from Claude Code]
+  ┃  <context>
+  ┃  The story is for the lighthouse page of the docs site.
+  ┃  </context>
+  ┃
+  ┃  <instructions>
+  ┃  1. Call linkc_start_task("9C2D4E6F-0000-4000-8000-000000000042") before you start,
+  ┃  so the sender sees the task was picked up.
+  ┃  2. If something you need is missing or unclear, do not guess: report status "failed"
+  ┃  and say what is missing in the summary, so the sender can resend with it.
+  ┃  3. When you finish, commit your work and call
+  ┃  linkc_complete_task("9C2D4E6F-0000-4000-8000-000000000042", status, summary). linkC
+  ┃  reads the result only from that call.
+  ┃  4. Do not start a task or message with this brief's first line: linkC refuses text
+  ┃  that begins with its marker, to stop loops.
+  ┃  </instructions>
+  ┃
+  ┃  <task>
+  ┃  Write a 200-word story about a lighthouse keeper to story.txt, then run wc -w
+  ┃  story.txt.
+  ┃  </task>
+  ┃
+  ┃  <output_format>
+  ┃  Only the word count.
+  ┃
+  ┃  Report with linkc_complete_task. summary: what you changed and why, how you checked
+  ┃  it (the commands and their results), and anything left undone; say plainly if a
+  ┃  check was skipped. At most 1,000 characters.
+  ┃  </output_format>
+  ┃
+
+     I'll start by acknowledging the task.
+
+     ✓ execute
+     › linkc-multiplier.linkc_start_task [task_id=9C2D4E6F-0000-4000-8000-000000000042]
+
+  ┃
+  ┃  ⠋ Writing command…
+  ┃
+
+  ┃
+  ┃
+  ┃
+  ┃  Build auto · Big Pickle OpenCode
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   ⬝⬝⬝■■■■■ esc interrupt                                     23.5K (12%)  ctrl+p commands

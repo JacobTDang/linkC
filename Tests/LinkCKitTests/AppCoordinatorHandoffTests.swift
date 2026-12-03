@@ -85,6 +85,20 @@ final class AppCoordinatorHandoffTests: XCTestCase {
         try String(contentsOf: handoffsFolder.appendingPathComponent("\(session.id).md"), encoding: .utf8)
     }
 
+    /// The opening prompt a handoff to `session` types: the memo's path in a `<context>` block, the request
+    /// in a `<task>` block.
+    private func openingPrompt(for session: Session, task: String) -> String {
+        """
+        <context>
+        .linkc/handoffs/\(session.id).md holds the previous session's goal, git status and recent terminal output.
+        </context>
+
+        <task>
+        \(task)
+        </task>
+        """
+    }
+
     private var handoffsFolder: URL { URL(fileURLWithPath: folder).appendingPathComponent(".linkc/handoffs") }
     private var teammateMemo: URL { URL(fileURLWithPath: folder).appendingPathComponent(".linkc/HANDOFF.md") }
 
@@ -123,7 +137,15 @@ final class AppCoordinatorHandoffTests: XCTestCase {
         XCTAssertTrue(memo.contains("Finish implementing Feature X"))
 
         let prompt = try XCTUnwrap(coordinator.openingPrompts[s2.id]?.text)
-        XCTAssertEqual(prompt, "Please read .linkc/handoffs/\(s2.id).md and continue working on: Finish implementing Feature X")
+        XCTAssertEqual(prompt, """
+        <context>
+        .linkc/handoffs/\(s2.id).md holds the previous session's goal, git status and recent terminal output.
+        </context>
+
+        <task>
+        Read that file, then continue working on: Finish implementing Feature X
+        </task>
+        """)
     }
 
     /// The goal is the source session's own. A worker's brief in the folder is that worker's work, the
@@ -147,8 +169,36 @@ final class AppCoordinatorHandoffTests: XCTestCase {
         let memo = try handoffMemo(for: s2)
         XCTAssertTrue(memo.contains("## Goal\n(None recorded)"), memo)
         let prompt = try XCTUnwrap(coordinator.openingPrompts[s2.id]?.text)
-        XCTAssertFalse(prompt.contains("continue working on"), prompt)
-        XCTAssertTrue(prompt.hasSuffix("and continue."), prompt)
+        XCTAssertEqual(prompt, """
+        <context>
+        .linkc/handoffs/\(s2.id).md holds the previous session's goal, git status and recent terminal output.
+        </context>
+
+        <task>
+        Read that file, then continue where it left off.
+        </task>
+        """)
+    }
+
+    /// A carried task whose prompt is blank is no goal: the prompt must not say "continue working on:" and
+    /// then nothing. `createTask` refuses a blank prompt now, so the task is one an earlier linkC wrote.
+    func testACarriedTaskWithABlankPromptLeavesTheOpeningPromptWithNoGoal() throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+
+        let s1 = try coordinator.newSession(cwd: folder, agent: .claude, mode: .new)
+        let inbox = InboxStore(workspaceRoot: folder)
+        let own = TaskRecord(fromAgent: .codex, toAgent: .claude, prompt: " \n ", state: .queued, context: "Background.")
+        var written = Inbox(workspacePath: folder)
+        written.tasks = [own]
+        try inbox.saveRaw(written)
+        try inbox.markTaskDelivered(taskId: own.id, sessionId: s1.id)
+
+        let s2 = try coordinator.handoff(from: s1.id, to: .codex)
+
+        XCTAssertTrue(try handoffMemo(for: s2).contains("## Goal\n(None recorded)"))
+        let prompt = try XCTUnwrap(coordinator.openingPrompts[s2.id]?.text)
+        XCTAssertEqual(prompt, openingPrompt(for: s2, task: "Read that file, then continue where it left off."))
     }
 
     /// A task the source session carries is its goal, whatever else is open in the folder.
@@ -169,7 +219,91 @@ final class AppCoordinatorHandoffTests: XCTestCase {
 
         XCTAssertTrue(try handoffMemo(for: s2).contains("## Goal\nShip the cache clock"))
         let prompt = try XCTUnwrap(coordinator.openingPrompts[s2.id]?.text)
-        XCTAssertTrue(prompt.hasSuffix("continue working on: Ship the cache clock"), prompt)
+        XCTAssertEqual(prompt, openingPrompt(for: s2, task: "Read that file, then continue working on: Ship the cache clock"))
+    }
+
+    /// The goal stays the task's prompt; the context and output format its sender gave ride in the memo, so
+    /// nothing the sender wrote is lost in the handoff.
+    func testATaskTheSessionCarriesGivesItsContextAndOutputFormatToTheMemoNotToTheGoal() throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+
+        let s1 = try coordinator.newSession(cwd: folder, agent: .claude, mode: .new)
+        let own = try InboxStore(workspaceRoot: folder).createTask(
+            from: .codex, to: .claude, prompt: "Ship the cache clock", files: [],
+            context: "The clock lives in CacheClock.swift.\nIt drifts after sleep.", outputFormat: "A numbered list of changes.")
+        try InboxStore(workspaceRoot: folder).markTaskDelivered(taskId: own.id, sessionId: s1.id)
+
+        let s2 = try coordinator.handoff(from: s1.id, to: .codex)
+
+        let memo = try handoffMemo(for: s2)
+        XCTAssertTrue(memo.contains("""
+        ## Goal
+        Ship the cache clock
+
+        ## Context
+        The clock lives in CacheClock.swift.
+        It drifts after sleep.
+
+        ## Output format
+        A numbered list of changes.
+
+        ## Git Status Summary
+        """), memo)
+        XCTAssertEqual(coordinator.openingPrompts[s2.id]?.text,
+                       openingPrompt(for: s2, task: "Read that file, then continue working on: Ship the cache clock"),
+                       "the goal is the prompt alone")
+    }
+
+    func testATaskWithNeitherFieldLeavesTheMemoWithoutTheirSections() throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+
+        let s1 = try coordinator.newSession(cwd: folder, agent: .claude, mode: .new)
+        let own = try InboxStore(workspaceRoot: folder).createTask(from: .codex, to: .claude, prompt: "Ship the cache clock", files: [])
+        try InboxStore(workspaceRoot: folder).markTaskDelivered(taskId: own.id, sessionId: s1.id)
+
+        let s2 = try coordinator.handoff(from: s1.id, to: .codex)
+
+        let memo = try handoffMemo(for: s2)
+        XCTAssertTrue(memo.contains("## Goal\nShip the cache clock\n\n## Git Status Summary"), memo)
+        XCTAssertFalse(memo.contains("## Context"), memo)
+        XCTAssertFalse(memo.contains("## Output format"), memo)
+    }
+
+    /// A goal the caller names is its own words: the open task's fields are another goal's, so they stay out.
+    func testAGoalGivenToTheHandoffIsNotTheCarriedTasksFields() throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+
+        let s1 = try coordinator.newSession(cwd: folder, agent: .claude, mode: .new)
+        let own = try InboxStore(workspaceRoot: folder).createTask(
+            from: .codex, to: .claude, prompt: "Ship the cache clock", files: [], context: "Background.", outputFormat: "A list.")
+        try InboxStore(workspaceRoot: folder).markTaskDelivered(taskId: own.id, sessionId: s1.id)
+
+        let s2 = try coordinator.handoff(from: s1.id, to: .codex, goal: "Something else")
+
+        let memo = try handoffMemo(for: s2)
+        XCTAssertTrue(memo.contains("## Goal\nSomething else\n\n## Git Status Summary"), memo)
+        XCTAssertFalse(memo.contains("Background."), memo)
+    }
+
+    /// A teammate's memo (`HANDOFF.md`) holds the same sections, whether the goal and its fields come from the
+    /// caller (a delegated task's worker) or from the newest open task.
+    func testATeammatesMemoCarriesTheContextAndOutputFormatOfItsTask() throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+
+        _ = try coordinator.spawnTeammate(in: folder, agent: .codex, goal: "Fix the parser", context: "Parser.swift:40.", outputFormat: "One line.")
+        let named = try String(contentsOf: teammateMemo, encoding: .utf8)
+        XCTAssertTrue(named.contains("## Goal\nFix the parser\n\n## Context\nParser.swift:40.\n\n## Output format\nOne line.\n\n## Git Status Summary"), named)
+
+        let inbox = InboxStore(workspaceRoot: folder)
+        _ = try inbox.createTask(from: .claude, to: .codex, prompt: "Ship the cache clock", files: [],
+                                 context: "Clock background.", outputFormat: "A list.")
+        _ = try coordinator.spawnTeammate(in: folder, agent: .codex)
+        let open = try String(contentsOf: teammateMemo, encoding: .utf8)
+        XCTAssertTrue(open.contains("## Goal\nShip the cache clock\n\n## Context\nClock background.\n\n## Output format\nA list.\n\n## Git Status Summary"), open)
     }
 
     /// A tier picks the model, and the new session runs that model unpinned, as the user's own sessions
@@ -228,7 +362,7 @@ final class AppCoordinatorHandoffTests: XCTestCase {
         XCTAssertTrue(try handoffMemo(for: s2).contains("## Goal\nfirst"))
         XCTAssertTrue(try handoffMemo(for: s3).contains("## Goal\nsecond"))
         XCTAssertEqual(coordinator.openingPrompts[s3.id]?.text,
-                       "Please read .linkc/handoffs/\(s3.id).md and continue working on: second")
+                       openingPrompt(for: s3, task: "Read that file, then continue working on: second"))
     }
 
     /// A memo is the new session's to read. Once that session ends nothing needs it, so it goes,
@@ -396,7 +530,7 @@ final class AppCoordinatorHandoffTests: XCTestCase {
         XCTAssertEqual(s2.agentKind, .codex)
         XCTAssertFalse(s2.isWorker)
         XCTAssertEqual(coordinator.openingPrompts[s2.id]?.text,
-                       "Please read .linkc/handoffs/\(s2.id).md and continue working on: Continue from handoff")
+                       openingPrompt(for: s2, task: "Read that file, then continue working on: Continue from handoff"))
     }
 
     /// A handoff from a session linkC does not have is refused, and nothing opens.

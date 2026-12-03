@@ -133,6 +133,15 @@ final class AppCoordinatorRelayTests: XCTestCase {
         return predicate()
     }
 
+    /// A mock agent that never negotiates paste has no readiness to wait for, so it touches `raw` once `stty` has put
+    /// its terminal in raw mode. Text typed before that is cooked by the line discipline: a return reaches the
+    /// capture as a newline. A test that checks what was typed must not dispatch until then.
+    @MainActor
+    private func waitForRawTerminal(_ raw: URL) async throws {
+        let ready = try await waitUntil { FileManager.default.fileExists(atPath: raw.path) }
+        XCTAssertTrue(ready, "the mock agent never put its terminal in raw mode")
+    }
+
     /// The mock agent negotiates bracketed paste asynchronously: the shell writes the enable
     /// sequence and SwiftTerm's PTY reader parses it off-thread, so a session is never
     /// paste-ready in the same tick it is spawned. A test that expects synchronous delivery
@@ -166,6 +175,291 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(received, "\u{1b}[200~" + first.prompt + "\n" + second.prompt + "\u{1b}[201~\r", "both notices must be one paste and one Return")
         XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [first.prompt, second.prompt])
         XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    /// A completion that carries a report is several lines, but still one message: two of them for one
+    /// session go out as one paste, joined by a newline, and each stays one entry in the echo history.
+    @MainActor
+    func testTwoCompletionsWithReportsForOneSessionStillGoOutAsOnePasteOfTwoMessages() async throws {
+        let capture = tempDir.appendingPathComponent("received-input")
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\nexec /usr/bin/tee '\(capture.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let coordinator = makeCoordinator(injectionGap: 2)
+        defer { coordinator.shutdown() }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
+        try await waitForPasteReady(coordinator, sessionId: session.id)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: session.id, prompt: "work", files: [])
+        let first = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "done (unverified)",
+                                      report: TaskReport(status: "done", summary: "Fixed the parser.\nRan the suite: 12 passed."))
+        let second = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "failed — worker reported failure",
+                                       report: TaskReport(status: "failed", summary: "Could not reproduce."))
+        XCTAssertEqual(first.prompt, "[linkC task \(task.shortId)] done (unverified)\n<report from=\"codex\">\nFixed the parser.\nRan the suite: 12 passed.\n</report>")
+
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        try await Task.sleep(for: .milliseconds(600))
+
+        let received = try String(contentsOf: capture, encoding: .utf8)
+        XCTAssertEqual(received, "\u{1b}[200~" + first.prompt + "\n" + second.prompt + "\u{1b}[201~\r", "both messages must be one paste and one Return")
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [first.prompt, second.prompt])
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    /// An agent that has not negotiated bracketed paste would take a multi-line message as raw lines, each one
+    /// submitted (or, in Claude, the Return swallowed). So a message of several lines waits, queued, until
+    /// the session accepts paste, as a task's brief does, and then goes out as one paste.
+    @MainActor
+    func testAMultiLineMessageWaitsQueuedUntilTheSessionAcceptsPaste() async throws {
+        let capture = tempDir.appendingPathComponent("received-input")
+        let negotiate = tempDir.appendingPathComponent("negotiate-now")
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\nwhile [ ! -f '\(negotiate.path)' ]; do sleep 0.05; done\nprintf '\\033[?2004h'\nexec /usr/bin/tee '\(capture.path)'\n"
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: session.id, prompt: "work", files: [])
+        let message = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "done (unverified)",
+                                        report: TaskReport(status: "done", summary: "Fixed the parser.\nRan the suite: 12 passed."))
+        XCTAssertTrue(message.prompt.contains("\n"))
+
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertFalse(coordinator.terminals.session(id: session.id)?.acceptsPaste ?? true, "the mock agent has not negotiated paste yet")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [message.id], "held, not marked delivered, so a later pass retries it")
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [])
+
+        try Data().write(to: negotiate)
+        try await waitForPasteReady(coordinator, sessionId: session.id)
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        try await Task.sleep(for: .milliseconds(600))
+
+        XCTAssertEqual(try String(contentsOf: capture, encoding: .utf8), "\u{1b}[200~" + message.prompt + "\u{1b}[201~\r")
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [message.prompt])
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    /// A message of one line goes as typed text and needs no paste, so it is not held; a second message behind it
+    /// would make the batch two lines, which this session cannot take as one paste, so the first goes alone and the
+    /// second goes in a pass of its own.
+    @MainActor
+    func testASingleLineMessageNeedsNoPasteButASecondOneBehindItWaitsForIt() async throws {
+        let capture = tempDir.appendingPathComponent("received-input")
+        let negotiate = tempDir.appendingPathComponent("negotiate-now")
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\nwhile [ ! -f '\(negotiate.path)' ]; do sleep 0.05; done\nprintf '\\033[?2004h'\nexec /usr/bin/tee '\(capture.path)'\n"
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        // The tee that takes the input only starts once the flag is there; what is typed before it waits in the pty.
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: session.id, prompt: "work", files: [])
+        let first = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "turn ended without a report")
+        let second = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "done (unverified)")
+
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [first.prompt], "one line needs no paste")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [second.id], "two lines would be raw, so the second goes in the next pass")
+
+        try Data().write(to: negotiate)
+        try await waitForPasteReady(coordinator, sessionId: session.id)
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [first.prompt, second.prompt])
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    /// A held message is told to the user once, as any message that cannot land is, after it has waited five minutes. The
+    /// notice names what holds it. A message that long in the queue means the session was not idle for the whole of
+    /// the paste wait (see `testAHeldMessageIsTypedAsOneLine...`), so it was busy, or went idle and busy again.
+    @MainActor
+    func testAMessageHeldForPasteIsReportedToTheUserOnceAfterFiveMinutes() async throws {
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\nexec /bin/cat\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let start = Date()
+        let clock = ControllableClock(start)
+        let sink = RecordingSink()
+        let coordinator = makeCoordinator(sink: sink, now: clock.now)
+        defer { coordinator.shutdown() }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: session.id, prompt: "work", files: [])
+        let message = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "done (unverified)",
+                                        report: TaskReport(status: "done", summary: "Fixed.\nRan the suite."))
+
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertTrue(sink.deliveries.isEmpty, "not yet: the message has not waited five minutes")
+        var aged = try inbox.load()
+        aged.messages = aged.messages.map { $0.with(createdAt: start.addingTimeInterval(-6 * 60)) }
+        try inbox.saveRaw(aged)
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+
+        let told = sink.deliveries.filter { $0.title == "linkC: Claude Code has not seen a notice" }
+        XCTAssertEqual(told.map(\.body),
+                       ["A multi-line message has been waiting 5m. Claude Code has not turned on bracketed paste, so linkC cannot paste it."])
+        XCTAssertEqual(sink.deliveries.count, 1, "and nothing else")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [message.id], "still queued: the session has not been idle for the paste wait")
+    }
+
+    /// A message behind a held multi-line one keeps its place behind it, a one-line message included: it goes
+    /// out with it, in order, as one paste, once the session accepts paste.
+    @MainActor
+    func testAOneLineMessageBehindAHeldMultiLineOneWaitsForItAndGoesAfterIt() async throws {
+        let capture = tempDir.appendingPathComponent("received-input")
+        let negotiate = tempDir.appendingPathComponent("negotiate-now")
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\nwhile [ ! -f '\(negotiate.path)' ]; do sleep 0.05; done\nprintf '\\033[?2004h'\nexec /usr/bin/tee '\(capture.path)'\n"
+            .write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: session.id, prompt: "work", files: [])
+        let multi = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "done (unverified)",
+                                      report: TaskReport(status: "done", summary: "Fixed the parser.\nRan the suite."))
+        let oneLine = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "turn ended without a report")
+        XCTAssertFalse(oneLine.prompt.contains("\n"))
+
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [multi.id, oneLine.id], "the one-line message does not pass the held one")
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [])
+
+        try Data().write(to: negotiate)
+        try await waitForPasteReady(coordinator, sessionId: session.id)
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        try await Task.sleep(for: .milliseconds(600))
+
+        XCTAssertEqual(try String(contentsOf: capture, encoding: .utf8),
+                       "\u{1b}[200~" + multi.prompt + "\n" + oneLine.prompt + "\u{1b}[201~\r", "in order, as one paste")
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [multi.prompt, oneLine.prompt])
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    /// A command is typed alone and means the same wherever it stands in the queue, so a message held for paste
+    /// does not hold it: it passes. What is behind the held message, a one-line message included, still waits.
+    @MainActor
+    func testACommandBehindAHeldMultiLineMessagePassesItWhileTheMessageWaits() async throws {
+        let capture = tempDir.appendingPathComponent("received-input")
+        let raw = tempDir.appendingPathComponent("terminal-is-raw")
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\ntouch '\(raw.path)'\nexec /usr/bin/tee '\(capture.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        try await waitForRawTerminal(raw)
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: session.id, prompt: "work", files: [])
+        let held = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "done (unverified)",
+                                     report: TaskReport(status: "done", summary: "Fixed.\nRan the suite."))
+        let oneLine = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "turn ended without a report")
+        let command = try inbox.enqueue(from: .claude, to: .claude, kind: .command, body: "/compact")
+
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), ["/compact"], "the command went, alone")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [held.id, oneLine.id], "the messages ahead of it are still queued, in order")
+        let typed = try await waitUntil { (try? String(contentsOf: capture, encoding: .utf8)) == "/compact\r" }
+        XCTAssertTrue(typed, "the session was typed exactly the command")
+        XCTAssertEqual(try inbox.load().messages.first { $0.id == command.id }?.status, .delivered)
+    }
+
+    /// The wait for paste is bounded. A session that has sat idle for `pasteNegotiationTimeout` without ever turning on
+    /// bracketed paste never will, so a message held for it is then typed as one line: every run of newlines becomes
+    /// one space and nothing else changes. Never before the bound, and the messages behind it keep their order.
+    @MainActor
+    func testAHeldMessageIsTypedAsOneLineOnceTheSessionHasBeenIdleForThePasteWaitAndTheOnesBehindItKeepTheirOrder() async throws {
+        let capture = tempDir.appendingPathComponent("received-input")
+        let raw = tempDir.appendingPathComponent("terminal-is-raw")
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\ntouch '\(raw.path)'\nexec /usr/bin/tee '\(capture.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let start = Date()
+        let clock = ControllableClock(start)
+        let coordinator = makeCoordinator(now: clock.now)
+        defer { coordinator.shutdown() }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        try await waitForRawTerminal(raw)
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: session.id, prompt: "work", files: [])
+        let first = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "done (unverified)",
+                                      report: TaskReport(status: "done", summary: "Fixed the parser.\nRan the suite."))
+        let second = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "turn ended without a report")
+        let third = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "Hi.", context: "Background.")
+        let all = [first.id, second.id, third.id]
+        let flatFirst = "[linkC task \(task.shortId)] done (unverified) <report from=\"codex\"> Fixed the parser. Ran the suite. </report>"
+        let flatThird = "[Peer Note from Codex] <context> Background. </context> <message> Hi. </message>"
+        XCTAssertEqual(third.prompt, "[Peer Note from Codex]\n<context>\nBackground.\n</context>\n\n<message>\nHi.\n</message>")
+
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        clock.set(start.addingTimeInterval(AppCoordinator.pasteNegotiationTimeout - 1))
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [], "nothing before the paste wait is over")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), all)
+
+        clock.set(start.addingTimeInterval(AppCoordinator.pasteNegotiationTimeout + 5))
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [flatFirst], "the first, as one line")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [second.id, third.id], "marked delivered as any message is")
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [flatFirst, second.prompt], "the one-line message, as it is")
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [flatFirst, second.prompt, flatThird],
+                       "a blank line between blocks is one space too")
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+
+        let expected = flatFirst + "\r" + second.prompt + "\r" + flatThird + "\r"
+        let typed = try await waitUntil({ (try? String(contentsOf: capture, encoding: .utf8)) == expected })
+        XCTAssertTrue(typed, "typed as lines, never as a paste: \((try? String(contentsOf: capture, encoding: .utf8)) ?? "nothing")")
+    }
+
+    /// Only a session that never turned paste on is given up on: one that did is waited for until it has been ready
+    /// for the settle margin, however long it was idle before, and the message then goes whole as a paste.
+    @MainActor
+    func testAHeldMessageIsNotFlattenedForASessionThatHasNegotiatedPaste() async throws {
+        let capture = tempDir.appendingPathComponent("received-input")
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\nexec /usr/bin/tee '\(capture.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let start = Date()
+        let clock = ControllableClock(start)
+        let settle: TimeInterval = 1_000
+        let coordinator = makeCoordinator(deliverySettle: settle, now: clock.now)
+        defer { coordinator.shutdown() }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: session.id)
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: session.id, prompt: "work", files: [])
+        let message = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "done (unverified)",
+                                        report: TaskReport(status: "done", summary: "Fixed.\nRan the suite."))
+
+        // Past the paste wait, but the session accepts paste and has not yet been ready for the settle margin.
+        clock.set(start.addingTimeInterval(AppCoordinator.pasteNegotiationTimeout + 5))
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [], "an agent that takes paste is waited for, not flattened")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [message.id])
+
+        clock.set(start.addingTimeInterval(settle + 5))
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: session.id), [message.prompt], "settled: pasted whole")
+        let pasted = try await waitUntil { (try? String(contentsOf: capture, encoding: .utf8)) == "\u{1b}[200~" + message.prompt + "\u{1b}[201~\r" }
+        XCTAssertTrue(pasted)
     }
 
     @MainActor
@@ -208,6 +502,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         defer { coordinator.shutdown() }
         let session = try coordinator.newSession(cwd: tempDir.path, agent: .agy)
         try await waitForPasteReady(coordinator, sessionId: session.id)
+        clock.set(Date())
         coordinator.store.updateState(id: session.id, to: .ready)
         let inbox = InboxStore(workspaceRoot: tempDir.path)
         let first = try inbox.enqueue(from: .claude, to: .agy, kind: .peerNote, body: "first")
@@ -268,6 +563,28 @@ final class AppCoordinatorRelayTests: XCTestCase {
     }
 
     // MARK: - Test Cases
+
+    /// The worker started for a task gets that task's context and output format in its memo. A newer open task
+    /// with other fields is in the folder, so the memo cannot be right by reading the newest task instead.
+    @MainActor
+    func testAWorkerStartedForATaskGetsThatTasksContextAndOutputFormatInItsMemo() throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        _ = try inbox.createTask(from: .claude, to: .codex, prompt: "Refactor database migrations", files: [],
+                                 context: "The migrations live in db/migrations.", outputFormat: "List the files you changed.")
+        let newer = try inbox.createTask(from: .claude, to: .agy, prompt: "Review the router", files: [],
+                                         context: "Other background.", outputFormat: "Other format.")
+        try inbox.markTaskDelivered(taskId: newer.id, sessionId: "elsewhere")
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        coordinator.dispatchTasks(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertNotNil(coordinator.store.sessions.first { $0.agentKind == .codex && $0.isWorker }, "a worker was started for the task")
+        let memo = try String(contentsOf: URL(fileURLWithPath: ws).appendingPathComponent(".linkc/HANDOFF.md"), encoding: .utf8)
+        XCTAssertTrue(memo.contains("## Goal\nRefactor database migrations\n\n## Context\nThe migrations live in db/migrations.\n\n## Output format\nList the files you changed.\n\n## Git Status Summary"), memo)
+        XCTAssertFalse(memo.contains("Other"), memo)
+    }
 
     /// Test 1: A queued task auto-spawns the assignee but waits for it to come up before injecting.
     /// A CLI needs seconds to reach its prompt; a frame typed into a booting TUI is lost, and the
@@ -1386,6 +1703,34 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(notice.prompt.contains("reached usage limit"))
     }
 
+    /// The memo a reroute writes holds what the sender gave the task, beside the goal, so the next agent reads
+    /// the context and output format whichever way it learns of the work.
+    @MainActor
+    func testRateLimitHandoffMemoCarriesTheTasksContextAndOutputFormat() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        let sourceSession = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: sourceSession.id, to: Self.turnOver)
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Build the streaming proxy", files: ["Proxy.swift"],
+                                            context: "The proxy lives in Proxy.swift.", outputFormat: "A numbered list.")
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: sourceSession.id)
+        try inbox.markTaskStarted(taskId: original.id)
+
+        coordinator.terminals.sendInput(sessionId: sourceSession.id, text: "Rate limit reached. Please try again later.\n")
+        let outputReady = try await waitUntil {
+            coordinator.terminals.session(id: sourceSession.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(outputReady)
+
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: sourceSession.id))
+
+        let handoff = try String(contentsOf: URL(fileURLWithPath: ws).appendingPathComponent(".linkc/HANDOFF.md"), encoding: .utf8)
+        XCTAssertTrue(handoff.contains("## Goal\nBuild the streaming proxy\n\n## Context\nThe proxy lives in Proxy.swift.\n\n## Output format\nA numbered list.\n\n## Git Status Summary"), handoff)
+    }
+
     /// Test 4: Circuit breaker stops re-route after 2 hops and posts an alert notification.
     @MainActor
     func testCircuitBreakerStopsRerouteAfterTwoHops() async throws {
@@ -2402,7 +2747,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
     }
 
     @MainActor
-    func testVerifiedPassMovesToDoneWithOneLine() async throws {
+    func testVerifiedPassMovesToDoneAndTheLineCarriesTheWorkersReport() async throws {
         let ws = tempDir.path
         let inbox = InboxStore(workspaceRoot: ws)
         let verifier = ScriptedVerifier(verify: .fixture(passed: true, sha: sha40, exit: 0))
@@ -2415,7 +2760,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let done = try await waitUntil { (try? inbox.task(id: task.id))?.state == .done }
         XCTAssertTrue(done)
         XCTAssertEqual(verifier.calls, ["verify ddddddd"])
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified at ddddddd"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified at ddddddd\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2432,7 +2777,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let failed = try await waitUntil { (try? inbox.task(id: task.id))?.state == .failed }
         XCTAssertTrue(failed)
         XCTAssertEqual(try inbox.task(id: task.id)?.verdict?.reason, reason)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — \(reason)"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — \(reason)\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2450,7 +2795,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .done)
         XCTAssertTrue(verifier.calls.isEmpty)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done (unverified)"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done (unverified)\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2468,7 +2813,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(settled.state, .failed)
         XCTAssertEqual(settled.verdict?.reason, "worker reported failure")
         XCTAssertTrue(verifier.calls.isEmpty)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — worker reported failure"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — worker reported failure\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2489,7 +2834,33 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .failed)
         XCTAssertTrue(verifier.calls.isEmpty)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — report is missing its sha"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — report is missing its sha\n<report from=\"codex\">\ndid it\n</report>"])
+    }
+
+    /// `linkc_ask` promises the answer comes back to the asker: it arrives under the outcome line, whole.
+    @MainActor
+    func testAQuestionsAnswerArrivesInAReportBlock() throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let verifier = ScriptedVerifier()
+        let coordinator = makeCoordinator(verifier: verifier)
+        defer { coordinator.shutdown() }
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Where do refunds post?", files: [], isQuestion: true)
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: "worker")
+        try inbox.reportTask(taskId: task.id, report: TaskReport(
+            status: "done", summary: "In Ledger.swift:88, as two entries.\nEvidence: LedgerTests.testRefundPostsBothSides."))
+
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertEqual(try inbox.task(id: task.id)?.state, .done)
+        XCTAssertTrue(verifier.calls.isEmpty)
+        XCTAssertEqual(try lines(inbox, task), ["""
+        [linkC task \(task.shortId)] done (unverified)
+        <report from="codex">
+        In Ledger.swift:88, as two entries.
+        Evidence: LedgerTests.testRefundPostsBothSides.
+        </report>
+        """])
     }
 
     @MainActor
@@ -2734,7 +3105,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.expireTasks(workspacePath: ws, inboxStore: inbox)
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .expired)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] expired — lease lapsed before verification"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] expired — lease lapsed before verification\n<report from=\"codex\">\ndid it\n</report>"],
+                       "the worker did report, so its summary goes with the expiry")
     }
 
     /// A worker's own failure report must settle the task with that reason, even when the lease
@@ -2759,7 +3131,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let final = try XCTUnwrap(inbox.task(id: task.id))
         XCTAssertEqual(final.state, .failed, "the worker's own report must settle it, not a lapsed lease")
         XCTAssertEqual(final.verdict?.reason, "worker reported failure")
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — worker reported failure"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — worker reported failure\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
@@ -2820,15 +3192,16 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.finishVerification(of: task, verdict: .fixture(passed: true, sha: nil, exit: 0), workspacePath: ws)
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .done)
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified (no sha)"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified (no sha)\n<report from=\"codex\">\ndid it\n</report>"])
     }
 
     @MainActor
     func testDeliveryFrameNamesBranchCommandAndProtectedTests() {
         let verified = TaskRecord(fromAgent: .claude, toAgent: .codex, prompt: "Make check pass", verification: verification())
         let frame = AppCoordinator.deliveryFrame(for: verified)
-        XCTAssertTrue(frame.hasPrefix("[linkC task \(verified.shortId) from Claude Code]\nMake check pass\n"))
-        XCTAssertTrue(frame.contains("Work on branch task/x. linkC verifies by running `./check.sh` at the sha you report. Do not modify: check.sh."))
+        XCTAssertTrue(frame.hasPrefix("[linkC task \(verified.shortId) from Claude Code]\n<instructions>\n"))
+        XCTAssertTrue(frame.contains("<task>\nMake check pass\n</task>"))
+        XCTAssertTrue(frame.contains("2. Work on branch task/x. linkC checks your work by running `./check.sh` at the commit you report, so do not modify: check.sh.\n"))
         XCTAssertTrue(frame.contains("linkc_complete_task(\"\(verified.id)\", status, summary, sha)"))
 
         let plain = TaskRecord(fromAgent: .claude, toAgent: .codex, prompt: "Plain")
@@ -2899,6 +3272,37 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
         XCTAssertEqual(copy.fromSessionId, "DELEGATOR")
+    }
+
+    /// The copy is the same work from the same sender: it keeps the context and the output format the
+    /// sender gave, so the second worker is briefed as the first was.
+    @MainActor
+    func testARerouteCopyKeepsItsContextAndOutputFormat() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = try makeLimitedClaudeCoordinator(banner: "Rate limit reached. Please try again later.")
+        defer { coordinator.shutdown() }
+
+        let source = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let peer = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: peer.id, to: .working) // busy, so the copy waits in the queue
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Carry on", files: [],
+                                            context: "The parser drops a token.", outputFormat: "Name the cause first.")
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+
+        let outputReady = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(outputReady, "the mock agent never printed its banner")
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
+        XCTAssertEqual(copy.context, "The parser drops a token.")
+        XCTAssertEqual(copy.outputFormat, "Name the cause first.")
+        let frame = AppCoordinator.deliveryFrame(for: copy)
+        XCTAssertTrue(frame.contains("<context>\nThe parser drops a token.\n</context>"), frame)
+        XCTAssertTrue(frame.contains("<output_format>\nName the cause first.\n\nReport with linkc_complete_task."), frame)
     }
 
     /// Only a hand-edited inbox holds a gating task with no verification. It is cancelled with
@@ -2990,7 +3394,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let done = try await waitUntil({ (try? inbox.task(id: task.id))?.state == .done }, iterations: 500)
         XCTAssertTrue(done, "verdict: \(String(describing: try? inbox.task(id: task.id)?.verdict))")
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified at \(sha.prefix(7))"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] done — verified at \(sha.prefix(7))\n<report from=\"codex\">\nworker change\n</report>"])
     }
 
     @MainActor
@@ -3006,7 +3410,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let failed = try await waitUntil({ (try? inbox.task(id: task.id))?.state == .failed }, iterations: 500)
         XCTAssertTrue(failed, "verdict: \(String(describing: try? inbox.task(id: task.id)?.verdict))")
-        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — test files modified: check.sh"])
+        XCTAssertEqual(try lines(inbox, task), ["[linkC task \(task.shortId)] failed — test files modified: check.sh\n<report from=\"codex\">\nworker change\n</report>"])
     }
 
     /// A tiered task only ever reaches a session pinned to that tier.
@@ -3446,6 +3850,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let session = try coordinator.newSession(cwd: ws, agent: .codex, mode: .new)
         coordinator.store.updateState(id: session.id, to: .ready)
+        // A note is several lines: until the session takes paste it is held before the mark is ever tried.
+        try await waitForPasteReady(coordinator, sessionId: session.id)
         let msg = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, body: "should never land")
 
         // `saveUnlocked` writes a temp file inside `.linkc` and renames it into place; a
@@ -3498,6 +3904,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let session = try coordinator.newSession(cwd: ws, agent: .codex, mode: .new)
         coordinator.store.updateState(id: session.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: session.id)
         let first = try seed.enqueue(from: .claude, to: .codex, kind: .peerNote, body: "first should land")
         let second = try seed.enqueue(from: .cursor, to: .codex, kind: .peerNote, body: "second should never land")
         let third = try seed.enqueue(from: .agy, to: .codex, kind: .peerNote, body: "third must not skip ahead")
@@ -5110,8 +5517,11 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let asker = try coordinator.newSession(cwd: homePath, agent: .claude)
         coordinator.store.updateState(id: asker.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: asker.id)
         let worker = try coordinator.newSession(cwd: awayPath, agent: .codex)
         coordinator.store.updateState(id: worker.id, to: .ready)
+        // The worker takes paste too, so a completion pasted into it by mistake would be printed, not held.
+        try await waitForPasteReady(coordinator, sessionId: worker.id)
 
         let task = try awayInbox.createTask(
             from: .claude, to: .codex, fromSessionId: asker.id, prompt: "What is the ledger?", files: [],
@@ -5134,6 +5544,45 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(try awayInbox.load().messages.first { $0.taskId == task.id }?.status, .delivered)
     }
 
+    /// The report sits after the marker line, so neither forwarding nor the loop guard that refuses a body
+    /// beginning with a marker may touch it: home receives the same text and pastes all of it.
+    @MainActor
+    func testAForwardedCompletionKeepsTheWorkersReportAndIsPastedWhole() async throws {
+        let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
+        // Every session runs this agent, so the file collects what the asking session was sent (nothing is sent to the worker).
+        let capture = tempDir.appendingPathComponent("received-input")
+        let script = tempDir.appendingPathComponent("mock_agent.sh")
+        try "#!/bin/sh\nstty raw -echo\nprintf '\\033[?2004h'\nexec /usr/bin/tee -a '\(capture.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let asker = try coordinator.newSession(cwd: home, agent: .claude)
+        coordinator.store.updateState(id: asker.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: asker.id)
+        let worker = try coordinator.newSession(cwd: away, agent: .codex)
+        coordinator.store.updateState(id: worker.id, to: .ready)
+        let task = try answeredAwayQuestion(
+            coordinator, home: home, away: away, homeInbox: homeInbox, awayInbox: awayInbox,
+            askerId: asker.id, workerId: worker.id)
+        let expected = "[linkC task \(task.shortId)] done (unverified)\n<report from=\"codex\">\ndouble-entry\n</report>"
+        XCTAssertEqual(try awayInbox.load().messages.first { $0.taskId == task.id }?.prompt, expected)
+
+        coordinator.processPendingMessages(workspacePath: away)
+
+        let forwarded = try XCTUnwrap(homeInbox.load().messages.first { $0.taskId == task.id })
+        XCTAssertEqual(forwarded.prompt, expected, "forwarding copies the composed text as it is")
+        XCTAssertEqual(forwarded.kind, .completion)
+
+        coordinator.processPendingMessages(workspacePath: home)
+
+        let received = try await waitUntil {
+            (try? String(contentsOf: capture, encoding: .utf8))?.hasSuffix("\u{1b}[201~\r") ?? false
+        }
+        XCTAssertTrue(received, "the whole block must reach the asking session")
+        XCTAssertEqual(try String(contentsOf: capture, encoding: .utf8), "\u{1b}[200~" + expected + "\u{1b}[201~\r", "as one paste and one Return")
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: asker.id), [expected])
+    }
+
     @MainActor
     func testForwardedCompletionFallsBackToAnotherLiveClaudeAtHome() async throws {
         let home = tempDir.appendingPathComponent("home")
@@ -5151,6 +5600,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.store.updateState(id: ended.id, to: .ended)
         let other = try coordinator.newSession(cwd: homePath, agent: .claude)
         coordinator.store.updateState(id: other.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: other.id)
         let worker = try coordinator.newSession(cwd: awayPath, agent: .codex)
         coordinator.store.updateState(id: worker.id, to: .ready)
 
@@ -5248,6 +5698,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let asker = try coordinator.newSession(cwd: ws, agent: .claude)
         coordinator.store.updateState(id: asker.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: asker.id)
         let worker = try coordinator.newSession(cwd: ws, agent: .codex)
         coordinator.store.updateState(id: worker.id, to: .ready)
 
@@ -5314,6 +5765,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.store.updateState(id: first.id, to: .ready)
         let asker = try coordinator.newSession(cwd: home, agent: .codex)
         coordinator.store.updateState(id: asker.id, to: .ready)
+        // Both take paste, so the answer reaches the asker whole and one pasted into `first` by mistake would be printed.
+        for session in [first, asker] { try await waitForPasteReady(coordinator, sessionId: session.id) }
         let worker = try coordinator.newSession(cwd: away, agent: .claude)
         coordinator.store.updateState(id: worker.id, to: Self.turnOver)
         let peer = try coordinator.newSession(cwd: away, agent: .cursor)
@@ -5370,6 +5823,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.store.updateState(id: first.id, to: .ready)
         let asker = try coordinator.newSession(cwd: home, agent: .claude)
         coordinator.store.updateState(id: asker.id, to: .ready)
+        // Both take paste, so the answer pasted into `first` by mistake would be printed, not held.
+        for session in [first, asker] { try await waitForPasteReady(coordinator, sessionId: session.id) }
         let worker = try coordinator.newSession(cwd: away, agent: .codex)
         coordinator.store.updateState(id: worker.id, to: .ready)
         let task = try answeredAwayQuestion(
@@ -5425,10 +5880,12 @@ final class AppCoordinatorRelayTests: XCTestCase {
     @MainActor
     private func awayWithABystanderAndAnAnsweredQuestion(
         _ coordinator: AppCoordinator
-    ) throws -> (home: String, away: String, homeInbox: InboxStore, awayInbox: InboxStore, task: TaskRecord, bystander: Session) {
+    ) async throws -> (home: String, away: String, homeInbox: InboxStore, awayInbox: InboxStore, task: TaskRecord, bystander: Session) {
         let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
         let bystander = try coordinator.newSession(cwd: away, agent: .claude)
         coordinator.store.updateState(id: bystander.id, to: .ready)
+        // It takes paste, so an answer pasted into it by mistake would be printed, not held.
+        try await waitForPasteReady(coordinator, sessionId: bystander.id)
         let worker = try coordinator.newSession(cwd: away, agent: .codex)
         coordinator.store.updateState(id: worker.id, to: .ready)
         let task = try answeredAwayQuestion(
@@ -5442,7 +5899,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
     func testDispatchMessagesNeverPastesAHomeBoundNoticeIntoTheAwayFolder() async throws {
         let coordinator = makeCoordinator()
         defer { coordinator.shutdown() }
-        let setup = try awayWithABystanderAndAnAnsweredQuestion(coordinator)
+        let setup = try await awayWithABystanderAndAnAnsweredQuestion(coordinator)
 
         coordinator.dispatchMessages(workspacePath: setup.away, inboxStore: setup.awayInbox)
 
@@ -5456,7 +5913,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
     func testDispatchMessagesSkipsAMessageWhoseTaskCannotBeLookedUp() async throws {
         let coordinator = makeCoordinator()
         defer { coordinator.shutdown() }
-        let setup = try awayWithABystanderAndAnAnsweredQuestion(coordinator)
+        let setup = try await awayWithABystanderAndAnAnsweredQuestion(coordinator)
         let broken = InboxStore(workspaceRoot: setup.away, failureInjector: { id in
             id == setup.task.id ? LinkCError.server("injected lookup failure") : nil
         })
@@ -5472,7 +5929,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
     func testAHeldHomeLockDelaysForwardingWithoutPastingInTheAwayFolder() async throws {
         let coordinator = makeCoordinator()
         defer { coordinator.shutdown() }
-        let setup = try awayWithABystanderAndAnAnsweredQuestion(coordinator)
+        let setup = try await awayWithABystanderAndAnAnsweredQuestion(coordinator)
         let line = "[linkC task \(setup.task.shortId)]"
 
         let lockPath = URL(fileURLWithPath: setup.home).appendingPathComponent(".linkc/.inbox.lock").path
@@ -5497,10 +5954,10 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
     /// A home inbox that cannot be written is not retried forever: the away copy is failed.
     @MainActor
-    func testForwardingFailsTheLocalCopyWhenTheHomeInboxIsCorrupt() throws {
+    func testForwardingFailsTheLocalCopyWhenTheHomeInboxIsCorrupt() async throws {
         let coordinator = makeCoordinator()
         defer { coordinator.shutdown() }
-        let setup = try awayWithABystanderAndAnAnsweredQuestion(coordinator)
+        let setup = try await awayWithABystanderAndAnAnsweredQuestion(coordinator)
         try Data("not json".utf8).write(to: URL(fileURLWithPath: setup.home).appendingPathComponent(".linkc/inbox.json"))
 
         coordinator.processPendingMessages(workspacePath: setup.away)
@@ -5706,6 +6163,19 @@ private final class BlockingVerifier: TaskVerifier, @unchecked Sendable {
 
     func verify(_ verification: Verification, sha: String, in workspace: URL) async -> Verdict {
         .fixture(passed: true, exit: 0)
+    }
+}
+
+/// Test-only: ages a queued message without a production setter. Rebuilds through `PendingMessage.init`,
+/// preserving every field.
+private extension PendingMessage {
+    func with(createdAt: Date) -> PendingMessage {
+        PendingMessage(
+            id: id, fromAgent: fromAgent, toAgent: toAgent, prompt: prompt, claimedFiles: claimedFiles, status: status,
+            rerouteCount: rerouteCount, createdAt: createdAt, deliveredAt: deliveredAt, kind: kind, taskId: taskId,
+            contentHash: contentHash, toSessionId: toSessionId, fromProject: fromProject, fromSessionId: fromSessionId,
+            chainDepth: chainDepth
+        )
     }
 }
 

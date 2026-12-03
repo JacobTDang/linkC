@@ -107,6 +107,19 @@ final class MCPServerModelChoiceTests: XCTestCase {
         XCTAssertEqual(task.model, "gemini-3.8-flash-medium")
     }
 
+    /// A task pinned to a model carries the sender's context and output format as any task does.
+    func testAModelTaskKeepsItsContextAndOutputFormat() throws {
+        let result = try call(server(lists: listedAgy()), "linkc_delegate_task", [
+            "to": "agy", "prompt": "Use Flash.", "model": "gemini-3.8-flash-medium",
+            "context": "The router picks wrongly.", "output_format": "A one-line verdict."
+        ])
+        XCTAssertFalse(result.isError, result.text)
+        let task = try XCTUnwrap(try InboxStore(workspaceRoot: tempDir.path).openTasks().first)
+        XCTAssertEqual(task.model, "gemini-3.8-flash-medium")
+        XCTAssertEqual(task.context, "The router picks wrongly.")
+        XCTAssertEqual(task.outputFormat, "A one-line verdict.")
+    }
+
     func testSwitchModelHandsTheListedIdToTheSwitcher() throws {
         let asked = OSAllocatedUnfairLock<[String]>(initialState: [])
         let switcher: MCPServer.ModelSwitcher = { _, model, _, _ in
