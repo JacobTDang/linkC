@@ -97,7 +97,7 @@ final class KnownProjectsFeedTests: XCTestCase {
         XCTAssertEqual(coordinator.knownProjects.projects.flatMap(\.sessions).map(\.state), ["working"])
     }
 
-    /// The plan limits `projects.json` lists go in-process too, for the cards' first line; observers
+    /// The plan limits `projects.json` lists go in-process too, for the inspector's usage meters; observers
     /// hear of changed limits and not of unchanged ones.
     func testTheSweepPublishesThePlanLimitsInProcess() async {
         let coordinator = makeCoordinator()
@@ -117,7 +117,7 @@ final class KnownProjectsFeedTests: XCTestCase {
         XCTAssertEqual(coordinator.knownProjects.limits, ["codex": [KnownLimit(label: "5h", percent: 91, resets: nil)]])
     }
 
-    /// The cards beside a terminal are built from the published list, so a new list is new cards.
+    /// The inspector's repo cards are built from the published list, so a new list is new cards.
     func testTheColumnFollowsThePublishedList() async {
         let coordinator = makeCoordinator()
         defer { coordinator.shutdown() }
@@ -126,16 +126,16 @@ final class KnownProjectsFeedTests: XCTestCase {
         coordinator.store.create(cwd: tempDir.path, title: "mine", id: "L1", agentKind: .agy)
         coordinator.store.updateState(id: "L1", to: .ready)
         await coordinator.runSweepTickForTests()
-        let before = AgentsColumn.build(projects: coordinator.knownProjects.projects, limits: [:], roots: roots, selectedId: "L1")
+        let before = AgentsColumn.build(projects: coordinator.knownProjects.projects, roots: roots, selectedId: "L1")
         XCTAssertEqual(before.cards.map(\.id), ["L1"])
-        XCTAssertNil(before.needsYouLabel)
+        XCTAssertEqual(before.cards.map(\.look.needsYou), [false])
 
         coordinator.store.create(cwd: tempDir.path, title: "asks", id: "L2", agentKind: .codex)
         coordinator.store.updateState(id: "L2", to: .waitingPermission)
         await coordinator.runSweepTickForTests()
 
-        let after = AgentsColumn.build(projects: coordinator.knownProjects.projects, limits: [:], roots: roots, selectedId: "L1")
+        let after = AgentsColumn.build(projects: coordinator.knownProjects.projects, roots: roots, selectedId: "L1")
         XCTAssertEqual(after.cards.map(\.id), ["L2", "L1"])
-        XCTAssertEqual(after.needsYouLabel, "1 need you")
+        XCTAssertEqual(after.cards.map(\.look.needsYou), [true, false])
     }
 }

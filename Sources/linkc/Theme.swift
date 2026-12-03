@@ -66,8 +66,8 @@ enum Theme {
         return font.advancement(forGlyph: font.glyph(withName: "W")).width
     }()
 
-    /// Native brand colors for each AI agent kind. The shell draws agents by name; the Board and the
-    /// prompt bar's preview still color them.
+    /// Native brand colors for each AI agent kind. The shell draws agents by name; the agent pill (the
+    /// blackboard, dashboard, activity and terminals screens) and the prompt bar's preview still color them.
     static func agentColor(_ agent: AgentKind) -> Color {
         switch agent {
         case .claude: return Color(red: 217/255, green: 119/255, blue: 87/255) // #D97757

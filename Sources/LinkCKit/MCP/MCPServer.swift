@@ -343,7 +343,7 @@ public final class MCPServer: Sendable {
     ///
     /// Codex's reader is wrapped in a few-seconds cache — a rapid string of delegations must not
     /// each pay its full directory scan. Claude's reads the same status-line `rate_limits`
-    /// cache the sidebar's own reading is fed from (`ClaudeRateLimits.usageReader`), falling
+    /// cache the inspector's own reading is fed from (`ClaudeRateLimits.usageReader`), falling
     /// back to the slower transcript scan only when no status line has ever been seen; that
     /// fallback is itself wrapped so its ~1.3s read never runs on the synchronous stdio path —
     /// see `BackgroundRefreshedUsageReader`.

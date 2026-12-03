@@ -4,7 +4,7 @@ import Foundation
 /// is working or waiting on a permission. Any other state, or no action to show, reads as the name.
 public struct ShownActivity: Equatable, Sendable {
     public let text: String
-    /// Working, not waiting on a permission: the line shimmers.
+    /// Working, not waiting on a permission: its row re-reads the action every second.
     public let isWorking: Bool
 
     public init?(activity: String?, state: SessionState) {

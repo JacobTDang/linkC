@@ -240,7 +240,7 @@ final class InspectorContentTests: XCTestCase {
             KnownProject.OpenSession(id: "a", agent: "agy", activity: .busy, title: "agy", state: "working", model: "gemini-4"),
             KnownProject.OpenSession(id: "b", agent: "claude", activity: .idle, title: "Cursor continuation", state: "waitingPermission"),
         ]
-        let column = AgentsColumn.build(projects: [KnownProject(path: "/r", sessions: sessions)], limits: [:],
+        let column = AgentsColumn.build(projects: [KnownProject(path: "/r", sessions: sessions)],
                                         roots: ["/r": .repo("/r")], selectedId: "b")
         let content = session(facts(id: "b"), cards: column.cards)
         XCTAssertEqual(content.repo.map(\.id), ["b", "a"])
