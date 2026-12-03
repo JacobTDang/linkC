@@ -3,34 +3,135 @@ import XCTest
 
 /// Remote Control's screens, read the way the once-a-second sweep reads a Claude Code session.
 ///
-/// The fixtures (`Fixtures/claude-remote-control-*.txt`) are constructed from the documented facts, not
-/// captured: the docs name the dialog's two options and the footer's `/rc active` and `/rc failed`, but give
-/// neither the dialog's wording, nor which option starts highlighted, nor the status panel's layout.
+/// The fixtures (`Fixtures/claude-remote-control-*.txt`) are drawn from the texts and layout code in the
+/// agent CLI's own binary (v2.1.335), not captured from a live terminal: the footer pill, the transcript line
+/// that says it connected, the first-run dialog and the panel `/remote-control` opens on a connected session.
 final class RemoteControlScreenTests: XCTestCase {
     private func screen(_ name: String) throws -> [String] { try CodexScreenFixture.rows("claude-remote-control-\(name)") }
 
-    // MARK: - Connected and failed
-
-    func testTheFooterSayingRcActiveReadsConnected() throws {
-        XCTAssertEqual(RemoteControlScreen.read(try screen("connected")), .connected)
+    /// An idle session's input box and a footer line, with `pill` at the footer's right edge.
+    private func idleScreen(above: [String] = [], pill: String?) -> [String] {
+        var footer = "  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+        if let pill { footer += String(repeating: " ", count: 40) + pill }
+        return above + ["╭─────────────────────────────╮", "│ >                           │", "╰─────────────────────────────╯", footer]
     }
+
+    private let activeLine = "/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_01Example"
+    private let genericFailure = "Remote Control failed: the footer says /rc failed and no reason line is on screen"
+
+    // MARK: - The footer pill
+
+    func testTheFooterPillsEveryStateIsRead() {
+        let cases: [(pill: String, reading: RemoteControlScreen.Reading)] = [
+            ("/rc active", .connected),
+            ("/rc connecting…", .connecting),
+            ("/rc reconnecting", .connecting),
+            ("/rc failed", .failed(genericFailure)),
+            ("rc failed", .failed(genericFailure)),
+            ("rc reconnecting", .connecting),
+            ("rc connecting…", .connecting),
+        ]
+        for (pill, reading) in cases {
+            XCTAssertEqual(RemoteControlScreen.read(idleScreen(pill: pill)), reading, pill)
+        }
+    }
+
+    /// After the badge has been shown five times the active pill is only `/rc`, so a bare `/rc` at the footer's
+    /// right edge is the connected pill.
+    func testABareRcPillAtTheFootersRightEdgeReadsConnected() throws {
+        XCTAssertEqual(RemoteControlScreen.read(try screen("connected-bare-pill")), .connected)
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(pill: "/rc")), .connected)
+    }
+
+    /// A compact `rc` is drawn for every state on a color terminal and differs only in color, so it says nothing.
+    func testACompactRcAloneSaysNothing() {
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(pill: "rc")), .nothing)
+    }
+
+    /// `/rc` anywhere but a footer's right edge is text: a command mentioned in the conversation, or a path.
+    func testABareRcThatIsNotThePillIsNotConnected() {
+        let mentioned = idleScreen(above: ["⏺ Type /rc to see it"], pill: nil)
+        XCTAssertEqual(RemoteControlScreen.read(mentioned), .nothing)
+        let inTheFooterText = ["│ >                           │", "  Try /rc status for more", "  ? for shortcuts"]
+        XCTAssertEqual(RemoteControlScreen.read(inTheFooterText), .nothing)
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(pill: "see /rc")), .nothing, "one space before it is not the footer's gap")
+        XCTAssertEqual(RemoteControlScreen.read(["⏺ the footer shows /rc"]), .nothing, "the conversation's own sentence")
+    }
+
+    /// An agent explaining the footer ends a sentence with the pill's words, one space after the rest of it.
+    func testAPillsWordsClosingASentenceAboveTheInputBoxAreNotThePill() {
+        for sentence in ["⏺ The footer then shows /rc active", "⏺ If it fails it shows /rc failed", "⏺ The compact form is rc failed"] {
+            XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: [sentence], pill: nil)), .nothing, sentence)
+        }
+    }
+
+    func testAPillQuotedFarAboveTheFooterIsNotRead() {
+        var rows = ["⏺ The footer shows /rc active when Remote Control is connected, and /rc failed when it is not."]
+        rows += (0..<10).map { "  ⎿  line \($0)" }
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: rows, pill: nil)), .nothing)
+    }
+
+    func testTheConnectingFixtureReadsConnecting() throws {
+        XCTAssertEqual(RemoteControlScreen.read(try screen("connecting")), .connecting)
+    }
+
+    /// The pill is the current state: an old failure still in the transcript does not outvote it.
+    func testTheFootersStateOutvotesAnOldReasonLine() {
+        let old = ["  ⎿  Remote Control isn't connected.", "> /remote-control linkC", ""]
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: old, pill: "/rc active")), .connected)
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: old, pill: "/rc connecting…")), .connecting)
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: old, pill: "/rc reconnecting")), .connecting)
+    }
+
+    // MARK: - The transcript line
+
+    func testTheTranscriptLineSayingItIsActiveReadsConnected() throws {
+        XCTAssertEqual(RemoteControlScreen.read(try screen("connected")), .connected)
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: ["  " + activeLine], pill: nil)), .connected,
+                       "with the footer hidden or a bare rc, the line is still enough")
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: ["  " + activeLine], pill: "rc")), .connected)
+    }
+
+    /// The line is the CLI's own: an agent quoting it, a tool result carrying it and the command's echo all lead with a glyph.
+    func testTheLineQuotedInTheConversationIsNotConnected() {
+        for quoted in ["⏺ It prints \(activeLine)", "  ⎿  \(activeLine)", "> \(activeLine)", "⏺ \(activeLine)"] {
+            XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: [quoted], pill: nil)), .nothing, quoted)
+        }
+    }
+
+    func testTheTranscriptLineOutvotesAFailedFooter() {
+        XCTAssertEqual(RemoteControlScreen.read(idleScreen(above: ["  " + activeLine], pill: "/rc failed")), .connected)
+    }
+
+    // MARK: - Failures
 
     func testTheFooterSayingRcFailedReadsFailedWithTheReasonLine() throws {
-        XCTAssertEqual(RemoteControlScreen.read(try screen("failed")),
-                       .failed("Remote Control requires a claude.ai subscription."))
+        XCTAssertEqual(
+            RemoteControlScreen.read(try screen("failed")),
+            .failed("Remote Control requires a claude.ai subscription. Run `claude auth login` to sign in with your claude.ai account."))
     }
 
-    /// The documented reason texts, each read as the failure it is, whatever glyph leads its row and
+    /// Each reason text the binary carries, read as the failure it is, whatever glyph leads its row and
     /// whichever apostrophe the CLI draws.
     func testEveryKnownReasonLineIsAFailure() {
         let reasons = [
-            "Remote Control requires a claude.ai subscription.",
-            "/remote-control requires a claude.ai subscription.",
+            "Remote Control requires a claude.ai subscription. Run `claude auth login` to sign in with your claude.ai account.",
             "Remote Control requires claude.ai subscription auth.",
-            "Remote Control is disabled by your organization's policy",
-            "Remote Control is only available when using Claude via api.anthropic.com",
-            "Remote Control didn't finish connecting",
+            "Remote Control is disabled by your organization's policy. Contact your organization admin for access.",
+            "Remote Control is only available when using Claude via api.anthropic.com.",
+            "Remote Control is only available with claude.ai subscriptions. Please use `/login` to sign in with your claude.ai account.",
+            "Remote Control is not available inside a cloud session.",
+            "Remote Control needs a claude.ai sign-in.",
+            "Remote Control stopped: the server refused to reconnect this computer.",
+            "Remote Control could not renew this computer's connection: expired",
+            "Remote Control was turned off by your organization's policy.",
+            "Remote Control server rejected the request (HTTP 403) — run /remote-control to retry",
+            "Remote Control disconnected.",
             "Remote Control isn't connected.",
+            "Remote Control not started here · another Claude Code on this machine already has Remote Control for this conversation · run /remote-control to move it to this terminal",
+            "disabled after repeated failures · restart to retry",
+            "Run /remote-control to retry",
+            "Not connected",
         ]
         for reason in reasons {
             for decorated in ["  ⎿  \(reason)", "⏺ \(reason)", reason, "  ⎿  " + reason.replacingOccurrences(of: "'", with: "’")] {
@@ -41,33 +142,30 @@ final class RemoteControlScreenTests: XCTestCase {
         }
     }
 
+    /// The error the panel and the footer's detail line carry, after a label of its own.
+    func testTheRepeatedFailuresTextIsAFailureWhereverItsRowOpens() {
+        let rows = ["> /remote-control linkC", "  ⎿  Remote Control: disabled after repeated failures · restart to retry", "│ >   │", "  ? for shortcuts"]
+        XCTAssertEqual(RemoteControlScreen.read(rows),
+                       .failed("Remote Control: disabled after repeated failures · restart to retry"))
+    }
+
+    /// `Not connected` is also what the MCP client says for any server, so only a row that is just that counts.
+    func testNotConnectedInsideAnotherSentenceIsNotAFailure() {
+        for row in ["  ⎿  Error: Not connected", "Not connected to Cloud gateway", "⏺ Not connected is what it said"] {
+            XCTAssertEqual(RemoteControlScreen.read(["> hi", row, "│ >   │", "  ? for shortcuts"]), .nothing, row)
+        }
+    }
+
     /// A narrow terminal hides the footer, so the reason line alone says it failed.
     func testAReasonLineWithNoFooterIsStillAFailure() {
         let rows = ["> /remote-control linkC", "  ⎿  Remote Control isn't connected.", "│ >            │"]
         XCTAssertEqual(RemoteControlScreen.read(rows), .failed("Remote Control isn't connected."))
     }
 
-    /// The footer alone says it failed; its reason may be one the docs do not list.
+    /// The footer alone says it failed; its reason may be one the binary does not list.
     func testTheFailedFooterWithNoKnownReasonLineStillFails() {
-        let rows = ["> /remote-control linkC", "  ⎿  Something new went wrong.", "│ >            │",
-                    "  ? for shortcuts                                            /rc failed"]
-        XCTAssertEqual(RemoteControlScreen.read(rows),
-                       .failed("Remote Control failed: the footer says /rc failed and no reason line is on screen"))
-    }
-
-    /// The footer is the current state: an old failure still in the transcript does not outvote it.
-    func testAnActiveFooterOutvotesAnOldReasonLine() {
-        let rows = ["  ⎿  Remote Control isn't connected.", "> /remote-control linkC", "  ⎿  Remote Control is active.",
-                    "│ >            │", "  ? for shortcuts                                            /rc active"]
-        XCTAssertEqual(RemoteControlScreen.read(rows), .connected)
-    }
-
-    /// An agent discussing the footer in the transcript is not a connected session: only the footer rows count.
-    func testRcActiveQuotedInTheTranscriptIsNotConnected() {
-        var rows = ["⏺ The footer shows /rc active when Remote Control is connected, and /rc failed when it is not."]
-        rows += (0..<10).map { "  ⎿  line \($0)" }
-        rows += ["╭─────────────╮", "│ >           │", "╰─────────────╯", "  ⏵⏵ bypass permissions on (shift+tab to cycle)", "  ? for shortcuts"]
-        XCTAssertEqual(RemoteControlScreen.read(rows), .nothing)
+        let rows = idleScreen(above: ["> /remote-control linkC", "  ⎿  Something new went wrong."], pill: "/rc failed")
+        XCTAssertEqual(RemoteControlScreen.read(rows), .failed(genericFailure))
     }
 
     /// A tool result that carries a reason after the session's name is the agent's own report, not the CLI's line.
@@ -97,22 +195,37 @@ final class RemoteControlScreenTests: XCTestCase {
                        .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 1)))
     }
 
+    /// For a moment after it opens the options are disabled and neither wears the pointer, but the numbers show.
+    func testTheDialogBeforeItsOptionsAreLiveHasNoHighlight() throws {
+        XCTAssertEqual(RemoteControlScreen.read(try screen("dialog-no-pointer")),
+                       .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: nil)))
+    }
+
+    /// A narrow terminal wraps each description onto the rows under its option, then the hint comes.
+    func testTheDialogWithWrappedDescriptionsIsRead() {
+        let rows = [
+            "Remote Control",
+            "Take this session with you and pick up right where you left off on any",
+            "device. Open the Code tab in the Claude mobile app, or visit claude.ai/code",
+            "in a browser.",
+            "❯ 1. Enable Remote Control  Opens a secure connection to",
+            "                            claude.ai.",
+            "  2. Never mind             You can always enable it later with",
+            "                            /remote-control.",
+            "  Enter to confirm · Esc to cancel",
+        ]
+        XCTAssertEqual(RemoteControlScreen.read(rows), .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 0)))
+    }
+
     /// A dialog that does not number its options is answered with the arrow keys, so which row carries
     /// the pointer is all there is to read.
     func testADialogWithNoNumbersIsRead() {
-        let rows = ["  Enable Remote Control?", "  ❯ Enable Remote Control", "    Never mind", "  Enter to confirm"]
+        let rows = ["  Remote Control", "  ❯ Enable Remote Control", "    Never mind", "  Enter to confirm"]
         XCTAssertEqual(RemoteControlScreen.read(rows),
                        .dialog(.init(enableIndex: 0, enableNumber: nil, highlightedIndex: 0)))
-        let other = ["  Enable Remote Control?", "    Enable Remote Control", "  ❯ Never mind", "  Enter to confirm"]
+        let other = ["  Remote Control", "    Enable Remote Control", "  ❯ Never mind", "  Enter to confirm"]
         XCTAssertEqual(RemoteControlScreen.read(other),
                        .dialog(.init(enableIndex: 0, enableNumber: nil, highlightedIndex: 1)))
-    }
-
-    /// With no pointer on either row nothing says which option is highlighted. The reading says so, rather than guess.
-    func testADialogWithNoPointerHasNoHighlight() {
-        let rows = ["  Enable Remote Control?", "  1. Enable Remote Control", "  2. Never mind", "  Enter to confirm"]
-        XCTAssertEqual(RemoteControlScreen.read(rows),
-                       .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: nil)))
     }
 
     /// The same two rows printed in the conversation, above a live input box, are not a dialog.
@@ -133,22 +246,78 @@ final class RemoteControlScreenTests: XCTestCase {
         XCTAssertEqual(RemoteControlScreen.read(["  ❯ 1. Enable Remote Control", "  Enter to confirm"]), .nothing)
     }
 
-    // MARK: - The status panel
+    // MARK: - The panel a connected session opens
 
-    func testTheStatusPanelOfAConnectedSessionIsRead() throws {
-        XCTAssertEqual(RemoteControlScreen.read(try screen("status-panel")), .statusPanel)
+    func testThePanelOfAConnectedSessionIsReadWithContinueHighlighted() throws {
+        XCTAssertEqual(RemoteControlScreen.read(try screen("status-panel")),
+                       .statusPanel(.init(highlightedIndex: 2, continueIndex: 2, failure: nil)))
     }
 
-    /// The panel and the dialog are told apart: each only reads as itself.
-    func testTheDialogIsNotAStatusPanelAndTheReverse() throws {
-        XCTAssertNotEqual(RemoteControlScreen.read(try screen("dialog")), .statusPanel)
-        XCTAssertNotEqual(RemoteControlScreen.read(try screen("status-panel")),
-                          .dialog(.init(enableIndex: 0, enableNumber: 1, highlightedIndex: 0)))
+    private func panel(highlighted: Int?, items: [String] = ["Disconnect this session", "Show QR code", "Continue"],
+                       body: [String] = ["Remote Control", "This session is available in the Claude mobile app and at claude.ai/code."]) -> [String] {
+        let rows = items.enumerated().map { "\($0.offset == highlighted ? "❯" : " ") \($0.element)" }
+        return body + rows + ["  Esc to close"]
     }
 
-    func testTheWordsDisconnectAndRemoteControlInTheTranscriptAreNotAStatusPanel() {
-        let rows = ["⏺ Disconnect from Remote Control with the panel's first option.",
-                    "╭─────────────╮", "│ ❯           │", "╰─────────────╯", "  ? for shortcuts"]
+    func testThePanelsPointerOnDisconnectIsRead() {
+        XCTAssertEqual(RemoteControlScreen.read(panel(highlighted: 0)),
+                       .statusPanel(.init(highlightedIndex: 0, continueIndex: 2, failure: nil)))
+    }
+
+    func testThePanelWithNoQrItemHasContinueSecond() {
+        let rows = panel(highlighted: 1, items: ["Disconnect this session", "Continue"])
+        XCTAssertEqual(RemoteControlScreen.read(rows), .statusPanel(.init(highlightedIndex: 1, continueIndex: 1, failure: nil)))
+    }
+
+    func testThePanelWithTheQrCodeShownOrUnavailableIsRead() {
+        for qr in ["Hide QR code", "QR code unavailable"] {
+            let rows = panel(highlighted: 2, items: ["Disconnect this session", qr, "Continue"])
+            XCTAssertEqual(RemoteControlScreen.read(rows), .statusPanel(.init(highlightedIndex: 2, continueIndex: 2, failure: nil)), qr)
+        }
+    }
+
+    /// The facts on the Disconnect row (the QR hint, or that it archives) share its row.
+    func testTheItemsFactsOnTheSameRowAreIgnored() {
+        let rows = panel(highlighted: 0, items: [
+            "Disconnect this session   Can archive it now and stop a later --resume reconnecting it",
+            "Show QR code              Scan with your phone to open this session", "Continue"])
+        XCTAssertEqual(RemoteControlScreen.read(rows), .statusPanel(.init(highlightedIndex: 0, continueIndex: 2, failure: nil)))
+    }
+
+    func testThePanelWithNoPointerHasNoHighlight() {
+        XCTAssertEqual(RemoteControlScreen.read(panel(highlighted: nil)),
+                       .statusPanel(.init(highlightedIndex: nil, continueIndex: 2, failure: nil)))
+    }
+
+    /// Opened on a session that is not actually connected, the panel's body says so, with the error under it.
+    func testThePanelOfASessionThatIsNotConnectedCarriesItsFailure() {
+        let rows = panel(highlighted: 2, body: ["Remote Control", "⚠ Remote Control isn't connected.", "disabled after repeated failures · restart to retry"])
+        XCTAssertEqual(RemoteControlScreen.read(rows),
+                       .statusPanel(.init(highlightedIndex: 2, continueIndex: 2, failure: "disabled after repeated failures · restart to retry")))
+    }
+
+    func testThePanelAndTheDialogAreToldApart() throws {
+        XCTAssertNotEqual(RemoteControlScreen.read(try screen("dialog")), RemoteControlScreen.read(try screen("status-panel")))
+        if case .dialog = RemoteControlScreen.read(try screen("status-panel")) { XCTFail("the panel is not the dialog") }
+        if case .statusPanel = RemoteControlScreen.read(try screen("dialog")) { XCTFail("the dialog is not the panel") }
+    }
+
+    /// The panel's two items printed in the conversation, above a live input box, are not the panel.
+    func testThePanelsTextAboveAnInputBoxIsNotThePanel() {
+        let rows = ["⏺ The panel offers:", "  ❯ Disconnect this session", "    Continue",
+                    "╭─────────────╮", "│ >           │", "╰─────────────╯", "  ? for shortcuts"]
+        XCTAssertEqual(RemoteControlScreen.read(rows), .nothing)
+    }
+
+    /// Continue is the next item or the one after; a row of that name further down is something else.
+    func testAContinueRowFurtherDownIsNotThePanelsItem() {
+        let rows = ["  ❯ Disconnect this session", "    a row", "    another row", "    a third row", "  ❯ Continue"]
+        XCTAssertEqual(RemoteControlScreen.read(rows), .nothing)
+    }
+
+    func testTheWordsDisconnectAndContinueAloneAreNotThePanel() {
+        let rows = ["⏺ Disconnect this session, then Continue with the next step.",
+                    "╭─────────────╮", "│ >           │", "╰─────────────╯", "  ? for shortcuts"]
         XCTAssertEqual(RemoteControlScreen.read(rows), .nothing)
     }
 

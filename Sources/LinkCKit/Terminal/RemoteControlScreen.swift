@@ -2,24 +2,25 @@ import Foundation
 
 /// Claude Code's Remote Control, read from a session's screen rows.
 ///
-/// While a session is connected its footer shows `/rc active`; after a failure it shows `/rc failed` and the
-/// conversation gets a reason line. The first `/remote-control` asks first, in a dialog with the options
-/// "Enable Remote Control" and "Never mind". Run on a session that is already connected it opens a status
-/// panel that waits for a key. The footer is hidden when the terminal is too narrow.
-///
-/// The docs name those texts but give neither the dialog's wording, nor which option starts highlighted, nor
-/// the panel's layout, so the dialog is read by its two options and the pointer in front of one, and the
-/// panel by its Disconnect option (`Fixtures/claude-remote-control-*.txt`).
+/// The texts and layout are those of the agent CLI's own code (v2.1.335). Connected, the transcript says
+/// `/remote-control is active · Continue here, on your phone, or at <url>` and the footer wears a pill: `/rc
+/// active` for the first five showings, then a bare `/rc`; `/rc connecting…`, `/rc reconnecting` and `/rc
+/// failed` are the other states. A compact footer draws `rc`, which on a color terminal is the same for every
+/// state. The first `/remote-control` asks first, in a panel titled "Remote Control" with the options "Enable
+/// Remote Control" and "Never mind". Run on a connected session it opens a panel of "Disconnect this session",
+/// an optional QR code item and "Continue", with the pointer on Continue.
 public enum RemoteControlScreen {
     public enum Reading: Equatable, Sendable {
-        /// The footer says `/rc active`.
+        /// The transcript says `/remote-control is active`, or the footer pill says it is.
         case connected
-        /// The footer says `/rc failed`, or the conversation has one of the known reason lines. Carries the reason line.
+        /// The footer pill says it failed, or the conversation has one of the known reason lines. Carries the reason line.
         case failed(String)
         /// The first-use confirmation dialog.
         case dialog(Dialog)
+        /// The footer pill says Remote Control is connecting or reconnecting.
+        case connecting
         /// The panel a connected session opens for `/remote-control`.
-        case statusPanel
+        case statusPanel(StatusPanel)
         /// None of these is on screen.
         case nothing
     }
@@ -39,49 +40,122 @@ public enum RemoteControlScreen {
         }
     }
 
-    /// How many rows at the bottom of the screen the footer is looked for in.
-    private static let footerRows = 4
+    /// The panel's items, top to bottom: "Disconnect this session", an optional QR code item, "Continue".
+    public struct StatusPanel: Equatable, Sendable {
+        /// The item the pointer is on; nil when none shows one.
+        public let highlightedIndex: Int?
+        public let continueIndex: Int
+        /// The reason line in the panel's body when the session is not connected after all.
+        public let failure: String?
+
+        public init(highlightedIndex: Int?, continueIndex: Int, failure: String?) {
+            self.highlightedIndex = highlightedIndex
+            self.continueIndex = continueIndex
+            self.failure = failure
+        }
+    }
+
+    /// How many rows at the bottom of the screen the footer pill is looked for in: its line, and a second line
+    /// or the input box above it.
+    private static let footerRows = 3
     /// How many rows at the bottom of the screen a reason line, the dialog or the panel is looked for in.
     private static let recentRows = 20
-    /// The most rows a dialog or panel leaves under its last option: its hint, and no input box.
-    private static let rowsUnderDialog = 3
+    /// The most rows a dialog or panel leaves under its last option: its hint, and the wrapped end of the last
+    /// description. Never an input box.
+    private static let rowsUnderDialog = 5
+    /// The most items the panel has: Disconnect, the QR code item and Continue.
+    private static let panelItems = 3
+    /// How far above the panel's first item its title is looked for.
+    private static let panelBodyRows = 8
 
     /// What the known reason lines open with, with straight apostrophes. A narrow terminal wraps the rest.
     private static let reasonOpenings = [
         "Remote Control requires",
-        "/remote-control requires",
         "Remote Control is disabled by your organization",
-        "Remote Control is only available when using",
-        "Remote Control didn't finish connecting",
+        "Remote Control is only available",
+        "Remote Control is not available",
+        "Remote Control needs",
+        "Remote Control stopped",
+        "Remote Control could not",
+        "Remote Control was turned off",
+        "Remote Control server rejected",
+        "Remote Control disconnected",
         "Remote Control isn't connected",
+        "Remote Control not started here",
+        "Run /remote-control to retry",
     ]
+    /// Text a reason line carries after a label of its own.
+    private static let reasonPhrases = ["disabled after repeated failures"]
+    /// A row that is only this is a reason: it is also what the agent's MCP client says of any server.
+    private static let reasonRows = ["Not connected"]
+
+    /// The footer pill's texts, with their compact forms.
+    private static let pillLabels: [(label: String, state: Pill)] = [
+        ("/rc connecting…", .connecting), ("/rc reconnecting", .connecting), ("/rc active", .active), ("/rc failed", .failed),
+        ("rc connecting…", .connecting), ("rc reconnecting", .connecting), ("rc failed", .failed),
+    ]
+    /// The active pill once its badge has been shown five times.
+    private static let barePill = "/rc"
+    /// The transcript line that opens the CLI's report of a connection.
+    private static let connectedLine = "/remote-control is active"
+
+    private enum Pill { case active, connecting, failed }
 
     private static let pointers: Set<Character> = ["❯", "›", ">", "▶", "→"]
     private static let enableLabel = "Enable Remote Control"
     private static let neverMindLabel = "never mind"
-    private static let disconnectLabel = "disconnect"
+    private static let disconnectLabel = "Disconnect this session"
+    private static let continueLabel = "Continue"
+    private static let panelTitle = "Remote Control"
 
     public static func read(_ rows: [String]) -> Reading {
         let texts = rows.map(TerminalPreview.visibleText).filter { !$0.isEmpty }
         if let dialog = dialog(in: texts) { return .dialog(dialog) }
-        if isStatusPanel(texts) { return .statusPanel }
-        let footer = texts.suffix(footerRows)
-        if footer.contains(where: { $0.contains("/rc active") }) { return .connected }
+        if let panel = statusPanel(in: texts) { return .statusPanel(panel) }
+        if texts.suffix(recentRows).contains(where: { $0.hasPrefix(connectedLine) }) { return .connected }
         let reason = reasonLine(in: texts)
-        if footer.contains(where: { $0.contains("/rc failed") }) {
-            return .failed(reason ?? "Remote Control failed: the footer says /rc failed and no reason line is on screen")
+        switch pill(in: texts) {
+        case .active: return .connected
+        case .connecting: return .connecting
+        case .failed: return .failed(reason ?? "Remote Control failed: the footer says /rc failed and no reason line is on screen")
+        case nil: return reason.map { .failed($0) } ?? .nothing
         }
-        return reason.map { .failed($0) } ?? .nothing
+    }
+
+    // MARK: - The footer pill
+
+    /// The state the footer's pill shows, from the bottom row up.
+    private static func pill(in texts: [String]) -> Pill? {
+        for text in texts.suffix(footerRows).reversed() {
+            for (label, state) in pillLabels where isPill(label, endingRow: text) { return state }
+            if isPill(barePill, endingRow: text) { return .active }
+        }
+        return nil
+    }
+
+    /// A pill is the last thing on its footer line, after the gap that separates it from the hints on the left, or
+    /// alone. The same words closing a sentence in the conversation are not one, and neither is a bare `/rc` in a
+    /// sentence.
+    private static func isPill(_ label: String, endingRow text: String) -> Bool {
+        guard text.hasSuffix(label) else { return false }
+        let before = text.dropLast(label.count)
+        return before.isEmpty || before.hasSuffix("  ")
     }
 
     // MARK: - Reason lines
 
-    /// The newest row that opens with a known reason, with the glyph the CLI leads it with removed.
+    /// The newest row that is a known reason, with the glyph the CLI leads it with removed.
     private static func reasonLine(in texts: [String]) -> String? {
-        for text in texts.suffix(recentRows).reversed() {
+        reasonLine(inRows: texts.suffix(recentRows))
+    }
+
+    private static func reasonLine(inRows rows: ArraySlice<String>) -> String? {
+        for text in rows.reversed() {
             let line = String(text.drop { !$0.isLetter && $0 != "/" })
             let straight = line.replacingOccurrences(of: "’", with: "'")
-            if reasonOpenings.contains(where: straight.hasPrefix) { return line }
+            if reasonOpenings.contains(where: straight.hasPrefix)
+                || reasonPhrases.contains(where: straight.contains)
+                || reasonRows.contains(straight) { return line }
         }
         return nil
     }
@@ -129,10 +203,20 @@ public enum RemoteControlScreen {
             highlightedIndex: ordered.firstIndex { options[$0].hasPointer })
     }
 
-    private static func isStatusPanel(_ texts: [String]) -> Bool {
+    /// The panel `/remote-control` opens on a connected session. Its items are rows of their own, so the
+    /// rows from Disconnect to Continue are the items, and a pointer on one of them is the highlight.
+    private static func statusPanel(in texts: [String]) -> StatusPanel? {
         let recent = Array(texts.suffix(recentRows))
-        guard let disconnect = recent.lastIndex(where: { OptionRow($0).label.lowercased().hasPrefix(disconnectLabel) }),
-              recent[..<disconnect].contains(where: { $0.contains("Remote Control") }) else { return false }
-        return ownsTheBottom(recent, below: disconnect)
+        let rows = recent.map(OptionRow.init)
+        guard let disconnect = rows.lastIndex(where: { $0.label.hasPrefix(disconnectLabel) }),
+              let next = rows[disconnect...].prefix(panelItems).firstIndex(where: { $0.label == continueLabel }),
+              ownsTheBottom(recent, below: next) else { return nil }
+        let items = rows[disconnect...next]
+        let body = recent[..<disconnect].suffix(panelBodyRows)
+        let title = body.lastIndex { $0 == panelTitle }
+        return StatusPanel(
+            highlightedIndex: items.firstIndex { $0.hasPointer }.map { $0 - disconnect },
+            continueIndex: next - disconnect,
+            failure: title.flatMap { reasonLine(inRows: recent[($0 + 1)..<disconnect]) })
     }
 }

@@ -21,7 +21,8 @@ public enum RemoteControlKey: Equatable, Sendable {
 /// How turning Remote Control on went for one session.
 public enum RemoteControlOutcome: Equatable, Sendable {
     case connected
-    /// Its footer already said `/rc active`, so nothing was typed.
+    /// It was connected before the run began: its screen said so and nothing was typed, or the typed command opened
+    /// the panel a connected session shows, which was then closed.
     case alreadyConnected
     case failed(String)
     /// Not finished when the answer had to be given; linkC goes on with it.
@@ -57,6 +58,17 @@ extension RemoteControlScreen.Dialog {
     }
 }
 
+extension RemoteControlScreen.StatusPanel {
+    /// The keys that take the panel toward leaving it through "Continue": Enter when the pointer is on Continue,
+    /// else the moves down to it, with the screen read again before Enter. Nil when no item shows the pointer.
+    /// Never Enter anywhere else: the first item is "Disconnect this session".
+    public var keysToContinue: [RemoteControlKey]? {
+        guard let highlightedIndex, highlightedIndex <= continueIndex else { return nil }
+        if highlightedIndex == continueIndex { return [.enter] }
+        return Array(repeating: .down, count: continueIndex - highlightedIndex)
+    }
+}
+
 /// What linkC decides about turning on Claude Code's Remote Control in the sessions it runs, apart from
 /// the terminals themselves: the name, the command, the sessions, the report. `RemoteControlRun` is one
 /// session's run, and `AppCoordinator+RemoteControl.swift` drives the runs.
@@ -66,10 +78,10 @@ public enum RemoteControl {
     public static let idleBound = AppCoordinator.pasteNegotiationTimeout
     /// How long linkC watches a session's screen for the outcome after typing the command or answering its dialog.
     public static let watchBound: TimeInterval = 20
-    /// How long the dialog must have been on screen before it is answered: its options are inactive for a
-    /// moment after the terminal gets focus, and a key pressed then is ignored.
+    /// How long the dialog must have been on screen before it is answered: its options ignore keys for a
+    /// quarter of a second after it opens, and a key pressed then is lost.
     public static let dialogSettle: TimeInterval = 1
-    /// How long after answering the dialog the screen is read again to see whether it took.
+    /// How long after a key press in the dialog or the panel the screen is read again to see whether it took.
     public static let answerSettle: TimeInterval = 2
     /// How many times the dialog is answered before linkC says it did not take.
     public static let dialogAnswers = 2
@@ -135,6 +147,17 @@ public struct RemoteControlRun: Equatable, Sendable {
     private var dialogSeenAt: Date?
     private var lastAnswerAt: Date?
     private var answers = 0
+    private var panelClosing: PanelClosing?
+
+    /// The panel `/remote-control` opened on a connected session, being closed by Escape and, if that fails,
+    /// by moving to Continue and pressing Enter.
+    private struct PanelClosing: Equatable, Sendable {
+        /// How the run ends once the panel is gone: connected before the run began, unless the panel said it was not.
+        let ending: RemoteControlOutcome
+        var lastKeyAt: Date
+        var moves = 0
+        var enters = 0
+    }
 
     /// `baseline` is what the session's screen showed when the run began.
     public init(name: String, startedAt: Date, baseline: RemoteControlScreen.Reading) {
@@ -158,13 +181,17 @@ public struct RemoteControlRun: Equatable, Sendable {
 
     private mutating func wait(reading: RemoteControlScreen.Reading, isReadyToType: Bool, now: Date) -> Action {
         switch reading {
-        case .connected, .statusPanel:
+        case .connected:
             outcome = .alreadyConnected
+            return .none
+        case .statusPanel(let panel):
+            // A panel the user opened is theirs: nothing is pressed in it.
+            outcome = panel.failure.map { .failed($0) } ?? .alreadyConnected
             return .none
         case .dialog:
             // A dialog is the session waiting for its user: never typed into.
             break
-        case .failed, .nothing:
+        case .failed, .nothing, .connecting:
             if isReadyToType {
                 typedAt = now
                 return .type(RemoteControl.command(named: name))
@@ -177,6 +204,7 @@ public struct RemoteControlRun: Equatable, Sendable {
     }
 
     private mutating func watch(since typedAt: Date, reading: RemoteControlScreen.Reading, now: Date) -> Action {
+        if let panelClosing { return keepClosing(panelClosing, reading: reading, now: now) }
         if case .dialog = reading {} else { dialogSeenAt = nil }
         switch reading {
         case .connected:
@@ -185,19 +213,52 @@ public struct RemoteControlRun: Equatable, Sendable {
             // Still the failure an earlier attempt left, a moment after typing: the command has not shown its result yet.
             if reason == staleFailure, now.timeIntervalSince(typedAt) <= RemoteControl.staleFailureGrace { return .none }
             outcome = .failed(reason)
-        case .statusPanel:
-            // The session was connected after all, with its footer hidden: the panel waits for a key.
-            outcome = .alreadyConnected
+        case .statusPanel(let panel):
+            // The command found the session connected and opened the panel: it is closed with Escape.
+            panelClosing = PanelClosing(ending: panel.failure.map { .failed($0) } ?? .alreadyConnected, lastKeyAt: now)
             return .press([.escape])
         case .dialog(let dialog):
             return answer(dialog, now: now)
-        case .nothing:
+        case .nothing, .connecting:
             let last = max(typedAt, lastAnswerAt ?? typedAt)
             if now.timeIntervalSince(last) > RemoteControl.watchBound {
-                outcome = .failed("no sign of Remote Control within \(RemoteControl.durationText(RemoteControl.watchBound))")
+                let wait = RemoteControl.durationText(RemoteControl.watchBound)
+                outcome = .failed(reading == .connecting ? "still connecting after \(wait)" : "no sign of Remote Control within \(wait)")
             }
         }
         return .none
+    }
+
+    /// Escape went first. A panel still open after the settle time is left through Continue, one step at a time:
+    /// the pointer is moved down to it, the screen is read, and only then is Enter pressed.
+    private mutating func keepClosing(_ closing: PanelClosing, reading: RemoteControlScreen.Reading, now: Date) -> Action {
+        guard case .statusPanel(let panel) = reading else {
+            panelClosing = nil
+            if case .failed(let reason) = reading, reason != staleFailure {
+                outcome = .failed(reason)
+            } else {
+                outcome = closing.ending
+            }
+            return .none
+        }
+        guard now.timeIntervalSince(closing.lastKeyAt) >= RemoteControl.answerSettle else { return .none }
+        guard let keys = panel.keysToContinue else {
+            outcome = .failed("the Remote Control panel is still open and linkC cannot tell which item is highlighted")
+            return .none
+        }
+        var next = closing
+        next.lastKeyAt = now
+        if keys == [.enter] {
+            next.enters += 1
+        } else {
+            next.moves += 1
+        }
+        guard next.enters <= 1, next.moves <= 1 else {
+            outcome = .failed("the Remote Control panel would not close")
+            return .none
+        }
+        panelClosing = next
+        return .press(keys)
     }
 
     private mutating func answer(_ dialog: RemoteControlScreen.Dialog, now: Date) -> Action {

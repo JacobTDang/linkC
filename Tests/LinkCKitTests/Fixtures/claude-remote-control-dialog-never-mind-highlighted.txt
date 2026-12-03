@@ -1,16 +1,20 @@
- ▐▛███▜▌   Claude Code v2.1.281
+ ▐▛███▜▌   Claude Code v2.1.335
 ▝▜█████▛▘  ~/Projects/linkC
   ▘▘ ▝▝
 
 > /remote-control linkC · Claude
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Enable Remote Control?                                                                       │
+│   Remote Control                                                                             │
 │                                                                                              │
-│ Remote Control lets you pick this session up from claude.ai or the Claude app on another     │
-│ device. The session keeps running on this machine.                                           │
+│   Take this session with you and pick up right where you left off on any device. Open the    │
+│   Code tab in the Claude mobile app, or visit claude.ai/code in a browser.                   │
 │                                                                                              │
-│   1. Enable Remote Control                                                                   │
-│ ❯ 2. Never mind                                                                              │
+│   The session keeps running on this machine. Use your other devices as a remote control.     │
+│   Disconnect anytime with /remote-control.                                                   │
+│                                                                                              │
+│     1. Enable Remote Control  Opens a secure connection to claude.ai.                        │
+│   ❯ 2. Never mind             You can always enable it later with /remote-control.           │
+│                                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
   Enter to confirm · Esc to cancel

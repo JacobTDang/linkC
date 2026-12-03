@@ -63,6 +63,39 @@ final class RemoteControlTests: XCTestCase {
         XCTAssertEqual(dialog(highlighted: nil).keysToEnable, [.number(1)])
     }
 
+    // MARK: - Keys out of the panel
+
+    private func panel(highlighted: Int?, continueAt: Int = 2, failure: String? = nil) -> RemoteControlScreen.StatusPanel {
+        .init(highlightedIndex: highlighted, continueIndex: continueAt, failure: failure)
+    }
+
+    /// Enter is pressed only with the pointer on Continue.
+    func testEnterLeavesThePanelOnlyFromContinue() {
+        XCTAssertEqual(panel(highlighted: 2).keysToContinue, [.enter])
+        XCTAssertEqual(panel(highlighted: 1, continueAt: 1).keysToContinue, [.enter])
+    }
+
+    /// From any other item the pointer is moved down to Continue and the screen read again before Enter.
+    func testTheOtherItemsMoveDownToContinueWithoutEnter() {
+        XCTAssertEqual(panel(highlighted: 0).keysToContinue, [.down, .down])
+        XCTAssertEqual(panel(highlighted: 1).keysToContinue, [.down])
+        XCTAssertEqual(panel(highlighted: 0, continueAt: 1).keysToContinue, [.down])
+    }
+
+    func testNoKeysAreChosenWhenThePointerIsNotShown() {
+        XCTAssertNil(panel(highlighted: nil).keysToContinue)
+    }
+
+    /// Disconnect is the first item, so no plan from it may contain Enter.
+    func testNoPlanFromAnItemBeforeContinueContainsEnter() {
+        for continueAt in 1...2 {
+            for highlighted in 0..<continueAt {
+                XCTAssertFalse(panel(highlighted: highlighted, continueAt: continueAt).keysToContinue?.contains(.enter) ?? false,
+                               "\(highlighted) of \(continueAt)")
+            }
+        }
+    }
+
     func testEachKeyIsWhatTheTerminalSends() {
         XCTAssertEqual(RemoteControlKey.enter.sequence, "\r")
         XCTAssertEqual(RemoteControlKey.escape.sequence, "\u{1b}")
@@ -149,11 +182,24 @@ final class RemoteControlTests: XCTestCase {
         XCTAssertEqual(run.outcome, .alreadyConnected)
     }
 
-    /// The footer can be hidden by a narrow terminal, and then the panel is what shows: it is closed, not left waiting for a key.
+    /// A panel the user left open is theirs: nothing is pressed in it, and the session is connected.
     func testASessionShowingItsStatusPanelBeforeTypingIsLeftAloneAndAlreadyConnected() {
         var run = newRun()
-        XCTAssertEqual(run.advance(reading: .statusPanel, isReadyToType: true, now: at(0)), .none)
+        XCTAssertEqual(run.advance(reading: .statusPanel(panel(highlighted: 2)), isReadyToType: true, now: at(0)), .none)
         XCTAssertEqual(run.outcome, .alreadyConnected)
+    }
+
+    func testAPanelThatSaysTheSessionIsNotConnectedBeforeTypingIsAFailure() {
+        var run = newRun()
+        let reading = RemoteControlScreen.Reading.statusPanel(panel(highlighted: 2, failure: "Remote Control isn't connected."))
+        XCTAssertEqual(run.advance(reading: reading, isReadyToType: true, now: at(0)), .none)
+        XCTAssertEqual(run.outcome, .failed("Remote Control isn't connected."))
+    }
+
+    /// A pill that says it is connecting is not a reason to hold the command back: it is typed as on any idle screen.
+    func testAConnectingPillBeforeTypingDoesNotHoldTheCommand() {
+        var run = newRun()
+        XCTAssertEqual(run.advance(reading: .connecting, isReadyToType: true, now: at(0)), .type("/remote-control linkC · Claude"))
     }
 
     func testABusySessionIsWaitedForAndNeverTypedInto() {
@@ -274,11 +320,136 @@ final class RemoteControlTests: XCTestCase {
 
     // MARK: The panel, the wait and a failure left from before
 
-    func testTheStatusPanelAfterTypingIsClosedAndTheSessionWasAlreadyConnected() {
+    // MARK: The panel a connected session opens
+
+    /// With the pill a bare `/rc` the check before typing misses a live connection, so the panel is where
+    /// most already-connected sessions are found: the typed command opens it.
+    private func runWithThePanelOpen(highlighted: Int? = 2, failure: String? = nil) -> RemoteControlRun {
         var run = newRun()
         _ = run.advance(reading: .nothing, isReadyToType: true, now: at(0))
-        XCTAssertEqual(run.advance(reading: .statusPanel, isReadyToType: true, now: at(2)), .press([.escape]))
+        let action = run.advance(reading: .statusPanel(panel(highlighted: highlighted, failure: failure)), isReadyToType: true, now: at(2))
+        XCTAssertEqual(action, .press([.escape]), "Escape first")
+        XCTAssertNil(run.outcome, "not over until the panel is closed")
+        return run
+    }
+
+    func testThePanelAfterTypingIsClosedWithEscapeAndThenTheSessionWasAlreadyConnected() {
+        var run = runWithThePanelOpen()
+        XCTAssertEqual(run.advance(reading: .nothing, isReadyToType: true, now: at(2 + RemoteControl.answerSettle)), .none)
         XCTAssertEqual(run.outcome, .alreadyConnected)
+    }
+
+    func testThePanelGoingAwayAndTheFooterSayingActiveStillReportsAlreadyConnected() {
+        var run = runWithThePanelOpen()
+        _ = run.advance(reading: .connected, isReadyToType: true, now: at(3))
+        XCTAssertEqual(run.outcome, .alreadyConnected, "it was connected before this run typed anything")
+    }
+
+    /// If Escape did not close it, the pointer goes to Continue and the screen is read before Enter.
+    func testAPanelThatStaysOpenIsLeftThroughContinue() {
+        var run = runWithThePanelOpen(highlighted: 2)
+        let open = RemoteControlScreen.Reading.statusPanel(panel(highlighted: 2))
+        XCTAssertEqual(run.advance(reading: open, isReadyToType: true, now: at(3)), .none, "the screen is not re-read yet")
+        XCTAssertEqual(run.advance(reading: open, isReadyToType: true, now: at(2 + RemoteControl.answerSettle)), .press([.enter]))
+        XCTAssertNil(run.outcome)
+        _ = run.advance(reading: .nothing, isReadyToType: true, now: at(2 + 2 * RemoteControl.answerSettle))
+        XCTAssertEqual(run.outcome, .alreadyConnected)
+    }
+
+    /// Enter on Disconnect would disconnect the user: the pointer is moved first, and Enter comes only when
+    /// the screen shows it on Continue.
+    func testAPanelWithDisconnectHighlightedIsNeverEnteredUntilContinueIs() {
+        var run = runWithThePanelOpen(highlighted: 0)
+        var pressed: [[RemoteControlKey]] = []
+        var seconds = 2.0
+        func look(at highlighted: Int) {
+            seconds += RemoteControl.answerSettle
+            if case .press(let keys) = run.advance(reading: .statusPanel(panel(highlighted: highlighted)), isReadyToType: true, now: at(seconds)) {
+                pressed.append(keys)
+                XCTAssertFalse(keys.contains(.enter) && highlighted != 2, "Enter with the pointer on \(highlighted)")
+            }
+        }
+        look(at: 0)
+        XCTAssertEqual(pressed, [[.down, .down]])
+        look(at: 2)
+        XCTAssertEqual(pressed, [[.down, .down], [.enter]])
+        XCTAssertNil(run.outcome)
+    }
+
+    func testAPanelWhosePointerCannotBeReadIsNotPressed() {
+        var run = runWithThePanelOpen()
+        let hidden = RemoteControlScreen.Reading.statusPanel(panel(highlighted: nil))
+        XCTAssertEqual(run.advance(reading: hidden, isReadyToType: true, now: at(2 + RemoteControl.answerSettle)), .none)
+        XCTAssertEqual(run.outcome, .failed("the Remote Control panel is still open and linkC cannot tell which item is highlighted"))
+    }
+
+    func testAPanelThatNothingCanCloseFailsAfterTheKeysAreTried() {
+        var run = runWithThePanelOpen(highlighted: 0)
+        var seconds = 2.0
+        var presses = 0
+        while run.outcome == nil, seconds < 60 {
+            seconds += RemoteControl.answerSettle
+            if case .press(let keys) = run.advance(reading: .statusPanel(panel(highlighted: keysHighlight(afterPresses: presses))),
+                                                   isReadyToType: true, now: at(seconds)) {
+                presses += 1
+                XCTAssertFalse(keys.contains(.enter) && keysHighlight(afterPresses: presses - 1) != 2)
+            }
+        }
+        XCTAssertEqual(run.outcome, .failed("the Remote Control panel would not close"))
+        XCTAssertLessThanOrEqual(presses, 3, "a down move, then Enter, nothing more")
+    }
+
+    /// Where the pointer stands in a panel that ignores Escape and Enter but takes the arrows.
+    private func keysHighlight(afterPresses presses: Int) -> Int { presses == 0 ? 0 : 2 }
+
+    func testTheKeysInThePanelAreSpacedByTheSettleTime() {
+        var run = runWithThePanelOpen(highlighted: 0)
+        let open = RemoteControlScreen.Reading.statusPanel(panel(highlighted: 0))
+        XCTAssertEqual(run.advance(reading: open, isReadyToType: true, now: at(2 + RemoteControl.answerSettle - 0.1)), .none)
+    }
+
+    /// The panel says the session is not connected after all: it is closed, then the run reports why.
+    func testAPanelThatSaysItIsNotConnectedEndsAsAFailureOnceClosed() {
+        var run = runWithThePanelOpen(highlighted: 2, failure: "disabled after repeated failures · restart to retry")
+        _ = run.advance(reading: .nothing, isReadyToType: true, now: at(2 + RemoteControl.answerSettle))
+        XCTAssertEqual(run.outcome, .failed("disabled after repeated failures · restart to retry"))
+    }
+
+    /// A failure on the screen where the panel was is the key's doing, an accidental Disconnect included.
+    func testAFailureAppearingWhereThePanelWasIsReported() {
+        var run = runWithThePanelOpen()
+        _ = run.advance(reading: .failed("Remote Control disconnected."), isReadyToType: true, now: at(2 + RemoteControl.answerSettle))
+        XCTAssertEqual(run.outcome, .failed("Remote Control disconnected."))
+    }
+
+    /// The same line was on screen before the run began, so it is not the panel's doing.
+    func testAFailureThatWasThereBeforeTheRunDoesNotSpoilAClosedPanel() {
+        let old = RemoteControlScreen.Reading.failed("Remote Control disconnected.")
+        var run = newRun(baseline: old)
+        _ = run.advance(reading: old, isReadyToType: true, now: at(0))
+        _ = run.advance(reading: .statusPanel(panel(highlighted: 2)), isReadyToType: true, now: at(2))
+        _ = run.advance(reading: old, isReadyToType: true, now: at(2 + RemoteControl.answerSettle))
+        XCTAssertEqual(run.outcome, .alreadyConnected)
+    }
+
+    // MARK: The pill says it is still connecting
+
+    func testAConnectingPillKeepsTheRunWatching() {
+        var run = newRun()
+        _ = run.advance(reading: .nothing, isReadyToType: true, now: at(0))
+        _ = run.advance(reading: .connecting, isReadyToType: true, now: at(10))
+        XCTAssertNil(run.outcome)
+        _ = run.advance(reading: .connected, isReadyToType: true, now: at(12))
+        XCTAssertEqual(run.outcome, .connected)
+    }
+
+    func testAPillThatNeverLeavesConnectingFailsAtTheBoundSayingSo() {
+        var run = newRun()
+        _ = run.advance(reading: .nothing, isReadyToType: true, now: at(0))
+        _ = run.advance(reading: .connecting, isReadyToType: true, now: at(RemoteControl.watchBound))
+        XCTAssertNil(run.outcome, "at the bound it still watches")
+        _ = run.advance(reading: .connecting, isReadyToType: true, now: at(RemoteControl.watchBound + 1))
+        XCTAssertEqual(run.outcome, .failed("still connecting after 20 s"))
     }
 
     func testNoSignWithinTheBoundFails() {

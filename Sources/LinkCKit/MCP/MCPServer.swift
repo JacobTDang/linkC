@@ -835,7 +835,7 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_remote_control",
-                "description": "Turn on Claude Code's Remote Control in every Claude Code session linkC runs, so you can drive them from claude.ai or the Claude app on another device. Takes no arguments. Each session is named \"<project> · <session title>\" (the project alone when it has no title), as it reads in linkC's panel. linkC types /remote-control into each idle session, answers the one-time confirmation dialog the first time, and reads the session's footer for the result. It can reach only sessions in linkC's own terminals, not Claude Code started anywhere else. Returns one line per session. A session that is still busy is listed as in progress: linkC types into it once it is idle and posts a notice if that fails.",
+                "description": "Turn on Claude Code's Remote Control in every Claude Code session linkC runs, so you can drive them from claude.ai or the Claude app on another device. Takes no arguments. Each session is named \"<project> · <session title>\" (the project alone when it has no title), as it reads in linkC's panel. linkC types /remote-control into each idle session, answers the one-time confirmation dialog the first time, and reads the session's screen for the result. It can reach only sessions in linkC's own terminals, not Claude Code started anywhere else. Returns one line per session. A session that is still busy is listed as in progress: linkC types into it once it is idle and posts a notice if that fails.",
                 "inputSchema": ["type": "object", "properties": [:]]
             ]
         ]

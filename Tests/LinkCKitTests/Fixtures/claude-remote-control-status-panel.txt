@@ -1,19 +1,17 @@
- ▐▛███▜▌   Claude Code v2.1.281
+ ▐▛███▜▌   Claude Code v2.1.335
 ▝▜█████▛▘  ~/Projects/linkC
   ▘▘ ▝▝
 
 > /remote-control linkC · Claude
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Remote Control                                                                               │
+│   Remote Control                                                                             │
 │                                                                                              │
-│ Connected: https://claude.ai/code/session_01ExampleExampleExample                            │
+│   This session is available in the Claude mobile app and at                                  │
+│   https://claude.ai/code/session_01ExampleExampleExample.                                    │
 │                                                                                              │
-│ █▀▀▀▀▀█ ▄▀▄ █▀▀▀▀▀█                                                                          │
-│ █ ███ █ ▀█▄ █ ███ █                                                                          │
-│ █▄▄▄▄▄█ █▀▄ █▄▄▄▄▄█                                                                          │
-│                                                                                              │
-│ ❯ 1. Disconnect this session                                                                 │
-│   2. Back                                                                                    │
+│     Disconnect this session                                                                  │
+│     Show QR code              Scan with your phone to open this session                      │
+│   ❯ Continue                                                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯
-  Enter to select · Esc to close
+  Esc to close

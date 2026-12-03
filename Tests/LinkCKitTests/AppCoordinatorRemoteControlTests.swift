@@ -117,6 +117,9 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         (try? String(contentsOfFile: "\(tempDir.path)/input-\(session.id)", encoding: .utf8)) ?? ""
     }
 
+    /// The reason line the failed fixture draws, as the agent CLI words it.
+    private let subscriptionFailure = "Remote Control requires a claude.ai subscription. Run `claude auth login` to sign in with your claude.ai account."
+
     private func ask(createdAt: Date? = nil) throws -> OpenRequest {
         let request = OpenRequest(agent: .claude, folder: folder, prompt: nil, tier: nil, task: nil, createdAt: createdAt ?? clock.now())
         try requests.submit(request)
@@ -207,6 +210,144 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         XCTAssertEqual(typed(session), "")
     }
 
+    /// The footer's pill once its badge has worn out is a bare `/rc`, and a compact footer draws `rc` for every state.
+    func testASessionWhoseFooterShowsABareRcIsAlreadyConnectedAndGetsNothingTyped() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        try draw("connected-bare-pill", on: terminal)
+        let request = try ask()
+
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): already connected")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(typed(session), "")
+    }
+
+    /// Still connecting when the command is typed: the run waits for the connection, not for the dialog.
+    func testAConnectingPillKeepsTheRunWatchingUntilItIsActive() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        let request = try ask()
+        coordinator.handleRemoteControl()
+        let typedCommand = try await waitUntil { !typed(session).isEmpty }
+        XCTAssertTrue(typedCommand)
+
+        try draw("connecting", on: terminal)
+        clock.advance(10)
+        coordinator.handleRemoteControl()
+        XCTAssertNil(try answer(to: request), "still connecting")
+
+        try draw("connected", on: terminal)
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+        XCTAssertEqual(try XCTUnwrap(try answer(to: request)).message, "1 Claude Code session is open in linkC.\n\(projectName): connected")
+    }
+
+    // MARK: - A session that was connected all along
+
+    /// A compact footer says nothing, so the command is typed and opens the panel: the main way a connected
+    /// session is found. It is closed with Escape and nothing else, and reported as already connected.
+    func testAConnectedSessionFoundThroughItsPanelIsClosedWithEscape() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        let request = try ask()
+        coordinator.handleRemoteControl()
+        let command = "/remote-control \(projectName)"
+        let typedCommand = try await waitUntil { typed(session) == command + "\r" }
+        XCTAssertTrue(typedCommand, "typed: \(typed(session).debugDescription)")
+
+        try draw("status-panel", on: terminal)
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+        let escaped = try await waitUntil { typed(session) == command + "\r\u{1b}" }
+        XCTAssertTrue(escaped, "typed: \(typed(session).debugDescription)")
+        XCTAssertNil(try answer(to: request), "the panel is not closed yet")
+
+        drawIdle(on: terminal)
+        clock.advance(RemoteControl.answerSettle)
+        coordinator.handleRemoteControl()
+
+        let result = try XCTUnwrap(try answer(to: request))
+        XCTAssertTrue(result.ok)
+        XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): already connected")
+        XCTAssertEqual(typed(session), command + "\r\u{1b}", "no Enter was pressed")
+        XCTAssertTrue(sink.deliveries.isEmpty)
+    }
+
+    /// If Escape leaves the panel open, the pointer is on Continue and Enter closes it from there.
+    func testAPanelThatKeepsItselfOpenIsLeftThroughContinue() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        let request = try ask()
+        coordinator.handleRemoteControl()
+        let command = "/remote-control \(projectName)"
+        let typedCommand = try await waitUntil { typed(session) == command + "\r" }
+        XCTAssertTrue(typedCommand)
+        try draw("status-panel", on: terminal)
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+        let escaped = try await waitUntil { typed(session) == command + "\r\u{1b}" }
+        XCTAssertTrue(escaped)
+
+        clock.advance(RemoteControl.answerSettle)
+        coordinator.handleRemoteControl()
+        let entered = try await waitUntil { typed(session) == command + "\r\u{1b}\r" }
+        XCTAssertTrue(entered, "typed: \(typed(session).debugDescription)")
+
+        drawIdle(on: terminal)
+        clock.advance(RemoteControl.answerSettle)
+        coordinator.handleRemoteControl()
+        XCTAssertEqual(try XCTUnwrap(try answer(to: request)).message,
+                       "1 Claude Code session is open in linkC.\n\(projectName): already connected")
+    }
+
+    /// The first item is Disconnect: with the pointer there, the pointer is moved down to Continue, the screen is
+    /// read, and only then is Enter pressed.
+    func testEnterIsNeverPressedWhileDisconnectIsHighlighted() async throws {
+        let coordinator = makeCoordinator()
+        defer { stopAll(coordinator) }
+        let (session, terminal) = try await openSession(coordinator)
+        drawIdle(on: terminal)
+        let request = try ask()
+        coordinator.handleRemoteControl()
+        let command = "/remote-control \(projectName)"
+        let typedCommand = try await waitUntil { typed(session) == command + "\r" }
+        XCTAssertTrue(typedCommand)
+        try draw("status-panel-disconnect-highlighted", on: terminal)
+        clock.advance(1)
+        coordinator.handleRemoteControl()
+        let escaped = try await waitUntil { typed(session) == command + "\r\u{1b}" }
+        XCTAssertTrue(escaped)
+
+        clock.advance(RemoteControl.answerSettle)
+        coordinator.handleRemoteControl()
+        let moved = try await waitUntil { typed(session) == command + "\r\u{1b}\u{1b}[B\u{1b}[B" }
+        XCTAssertTrue(moved, "typed: \(typed(session).debugDescription)")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(typed(session), command + "\r\u{1b}\u{1b}[B\u{1b}[B", "no Enter while the pointer was on Disconnect")
+
+        try draw("status-panel", on: terminal)
+        clock.advance(RemoteControl.answerSettle)
+        coordinator.handleRemoteControl()
+        let entered = try await waitUntil { typed(session) == command + "\r\u{1b}\u{1b}[B\u{1b}[B\r" }
+        XCTAssertTrue(entered, "typed: \(typed(session).debugDescription)")
+
+        drawIdle(on: terminal)
+        clock.advance(RemoteControl.answerSettle)
+        coordinator.handleRemoteControl()
+        XCTAssertEqual(try XCTUnwrap(try answer(to: request)).message,
+                       "1 Claude Code session is open in linkC.\n\(projectName): already connected")
+    }
+
     func testAFailureIsAnsweredAndTheUserIsToldToo() async throws {
         let coordinator = makeCoordinator()
         defer { stopAll(coordinator) }
@@ -225,11 +366,11 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         XCTAssertFalse(result.ok)
         XCTAssertEqual(result.message, """
             1 Claude Code session is open in linkC.
-            \(projectName): failed: Remote Control requires a claude.ai subscription.
+            \(projectName): failed: \(subscriptionFailure)
             """)
         let notice = try XCTUnwrap(sink.deliveries.first)
         XCTAssertEqual(notice.title, "linkC: Remote Control did not turn on")
-        XCTAssertEqual(notice.body, "\(projectName): Remote Control requires a claude.ai subscription.")
+        XCTAssertEqual(notice.body, "\(projectName): \(subscriptionFailure)")
     }
 
     func testASessionIsNamedByItsSidebarTitle() async throws {
