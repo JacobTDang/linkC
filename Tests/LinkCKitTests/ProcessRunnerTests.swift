@@ -236,6 +236,14 @@ final class ProcessRunnerSpawnTests: XCTestCase {
         XCTAssertEqual(result.stdout, ProcessInfo.processInfo.environment["HOME"])
     }
 
+    /// A subprocess that must not read the caller's stdin (linkc-mcp's stdin is its protocol pipe) is given /dev/null.
+    func testAChildCanBeGivenNullAsItsStandardInput() throws {
+        let result = try LiveProcessRunner.runCapturingSync(
+            executable: "/bin/sh", args: ["-c", "if test /dev/fd/0 -ef /dev/null; then echo null; else echo other; fi"],
+            cwd: nil, timeout: 5, inheritsStdin: false)
+        XCTAssertEqual(result.stdout, "null\n")
+    }
+
     /// As Foundation's `terminationStatus` reported it: the signal number, not a shell-style 128 + n.
     func testAChildEndedByASignalReportsTheSignalNumber() throws {
         let result = try LiveProcessRunner.runCapturingSync(executable: "/bin/sh", args: ["-c", "kill -KILL $$"], cwd: nil, timeout: 5)
