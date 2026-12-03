@@ -75,16 +75,53 @@ final class TaskBriefTests: XCTestCase {
         """)
     }
 
+    /// A field that is not set emits no block and no blank line, whichever of the two is missing.
     @MainActor
-    func testAFieldThatIsNotSetEmitsNoBlockAndNoBlankLine() {
-        let contextOnly = AppCoordinator.deliveryFrame(for: task(context: "Background."))
-        XCTAssertTrue(contextOnly.hasPrefix("[linkC task abcdef12 from Claude Code]\n<context>\nBackground.\n</context>\n\n<instructions>\n"), contextOnly)
-        XCTAssertTrue(contextOnly.hasSuffix("<output_format>\nReport with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most 1,000 characters.\n</output_format>"), contextOnly)
+    func testAnOrdinaryTaskWithContextOnly() {
+        XCTAssertEqual(AppCoordinator.deliveryFrame(for: task(context: "Background.")), """
+        [linkC task abcdef12 from Claude Code]
+        <context>
+        Background.
+        </context>
 
-        let formatOnly = AppCoordinator.deliveryFrame(for: task(outputFormat: "A bullet list."))
-        XCTAssertTrue(formatOnly.hasPrefix("[linkC task abcdef12 from Claude Code]\n<instructions>\n"), formatOnly)
-        XCTAssertTrue(formatOnly.hasSuffix("<output_format>\nA bullet list.\n\nReport with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most 1,000 characters.\n</output_format>"), formatOnly)
-        XCTAssertFalse(formatOnly.contains("<context>"), formatOnly)
+        <instructions>
+        1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
+        2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
+        3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
+        4. Do not paste this brief into a reply: linkC treats a pasted copy as a new task.
+        </instructions>
+
+        <task>
+        Fix the failing parser test.
+        </task>
+
+        <output_format>
+        Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most 1,000 characters.
+        </output_format>
+        """)
+    }
+
+    @MainActor
+    func testAnOrdinaryTaskWithOutputFormatOnly() {
+        XCTAssertEqual(AppCoordinator.deliveryFrame(for: task(outputFormat: "A bullet list.")), """
+        [linkC task abcdef12 from Claude Code]
+        <instructions>
+        1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
+        2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
+        3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
+        4. Do not paste this brief into a reply: linkC treats a pasted copy as a new task.
+        </instructions>
+
+        <task>
+        Fix the failing parser test.
+        </task>
+
+        <output_format>
+        A bullet list.
+
+        Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most 1,000 characters.
+        </output_format>
+        """)
     }
 
     @MainActor
@@ -188,6 +225,32 @@ final class TaskBriefTests: XCTestCase {
         We see a double credit in prod.
         </context>
 
+        <instructions>
+        1. Call linkc_start_task("\(id)") before you start, so the sender sees the question was picked up.
+        2. Do not change any files: this is a question from money-printer, not a work request.
+        3. If you cannot answer from what you can see, say so and what you would need, rather than guessing.
+        4. Answer with linkc_complete_task("\(id)", status: "done", summary: <your answer>). linkC delivers the summary back to the asker.
+        </instructions>
+
+        <task>
+        What does the ledger do on a refund?
+        </task>
+
+        <output_format>
+        Answer yes or no first.
+
+        summary: lead with the direct answer, then the evidence it rests on (file:line where you can). At most 1,000 characters.
+        </output_format>
+        """)
+    }
+
+    @MainActor
+    func testAQuestionWithOutputFormatOnly() {
+        let frame = AppCoordinator.deliveryFrame(
+            for: task(prompt: "What does the ledger do on a refund?", outputFormat: "Answer yes or no first.",
+                      fromProject: "/p/money-printer", isQuestion: true))
+        XCTAssertEqual(frame, """
+        [linkC task abcdef12 from money-printer · Claude Code]
         <instructions>
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the question was picked up.
         2. Do not change any files: this is a question from money-printer, not a work request.
