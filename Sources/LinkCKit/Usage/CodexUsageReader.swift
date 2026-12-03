@@ -31,36 +31,39 @@ public struct CodexUsageReader: Sendable {
             return unavailable("no ~/.codex/sessions directory")
         }
 
-        let files = rolloutFiles()
-        guard !files.isEmpty else {
-            return unavailable("no session records found")
-        }
-
-        for (url, modified) in files {
-            switch scan(url) {
-            case .found(let rateLimits):
-                return usage(from: rateLimits, observedAt: modified)
-            case .malformed:
-                return unavailable("rate-limit record could not be read", failed: true)
-            case .notFound:
-                continue
+        // A file or folder that cannot be read may hold the newest record, so it is a failed read, not a
+        // reason to look at older files or to say there is nothing.
+        do {
+            let files = try rolloutFiles()
+            guard !files.isEmpty else {
+                return unavailable("no session records found")
             }
+
+            for (url, modified) in files {
+                switch try scan(url) {
+                case .found(let rateLimits):
+                    return usage(from: rateLimits, observedAt: modified)
+                case .malformed:
+                    return unavailable("rate-limit record could not be read", failed: true)
+                case .notFound:
+                    continue
+                }
+            }
+            return unavailable("no rate-limit record in the \(Self.maxFilesToCheck) newest sessions")
+        } catch {
+            NSLog("linkC: codex usage could not be read — %@", error.localizedDescription)
+            return unavailable(error.localizedDescription, failed: true)
         }
-        return unavailable("no rate-limit record in the \(Self.maxFilesToCheck) newest sessions")
     }
 
     // MARK: - File discovery
 
-    private func rolloutFiles() -> [(url: URL, modified: Date)] {
-        let directories = recentDayDirectories()
+    private func rolloutFiles() throws -> [(url: URL, modified: Date)] {
+        let directories = try recentDayDirectories()
         var results: [(URL, Date)] = []
 
         for dir in directories {
-            guard let entries = try? FileManager.default.contentsOfDirectory(
-                at: dir,
-                includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
+            let entries = try Self.listing(dir, keys: [.contentModificationDateKey])
 
             for url in entries {
                 guard url.lastPathComponent.hasPrefix("rollout-"), url.pathExtension == "jsonl" else { continue }
@@ -79,23 +82,19 @@ public struct CodexUsageReader: Sendable {
     /// Discovers candidate day directories containing rollout files, newest first.
     /// Traverses the directory hierarchy (standard `sessions/YYYY/MM/DD/`, flat, or single-level)
     /// in reverse chronological order and bounds the scan so older folders are never examined.
-    private func recentDayDirectories() -> [URL] {
+    private func recentDayDirectories() throws -> [URL] {
         var dayDirs: [URL] = []
         var totalRollouts = 0
-        collectDayDirectories(at: sessionsDirectory, into: &dayDirs, totalRollouts: &totalRollouts)
+        try collectDayDirectories(at: sessionsDirectory, into: &dayDirs, totalRollouts: &totalRollouts)
         return dayDirs
     }
 
-    private func collectDayDirectories(at directory: URL, into dayDirs: inout [URL], totalRollouts: inout Int) {
+    private func collectDayDirectories(at directory: URL, into dayDirs: inout [URL], totalRollouts: inout Int) throws {
         guard dayDirs.count < Self.maxDayDirectoriesToCheck,
               totalRollouts < Self.maxFilesToCheck
         else { return }
 
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
+        let entries = try Self.listing(directory, keys: [.isDirectoryKey, .contentModificationDateKey])
 
         let directRolloutCount = entries.lazy.filter {
             $0.lastPathComponent.hasPrefix("rollout-") && $0.pathExtension == "jsonl"
@@ -127,11 +126,25 @@ public struct CodexUsageReader: Sendable {
         }
 
         for sub in subdirectories {
-            collectDayDirectories(at: sub.url, into: &dayDirs, totalRollouts: &totalRollouts)
+            try collectDayDirectories(at: sub.url, into: &dayDirs, totalRollouts: &totalRollouts)
             if dayDirs.count >= Self.maxDayDirectoriesToCheck || totalRollouts >= Self.maxFilesToCheck {
                 break
             }
         }
+    }
+
+    /// The entries of `directory`, hidden ones skipped. A folder that cannot be listed throws, naming it.
+    private static func listing(_ directory: URL, keys: [URLResourceKey]) throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+        } catch {
+            throw unreadable(directory, error.localizedDescription)
+        }
+    }
+
+    private static func unreadable(_ url: URL, _ why: String) -> LinkCError {
+        .process("\(url.path) could not be read — \(why)")
     }
 
     // MARK: - Scanning one file
@@ -147,10 +160,10 @@ public struct CodexUsageReader: Sendable {
     /// session usually ends with some — and stopping at one of those would report "no usage data"
     /// while a real reading sits a few lines above it. A line that names `rate_limits` but fails
     /// to decode is still reported as malformed rather than skipped: that is a shape we do not
-    /// understand, not a record we know to be empty.
-    private func scan(_ url: URL) -> ScanResult {
-        guard let lines = Self.tailLines(of: url) else { return .notFound }
-        for line in lines.reversed() {
+    /// understand, not a record we know to be empty. A file that cannot be opened, read or decoded as
+    /// UTF-8 throws, naming it: it may hold a record, so it is not a file with none.
+    private func scan(_ url: URL) throws -> ScanResult {
+        for line in try Self.tailLines(of: url).reversed() {
             guard line.contains("\"rate_limits\"") else { continue }
             guard let data = line.data(using: .utf8),
                   let envelope = try? Self.decoder.decode(Envelope.self, from: data),
@@ -168,15 +181,19 @@ public struct CodexUsageReader: Sendable {
     /// Reads only the trailing `tailCapBytes` of `url` and returns its complete lines, dropping
     /// a leading fragment when the seek landed mid-line (mirrors `TranscriptTailReader`'s
     /// first-read boundary handling, applied here as a one-shot read with no offset to track).
-    private static func tailLines(of url: URL) -> [String]? {
-        guard let handle = FileHandle(forReadingAtPath: url.path) else { return nil }
-        defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return nil }
-
-        let start = size > UInt64(tailCapBytes) ? size - UInt64(tailCapBytes) : 0
-        guard (try? handle.seek(toOffset: start)) != nil,
-              var data = try? handle.readToEnd()
-        else { return nil }
+    private static func tailLines(of url: URL) throws -> [String] {
+        var data: Data
+        let start: UInt64
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let size = try handle.seekToEnd()
+            start = size > UInt64(tailCapBytes) ? size - UInt64(tailCapBytes) : 0
+            try handle.seek(toOffset: start)
+            data = try handle.readToEnd() ?? Data()
+        } catch {
+            throw unreadable(url, error.localizedDescription)
+        }
 
         // Skip through the first newline BYTE, in the raw Data, before ever decoding: the
         // seek may have landed mid multi-byte UTF-8 character, and a newline byte (0x0A) can
@@ -189,7 +206,7 @@ public struct CodexUsageReader: Sendable {
             data = data[data.index(after: firstNewline)...]
         }
 
-        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        guard let text = String(data: data, encoding: .utf8) else { throw unreadable(url, "it is not valid UTF-8") }
         return text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
     }
 
