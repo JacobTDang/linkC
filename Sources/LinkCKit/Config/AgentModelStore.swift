@@ -25,6 +25,7 @@ public struct AgentModelStore: Sendable {
     private static let defaultTiersKey = "defaultTiers"
     private static let effortsKey = "efforts"
     private static let disabledAgentsKey = "disabledAgents"
+    private static let codeGraphKey = "codeGraph"
 
     public init(directory: URL) {
         self.fileURL = directory.appendingPathComponent("models.json", isDirectory: false)
@@ -162,8 +163,16 @@ public struct AgentModelStore: Sendable {
             }
             disabledAgents = Set(decoded)
         }
+        var codeGraphEnabled = false
+        if let value = top.removeValue(forKey: Self.codeGraphKey) {
+            guard case .bool(let decoded) = value else {
+                throw AgentModelStoreRefusal.unreadable("\"codeGraph\" is not true or false")
+            }
+            codeGraphEnabled = decoded
+        }
         let settings = AgentModelSettings(
-            models: models, defaultTiers: defaultTiers, efforts: efforts, disabledAgents: disabledAgents)
+            models: models, defaultTiers: defaultTiers, efforts: efforts, disabledAgents: disabledAgents,
+            codeGraphEnabled: codeGraphEnabled)
         return (settings, top)
     }
 
@@ -197,6 +206,9 @@ public struct AgentModelStore: Sendable {
         })
         if !settings.disabledAgents.isEmpty {
             top[Self.disabledAgentsKey] = .array(settings.disabledAgents.sorted().map(JSONValue.string))
+        }
+        if settings.codeGraphEnabled {
+            top[Self.codeGraphKey] = .bool(true)
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

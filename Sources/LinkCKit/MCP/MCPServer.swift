@@ -240,12 +240,14 @@ public final class MCPServer: Sendable {
     /// Where `linkc_handoff` leaves its requests for linkC.
     public let handoffRequests: OpenRequestStore
     public let handoffAnswerWait: HandoffAnswerWait
+    /// What `linkc_code_graph` asks, and where it finds Graphify.
+    public let codeGraph: CodeGraph
 
     /// Tools an unidentified caller may still use.
     public static let readOnlyTools: Set<String> = [
         "linkc_get_project_context", "linkc_check_conflicts", "linkc_get_inbox",
         "linkc_get_task", "linkc_get_models", "linkc_get_usage_status", "linkc_get_board",
-        "linkc_list_projects"
+        "linkc_list_projects", "linkc_code_graph"
     ]
 
     /// Tools whose `agent` argument is a target/filter rather than the caller's identity.
@@ -302,7 +304,8 @@ public final class MCPServer: Sendable {
         },
         knownProjects: KnownProjectsFile = .applicationSupport,
         handoffRequests: OpenRequestStore = .handoffApplicationSupport,
-        handoffAnswerWait: HandoffAnswerWait = .standard
+        handoffAnswerWait: HandoffAnswerWait = .standard,
+        codeGraph: CodeGraph = .live
     ) {
         self.workspaceRoot = (workspaceRoot as NSString).standardizingPath
         self.store = store ?? BlackboardStore(workspaceRoot: workspaceRoot)
@@ -323,6 +326,7 @@ public final class MCPServer: Sendable {
         self.knownProjects = knownProjects
         self.handoffRequests = handoffRequests
         self.handoffAnswerWait = handoffAnswerWait
+        self.codeGraph = codeGraph
     }
 
     /// The project a tool's `project` argument names, or nil when the call has none and so acts on
@@ -827,7 +831,7 @@ public final class MCPServer: Sendable {
                 ]
             ]
         ]
-        return successResponse(id: id, result: ["tools": tools])
+        return successResponse(id: id, result: ["tools": tools + codeGraphToolDefinitions()])
     }
 
     private func handleToolsCall(id: Any?, params: [String: Any]) -> Data? {
@@ -872,6 +876,13 @@ public final class MCPServer: Sendable {
             case "linkc_list_projects":
                 do {
                     return try listProjectsResult(id: id)
+                } catch {
+                    return errorResult(id: id, error)
+                }
+
+            case "linkc_code_graph":
+                do {
+                    return toolResultResponse(id: id, text: try codeGraphAnswer(args))
                 } catch {
                     return errorResult(id: id, error)
                 }

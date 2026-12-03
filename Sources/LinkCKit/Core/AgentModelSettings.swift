@@ -32,13 +32,19 @@ public struct AgentModelSettings: Codable, Sendable, Equatable {
     /// know is kept. Off rather than on, so an agent a later build adds starts out on.
     public private(set) var disabledAgents: Set<String>
 
+    /// Whether linkC offers agents `linkc_code_graph`, the local code graph (Settings > Code graph). Off
+    /// until turned on: it runs Graphify over the project and keeps a copy of its graph in the caches.
+    public private(set) var codeGraphEnabled: Bool
+
     public init(
         models: [String: [String: String]],
         defaultTiers: [String: String],
         efforts: [String: [String: ReasoningEffort]] = [:],
-        disabledAgents: Set<String> = []
+        disabledAgents: Set<String> = [],
+        codeGraphEnabled: Bool = false
     ) {
         self.disabledAgents = disabledAgents
+        self.codeGraphEnabled = codeGraphEnabled
         self.models = models
         self.defaultTiers = defaultTiers
         self.efforts = efforts
@@ -120,6 +126,10 @@ public struct AgentModelSettings: Codable, Sendable, Equatable {
         } else {
             disabledAgents.insert(agent.rawValue)
         }
+    }
+
+    public mutating func setCodeGraphEnabled(_ enabled: Bool) {
+        codeGraphEnabled = enabled
     }
 
     /// Why `agent` cannot be used, or nil when it is on.
