@@ -4,6 +4,9 @@ import SwiftUI
 /// A section header: a lowercase title in primary, an optional dim qualifier on the right. With
 /// `isOpen` set it shows `▾`/`▸` and the whole line toggles.
 struct TUISectionHeader: View {
+    /// The header's inset from the column's edge: a row that sits under its title starts here.
+    static let horizontalInset: CGFloat = 6
+
     let title: String
     var qualifier: String? = nil
     var qualifierTone: Color = Theme.textTertiary
@@ -26,7 +29,7 @@ struct TUISectionHeader: View {
         }
         .font(Theme.mono())
         .lineLimit(1)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, Self.horizontalInset)
         .padding(.top, 12)
         .padding(.bottom, 3)
         .tapping(onToggle)
@@ -42,17 +45,6 @@ private extension View {
         } else {
             self
         }
-    }
-}
-
-/// A status glyph in its tone.
-struct TUIGlyphView: View {
-    let status: TUIStatus
-
-    var body: some View {
-        Text(status.glyph)
-            .font(Theme.mono())
-            .foregroundStyle(Theme.tone(status.tone))
     }
 }
 
@@ -142,19 +134,53 @@ struct TUIKeyHintView: View {
     }
 }
 
-/// The braille spinner. It turns only while the panel is visible; under Reduce Motion it is a still `●`.
+/// The braille spinner, one cell wide like every other glyph (braille comes from a fallback font with a
+/// wider advance). It turns only while the panel is visible; under Reduce Motion it is a still `●`.
 struct TUISpinner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.panelVisible) private var panelVisible
 
     var body: some View {
-        if reduceMotion || !panelVisible {
-            Text(TUIStatus.working.glyph).font(Theme.mono()).foregroundStyle(Theme.working)
-        } else {
-            TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: TUIGlyph.spinnerInterval)) { context in
-                Text(TUIGlyph.spinner(at: context.date)).font(Theme.mono()).foregroundStyle(Theme.working)
+        Group {
+            if reduceMotion || !panelVisible {
+                Text(TUIStatus.working.glyph)
+            } else {
+                TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: TUIGlyph.spinnerInterval)) { context in
+                    Text(TUIGlyph.spinner(at: context.date))
+                }
             }
         }
+        .font(Theme.mono())
+        .foregroundStyle(Theme.working)
+        .frame(width: Theme.cellWidth)
+        .accessibilityLabel("working")
+    }
+}
+
+/// A status glyph in its tone; the braille spinner while the status is working. The caller adds any
+/// space after it.
+struct TUIStatusGlyph: View {
+    let status: TUIStatus
+
+    var body: some View {
+        if status == .working {
+            TUISpinner()
+        } else {
+            Text(status.glyph).font(Theme.mono()).foregroundStyle(Theme.tone(status.tone))
+        }
+    }
+}
+
+/// A status glyph and the one space after it, at their own width: the text beside it starts a cell on.
+struct TUIStatusMark: View {
+    let status: TUIStatus
+
+    var body: some View {
+        HStack(spacing: 0) {
+            TUIStatusGlyph(status: status)
+            Text(" ")
+        }
+        .fixedSize()
     }
 }
 

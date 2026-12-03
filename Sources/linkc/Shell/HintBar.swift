@@ -62,7 +62,7 @@ struct HintBarHost: View {
 
     var body: some View {
         // Observable state re-renders this on its own; the signal covers what is not observable
-        // (inbox files, terminal screens), so the counts below stay current.
+        // (inbox files, the rate-limit clock), so the counts below stay current.
         let _ = model.sidebarSignal.signal
         let badge = FocusBadge.of(promptFocused: model.promptBarFocused, screenOpen: model.activeScreen != nil,
                                   boardShowing: model.boardProject != nil, hasProject: model.currentProject != nil)

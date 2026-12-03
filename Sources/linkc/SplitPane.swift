@@ -30,7 +30,7 @@ struct SplitPane: View {
     private static let space = "splitGrid"
 
     var body: some View {
-        // Titles and dots read inputs that are not observable (inbox files, terminal screens). They
+        // Titles and dots read inputs that are not observable (inbox files, the rate-limit clock). They
         // are resolved here, where the signal is read, and handed to the cells as values: a cell's
         // own inputs do not change when the signal publishes, so it would skip its body.
         let _ = model.sidebarSignal.signal

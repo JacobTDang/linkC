@@ -6,7 +6,7 @@ import SwiftUI
 /// app. The chip's fill is `TabChipFill`, drawn behind it.
 struct TabChipFace: View {
     let label: String
-    /// The glyph before the label: a session that needs you, errs, or works.
+    /// The glyph before the label: a session that needs you, errs, or works (the spinner).
     var status: TUIStatus?
     /// A plain terminal's `$`, when it has no status glyph.
     var showsShellMark = false
@@ -24,7 +24,7 @@ struct TabChipFace: View {
         HStack(spacing: 0) {
             HStack(spacing: 0) {
                 if let status {
-                    Text(status.glyph + " ").foregroundStyle(Theme.tone(status.tone))
+                    TUIStatusMark(status: status)
                 } else if showsShellMark {
                     Text("$ ").foregroundStyle(Theme.textTertiary)
                 }

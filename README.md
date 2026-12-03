@@ -23,9 +23,15 @@ corner of whichever display you last used it on, and you can drag its top edge t
 corner to resize it. To open it from the keyboard, pick a shortcut in **Settings > Shortcut**:
 ⌥ Space, ⌃⌥ Space, ⇧⌘ L or ⌥⌘ C.
 
-The sidebar groups sessions and terminals by project, with sections for **Projects**, **Terminals**,
-**Attention** and **Earlier**. **Attention** lists, across every project, the sessions that need
-you, then errors, then usage limits; click a row to go to that session. At the foot of the sidebar,
+The left column groups sessions and terminals by project, one line each: a status glyph under the
+project's name, then the title, with no tree lines. A working session's glyph spins and shows no
+clock. A session waiting for permission, or whose finished turn you have not seen, shows a coral ◉
+and how long it has waited; a ready or finished one you have seen shows how long it has been idle.
+**starting**, **ended**, **rate limited** and **error** show a word. A running terminal shows `$`
+and its title. A collapsed project shows how many rows it hides, or a coral ◉ and a count while
+some session in it needs you. Terminals no project owns sit under **terminals**. **attention**
+appears only while something needs you: it lists, across every project, the sessions that need you,
+then errors, then usage limits; click a row to go to that session. The inspector shows a session's model and what it is doing. At the foot of the column,
 **+ new** opens the New session screen and starts an agent: **New session…**, **Continue last…**
 and **Resume…** all read the agent's own history, so they find sessions you started outside linkC
 too. **≡ menu** opens the screens — Activity, Skills, MCP servers, Tool servers, Terminals and
@@ -35,16 +41,17 @@ Settings. **↓ update** appears beside them while a newer build waits. Hover a 
 (labelled with its configured model) or **Default**. linkC opens a new session in the same folder on
 that model, writes a handoff memo to `.linkc/handoffs/<new session id>.md` (goal, git status summary
 and recent terminal output) and types an opening prompt telling it to read the memo and continue.
-The original session keeps running. Sessions and terminals that end move to **Earlier**; click one
-to start it again. Quitting linkC asks first if anything is still running, and quitting stops it.
+The original session keeps running. Sessions and terminals that end are listed under **+ new** >
+**Restore earlier**: restore one, restore a session as another agent, forget it, or choose
+**Restore all**. Quitting linkC asks first if anything is still running, and quitting stops it.
 
 ![A Claude Code session in its terminal, next to the project sidebar](docs/images/session.png)
 
-The inspector sits beside the terminal. With a session selected it shows that session's status;
-its **context**, how full it is and when the prompt cache goes cold; its agent's **usage**, one
-meter per plan window; its **tasks**; and **in this repo**, the agent cards of every session in that
-session's repo, its worktrees included, one line each with what needs you first. Click a row to go
-to that session.
+The inspector sits beside the terminal. With a session selected it shows that session's status,
+model and what it is doing; its **context**, how full it is and when the prompt cache goes cold; its
+agent's **usage**, one meter per plan window; its **tasks**; and **in this repo**, the agent cards of
+every session in that session's repo, its worktrees included, one line each with what needs you
+first. Click a row to go to that session.
 With no session selected it shows every agent's usage and the open tasks across your projects.
 **▐** at the right of the hint bar turns the inspector on or off. In a panel too narrow to leave the
 terminal 80 columns beside it, **▐** opens the inspector over the terminal's right edge instead.
@@ -386,7 +393,7 @@ that names itself kitty, Ghostty or iTerm2.
 
 Run `./build-app.sh` without `--install` to build `dist.noindex/linkC.app` only. Once that build
 is newer than the running app, the sidebar's foot shows **↓ update** — click it to install
-and restart linkC, then restart your sessions from **Earlier**.
+and restart linkC, then restart your sessions from **+ new** > **Restore earlier**.
 
 ### Signing
 

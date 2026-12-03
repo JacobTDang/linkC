@@ -1,7 +1,7 @@
 import Foundation
 
-/// What a relaunch does with each session that was live at quit: bring it back, file it under
-/// Earlier, or drop it. Pure — every input is a value — so each rule is tested without launching
+/// What a relaunch does with each session that was live at quit: bring it back, keep it as a
+/// restorable session, or drop it. Pure — every input is a value — so each rule is tested without launching
 /// anything.
 ///
 /// Two sessions must never land on one conversation. A Claude or OpenCode entry with an id reopens
@@ -14,7 +14,7 @@ import Foundation
 public struct RelaunchPlan: Equatable, Sendable {
     /// Entries to launch again, in manifest order.
     public let relaunch: [String]
-    /// Entries kept, stamped ended, and shown under Earlier for the user to restore by hand.
+    /// Entries kept, stamped ended, and restorable by hand from `+ new` > Restore earlier.
     public let toEarlier: [String]
     /// Worker entries that hold no task or lost a contest: removed from the manifest.
     public let drop: [String]
@@ -61,7 +61,7 @@ public struct RelaunchPlan: Equatable, Sendable {
             if wonItsContest && !yieldsToResume {
                 relaunch.append(entry.linkcId)
             } else if entry.isWorker {
-                // A worker never goes under Earlier: it was linkC's, not the user's. Dropping it
+                // A worker is never restorable: it was linkC's, not the user's. Dropping it
                 // ends its session record, so the relay fails its task and tells the delegator.
                 drop.append(entry.linkcId)
             } else {

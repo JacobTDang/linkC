@@ -2,24 +2,23 @@ import XCTest
 @testable import LinkCKit
 
 final class ShownActivityTests: XCTestCase {
-    func testAWorkingSessionShowsItsActionAndShimmers() throws {
+    func testAWorkingSessionShowsItsAction() throws {
         let shown = try XCTUnwrap(ShownActivity(activity: "Read the panel's drag gate", state: .working))
         XCTAssertEqual(shown.text, "Read the panel's drag gate")
-        XCTAssertTrue(shown.isWorking)
     }
 
-    func testAPermissionWaitShowsItsLineWithoutTheShimmer() throws {
+    func testAPermissionWaitShowsItsLine() throws {
         let shown = try XCTUnwrap(ShownActivity(activity: "Permission required", state: .waitingPermission))
-        XCTAssertFalse(shown.isWorking)
+        XCTAssertEqual(shown.text, "Permission required")
     }
 
-    func testEveryOtherStateShowsTheName() {
+    func testEveryOtherStateShowsNoAction() {
         for state in SessionState.allCases where state != .working && state != .waitingPermission {
-            XCTAssertNil(ShownActivity(activity: "$ swift test", state: state), "\(state) shows the name")
+            XCTAssertNil(ShownActivity(activity: "$ swift test", state: state), "\(state) shows no action")
         }
     }
 
-    func testNoActionShowsTheName() {
+    func testNoActionShowsNothing() {
         XCTAssertNil(ShownActivity(activity: nil, state: .working))
         XCTAssertNil(ShownActivity(activity: "", state: .working))
         XCTAssertNil(ShownActivity(activity: "  \n", state: .working))

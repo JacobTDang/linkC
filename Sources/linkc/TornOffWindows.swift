@@ -205,7 +205,7 @@ final class TornOffWindows: NSObject, NSWindowDelegate {
     /// The same `withObservationTracking` re-arm loop `StatusPanelController` uses. The change callback only
     /// schedules the work on the main actor: by then the new values are visible. What is read here is
     /// what the windows show: the entries, and the titles. A title comes from inputs Observation can't
-    /// see (inbox files, terminal screens); the sweep publishes those through `sidebarSignal`.
+    /// see (inbox files, the rate-limit clock); the sweep publishes those through `sidebarSignal`.
     private func observeModel() {
         withObservationTracking {
             _ = model.tornOff

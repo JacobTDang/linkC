@@ -8,8 +8,8 @@ import Observation
 @Observable
 public final class SidebarState {
     public enum Section: String, Codable, CaseIterable, Sendable {
-        // `servers`, `cloud` and `usage` no longer have a section, but saved state may still name them:
-        // removing a case would fail the whole decode and reset every open section.
+        // `servers`, `cloud`, `usage` and `earlier` no longer have a section, but saved state may still
+        // name them: removing a case would fail the whole decode and reset every open section.
         case more, servers, cloud, usage, earlier
     }
 
@@ -275,7 +275,7 @@ public final class SidebarState {
         save()
     }
 
-    /// The folders in use at start: `sessionPaths` (live sessions and Earlier entries) plus every
+    /// The folders in use at start: `sessionPaths` (live sessions and restorable sessions) plus every
     /// filed project's folder, standardized — a filing is kept, and so is its order slot and its
     /// collapse state, until the terminal it names is truly dismissed, not merely un-live at start.
     public static func inUseProjects(sessionPaths: Set<String>, filed: [String: String]) -> Set<String> {
@@ -284,7 +284,7 @@ public final class SidebarState {
         return canonicalSessions.union(canonicalFiled)
     }
 
-    /// Forget folders that no longer have a live session or an Earlier entry. Run once at launch.
+    /// Forget folders that no longer have a live session or a restorable one. Run once at launch.
     public func prune(keeping paths: Set<String>) {
         let canonicalPaths = Set(paths.map { ProjectPath.canonical($0) })
         let order = projectOrder.filter { canonicalPaths.contains($0) }

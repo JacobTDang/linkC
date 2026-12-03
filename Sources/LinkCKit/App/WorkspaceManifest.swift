@@ -3,8 +3,7 @@ import Observation
 
 /// A session recorded in the workspace manifest so it can be restored after the app quits.
 /// While a session is live its entry has no `endedAt`; once the session ends (or is stopped)
-/// `endedAt` is stamped and the entry becomes restorable, listed under the sidebar's Earlier
-/// section.
+/// `endedAt` is stamped and the entry becomes restorable, listed under `+ new` > Restore earlier.
 public struct RestorableSession: Codable, Equatable, Identifiable, Sendable {
     /// linkC's own session id (the `LINKC_SESSION` value). Stable across the session's life.
     public let linkcId: String
@@ -22,7 +21,7 @@ public struct RestorableSession: Codable, Equatable, Identifiable, Sendable {
     /// When the session ended/stopped. `nil` means it was still live when last persisted.
     public var endedAt: Date?
     /// A session linkC started to carry a delegated task, not one the user opened. Workers leave
-    /// nothing under Earlier and come back on relaunch only while they still hold a task.
+    /// nothing to restore and come back on relaunch only while they still hold a task.
     public var isWorker: Bool
 
     public var id: String { linkcId }
@@ -238,7 +237,7 @@ public final class WorkspaceManifest {
     }()
 }
 
-/// Observable holder for the restorable sessions listed under the sidebar's Earlier section. The
+/// Observable holder for the restorable sessions listed under `+ new` > Restore earlier. The
 /// coordinator recomputes and assigns this whenever the manifest or the live session set changes,
 /// so the panel reacts the same way it does to the live session store.
 @MainActor

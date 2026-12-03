@@ -92,7 +92,8 @@ public enum TUIGlyph {
     public static let expanded = "▾"
     public static let collapsed = "▸"
 
-    public static let spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+    /// Solid braille, one dot missing as it turns: the thin `⠋⠙⠹` set reads as a smudge at panel size.
+    public static let spinnerFrames = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
     /// How long each spinner frame shows.
     public static let spinnerInterval: TimeInterval = 0.12
 

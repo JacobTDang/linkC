@@ -13,20 +13,13 @@ public struct SidebarSessionRow: Identifiable, Equatable, Sendable {
     public let title: String
     public let status: SessionRowStatus
     public let state: SessionState
-    public let activity: ShownActivity?
-    public let model: String?
 
-    public init(
-        id: String, agentKind: AgentKind, title: String, status: SessionRowStatus, state: SessionState = .ready,
-        activity: ShownActivity? = nil, model: String? = nil
-    ) {
+    public init(id: String, agentKind: AgentKind, title: String, status: SessionRowStatus, state: SessionState = .ready) {
         self.id = id
         self.agentKind = agentKind
         self.title = title
         self.status = status
         self.state = state
-        self.activity = activity
-        self.model = model
     }
 }
 
@@ -40,6 +33,9 @@ public struct SidebarProject: Identifiable, Equatable, Sendable {
     public let isExpanded: Bool
     public let sessions: [SidebarSessionRow]
     public let terminals: [ShellRow]
+
+    /// The rows the project lists while open, and hides while collapsed.
+    public var rowCount: Int { sessions.count + terminals.count }
 }
 
 /// Builds the sidebar's Projects section from live sessions. Pure: every input is a value.
@@ -49,17 +45,12 @@ public enum SidebarModel {
         public let title: String
         public let status: SessionRowStatus
         public let hasRunningSubagents: Bool
-        public let activity: String?
 
-        public init(
-            session: Session, title: String, status: SessionRowStatus, hasRunningSubagents: Bool,
-            activity: String? = nil
-        ) {
+        public init(session: Session, title: String, status: SessionRowStatus, hasRunningSubagents: Bool) {
             self.session = session
             self.title = title
             self.status = status
             self.hasRunningSubagents = hasRunningSubagents
-            self.activity = activity
         }
     }
 
@@ -121,9 +112,7 @@ public enum SidebarModel {
                 sessions: rows.map {
                     SidebarSessionRow(
                         id: $0.session.id, agentKind: $0.session.agentKind, title: $0.title, status: $0.status,
-                        state: $0.session.state,
-                        activity: ShownActivity(activity: $0.activity, state: $0.session.state),
-                        model: $0.session.model)
+                        state: $0.session.state)
                 },
                 terminals: terms
             )

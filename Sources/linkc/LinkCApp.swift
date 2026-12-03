@@ -326,8 +326,7 @@ final class AppModel {
     }
 
     var sessions: [Session] { coordinator?.store.sessions ?? [] }
-    /// Previous sessions no longer live — shown as dimmed restorable rows in the sidebar's
-    /// Earlier section.
+    /// Previous sessions no longer live — restorable from `+ new` > Restore earlier.
     var restorables: [RestorableSession] { coordinator?.restorableStore.restorables ?? [] }
     var selectedId: String? { coordinator?.terminals.selectedId }
 
@@ -382,7 +381,7 @@ final class AppModel {
             self.discord = discord
             try coordinator.start()
             coordinator.usageTracker = usage
-            // The action line a session's row reads also goes to projects.json, for a panel beside
+            // The action line the inspector shows also goes to projects.json, for a panel beside
             // another session.
             coordinator.sessionAction = { [weak self] in self?.currentActivity($0) }
             coordinator.sessionTitles = { [weak self] in self?.sessionTitles ?? [:] }
@@ -416,11 +415,12 @@ final class AppModel {
             // Windows restored and kept, or a panel open already, keep the sweep running.
             syncSweepVisibility()
             // A filing is dropped only when its terminal is truly dismissed — keep it for a live
-            // terminal, and for one still offered back in Earlier, so a terminal that had exited by
-            // quit time, or whose folder was missing and so was skipped above, doesn't lose it.
+            // terminal, and for one still offered back in `+ new` > Restore earlier, so a terminal that
+            // had exited by quit time, or whose folder was missing and so was skipped above, doesn't
+            // lose it.
             let keptTerminals = Set(shellRows.map(\.id)).union(restorableShells.map(\.id))
             sidebarState.pruneTerminals(keeping: keptTerminals)
-            // Forget remembered folders with no live session, no Earlier entry, and no filing.
+            // Forget remembered folders with no live session, no restorable session, and no filing.
             let standardized: (String) -> String = { ProjectPath.canonical($0) }
             var inUse = Set(sessions.map { standardized($0.cwd) })
             inUse.formUnion(restorables.map { standardized($0.cwd) })
@@ -1135,8 +1135,8 @@ final class AppModel {
     }
 
     /// Swap in the fresh build: a detached helper waits for this process to exit, copies
-    /// the dist bundle over the installed one, and relaunches it. Sessions land in
-    /// the earlier section for manual restore — same as any quit.
+    /// the dist bundle over the installed one, and relaunches it. Sessions become restorable
+    /// sessions, in `+ new` > Restore earlier — same as any quit.
     func installUpdate() {
         guard let dist = Bundle.main.object(forInfoDictionaryKey: "LinkCSourceDist") as? String else { return }
         shells?.prepareForShutdown()
