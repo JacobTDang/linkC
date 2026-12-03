@@ -117,6 +117,9 @@ public struct Verdict: Codable, Sendable, Equatable {
 /// A delegated unit of work with exactly one assignee and an exclusive lease on `files`.
 public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public static let leaseDuration: TimeInterval = 4 * 3600
+    /// Cap on `context` and on `outputFormat`, each. `prompt` has none, so this is the size a sender may
+    /// spend on background or on the shape of the answer.
+    public static let briefFieldLimit = 8_000
 
     public let id: String
     public let fromAgent: AgentKind
@@ -180,6 +183,11 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public let fromProject: String?
     /// True for an ask (`linkc_ask`). Stored as Optional so older rows decode; use `isQuestion`.
     public let question: Bool?
+    /// What the sender says the worker cannot see: files, what was tried, constraints and why. Optional
+    /// for the same reason as `tier`: an older row has no such key and must still decode.
+    public let context: String?
+    /// What the sender needs back, and in what shape. Optional for the same reason as `context`.
+    public let outputFormat: String?
 
     public var shortId: String { String(id.prefix(8)) }
     public var isQuestion: Bool { question == true }
@@ -213,7 +221,9 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         closeRequest: CloseRequest? = nil,
         targetSessionId: String? = nil,
         fromProject: String? = nil,
-        isQuestion: Bool = false
+        isQuestion: Bool = false,
+        context: String? = nil,
+        outputFormat: String? = nil
     ) {
         self.id = id
         self.fromAgent = fromAgent
@@ -244,6 +254,8 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         self.targetSessionId = targetSessionId
         self.fromProject = fromProject
         self.question = isQuestion ? true : nil
+        self.context = context
+        self.outputFormat = outputFormat
     }
 }
 
@@ -309,6 +321,7 @@ public enum InboxError: Error, LocalizedError, Equatable {
     case emptySummary
     case invalidVerification(String)
     case summaryTooLong(count: Int)
+    case briefFieldTooLong(name: String, count: Int)
     case shaRequired
     case invalidReportStatus(String)
     case notVerified(String)
@@ -346,6 +359,8 @@ public enum InboxError: Error, LocalizedError, Equatable {
             return "Rejected: invalid verify — \(reason)."
         case .summaryTooLong(let count):
             return "Rejected: summary is \(count) characters; the limit is 1,000."
+        case .briefFieldTooLong(let name, let count):
+            return "Rejected: the \(name) is \(count) characters; the limit is 8,000. Put the long material in a file in the project and point to it."
         case .shaRequired:
             return "Rejected: this task is verified; report the sha of your commit."
         case .invalidReportStatus(let status):

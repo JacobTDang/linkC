@@ -150,10 +150,11 @@ extension AppCoordinator {
             do {
                 task = try InboxStore(workspaceRoot: folder).createTask(
                     from: origin.fromAgent, to: request.agent, fromSessionId: origin.fromSessionId,
-                    targetSessionId: session.id, prompt: prompt, files: [])
+                    targetSessionId: session.id, prompt: prompt, files: [],
+                    context: request.context, outputFormat: request.outputFormat)
             } catch {
                 stopSession(session.id)
-                return .refused("the task could not be recorded: \(error)")
+                return .refused("the task could not be recorded: \(error.localizedDescription)")
             }
         } else if let prompt = request.prompt {
             openingPrompts[session.id] = OpeningPrompt(text: prompt, since: now())

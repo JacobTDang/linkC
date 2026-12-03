@@ -106,18 +106,36 @@ final class CrossProjectTasksTests: XCTestCase {
             fromProject: "/p/money-printer", isQuestion: true
         )
         let frame = AppCoordinator.deliveryFrame(for: task)
-        XCTAssertTrue(frame.hasPrefix("\(LinkCFrame.taskPrefix) \(task.shortId) from money-printer · Claude Code]"), frame)
-        XCTAssertTrue(frame.contains("This is a question from money-printer."), frame)
+        XCTAssertTrue(frame.hasPrefix("\(LinkCFrame.taskPrefix) \(task.shortId) from money-printer · Claude Code]\n<instructions>\n"), frame)
+        XCTAssertTrue(frame.contains("2. Do not change any files: this is a question from money-printer, not a work request.\n"), frame)
         XCTAssertTrue(frame.contains("linkc_complete_task(\"\(task.id)\""), frame)
+        XCTAssertTrue(frame.contains("<task>\nWhat is the ledger?\n</task>"), frame)
         XCTAssertFalse(frame.contains("commit your work"), frame)
 
         let local = TaskRecord(fromAgent: .claude, toAgent: .codex, prompt: "work")
         let localFrame = AppCoordinator.deliveryFrame(for: local)
-        XCTAssertTrue(localFrame.hasPrefix("\(LinkCFrame.taskPrefix) \(local.shortId) from Claude Code]"), localFrame)
+        XCTAssertTrue(localFrame.hasPrefix("\(LinkCFrame.taskPrefix) \(local.shortId) from Claude Code]\n<instructions>\n"), localFrame)
         XCTAssertTrue(localFrame.contains("commit your work"), localFrame)
     }
 
     // MARK: - linkc_delegate_task(project:)
+
+    @MainActor
+    func testDelegateTaskWithProjectCarriesContextAndOutputFormatToTheTargetsInbox() throws {
+        let result = try call(homeServer(), "linkc_delegate_task", [
+            "project": "away", "to": "codex", "prompt": "fix the ledger",
+            "context": "The refund path credits twice.", "output_format": "List the files you touched."
+        ])
+        XCTAssertFalse(result.isError, result.text)
+
+        let task = try XCTUnwrap(awayInbox.openTasks().first)
+        XCTAssertEqual(task.context, "The refund path credits twice.")
+        XCTAssertEqual(task.outputFormat, "List the files you touched.")
+        XCTAssertEqual(
+            AppCoordinator.deliveryFrame(for: task).components(separatedBy: "\n").prefix(4).joined(separator: "\n"),
+            "[linkC task \(task.shortId) from money-printer · Claude Code]\n<context>\nThe refund path credits twice.\n</context>")
+        XCTAssertTrue(try homeInbox.load().tasks.isEmpty, "the sending project holds only the pointer")
+    }
 
     func testDelegateTaskWithProjectWritesTargetAndPointer() throws {
         let result = try call(homeServer(), "linkc_delegate_task", [

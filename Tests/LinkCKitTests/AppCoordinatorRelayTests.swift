@@ -2827,8 +2827,9 @@ final class AppCoordinatorRelayTests: XCTestCase {
     func testDeliveryFrameNamesBranchCommandAndProtectedTests() {
         let verified = TaskRecord(fromAgent: .claude, toAgent: .codex, prompt: "Make check pass", verification: verification())
         let frame = AppCoordinator.deliveryFrame(for: verified)
-        XCTAssertTrue(frame.hasPrefix("[linkC task \(verified.shortId) from Claude Code]\nMake check pass\n"))
-        XCTAssertTrue(frame.contains("Work on branch task/x. linkC verifies by running `./check.sh` at the sha you report. Do not modify: check.sh."))
+        XCTAssertTrue(frame.hasPrefix("[linkC task \(verified.shortId) from Claude Code]\n<instructions>\n"))
+        XCTAssertTrue(frame.contains("<task>\nMake check pass\n</task>"))
+        XCTAssertTrue(frame.contains("2. Work on branch task/x. linkC checks your work by running `./check.sh` at the commit you report, so do not modify: check.sh.\n"))
         XCTAssertTrue(frame.contains("linkc_complete_task(\"\(verified.id)\", status, summary, sha)"))
 
         let plain = TaskRecord(fromAgent: .claude, toAgent: .codex, prompt: "Plain")
@@ -2899,6 +2900,37 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
         XCTAssertEqual(copy.fromSessionId, "DELEGATOR")
+    }
+
+    /// The copy is the same work from the same sender: it keeps the context and the output format the
+    /// sender gave, so the second worker is briefed as the first was.
+    @MainActor
+    func testARerouteCopyKeepsItsContextAndOutputFormat() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = try makeLimitedClaudeCoordinator(banner: "Rate limit reached. Please try again later.")
+        defer { coordinator.shutdown() }
+
+        let source = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let peer = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: peer.id, to: .working) // busy, so the copy waits in the queue
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Carry on", files: [],
+                                            context: "The parser drops a token.", outputFormat: "Name the cause first.")
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+
+        let outputReady = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(outputReady, "the mock agent never printed its banner")
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
+        XCTAssertEqual(copy.context, "The parser drops a token.")
+        XCTAssertEqual(copy.outputFormat, "Name the cause first.")
+        let frame = AppCoordinator.deliveryFrame(for: copy)
+        XCTAssertTrue(frame.contains("<context>\nThe parser drops a token.\n</context>"), frame)
+        XCTAssertTrue(frame.contains("<output_format>\nName the cause first.\n\nReport with linkc_complete_task."), frame)
     }
 
     /// Only a hand-edited inbox holds a gating task with no verification. It is cancelled with

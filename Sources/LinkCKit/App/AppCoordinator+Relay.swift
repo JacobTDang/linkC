@@ -222,6 +222,8 @@ extension AppCoordinator {
     }
 
     /// The text injected into the assignee's terminal. Composed at injection time; never stored as a message.
+    /// The first line is the marker linkC recognizes its own messages by; the blocks that follow each
+    /// hold one kind of content, the sender's `context` first and the request near the end.
     static func deliveryFrame(for task: TaskRecord) -> String {
         let origin: String
         if let fromProject = task.fromProject {
@@ -230,24 +232,40 @@ extension AppCoordinator {
         } else {
             origin = "[linkC task \(task.shortId) from \(task.fromAgent.displayName)]"
         }
-        var lines = [origin, task.prompt, ""]
+        let steps: [String]
+        let reportRule: String
         if task.isQuestion {
             let name = task.fromProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "another project"
-            lines.append("This is a question from \(name). Answer it with linkc_complete_task(\"\(task.id)\", status: \"done\", summary: <your answer, at most 1,000 characters>). Do not change any files.")
-            lines.append("")
-            lines.append("When you begin, call linkc_start_task(\"\(task.id)\").")
-            return lines.joined(separator: "\n")
+            steps = [
+                "Call linkc_start_task(\"\(task.id)\") before you start, so the sender sees the question was picked up.",
+                "Do not change any files: this is a question from \(name), not a work request.",
+                "If you cannot answer from what you can see, say so and what you would need, rather than guessing.",
+                "Answer with linkc_complete_task(\"\(task.id)\", status: \"done\", summary: <your answer>). linkC delivers the summary back to the asker.",
+            ]
+            reportRule = "summary: lead with the direct answer, then the evidence it rests on (file:line where you can). At most 1,000 characters."
+        } else {
+            var work = ["Call linkc_start_task(\"\(task.id)\") before you start, so the sender sees the task was picked up."]
+            if let v = task.verification {
+                work.append("Work on branch \(v.branch). linkC checks your work by running `\(v.command)` at the commit you report, so do not modify: \(v.testPaths.joined(separator: ", ")).")
+            }
+            work.append("If something you need is missing or unclear, do not guess: report status \"failed\" and say what is missing in the summary, so the sender can resend with it.")
+            // A worker with no verification (no branch, nothing linkC will run) is very often not
+            // working in a git checkout at all — asking it for a sha it may have no way to give is
+            // demanding proof of something that was never required.
+            let completionArgs = task.verification != nil ? "status, summary, sha" : "status, summary"
+            work.append("When you finish, commit your work and call linkc_complete_task(\"\(task.id)\", \(completionArgs)). linkC reads the result only from that call.")
+            work.append("Do not paste this brief into a reply: linkC treats a pasted copy as a new task.")
+            steps = work
+            reportRule = "Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most 1,000 characters."
         }
-        if let v = task.verification {
-            lines.append("Work on branch \(v.branch). linkC verifies by running `\(v.command)` at the sha you report. Do not modify: \(v.testPaths.joined(separator: ", ")).")
-            lines.append("")
-        }
-        // A worker with no verification (no branch, nothing linkC will run) is very often not
-        // working in a git checkout at all — asking it for a sha it may have no way to give is
-        // demanding proof of something that was never required.
-        let completionArgs = task.verification != nil ? "status, summary, sha" : "status, summary"
-        lines.append("When you begin, call linkc_start_task(\"\(task.id)\"). When finished, commit your work and call linkc_complete_task(\"\(task.id)\", \(completionArgs)). Do not paste this brief into any reply.")
-        return lines.joined(separator: "\n")
+        let numbered = steps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        var blocks: [String] = []
+        if let context = task.context { blocks.append("<context>\n\(context)\n</context>") }
+        blocks.append("<instructions>\n\(numbered)\n</instructions>")
+        blocks.append("<task>\n\(task.prompt.trimmingCharacters(in: .whitespacesAndNewlines))\n</task>")
+        let format = task.outputFormat.map { "\($0)\n\n\(reportRule)" } ?? reportRule
+        blocks.append("<output_format>\n\(format)\n</output_format>")
+        return origin + "\n" + blocks.joined(separator: "\n\n")
     }
 
     // MARK: - Expiry
@@ -1706,7 +1724,7 @@ extension AppCoordinator {
 
 extension AppCoordinator {
     /// The reroute copy of `task` for `target`: the same work from the same place, so it keeps the return
-    /// address and, for an ask, stays a question. Returns the copy's id. Kept out of line: inlined into
+    /// address, the sender's context and output format and, for an ask, stays a question. Returns the copy's id. Kept out of line: inlined into
     /// `checkLimitsAndReroute`, Swift 6.3.3's release optimizer (CopyPropagation) crashes on it.
     @inline(never)
     fileprivate func createRerouteCopy(of task: TaskRecord, to target: AgentKind, hop: Int,
@@ -1721,7 +1739,8 @@ extension AppCoordinator {
             tier: task.tier, effort: effort, prompt: task.prompt,
             files: task.files, hop: hop, force: true,
             verification: task.verification, gate: task.gate,
-            fromProject: task.fromProject, isQuestion: task.isQuestion
+            fromProject: task.fromProject, isQuestion: task.isQuestion,
+            context: task.context, outputFormat: task.outputFormat
         ).id
     }
 

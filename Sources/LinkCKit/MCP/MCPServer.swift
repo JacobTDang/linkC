@@ -655,12 +655,14 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_delegate_task",
-                "description": "Delegate a coding task, subtask, or follow-up prompt to a peer agent (e.g. \(AgentKind.peerList)), claiming files and enqueuing the prompt for delivery. Omit `to` (or pass \"auto\") to let linkC pick the agent, tier and effort. Freebuff is only for long-running work (deep research, large implementations, reverse engineering), because a Freebuff session costs the same however short it is.",
+                "description": "Delegate a coding task, subtask, or follow-up prompt to a peer agent (e.g. \(AgentKind.peerList)), claiming files and enqueuing the prompt for delivery. Omit `to` (or pass \"auto\") to let linkC pick the agent, tier and effort. Freebuff is only for long-running work (deep research, large implementations, reverse engineering), because a Freebuff session costs the same however short it is. State the request in `prompt` as an action, put the background the worker cannot see in `context`, and say what you need back in `output_format`.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)), or \"auto\" to let linkC route; omitting it routes too. An empty to is an error."],
-                        "prompt": ["type": "string", "description": "Task instructions and context to inject into recipient's terminal"],
+                        "prompt": ["type": "string", "description": "The request, stated as an action (\"Fix …\", \"Find …\"). Put background in context, not here."],
+                        "context": ["type": "string", "description": "Optional. Background the worker cannot see: files, what you tried, constraints and why. Put long material here. At most 8,000 characters."],
+                        "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most 8,000 characters."],
                         "files": ["type": "array", "items": ["type": "string"], "description": "Optional list of files the delegated task will touch"],
                         "from": ["type": "string", "description": "Sender agent kind (optional, defaults to claude)"],
                         "pid": ["type": "integer", "description": "Process ID of the sender"],
@@ -691,12 +693,14 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_ask",
-                "description": "Ask an agent in another project a question. It answers from its own context, and the answer (at most 1,000 characters) comes back to this session as a [linkC task …] line. Use linkc_list_projects to see the projects.",
+                "description": "Ask an agent in another project a question. It answers from its own context, and the answer (at most 1,000 characters) comes back to this session as a [linkC task …] line. Put the background the other agent cannot see in `context`, and what you need back in `output_format`. Use linkc_list_projects to see the projects.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
                         "project": ["type": "string", "description": "Target project's folder name or path"],
-                        "question": ["type": "string", "description": "The question to ask"],
+                        "question": ["type": "string", "description": "The question, stated plainly. Put background in context, not here."],
+                        "context": ["type": "string", "description": "Optional. Background the other agent cannot see: files, what you tried, constraints and why. Put long material here. At most 8,000 characters."],
+                        "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most 8,000 characters."],
                         "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)); defaults to claude"],
                         "tier": ["type": "string", "description": "Model tier: light, standard or deep"]
                     ],
@@ -1572,6 +1576,8 @@ public final class MCPServer: Sendable {
             text += "- **Close request:** \(outcome) (asked by the \(close.by.rawValue))\n"
         }
         text += "\n## Brief\n\(t.prompt)\n"
+        if let context = t.context { text += "\n## Context\n\(context)\n" }
+        if let outputFormat = t.outputFormat { text += "\n## Output format\n\(outputFormat)\n" }
         if let r = t.report {
             text += "\n## Report (\(r.status))\n\(r.summary)\n"
             if let sha = r.sha { text += "\n**Sha:** \(VerificationRunner.short(sha))\n" }
@@ -2304,6 +2310,14 @@ public final class MCPServer: Sendable {
         sources: TierModelSources,
         routeReason: String?
     ) throws -> Data? {
+        var briefFields: [String: String] = [:]
+        for key in ["context", "output_format"] {
+            switch args[key] {
+            case nil, is NSNull: break
+            case let text as String: briefFields[key] = text
+            default: return toolResultResponse(id: id, text: "Error: \(key) must be a string.", isError: true)
+            }
+        }
         let modelArg: String?
         if let raw = args["model"] {
             guard let text = raw as? String else {
@@ -2517,7 +2531,8 @@ public final class MCPServer: Sendable {
             prompt: prompt, files: files,
             hop: try newTaskHop(),
             force: force, verification: verification,
-            fromProject: fromProject, isQuestion: isQuestion
+            fromProject: fromProject, isQuestion: isQuestion,
+            context: briefFields["context"], outputFormat: briefFields["output_format"]
         )
 
         if let crossProject {

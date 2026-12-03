@@ -480,12 +480,24 @@ public final class InboxStore: Sendable {
 
     // MARK: - Task lifecycle
 
+    /// A sender's `context` or `outputFormat` as stored: trimmed, and nil when nothing is left. Refused
+    /// when it is past `TaskRecord.briefFieldLimit` or begins with a linkC frame marker, as a prompt
+    /// does, so a pasted linkC message cannot become part of another task.
+    private static func briefField(_ text: String?, named name: String) throws -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        guard trimmed.count <= TaskRecord.briefFieldLimit else {
+            throw InboxError.briefFieldTooLong(name: name, count: trimmed.count)
+        }
+        guard !LinkCFrame.beginsWithMarker(trimmed) else { throw InboxError.framedBody }
+        return trimmed
+    }
+
     /// Creates a task with an exclusive lease on `files`. A task with a verification starts in
     /// `gating`; linkC delivers it only after confirming its tests fail at base. Given the gate
     /// it already passed (a rerouted copy), it starts `queued` and keeps that gate. Refuses when
     /// another assignee holds an open lease on any of the files unless `force`. Idempotent for
-    /// an identical assignee, prompt, base and session pin; the same work pinned to another session
-    /// is a new task.
+    /// an identical assignee, prompt, context, output format, base and session pin; the same work
+    /// pinned to another session is a new task.
     public func createTask(
         from: AgentKind,
         to: AgentKind,
@@ -502,10 +514,14 @@ public final class InboxStore: Sendable {
         gate: Verdict? = nil,
         fromProject: String? = nil,
         isQuestion: Bool = false,
+        context: String? = nil,
+        outputFormat: String? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> TaskRecord {
         guard hop <= 2 else { throw InboxError.hopLimit(hop) }
         guard !LinkCFrame.beginsWithMarker(prompt) else { throw InboxError.framedBody }
+        let context = try Self.briefField(context, named: "context")
+        let outputFormat = try Self.briefField(outputFormat, named: "output format")
         if let reason = verification?.validationError { throw InboxError.invalidVerification(reason) }
         if let gate {
             guard let verification else { throw InboxError.invalidVerification("a gate needs a verification") }
@@ -523,6 +539,7 @@ public final class InboxStore: Sendable {
                     && $0.targetSessionId == targetSessionId
                     && $0.model == model
                     && $0.fromProject == fromProject
+                    && $0.context == context && $0.outputFormat == outputFormat
             }) {
                 return existing
             }
@@ -540,7 +557,8 @@ public final class InboxStore: Sendable {
                 prompt: prompt, files: normalized,
                 state: verification == nil || gate != nil ? .queued : .gating, hop: hop,
                 verification: verification, gate: gate, targetSessionId: targetSessionId,
-                fromProject: fromProject, isQuestion: isQuestion
+                fromProject: fromProject, isQuestion: isQuestion,
+                context: context, outputFormat: outputFormat
             )
             inbox.tasks.append(task)
             inbox.updatedAt = Date()

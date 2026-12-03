@@ -150,9 +150,9 @@ hand off work and share context with each other:
 
 | Tool | Purpose |
 |---|---|
-| `linkc_delegate_task` | Give a task to another agent, with an optional model tier or one of the agent's listed models, optional reasoning effort, and optional verification. Omit `to` (or pass `auto`) to let linkC pick the agent, tier and effort from the prompt and live limits. With `project`, the task goes to an agent in another project. |
+| `linkc_delegate_task` | Give a task to another agent, with an optional model tier or one of the agent's listed models, optional reasoning effort, and optional verification. Omit `to` (or pass `auto`) to let linkC pick the agent, tier and effort from the prompt and live limits. With `project`, the task goes to an agent in another project. `prompt` is the request stated as an action; optional `context` holds the background the worker cannot see and optional `output_format` what the sender needs back, each at most 8,000 characters. linkC pastes them into the worker in tagged blocks beside its own rules. |
 | `linkc_handoff` | Hand off the calling session to another agent, with an optional model tier, specific model, or explicit goal. linkC opens the new session in a window of its own, writes the memo to `.linkc/handoffs/<new session id>.md` and types an opening prompt to continue. |
-| `linkc_ask` | Ask an agent in another project a question. The answer, at most 1,000 characters, comes back to the session that asked. |
+| `linkc_ask` | Ask an agent in another project a question, with the same optional `context` and `output_format`. The answer, at most 1,000 characters, comes back to the session that asked. |
 | `linkc_list_projects` | List the other projects linkC knows, with each open session's agent and whether it is idle or busy. |
 | `linkc_start_task` | Accept a task that linkC delivered. |
 | `linkc_complete_task` | Report a task as done or failed. With `close_session`, also ask linkC to close the reporting worker. |
@@ -249,8 +249,9 @@ agy, cursor, grok, opencode or crush in a new linkC window, in the folder you ra
 typed in. Exiting the agent closes the window. `--tier light|standard|deep` picks the model tier.
 An agent can add `--task` to hand the prompt off as a task: the new session is a worker it can
 follow with `linkc_get_task` and close with `linkc_close_worker`. A task worker opens in the panel,
-under its project, like a delegated worker, not in a window of its own. If linkC isn't running, the
-command starts it.
+under its project, like a delegated worker, not in a window of its own. `--context TEXT` and
+`--output-format TEXT`, valid with `--task`, give the task the same background and wanted output
+as the tool's fields. If linkC isn't running, the command starts it.
 The task is recorded in the folder you run the command from, so an agent hands work off from the
 folder it started in: that is the folder its `linkc_get_task` reads.
 
