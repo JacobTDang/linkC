@@ -326,8 +326,7 @@ final class AppModel {
     }
 
     var sessions: [Session] { coordinator?.store.sessions ?? [] }
-    /// Previous sessions no longer live — shown as dimmed restorable rows in the sidebar's
-    /// Earlier section.
+    /// Previous sessions no longer live — restorable from `+ new` > Restore earlier.
     var restorables: [RestorableSession] { coordinator?.restorableStore.restorables ?? [] }
     var selectedId: String? { coordinator?.terminals.selectedId }
 

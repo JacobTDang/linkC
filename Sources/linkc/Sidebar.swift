@@ -123,9 +123,9 @@ struct RestorableShellActions {
     }
 }
 
-/// The left column: the project tree with each session's model and activity, unfiled terminals, the
-/// attention list, earlier sessions, and the footer. `isSplit`: it sits beside the center, so it can
-/// collapse (where `leftColumnCanFold` says it can); in a narrow panel it fills the panel instead.
+/// The left column: the project tree with one line per session, unfiled terminals, the attention list while
+/// anything needs you, and the footer. `isSplit`: it sits beside the center, so it can collapse (where
+/// `leftColumnCanFold` says it can); in a narrow panel it fills the panel instead.
 struct Sidebar: View {
     let model: AppModel
     var isSplit: Bool
@@ -162,9 +162,6 @@ struct Sidebar: View {
                         UnfiledTerminalsView(unfiled: sections.unfiled, model: model)
                     }
                     AttentionSectionView(items: model.attentionItems()) { model.focus($0) }
-                    if !model.restorables.isEmpty || !model.restorableShells.isEmpty {
-                        EarlierSectionView(model: model)
-                    }
                 }
                 .padding(.horizontal, 6)
                 .padding(.bottom, 8)
@@ -191,7 +188,8 @@ struct Sidebar: View {
     }
 }
 
-/// `+ new`: the new-session screen, then a one-click launch for every agent and a plain terminal.
+/// `+ new`: the sessions and terminals that ended, while there are any; then the new-session screen, a
+/// one-click launch for every agent and a plain terminal.
 private struct NewMenu: View {
     let model: AppModel
 
@@ -214,6 +212,10 @@ private struct NewMenu: View {
 
     var body: some View {
         Menu {
+            if !model.restorables.isEmpty || !model.restorableShells.isEmpty {
+                restoreEarlier
+                Divider()
+            }
             Button("New session…") { model.open(.newSession) }
             Divider()
             Section("Autonomous Agent") {
@@ -243,6 +245,44 @@ private struct NewMenu: View {
         .fixedSize()
         .help("New session")
     }
+
+    /// What ended after an update or a quit, to start again: each agent session, with the other agents it
+    /// can restart as, and each terminal.
+    private var restoreEarlier: some View {
+        Menu("Restore earlier (\(model.restorables.count + model.restorableShells.count))") {
+            ForEach(model.restorables) { session in
+                Menu(Self.title(of: session)) {
+                    Button("Restore") { model.restore(session) }
+                        .help("Restore \(session.agentKind.displayName) in \((session.cwd as NSString).abbreviatingWithTildeInPath)")
+                    Divider()
+                    ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
+                        Button("Restore as \(kind.displayName)") { model.restore(session, as: kind) }
+                    }
+                    Divider()
+                    Button("Forget") { model.dismiss(session) }
+                }
+            }
+            ForEach(model.restorableShells) { shell in
+                let actions = RestorableShellActions(shell: shell, model: model)
+                Menu("$ \(shell.title)") {
+                    Button("Restore", action: actions.restore).help(actions.restoreHelp)
+                    Button("Forget", action: actions.forget).help(actions.forgetHelp)
+                }
+            }
+            if model.restorables.count > 1 {
+                Divider()
+                Button("Restore all") { model.restoreAll() }
+                    .help("Restore every previous session")
+            }
+        }
+    }
+
+    /// `title · project`, and when it ended if that is known.
+    private static func title(of session: RestorableSession) -> String {
+        let project = URL(fileURLWithPath: session.cwd).lastPathComponent
+        let ended = session.endedLabel(now: Date()).map { " · " + $0 } ?? ""
+        return "\(session.title) · \(project)\(ended)"
+    }
 }
 
 /// `≡ menu`: every screen, then Quit.
@@ -269,7 +309,7 @@ private struct ScreensMenu: View {
     }
 }
 
-/// A project, then its sessions and filed terminals as a tree while it is open.
+/// A project, then its sessions and filed terminals while it is open.
 private struct ProjectGroupView: View {
     let project: SidebarProject
     let model: AppModel
@@ -278,12 +318,12 @@ private struct ProjectGroupView: View {
     @State private var isTargeted = false
 
     var body: some View {
-        let children = project.sessions.count + project.terminals.count
         VStack(alignment: .leading, spacing: 0) {
             ProjectHeaderRow(
                 name: project.name,
                 isExpanded: project.isExpanded,
                 wantsYou: project.sessions.filter { $0.status.tone == .attention }.count,
+                hiddenCount: project.rowCount,
                 help: (project.path as NSString).abbreviatingWithTildeInPath,
                 onToggle: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
             ) {
@@ -320,43 +360,28 @@ private struct ProjectGroupView: View {
                 return true
             } isTargeted: { isTargeted = $0 }
             if project.isExpanded {
-                ForEach(Array(project.sessions.enumerated()), id: \.element.id) { index, row in
-                    SessionTreeRow(row: row, branch: index == children - 1 ? .last : .middle, model: model)
-                }
-                ForEach(Array(project.terminals.enumerated()), id: \.element.id) { index, row in
-                    TerminalTreeRow(row: row,
-                                    branch: project.sessions.count + index == children - 1 ? .last : .middle,
-                                    model: model)
-                }
+                ForEach(project.sessions) { SessionTreeRow(row: $0, model: model) }
+                ForEach(project.terminals) { TerminalTreeRow(row: $0, model: model) }
             }
         }
     }
 }
 
-/// A live session in the tree.
+/// A live session in the tree: one line, its glyph spinning while it works.
 private struct SessionTreeRow: View {
     let row: SidebarSessionRow
-    let branch: TreeBranch
     let model: AppModel
-    @Environment(\.panelVisible) private var panelVisible
 
     var body: some View {
-        let isSelected = model.treeRowIsSelected(row.id)
-        let status = TUIGlyph.session(state: row.state, tone: row.status.tone, limited: row.status.isRateLimited)
-        // The action line is read from a terminal screen nothing publishes, so it is re-read once a second
-        // while the session works and the panel is on screen.
-        let ticks = panelVisible && row.activity?.isWorking == true
-        TimelineView(.periodic(from: .now, by: ticks ? 1.0 : 3600.0)) { _ in
-            TreeRow(branch: branch, status: status, title: row.title,
-                    detail: SessionRowText.detail(model: row.model, activity: model.liveActivity(id: row.id)),
-                    isSelected: isSelected,
-                    help: "\(row.agentKind.displayName) — \(row.title)",
-                    action: { model.focus(row.id) }) { hovering in
-                HStack(spacing: 4) {
-                    SessionStatusLabel(status: row.status)
-                    if hovering {
-                        TUITextButton(label: "×", help: "Stop this session") { model.stop(row.id) }
-                    }
+        TreeRow(status: TUIGlyph.session(state: row.state, tone: row.status.tone, limited: row.status.isRateLimited),
+                title: row.title,
+                isSelected: model.treeRowIsSelected(row.id),
+                help: "\(row.agentKind.displayName) — \(row.title)",
+                action: { model.focus(row.id) }) { hovering in
+            HStack(spacing: 4) {
+                SessionStatusLabel(status: row.status)
+                if hovering {
+                    TUITextButton(label: "×", help: "Stop this session") { model.stop(row.id) }
                 }
             }
         }
@@ -384,10 +409,10 @@ private struct SessionTreeRow: View {
     }
 }
 
-/// The state words on a session row's right: an age that ticks, or the turn's elapsed time.
+/// The state words on a session row's right: an age that ticks, or a fixed word. A working session says
+/// nothing: its spinner does.
 private struct SessionStatusLabel: View {
     let status: SessionRowStatus
-    @Environment(\.panelVisible) private var panelVisible
 
     var body: some View {
         switch status.format {
@@ -395,10 +420,8 @@ private struct SessionStatusLabel: View {
             label(text)
         case .age(_, let since):
             TimelineView(AgeTimelineSchedule(since: since)) { context in label(status.text(now: context.date)) }
-        case .elapsed(let since):
-            TimelineView(.periodic(from: since, by: panelVisible ? 1.0 : 3600.0)) { context in
-                label(status.text(now: context.date))
-            }
+        case .elapsed:
+            EmptyView()
         }
     }
 
@@ -419,13 +442,12 @@ private struct SessionStatusLabel: View {
 /// A plain terminal in the tree, or among the unfiled ones.
 private struct TerminalTreeRow: View {
     let row: ShellRow
-    let branch: TreeBranch
     let model: AppModel
 
     var body: some View {
         let isRunning = row.state == .running
         let state = TUIGlyph.terminal(row.state)
-        TreeRow(branch: branch, status: .shell, title: row.title,
+        TreeRow(status: .shell, title: row.title,
                 titleTone: isRunning ? Theme.textPrimary : Theme.textSecondary,
                 isSelected: model.treeRowIsSelected(row.id),
                 help: isRunning ? "Open \(row.title)" : "View \(row.title)'s last output",
@@ -439,11 +461,10 @@ private struct TerminalTreeRow: View {
                         TUITextButton(label: "×", help: "Dismiss") { model.dismissShell(row.id) }
                     }
                 }
-                if isRunning {
-                    TUIGlyphView(status: state)
-                } else {
-                    // A failed exit shows the red `×` then its note; a clean one only the dim note.
-                    if state == .error { TUIGlyphView(status: state) }
+                if !isRunning {
+                    // A running terminal shows no mark. A failed exit shows the red `×` then its note; a
+                    // clean one only the dim note.
+                    if state == .error { TUIStatusGlyph(status: state) }
                     Text(TUIGlyph.terminalNote(row.state))
                         .font(Theme.mono(Theme.smallSize))
                         .foregroundStyle(Theme.tone(state.tone))
@@ -475,98 +496,23 @@ private struct UnfiledTerminalsView: View {
                     model.sidebarState.unfile(terminal: id)
                     return true
                 }
-            ForEach(Array(unfiled.enumerated()), id: \.element.id) { index, row in
-                TerminalTreeRow(row: row, branch: index == unfiled.count - 1 ? .last : .middle, model: model)
-            }
+            ForEach(unfiled) { TerminalTreeRow(row: $0, model: model) }
         }
     }
 }
 
-/// What wants you, across projects. Always shown, so the column never jumps.
+/// What wants you, across projects. Nothing at all while nothing does.
 private struct AttentionSectionView: View {
     let items: [AttentionItem]
     let onOpen: (String) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            TUISectionHeader(title: "attention", qualifier: "priority")
-            if items.isEmpty {
-                Text("all quiet")
-                    .font(Theme.mono())
-                    .foregroundStyle(Theme.textTertiary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-            } else {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                TUISectionHeader(title: "attention", qualifier: "priority")
                 ForEach(items) { item in
                     AttentionRow(item: item) { onOpen(item.id) }
                 }
-            }
-        }
-    }
-}
-
-/// Sessions and terminals that ended, collapsed until opened; a row restores on click.
-private struct EarlierSectionView: View {
-    let model: AppModel
-
-    var body: some View {
-        let count = model.restorables.count + model.restorableShells.count
-        let isOpen = model.sidebarState.isOpen(.earlier)
-        VStack(alignment: .leading, spacing: 0) {
-            TUISectionHeader(title: "earlier", qualifier: "\(count)", isOpen: isOpen) {
-                model.sidebarState.toggle(.earlier)
-            }
-            if isOpen {
-                ForEach(Array(model.restorables.enumerated()), id: \.element.id) { index, session in
-                    EarlierRow(branch: index == count - 1 ? .last : .middle, title: session.title, status: .idle,
-                               note: session.endedLabel(now: Date()) ?? "",
-                               help: "Restore \(session.agentKind.displayName) in \((session.cwd as NSString).abbreviatingWithTildeInPath)",
-                               dismissHelp: "Dismiss",
-                               onRestore: { model.restore(session) },
-                               onDismiss: { model.dismiss(session) })
-                        .contextMenu {
-                            ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
-                                Button("Restore as \(kind.displayName)") { model.restore(session, as: kind) }
-                            }
-                        }
-                }
-                ForEach(Array(model.restorableShells.enumerated()), id: \.element.id) { index, shell in
-                    let actions = RestorableShellActions(shell: shell, model: model)
-                    EarlierRow(branch: model.restorables.count + index == count - 1 ? .last : .middle,
-                               title: shell.title, status: .shell, note: "", help: actions.restoreHelp,
-                               dismissHelp: actions.forgetHelp,
-                               onRestore: actions.restore, onDismiss: actions.forget)
-                }
-                if model.restorables.count > 1 {
-                    TUITextButton(label: "restore all", tone: Theme.ui, help: "Restore every previous session") {
-                        model.restoreAll()
-                    }
-                    .padding(.leading, 14)
-                    .padding(.vertical, 2)
-                }
-            }
-        }
-    }
-}
-
-private struct EarlierRow: View {
-    let branch: TreeBranch
-    let title: String
-    let status: TUIStatus
-    let note: String
-    let help: String
-    let dismissHelp: String
-    let onRestore: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        TreeRow(branch: branch, status: status, title: title, titleTone: Theme.textSecondary,
-                isSelected: false, help: help, action: onRestore) { hovering in
-            HStack(spacing: 4) {
-                if !note.isEmpty {
-                    Text(note).font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textTertiary)
-                }
-                if hovering { TUITextButton(label: "×", help: dismissHelp, action: onDismiss) }
             }
         }
     }

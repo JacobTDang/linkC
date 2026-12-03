@@ -81,20 +81,10 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(projects.map(\.path), ["/p/a"])
     }
 
-    func testAWorkingRowCarriesItsActionAndAnIdleOneDoesNot() {
-        var working = Session(id: "w", cwd: "/p/a", title: "a", agentKind: .claude)
-        working.state = .working
-        var idle = Session(id: "i", cwd: "/p/a", title: "a", agentKind: .claude)
-        idle.state = .finished
-        let status = SessionRowStatus(text: "", tone: .quiet)
-        let rows = SidebarModel.projects(
-            inputs: [
-                SidebarModel.Input(session: working, title: "w", status: status, hasRunningSubagents: false, activity: "$ swift test"),
-                SidebarModel.Input(session: idle, title: "i", status: status, hasRunningSubagents: false, activity: "$ swift test"),
-            ],
-            order: [], expandOverrides: [:], selectedId: nil
-        ).projects[0].sessions
-        XCTAssertEqual(rows.map(\.activity?.text), ["$ swift test", nil])
+    func testAProjectCountsEverySessionAndTerminalItHolds() {
+        let shell = ShellRow(id: "s1", cwd: "/p/a", title: "s1", state: .running)
+        let projects = build([input("1", cwd: "/p/a"), input("2", cwd: "/p/a"), input("3", cwd: "/p/b")], shells: [shell])
+        XCTAssertEqual(projects.map(\.rowCount), [3, 1])
     }
 
     func testTerminalsListUnderTheirProjectAndAFiledOnlyProjectShows() {
@@ -194,15 +184,6 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(out.projects.map(\.path), ["/p/linkc"])
         XCTAssertTrue(out.projects[0].terminals.isEmpty)
         XCTAssertEqual(out.unfiled.map(\.id), ["s1"])
-    }
-
-    func testASessionRowCarriesItsModel() throws {
-        let session = Session(id: "s1", cwd: "/repo", title: "Claude", agentKind: .claude, model: "claude-opus-5-5")
-        let input = SidebarModel.Input(session: session, title: "Claude",
-                                       status: SessionRowStatus(text: "idle", tone: .quiet), hasRunningSubagents: false)
-        let row = try XCTUnwrap(SidebarModel.projects(inputs: [input], order: [], expandOverrides: [:], selectedId: nil)
-            .projects.first?.sessions.first)
-        XCTAssertEqual(row.model, "claude-opus-5-5")
     }
 
     func testASessionRowCarriesItsState() throws {

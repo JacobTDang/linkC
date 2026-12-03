@@ -36,7 +36,7 @@ struct TerminalsScreen: View {
                                 )
                             }
                             // Shells remembered from a previous run — the screen must not
-                            // claim "no terminals" while the sidebar's Earlier section offers these.
+                            // claim "no terminals" while `+ new` > Restore earlier offers these.
                             ForEach(model.restorableShells) { shell in
                                 RememberedTerminalCard(
                                     shell: shell,

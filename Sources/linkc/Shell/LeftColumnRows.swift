@@ -1,24 +1,13 @@
 import LinkCKit
 import SwiftUI
 
-/// Where a row sits under its project: a middle child draws `├` and continues the line with `│`, the
-/// last draws `└`.
-enum TreeBranch {
-    case middle, last
-
-    var glyph: String { self == .middle ? "├ " : "└ " }
-    var continuation: String { self == .middle ? "│ " : "  " }
-}
-
-/// One row under a project: tree line, status glyph, title and its trailing content, with an optional
-/// dim second line. Only the glyph and text are the row's button; `trailing` sits beside it, so a hover
-/// control there never also runs the row's action.
+/// One row under a project: status glyph, title and its trailing content, indented so the glyph sits
+/// under the first letter of the project's name. Only the glyph and text are the row's button; `trailing`
+/// sits beside it, so a hover control there never also runs the row's action.
 struct TreeRow<Trailing: View>: View {
-    let branch: TreeBranch
     let status: TUIStatus
     let title: String
     var titleTone: Color = Theme.textPrimary
-    var detail: String? = nil
     let isSelected: Bool
     var help: String? = nil
     let action: () -> Void
@@ -29,25 +18,14 @@ struct TreeRow<Trailing: View>: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Button(action: action) {
-                HStack(alignment: .top, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(branch.glyph)
-                        if detail != nil { Text(branch.continuation) }
+                HStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        TUIStatusGlyph(status: status)
+                        Text(" ")
                     }
-                    .foregroundStyle(Theme.textTertiary)
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 0) {
-                            Text(status.glyph + " ").foregroundStyle(Theme.tone(status.tone))
-                            Text(title).foregroundStyle(titleTone).lineLimit(1).truncationMode(.tail)
-                            Spacer(minLength: 6)
-                        }
-                        if let detail {
-                            Text("  " + detail)
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                    }
+                    .fixedSize()
+                    Text(title).foregroundStyle(titleTone).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 6)
                 }
                 .contentShape(Rectangle())
             }
@@ -55,7 +33,8 @@ struct TreeRow<Trailing: View>: View {
             trailing(hovering).fixedSize()
         }
         .font(Theme.mono())
-        .padding(.leading, 14)
+        // The project header's own inset, then its `▾ `: the glyph lands under the name's first letter.
+        .padding(.leading, 6 + 2 * Theme.cellWidth)
         .padding(.trailing, 6)
         .padding(.vertical, 2)
         .tuiRow(selected: isSelected, hovering: hovering)
@@ -64,12 +43,14 @@ struct TreeRow<Trailing: View>: View {
     }
 }
 
-/// A project's own line: `▾/▸`, its name, and a coral `◉ n` while n of its sessions want you. `actions`
-/// shows on hover.
+/// A project's own line: `▾/▸`, its name, and on the right a coral `◉ n` while n of its sessions want you,
+/// else the number of rows it hides while it is collapsed. `actions` shows on hover.
 struct ProjectHeaderRow<Actions: View>: View {
     let name: String
     let isExpanded: Bool
     let wantsYou: Int
+    /// The sessions and terminals under it: counted only while it is collapsed.
+    let hiddenCount: Int
     var help: String? = nil
     let onToggle: () -> Void
     @ViewBuilder let actions: () -> Actions
@@ -90,6 +71,8 @@ struct ProjectHeaderRow<Actions: View>: View {
             if hovering { actions() }
             if wantsYou > 0 {
                 Text(" \(TUIStatus.needsYou.glyph) \(wantsYou)").foregroundStyle(Theme.attention).monospacedDigit()
+            } else if !isExpanded, hiddenCount > 0 {
+                Text(" \(hiddenCount)").foregroundStyle(Theme.textTertiary).monospacedDigit()
             }
         }
         .font(Theme.mono())

@@ -45,17 +45,6 @@ private extension View {
     }
 }
 
-/// A status glyph in its tone.
-struct TUIGlyphView: View {
-    let status: TUIStatus
-
-    var body: some View {
-        Text(status.glyph)
-            .font(Theme.mono())
-            .foregroundStyle(Theme.tone(status.tone))
-    }
-}
-
 /// A meter of `cells` character cells, in the UI accent unless told otherwise.
 struct TUIMeter: View {
     let percent: Int
@@ -154,6 +143,20 @@ struct TUISpinner: View {
             TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: TUIGlyph.spinnerInterval)) { context in
                 Text(TUIGlyph.spinner(at: context.date)).font(Theme.mono()).foregroundStyle(Theme.working)
             }
+        }
+    }
+}
+
+/// A status glyph in its tone; the braille spinner while the status is working. The caller adds any
+/// space after it.
+struct TUIStatusGlyph: View {
+    let status: TUIStatus
+
+    var body: some View {
+        if status == .working {
+            TUISpinner()
+        } else {
+            Text(status.glyph).font(Theme.mono()).foregroundStyle(Theme.tone(status.tone))
         }
     }
 }

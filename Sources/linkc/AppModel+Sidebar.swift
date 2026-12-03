@@ -74,20 +74,6 @@ extension AppModel {
         return nil
     }
 
-    /// What a session's sidebar row says in place of its name, or nil. An action a state does not
-    /// show is never read.
-    private func shownActivity(_ session: Session) -> ShownActivity? {
-        guard ShownActivity.applies(to: session.state) else { return nil }
-        return ShownActivity(activity: currentActivity(session), state: session.state)
-    }
-
-    /// A session's action line as its row shows it, read from the terminal now. nil is
-    /// authoritative: the session is gone, or there is no line to show. Reads no more than the
-    /// one session — a row's own timeline calls this, not the whole sidebar.
-    func liveActivity(id: String) -> String? {
-        coordinator?.store.session(id: id).flatMap { shownActivity($0)?.text }
-    }
-
     /// The sidebar's Projects rows and the terminals that belong to none of them — built once from
     /// the same inputs, so a caller needing both never builds the model twice. Called from the
     /// sidebar's body: the observable state it reads re-renders the sidebar the moment it changes,
@@ -99,8 +85,7 @@ extension AppModel {
                 session: session,
                 title: titles[session.id] ?? session.agentKind.shortName,
                 status: rowStatus(session, now: now),
-                hasRunningSubagents: usage.sessionAgents(session.id).contains(where: \.isRunning),
-                activity: shownActivity(session)?.text
+                hasRunningSubagents: usage.sessionAgents(session.id).contains(where: \.isRunning)
             )
         }
         return SidebarModel.projects(
