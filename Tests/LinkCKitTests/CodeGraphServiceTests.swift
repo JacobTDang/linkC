@@ -599,7 +599,7 @@ final class CodeGraphServiceTests: XCTestCase {
         XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
             let message = $0.localizedDescription
             XCTAssertTrue(message.hasPrefix("could not build the code graph: `GRAPHIFY_BACKEND=none /fake/graphify extract \(root.path) --code-only --out "), message)
-            XCTAssertTrue(message.hasSuffix(" exited 1: error: path not found: /x"), message)
+            XCTAssertTrue(message.hasSuffix(" exited 1: error: path not found: /x; it is tried again in 60 s."), message)
         }
         XCTAssertEqual(fake.queries.count, 0)
         XCTAssertFalse(exists((try started(0)).staging))
@@ -609,7 +609,7 @@ final class CodeGraphServiceTests: XCTestCase {
     func testABuildThatFailsWithNothingOnStderrReportsTheTailOfStdout() {
         builds.endsAtOnce = .fails(status: 1, stdout: "step 1\nTraceback (most recent call last):\nValueError: boom\n", stderr: "")
         XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
-            XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: step 1 Traceback (most recent call last): ValueError: boom"), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: step 1 Traceback (most recent call last): ValueError: boom; it is tried again in 60 s."), $0.localizedDescription)
         }
     }
 
@@ -646,14 +646,16 @@ final class CodeGraphServiceTests: XCTestCase {
         XCTAssertEqual(CodeGraph.failureBackoff, 60)
     }
 
-    /// With no graph to answer from, the failure is the call's error each time, and nothing is built meanwhile.
+    /// With no graph to answer from, the failure is the call's error each time, saying when the next build is tried,
+    /// and nothing is built meanwhile.
     func testAFailedFirstBuildIsTheErrorOfEveryCallDuringTheBackoffAndBuildsAgainAfterIt() throws {
         builds.endsAtOnce = .fails(status: 1, stdout: "", stderr: "error: path not found: /x\n")
         let service = codeGraph(git: ScriptedGit(heads: [head]))
-        for _ in 0..<2 {
+        for (wait, left) in [(0.0, 60), (25.0, 35)] {
+            clock.now = clock.now.addingTimeInterval(wait)
             XCTAssertThrowsError(try ask(service)) {
                 XCTAssertTrue($0.localizedDescription.hasPrefix("could not build the code graph: `"), $0.localizedDescription)
-                XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: error: path not found: /x"), $0.localizedDescription)
+                XCTAssertTrue($0.localizedDescription.hasSuffix(" exited 1: error: path not found: /x; it is tried again in \(left) s."), $0.localizedDescription)
             }
         }
         XCTAssertEqual(builds.started.count, 1)
@@ -678,6 +680,50 @@ final class CodeGraphServiceTests: XCTestCase {
         XCTAssertEqual(builds.started.count, 2)
     }
 
+    /// An edit made during the backoff is a new working tree, so it is built at once too.
+    func testAChangedWorkingTreeIsBuiltAtOnceDuringTheBackoff() throws {
+        builds.endsAtOnce = .fails(status: 1, stdout: "", stderr: "boom")
+        let service = codeGraph(git: ScriptedGit(heads: [head], statuses: [" M a.swift"]))
+        XCTAssertThrowsError(try ask(service))
+        XCTAssertThrowsError(try ask(service))
+        XCTAssertEqual(builds.started.count, 1, "the same working tree waits out the backoff")
+
+        try "a longer a.swift".write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
+        builds.endsAtOnce = .succeeds
+        _ = try ask(service)
+        XCTAssertEqual(builds.started.count, 2)
+    }
+
+    /// A failure dated in the future (a clock that was set back) is no reason to wait: the backoff counts forward only.
+    func testAFailureDatedInTheFutureDoesNotHoldTheBackoff() throws {
+        try FileManager.default.createDirectory(at: location().directory, withIntermediateDirectories: true)
+        try CodeGraphFailure(
+            head: head, fingerprint: "", graphifyVersion: "graphify 0.9.125", reason: "left by a clock that ran ahead",
+            failedAt: clock.now.addingTimeInterval(3600)).write(to: location().failure)
+        _ = try ask(codeGraph(git: ScriptedGit(heads: [head])))
+        XCTAssertEqual(builds.started.count, 1)
+    }
+
+    /// A failed build's record that cannot be removed is the error, and the failure is not recorded: it would be
+    /// found again by every call, and each would start the backoff over.
+    func testABuildRecordThatCannotBeRemovedIsTheErrorAndTheFailureIsNotRecorded() throws {
+        builds.endsAtOnce = nil
+        let service = codeGraph(git: ScriptedGit(heads: [head]), buildWait: 0)
+        _ = try ask(service)
+        try builds.finish(.fails(status: 1, stdout: "", stderr: "boom"))
+        let record = location().buildRecord
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: record.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: record.path) }
+
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try ask(service)) {
+                XCTAssertTrue($0.localizedDescription.hasPrefix("could not remove \(record.path)"), $0.localizedDescription)
+            }
+            XCTAssertFalse(exists(location().failure), "the failure is not recorded")
+        }
+        XCTAssertEqual(builds.started.count, 1)
+    }
+
     func testABuildThatExitsCleanlyButWritesNoGraphIsAnError() {
         builds.endsAtOnce = .succeedsWithoutAGraph
         XCTAssertThrowsError(try ask(codeGraph(git: ScriptedGit(heads: [head])))) {
@@ -695,7 +741,7 @@ final class CodeGraphServiceTests: XCTestCase {
 
         XCTAssertThrowsError(try ask(service)) {
             XCTAssertTrue($0.localizedDescription.hasPrefix("could not build the code graph: `GRAPHIFY_BACKEND=none /fake/graphify extract"), $0.localizedDescription)
-            XCTAssertTrue($0.localizedDescription.hasSuffix("stopped before it finished"), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.hasSuffix("stopped before it finished; it is tried again in 60 s."), $0.localizedDescription)
         }
         XCTAssertFalse(exists(staging))
         XCTAssertFalse(exists(location().buildRecord))
@@ -712,7 +758,7 @@ final class CodeGraphServiceTests: XCTestCase {
 
         XCTAssertThrowsError(try ask(service)) {
             XCTAssertTrue($0.localizedDescription.hasPrefix("could not build the code graph: `GRAPHIFY_BACKEND=none /fake/graphify extract"), $0.localizedDescription)
-            XCTAssertTrue($0.localizedDescription.hasSuffix("did not finish within 300 seconds"), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.hasSuffix("did not finish within 300 seconds; it is tried again in 60 s."), $0.localizedDescription)
         }
         XCTAssertEqual(builds.terminated, [builds.pid(ofBuild: 0)])
         XCTAssertFalse(exists(location().buildRecord))

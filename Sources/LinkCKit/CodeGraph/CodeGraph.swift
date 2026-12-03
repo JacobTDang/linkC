@@ -324,7 +324,9 @@ public struct CodeGraph: Sendable {
                 head: subject.head, fingerprint: subject.fingerprint, graphifyVersion: subject.version)
             if standing == .fresh, let sidecar { return .answerable(sidecar, note: "") }
             if running == nil, let failure = try recentFailure(for: subject) {
-                guard standing == .stale, let sidecar else { throw LinkCError.process("could not build the code graph: \(failure.reason)") }
+                guard standing == .stale, let sidecar else {
+                    throw LinkCError.process("could not build the code graph: \(failure.reason); it is tried again in \(secondsLeft(of: failure)) s.")
+                }
                 return .answerable(sidecar, note: failureNote(failure))
             }
             let build = try running ?? startBuild(subject, from: standing == .stale ? subject.location.output : nil)
@@ -334,6 +336,7 @@ public struct CodeGraph: Sendable {
     }
 
     /// The failure on record when it is of this commit and working tree, by this Graphify, and is within the backoff.
+    /// One dated in the future, by a clock that was set back, is not: the backoff counts forward from `failedAt`.
     private func recentFailure(for subject: Subject) throws -> CodeGraphFailure? {
         let failure: CodeGraphFailure
         do {
@@ -345,8 +348,13 @@ public struct CodeGraph: Sendable {
             return nil
         }
         guard failure.head == subject.head, failure.fingerprint == subject.fingerprint, failure.graphifyVersion == subject.version,
-              now().timeIntervalSince(failure.failedAt) < Self.failureBackoff else { return nil }
+              (0..<Self.failureBackoff).contains(now().timeIntervalSince(failure.failedAt)) else { return nil }
         return failure
+    }
+
+    /// The whole seconds before the backoff of `failure` is over.
+    private func secondsLeft(of failure: CodeGraphFailure) -> Int {
+        Int((Self.failureBackoff - now().timeIntervalSince(failure.failedAt)).rounded(.up))
     }
 
     /// What the first line of an answer from a graph that is behind says of the failed rebuild: what happened to
@@ -357,8 +365,7 @@ public struct CodeGraph: Sendable {
             reason = reason[reason.index(after: end)...].trimmingCharacters(in: .whitespaces)
         }
         let shown = reason.count > 160 ? "…" + reason.suffix(160) : reason
-        let seconds = Int((Self.failureBackoff - now().timeIntervalSince(failure.failedAt)).rounded(.up))
-        return " The rebuild failed (\(shown)); it is tried again in \(seconds) s."
+        return " The rebuild failed (\(shown)); it is tried again in \(secondsLeft(of: failure)) s."
     }
 
     private func startBuild(_ subject: Subject, from seed: URL?) throws -> CodeGraphBuildRecord {
@@ -424,12 +431,18 @@ public struct CodeGraph: Sendable {
         return nil
     }
 
-    /// Records why a build made no graph, as of now, and cleans up after it. No build is running then.
+    /// Records why a build made no graph, as of now, and cleans up after it. No build is running then. The build's
+    /// record goes first, and when it cannot be removed that is the error and nothing is recorded: the next call
+    /// would find the same record and its failure again, and start the backoff over each time.
     private func recordFailure(of record: CodeGraphBuildRecord, in location: CodeGraphLocation, _ reason: String) throws -> CodeGraphBuildRecord? {
+        do {
+            try FileManager.default.removeItem(at: location.buildRecord)
+        } catch {
+            throw LinkCError.process("could not remove \(location.buildRecord.path), the record of a build that failed (\(reason)): \(error)")
+        }
         try CodeGraphFailure(
             head: record.head, fingerprint: record.fingerprint, graphifyVersion: record.graphifyVersion, reason: reason, failedAt: now())
             .write(to: location.failure)
-        discard(location.buildRecord)
         discard(location.staging(id: record.id))
         return nil
     }
