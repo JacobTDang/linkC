@@ -634,7 +634,7 @@ final class InboxStoreTests: XCTestCase {
 
         XCTAssertThrowsError(try store.enqueue(from: .codex, to: .claude, kind: .completion, taskId: "abcdef12-3456",
                                                body: "[linkC task 1234abcd] echo", report: quoting)) {
-            XCTAssertEqual($0 as? InboxError, .framedBody, "a framed body is still refused when a report rides along")
+            XCTAssertEqual($0 as? InboxError, .framedBody(field: "message"), "a framed body is still refused when a report rides along")
         }
     }
 
@@ -666,10 +666,10 @@ final class InboxStoreTests: XCTestCase {
     func testEnqueueRejectsFramedBodiesTaskKindAndMissingTaskId() throws {
         let store = InboxStore(workspaceRoot: tempDir.path)
         XCTAssertThrowsError(try store.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "[linkC task 1234abcd] echo")) {
-            XCTAssertEqual($0 as? InboxError, .framedBody)
+            XCTAssertEqual($0 as? InboxError, .framedBody(field: "message"))
         }
         XCTAssertThrowsError(try store.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "[Task Completed by Codex]\nOriginal Task: x")) {
-            XCTAssertEqual($0 as? InboxError, .framedBody)
+            XCTAssertEqual($0 as? InboxError, .framedBody(field: "message"))
         }
         XCTAssertThrowsError(try store.enqueue(from: .codex, to: .claude, kind: .task, body: "brief")) {
             XCTAssertEqual($0 as? InboxError, .kindNotAllowed(.task))

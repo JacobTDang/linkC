@@ -276,7 +276,7 @@ public final class InboxStore: Sendable {
         let forOneKind: [(argument: String, owner: MessageKind, isGiven: Bool)] = [
             ("report", .completion, report != nil),
             ("context", .peerNote, context != nil),
-            ("outputFormat", .peerNote, outputFormat != nil),
+            ("output_format", .peerNote, outputFormat != nil),
             ("fromProject", .peerNote, fromProject != nil),
             ("fromSessionId", .peerNote, fromSessionId != nil),
             ("chainDepth", .peerNote, chainDepth != 0),
@@ -284,9 +284,9 @@ public final class InboxStore: Sendable {
         if let misplaced = forOneKind.first(where: { $0.isGiven && $0.owner != kind }) {
             throw InboxError.argumentNotForKind(argument: misplaced.argument, belongsTo: misplaced.owner, given: kind)
         }
-        guard !LinkCFrame.beginsWithMarker(body) else { throw InboxError.framedBody }
-        let context = try Self.senderField(context)
-        let outputFormat = try Self.senderField(outputFormat)
+        guard !LinkCFrame.beginsWithMarker(body) else { throw InboxError.framedBody(field: "message") }
+        let context = try Self.senderField(context, field: "context")
+        let outputFormat = try Self.senderField(outputFormat, field: "output_format")
 
         let id = UUID().uuidString
         let prompt: String
@@ -501,21 +501,22 @@ public final class InboxStore: Sendable {
 
     /// A sender's optional `context` or `outputFormat` as stored: trimmed, and nil when nothing is left.
     /// Refused when it begins with a linkC frame marker, as a prompt or a message body is, so a pasted
-    /// linkC message cannot become part of another.
-    private static func senderField(_ text: String?) throws -> String? {
+    /// linkC message cannot become part of another. `field` is the name the sender knows it by.
+    private static func senderField(_ text: String?, field: String) throws -> String? {
         guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-        guard !LinkCFrame.beginsWithMarker(trimmed) else { throw InboxError.framedBody }
+        guard !LinkCFrame.beginsWithMarker(trimmed) else { throw InboxError.framedBody(field: field) }
         return trimmed
     }
 
     /// A task's `context` or `outputFormat` as stored: `senderField`, and refused when it is past
-    /// `TaskRecord.briefFieldLimit`.
-    private static func briefField(_ text: String?, named name: String) throws -> String? {
-        guard let field = try senderField(text) else { return nil }
-        guard field.count <= TaskRecord.briefFieldLimit else {
-            throw InboxError.briefFieldTooLong(name: name, count: field.count)
+    /// `TaskRecord.briefFieldLimit`. `field` is the name the sender knows it by; the refusal for its
+    /// length reads it as words ("output format").
+    private static func briefField(_ text: String?, field: String) throws -> String? {
+        guard let stored = try senderField(text, field: field) else { return nil }
+        guard stored.count <= TaskRecord.briefFieldLimit else {
+            throw InboxError.briefFieldTooLong(name: field.replacingOccurrences(of: "_", with: " "), count: stored.count)
         }
-        return field
+        return stored
     }
 
     /// Creates a task with an exclusive lease on `files`. A task with a verification starts in
@@ -545,9 +546,9 @@ public final class InboxStore: Sendable {
         timeout: TimeInterval = 5.0
     ) throws -> TaskRecord {
         guard hop <= 2 else { throw InboxError.hopLimit(hop) }
-        guard !LinkCFrame.beginsWithMarker(prompt) else { throw InboxError.framedBody }
-        let context = try Self.briefField(context, named: "context")
-        let outputFormat = try Self.briefField(outputFormat, named: "output format")
+        guard !LinkCFrame.beginsWithMarker(prompt) else { throw InboxError.framedBody(field: isQuestion ? "question" : "prompt") }
+        let context = try Self.briefField(context, field: "context")
+        let outputFormat = try Self.briefField(outputFormat, field: "output_format")
         if let reason = verification?.validationError { throw InboxError.invalidVerification(reason) }
         if let gate {
             guard let verification else { throw InboxError.invalidVerification("a gate needs a verification") }

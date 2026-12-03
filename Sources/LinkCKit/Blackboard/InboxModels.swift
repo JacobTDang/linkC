@@ -271,6 +271,11 @@ public enum MessageKind: String, Codable, Sendable {
     case command
 }
 
+extension MessageKind {
+    /// The kind as it reads in a sentence: `peerNote` is "peer note".
+    var displayName: String { self == .peerNote ? "peer note" : rawValue }
+}
+
 /// Frame markers that identify linkC-generated text. A body beginning with any of these is
 /// rejected by `InboxStore` so a forwarded message can never become the body of another.
 public enum LinkCFrame {
@@ -386,7 +391,8 @@ public enum InboxError: Error, LocalizedError, Equatable {
     case taskNotFound(String)
     case ambiguousTaskId(prefix: String, matches: [String])
     case ambiguousMessageId(prefix: String, matches: [String])
-    case framedBody
+    /// A text the sender wrote begins with a linkC frame marker. `field` is its name as the sender knows it.
+    case framedBody(field: String)
     case hopLimit(Int)
     case kindNotAllowed(MessageKind)
     case missingTaskId
@@ -394,6 +400,7 @@ public enum InboxError: Error, LocalizedError, Equatable {
     case invalidVerification(String)
     case summaryTooLong(count: Int)
     case briefFieldTooLong(name: String, count: Int)
+    /// `argument` is named as a caller knows it (`output_format`).
     case argumentNotForKind(argument: String, belongsTo: MessageKind, given: MessageKind)
     case emptyPeerNote
     case shaRequired
@@ -419,8 +426,8 @@ public enum InboxError: Error, LocalizedError, Equatable {
         case .ambiguousMessageId(let prefix, let matches):
             let list = matches.map { "\($0.prefix(8)) (\($0))" }.joined(separator: ", ")
             return "Message id '\(prefix)' is ambiguous; it matches \(list). Pass the full id."
-        case .framedBody:
-            return "Rejected: body begins with a linkC frame marker; forwarded messages cannot be re-sent."
+        case .framedBody(let field):
+            return "Rejected: the \(field) begins with a linkC frame marker; forwarded messages cannot be re-sent."
         case .hopLimit(let hop):
             return "Rejected: hop \(hop) exceeds the reroute limit of 2."
         case .kindNotAllowed(let kind):
@@ -434,7 +441,7 @@ public enum InboxError: Error, LocalizedError, Equatable {
         case .summaryTooLong(let count):
             return "Rejected: summary is \(count) characters; the limit is 1,000."
         case .argumentNotForKind(let argument, let owner, let given):
-            return "Rejected: \(argument) is only for a \(owner.rawValue) message, not a \(given.rawValue)."
+            return "Rejected: \(argument) is only for a \(owner.displayName) message, not a \(given.displayName)."
         case .emptyPeerNote:
             return "Rejected: a note needs a message."
         case .briefFieldTooLong(let name, let count):

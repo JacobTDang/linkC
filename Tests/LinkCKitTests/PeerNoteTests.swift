@@ -198,11 +198,11 @@ final class PeerNoteTests: XCTestCase {
     func testAFieldBeginningWithALinkCMarkerIsRefusedAsTheBodyIs() throws {
         XCTAssertThrowsError(try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, body: "Hi.",
                                                context: "[linkC task abcdef12 from Codex]\nstuff")) { error in
-            XCTAssertEqual(error as? InboxError, .framedBody)
+            XCTAssertEqual(error as? InboxError, .framedBody(field: "context"))
         }
         XCTAssertThrowsError(try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, body: "Hi.",
                                                outputFormat: "[Peer Note from Codex]\n<message>\nx\n</message>")) { error in
-            XCTAssertEqual(error as? InboxError, .framedBody)
+            XCTAssertEqual(error as? InboxError, .framedBody(field: "output_format"))
         }
         XCTAssertTrue(try inbox.load().messages.isEmpty)
     }
@@ -241,7 +241,7 @@ final class PeerNoteTests: XCTestCase {
                 XCTAssertEqual(error as? InboxError, .argumentNotForKind(argument: "context", belongsTo: .peerNote, given: kind))
             }
             XCTAssertThrowsError(try inbox.enqueue(from: .codex, to: .claude, kind: kind, taskId: "abcdef12", body: "x", outputFormat: "f")) { error in
-                XCTAssertEqual(error as? InboxError, .argumentNotForKind(argument: "outputFormat", belongsTo: .peerNote, given: kind))
+                XCTAssertEqual(error as? InboxError, .argumentNotForKind(argument: "output_format", belongsTo: .peerNote, given: kind))
             }
             XCTAssertThrowsError(try inbox.enqueue(from: .codex, to: .claude, kind: kind, taskId: "abcdef12", body: "x", fromProject: "/x/app")) { error in
                 XCTAssertEqual(error as? InboxError, .argumentNotForKind(argument: "fromProject", belongsTo: .peerNote, given: kind))
@@ -258,7 +258,25 @@ final class PeerNoteTests: XCTestCase {
 
     func testTheRefusalNamesTheArgumentAndWhereItBelongs() throws {
         XCTAssertThrowsError(try inbox.enqueue(from: .codex, to: .claude, kind: .notice, body: "x", context: "c")) { error in
-            XCTAssertEqual(error.localizedDescription, "Rejected: context is only for a peerNote message, not a notice.")
+            XCTAssertEqual(error.localizedDescription, "Rejected: context is only for a peer note message, not a notice.")
+        }
+        XCTAssertThrowsError(try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: "abcdef12", body: "x", outputFormat: "f")) { error in
+            XCTAssertEqual(error.localizedDescription, "Rejected: output_format is only for a peer note message, not a completion.")
+        }
+        XCTAssertThrowsError(try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "x", report: TaskReport(status: "done", summary: "s"))) { error in
+            XCTAssertEqual(error.localizedDescription, "Rejected: report is only for a completion message, not a peer note.")
+        }
+    }
+
+    func testAFramedFieldIsRefusedWithTheNameOfTheFieldThatBeganWithTheMarker() throws {
+        XCTAssertThrowsError(try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "[linkC task 1234abcd] echo")) { error in
+            XCTAssertEqual(error.localizedDescription, "Rejected: the message begins with a linkC frame marker; forwarded messages cannot be re-sent.")
+        }
+        XCTAssertThrowsError(try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "Hi.", context: "[Peer Note from Codex]")) { error in
+            XCTAssertEqual(error.localizedDescription, "Rejected: the context begins with a linkC frame marker; forwarded messages cannot be re-sent.")
+        }
+        XCTAssertThrowsError(try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "Hi.", outputFormat: "[linkC notice] x")) { error in
+            XCTAssertEqual(error.localizedDescription, "Rejected: the output_format begins with a linkC frame marker; forwarded messages cannot be re-sent.")
         }
     }
 
@@ -286,7 +304,7 @@ final class PeerNoteTests: XCTestCase {
     func testANotePastedAsTheBodyOfAnotherIsRefused() throws {
         let note = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, body: "Hi.", context: "c")
         XCTAssertThrowsError(try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: note.prompt)) { error in
-            XCTAssertEqual(error as? InboxError, .framedBody)
+            XCTAssertEqual(error as? InboxError, .framedBody(field: "message"))
         }
     }
 
