@@ -60,11 +60,7 @@ private struct HeaderBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    TUIStatusGlyph(status: header.status)
-                    Text(" ")
-                }
-                .fixedSize()
+                TUIStatusMark(status: header.status)
                 Text(header.title).fontWeight(.semibold).foregroundStyle(Theme.textPrimary)
                     .lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 6)
@@ -125,11 +121,7 @@ private struct Line: View {
 
     var body: some View {
         let row = HStack(spacing: 0) {
-            HStack(spacing: 0) {
-                TUIStatusGlyph(status: status)
-                Text(" ")
-            }
-            .fixedSize()
+            TUIStatusMark(status: status)
             Text(title).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
                 .layoutPriority(keepsTrailing ? 0 : 1)
             Spacer(minLength: 6)

@@ -24,8 +24,7 @@ struct TabChipFace: View {
         HStack(spacing: 0) {
             HStack(spacing: 0) {
                 if let status {
-                    TUIStatusGlyph(status: status)
-                    Text(" ")
+                    TUIStatusMark(status: status)
                 } else if showsShellMark {
                     Text("$ ").foregroundStyle(Theme.textTertiary)
                 }

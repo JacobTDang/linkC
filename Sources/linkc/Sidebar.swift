@@ -254,9 +254,12 @@ private struct NewMenu: View {
                 Menu(Self.title(of: session)) {
                     Button("Restore") { model.restore(session) }
                         .help("Restore \(session.agentKind.displayName) in \((session.cwd as NSString).abbreviatingWithTildeInPath)")
-                    Divider()
-                    ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
-                        Button("Restore as \(kind.displayName)") { model.restore(session, as: kind) }
+                    let peers = model.preferences.agentModels.enabledPeers
+                    if !peers.isEmpty {
+                        Divider()
+                        ForEach(peers, id: \.self) { kind in
+                            Button("Restore as \(kind.displayName)") { model.restore(session, as: kind) }
+                        }
                     }
                     Divider()
                     Button("Forget") { model.dismiss(session) }
@@ -323,7 +326,7 @@ private struct ProjectGroupView: View {
                 name: project.name,
                 isExpanded: project.isExpanded,
                 wantsYou: project.sessions.filter { $0.status.tone == .attention }.count,
-                hiddenCount: project.rowCount,
+                rowCount: project.rowCount,
                 help: (project.path as NSString).abbreviatingWithTildeInPath,
                 onToggle: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
             ) {
@@ -442,6 +445,8 @@ private struct SessionStatusLabel: View {
 /// A plain terminal in the tree, or among the unfiled ones.
 private struct TerminalTreeRow: View {
     let row: ShellRow
+    /// False for an unfiled terminal, which sits under the `terminals` header instead of a project's name.
+    var underProject = true
     let model: AppModel
 
     var body: some View {
@@ -449,6 +454,7 @@ private struct TerminalTreeRow: View {
         let state = TUIGlyph.terminal(row.state)
         TreeRow(status: .shell, title: row.title,
                 titleTone: isRunning ? Theme.textPrimary : Theme.textSecondary,
+                underProject: underProject,
                 isSelected: model.treeRowIsSelected(row.id),
                 help: isRunning ? "Open \(row.title)" : "View \(row.title)'s last output",
                 action: { model.focus(row.id) }) { hovering in
@@ -496,7 +502,7 @@ private struct UnfiledTerminalsView: View {
                     model.sidebarState.unfile(terminal: id)
                     return true
                 }
-            ForEach(unfiled) { TerminalTreeRow(row: $0, model: model) }
+            ForEach(unfiled) { TerminalTreeRow(row: $0, underProject: false, model: model) }
         }
     }
 }

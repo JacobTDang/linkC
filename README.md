@@ -25,10 +25,11 @@ corner to resize it. To open it from the keyboard, pick a shortcut in **Settings
 
 The left column groups sessions and terminals by project, one line each: a status glyph under the
 project's name, then the title, with no tree lines. A working session's glyph spins and shows no
-clock; any other session shows how long it has been idle, or **rate limited** or **error**. A
-running terminal shows `$` and its title. A collapsed project shows how many rows it hides, or a
-coral ◉ and a count while some session in it needs you. Terminals no project owns sit under
-**terminals**. **attention** appears only while something needs you: it lists, across every
+clock. A session waiting for permission, or whose finished turn you have not seen, shows a coral ◉
+and how long it has waited; a ready or finished one you have seen shows how long it has been idle.
+**starting**, **ended**, **rate limited** and **error** show a word. A running terminal shows `$`
+and its title. A collapsed project shows how many rows it hides, or a coral ◉ and a count while
+some session in it needs you. Terminals no project owns sit under **terminals**. **attention** appears only while something needs you: it lists, across every
 project, the sessions that need you, then errors, then usage limits; click a row to go to that
 session. The inspector shows a session's model and what it is doing. At the foot of the column,
 **+ new** opens the New session screen and starts an agent: **New session…**, **Continue last…**
@@ -46,7 +47,7 @@ The original session keeps running. Sessions and terminals that end are listed u
 
 ![A Claude Code session in its terminal, next to the project sidebar](docs/images/session.png)
 
-The inspector sits beside the terminal. With a session selected it shows that session's status;
+The inspector sits beside the terminal. With a session selected it shows that session's status, model and what it is doing;
 its **context**, how full it is and when the prompt cache goes cold; its agent's **usage**, one
 meter per plan window; its **tasks**; and **in this repo**, the agent cards of every session in that
 session's repo, its worktrees included, one line each with what needs you first. Click a row to go

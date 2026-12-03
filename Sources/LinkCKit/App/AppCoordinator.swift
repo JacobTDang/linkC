@@ -1001,7 +1001,7 @@ public final class AppCoordinator {
         /// A hook event reported it ended.
         case reportedEnded
         /// linkC closed it before it reached the user, such as a handoff whose memo could not be
-        /// written: it leaves no card under Earlier.
+        /// written: it leaves nothing to restore.
         case abandoned
     }
 
@@ -1044,7 +1044,7 @@ public final class AppCoordinator {
         if wasWorker || end == .abandoned {
             // A worker was linkC's, not the user's: its report is in the task record. A session
             // abandoned before it reached the user was never theirs either. Neither leaves
-            // anything under Earlier.
+            // anything to restore.
             manifest.remove(linkcId: sessionId)
         } else {
             // The session ended or was stopped — keep its manifest entry but stamp it, so it
@@ -1580,7 +1580,7 @@ public final class AppCoordinator {
 
     /// Brings back the sessions that were live when linkC last quit — each on its own
     /// conversation, never two on one (see `RelaunchPlan`). Entries that lose a contest for a
-    /// conversation go under Earlier; workers that no longer hold a task are dropped.
+    /// conversation stay restorable sessions; workers that no longer hold a task are dropped.
     public func restoreActiveSessions() {
         let active = manifest.entries.filter { $0.wasActiveOnQuit || $0.endedAt == nil }
         let plan = RelaunchPlan.make(entries: active, workersHoldingTasks: workersHoldingOpenTasks(active))
@@ -1604,7 +1604,7 @@ public final class AppCoordinator {
                     NSLog("[linkC] relaunch: %@ could not restart — %@", r.title, String(describing: error))
                     // A worker that never came back holds nothing for the user to restore by
                     // hand — its report is already in the task record (see `dismiss`/idle close).
-                    // Only the user's own entry stays under Earlier.
+                    // Only the user's own entry stays restorable.
                     if r.isWorker { manifest.remove(linkcId: r.linkcId) } else { manifest.upsert(r) }
                 }
             } else {

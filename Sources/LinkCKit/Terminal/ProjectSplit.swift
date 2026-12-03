@@ -3,7 +3,7 @@ import Foundation
 /// A project's split: the terminals shown together in its Split tab, in grid order, which one has the
 /// keyboard, and the sizes of its panes once the user has resized them. Members are linkC terminal ids
 /// (session ids or shell terminal ids) and are the project's live terminals: one that ends drops out. A
-/// session linkC relaunches at start-up keeps its id and so rejoins; one restored later from Earlier is a
+/// session linkC relaunches at start-up keeps its id and so rejoins; one restored later from `+ new` > Restore earlier is a
 /// new session, not in the split. The sizes belong to positions: a member moving keeps them, and a
 /// terminal joining or leaving evens the grid out. Pure value type.
 public struct ProjectSplit: Codable, Equatable, Sendable {

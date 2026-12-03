@@ -2,12 +2,15 @@ import LinkCKit
 import SwiftUI
 
 /// One row under a project: status glyph, title and its trailing content, indented so the glyph sits
-/// under the first letter of the project's name. Only the glyph and text are the row's button; `trailing`
-/// sits beside it, so a hover control there never also runs the row's action.
+/// under the first letter of the project's name, or, with `underProject` false, of its section's title.
+/// Only the glyph and text are the row's button; `trailing` sits beside it, so a hover control there
+/// never also runs the row's action.
 struct TreeRow<Trailing: View>: View {
     let status: TUIStatus
     let title: String
     var titleTone: Color = Theme.textPrimary
+    /// A project's name sits after its `▾ `; a plain section's title, which has none, sits at the inset.
+    var underProject = true
     let isSelected: Bool
     var help: String? = nil
     let action: () -> Void
@@ -19,11 +22,7 @@ struct TreeRow<Trailing: View>: View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 0) {
-                    HStack(spacing: 0) {
-                        TUIStatusGlyph(status: status)
-                        Text(" ")
-                    }
-                    .fixedSize()
+                    TUIStatusMark(status: status)
                     Text(title).foregroundStyle(titleTone).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 6)
                 }
@@ -33,8 +32,8 @@ struct TreeRow<Trailing: View>: View {
             trailing(hovering).fixedSize()
         }
         .font(Theme.mono())
-        // The project header's own inset, then its `▾ `: the glyph lands under the name's first letter.
-        .padding(.leading, 6 + 2 * Theme.cellWidth)
+        // The header's own inset, then a project's `▾ `: the glyph lands under the title's first letter.
+        .padding(.leading, TUISectionHeader.horizontalInset + (underProject ? 2 * Theme.cellWidth : 0))
         .padding(.trailing, 6)
         .padding(.vertical, 2)
         .tuiRow(selected: isSelected, hovering: hovering)
@@ -50,7 +49,7 @@ struct ProjectHeaderRow<Actions: View>: View {
     let isExpanded: Bool
     let wantsYou: Int
     /// The sessions and terminals under it: counted only while it is collapsed.
-    let hiddenCount: Int
+    let rowCount: Int
     var help: String? = nil
     let onToggle: () -> Void
     @ViewBuilder let actions: () -> Actions
@@ -69,10 +68,14 @@ struct ProjectHeaderRow<Actions: View>: View {
             }
             .buttonStyle(.plain)
             if hovering { actions() }
-            if wantsYou > 0 {
-                Text(" \(TUIStatus.needsYou.glyph) \(wantsYou)").foregroundStyle(Theme.attention).monospacedDigit()
-            } else if !isExpanded, hiddenCount > 0 {
-                Text(" \(hiddenCount)").foregroundStyle(Theme.textTertiary).monospacedDigit()
+            switch ProjectHeaderTrailing.of(wantsYou: wantsYou, rowCount: rowCount, isExpanded: isExpanded) {
+            case .wantsYou(let count):
+                Text(" \(TUIStatus.needsYou.glyph) \(count)").foregroundStyle(Theme.attention).monospacedDigit()
+            case .hidden(let count):
+                Text(" \(count)").foregroundStyle(Theme.textTertiary).monospacedDigit()
+                    .accessibilityLabel("\(count) hidden")
+            case .none:
+                EmptyView()
             }
         }
         .font(Theme.mono())
