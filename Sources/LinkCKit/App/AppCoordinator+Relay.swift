@@ -1344,7 +1344,7 @@ extension AppCoordinator {
         try inboxStore.adjudicateAndNotify(taskId: task.id, verdict: .notRun(reason: reason), notifyBody: "failed — \(reason)", timeout: timeout)
     }
 
-    /// Records the verdict and sends the delegator its one line. A task that ended while its run
+    /// Records the verdict and sends the delegator its outcome message. A task that ended while its run
     /// was in flight rejects the transition; the verdict is logged and dropped.
     func finishVerification(of task: TaskRecord, verdict: Verdict, workspacePath: String) {
         let norm = ProjectPath.canonical(workspacePath)

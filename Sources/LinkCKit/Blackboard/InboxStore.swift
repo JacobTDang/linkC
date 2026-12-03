@@ -864,9 +864,9 @@ public final class InboxStore: Sendable {
 
     // MARK: - Combined transition + notify
 
-    /// Expires a task and enqueues the delegator's one-line outcome as a single locked write.
+    /// Expires a task and enqueues the delegator's outcome message as a single locked write.
     /// See `transitionAndNotify` — a lock timeout here can no longer land the state change while
-    /// losing the line, the way two separate calls could.
+    /// losing the message, the way two separate calls could.
     public func expireTaskAndNotify(taskId: String, reason: String, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         try transitionAndNotify(taskId: taskId, timeout: timeout, target: { _ in .expired }, mutate: { task in
             task.cancelReason = reason
@@ -874,7 +874,7 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Fails a task and enqueues the delegator's one-line outcome as a single locked write.
+    /// Fails a task and enqueues the delegator's outcome message as a single locked write.
     public func failTaskAndNotify(taskId: String, reason: String, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         try transitionAndNotify(taskId: taskId, timeout: timeout, target: { task in
             guard task.state == .delivered || task.state == .started || task.state == .queued else {
@@ -887,7 +887,7 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Records a gate verdict and enqueues the delegator's one-line outcome as a single locked
+    /// Records a gate verdict and enqueues the delegator's outcome message as a single locked
     /// write.
     public func resolveGateAndNotify(taskId: String, verdict: Verdict, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         let next: TaskState = verdict.passed ? .queued : .cancelled
@@ -905,7 +905,7 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Records linkC's verdict on a verified task and enqueues the delegator's one-line outcome
+    /// Records linkC's verdict on a verified task and enqueues the delegator's outcome message
     /// as a single locked write.
     public func adjudicateAndNotify(taskId: String, verdict: Verdict, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         let next: TaskState = verdict.passed ? .done : .failed
@@ -919,8 +919,8 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Settles an unverified task on the worker's word and enqueues the delegator's one-line
-    /// outcome as a single locked write.
+    /// Settles an unverified task on the worker's word and enqueues the delegator's outcome
+    /// message as a single locked write.
     public func acceptUnverifiedAndNotify(taskId: String, notifyBody: String, timeout: TimeInterval = 5.0) throws {
         try transitionAndNotify(taskId: taskId, timeout: timeout, target: { task in
             let next: TaskState = task.report?.status == "done" ? .done : .failed
@@ -932,10 +932,11 @@ public final class InboxStore: Sendable {
         }, notifyBody: notifyBody)
     }
 
-    /// Transitions a task and appends the delegator's one-line completion message under the
+    /// Transitions a task and appends the delegator's completion message (the `notifyBody` outcome
+    /// line, with the worker's summary under it when the task has a report) under the
     /// *same* locked write. The relay used to make this transition, then separately call
-    /// `enqueue` to send the delegator's line — two lock acquisitions, so a timeout on the
-    /// second one could drop the line even though the state change it describes had already
+    /// `enqueue` to send the delegator's message — two lock acquisitions, so a timeout on the
+    /// second one could drop the message even though the state change it describes had already
     /// committed, with nothing left to retry it (the task was already closed). Folding both into
     /// one `withFileLock` call removes that window: either the whole write lands, or neither
     /// half does and the task stays in its prior (open) state, so the next tick retries the
