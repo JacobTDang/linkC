@@ -1148,7 +1148,7 @@ public final class MCPServer: Sendable {
                         if msg.rerouteCount > 0 {
                             text += "- **Reroute Count:** \(msg.rerouteCount)\n"
                         }
-                        text += "- **Content:** \(msg.prompt.prefix(200))\n\n"
+                        text += "- **Content:** \(LinkCFrame.preview(msg.prompt).prefix(200))\n\n"
                     }
                 }
 
@@ -1156,7 +1156,7 @@ public final class MCPServer: Sendable {
                 if !history.isEmpty {
                     text += "## Message History (\(history.count))\n"
                     for msg in history.suffix(10) {
-                        text += "- [\(msg.status.rawValue)] \(msg.fromAgent.displayName) → \(msg.toAgent.displayName): \(msg.prompt.prefix(40))...\n"
+                        text += "- [\(msg.status.rawValue)] \(msg.fromAgent.displayName) → \(msg.toAgent.displayName): \(LinkCFrame.preview(msg.prompt).prefix(40))...\n"
                     }
                 }
 

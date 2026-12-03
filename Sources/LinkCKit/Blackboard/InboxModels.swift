@@ -335,6 +335,42 @@ public enum LinkCFrame {
         return body.isEmpty ? marker : "\(marker)\n\(body)"
     }
 
+    /// A composed prompt as one line for people to read, in the inbox listing and on the dashboard: the marker
+    /// line and what the sender or worker wrote, without linkC's own structure. A line that is only the opening
+    /// or closing tag of one of its blocks is left out, as are the contents of the `<context>` and
+    /// `<instructions>` blocks (background and rules, not the message), and what is left has its whitespace
+    /// and newlines collapsed to single spaces.
+    public static func preview(_ prompt: String) -> String {
+        var closing: String?  // the tag that ends the `<context>` or `<instructions>` block being skipped
+        var kept: [String] = []
+        for line in prompt.split(separator: "\n", omittingEmptySubsequences: false) {
+            let tag = blockTag(on: line.trimmingCharacters(in: .whitespaces))
+            if let skipUntil = closing {
+                if tag == skipUntil { closing = nil }
+                continue
+            }
+            switch tag {
+            case "<context>": closing = "</context>"
+            case "<instructions>": closing = "</instructions>"
+            case nil: kept.append(String(line))
+            default: break
+            }
+        }
+        return kept.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// `line` as a block tag with its attribute dropped (`<report from="codex">` is `<report>`) when it is
+    /// nothing but the opening or closing tag of a block linkC writes; nil for any other line.
+    private static func blockTag(on line: String) -> String? {
+        guard line.hasPrefix("<"), line.hasSuffix(">") else { return nil }
+        var name = Substring(line.dropFirst().dropLast())
+        let isClosing = name.hasPrefix("/")
+        if isClosing { name = name.dropFirst() }
+        if !isClosing, name.hasPrefix("report from=\""), name.hasSuffix("\"") { name = "report" }
+        guard ["context", "instructions", "task", "output_format", "report", "message"].contains(name) else { return nil }
+        return isClosing ? "</\(name)>" : "<\(name)>"
+    }
+
     /// The result pasted into a delegator: the marker line, then the worker's summary in a `<report>` block
     /// when it left one. Every completion line is built here, so the shape lives in one place. `worker` is
     /// the agent that wrote the report. No report, or one with a blank summary, stays one line. The summary

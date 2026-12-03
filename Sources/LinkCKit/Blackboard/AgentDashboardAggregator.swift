@@ -44,11 +44,12 @@ public struct AgentDashboardAggregator: Sendable {
 
             if isCompletion {
                 itemTitle = "\(msg.fromAgent.displayName) completed task for \(msg.toAgent.displayName)"
-                // Strip the linkC frame so the body is just the assignee's report.
-                if let bracket = msg.prompt.firstIndex(of: "]") {
-                    itemBody = String(msg.prompt[msg.prompt.index(after: bracket)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                // Strip the linkC marker so the body is the outcome and the assignee's report, on one line.
+                let preview = LinkCFrame.preview(msg.prompt)
+                if let bracket = preview.firstIndex(of: "]") {
+                    itemBody = String(preview[preview.index(after: bracket)...]).trimmingCharacters(in: .whitespacesAndNewlines)
                 } else {
-                    itemBody = msg.prompt
+                    itemBody = preview
                 }
                 completedCounts[msg.fromAgent, default: 0] += 1
                 let msgTime = msg.deliveredAt ?? msg.createdAt
@@ -63,7 +64,7 @@ public struct AgentDashboardAggregator: Sendable {
                 }
             } else {
                 itemTitle = "\(msg.fromAgent.displayName) delegated task to \(msg.toAgent.displayName)"
-                itemBody = msg.prompt
+                itemBody = LinkCFrame.preview(msg.prompt)
             }
 
             let assignee = isCompletion ? msg.fromAgent : msg.toAgent
