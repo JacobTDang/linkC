@@ -170,6 +170,7 @@ hand off work and share context with each other:
 | `linkc_get_board`, `linkc_edit_board` | Read or edit the Board, or a detail board. The `detail` step creates a component's detail board; the `column` step adds, changes or removes a table column. `linkc_get_board` with `project` reads another project's Board. |
 | `linkc_get_models`, `linkc_switch_model` | List the models each agent offers (with the tier using each, agy's quota pool and the active limits), or change one. With `task_id`, `linkc_switch_model` changes the worker holding that task. |
 | `linkc_get_usage_status` | Show the usage each agent has left. |
+| `linkc_code_graph` | Ask a local graph of the project's code where something is defined, what calls it, how two parts connect, or what a change affects. Listed only while **Settings > Code graph (Graphify)** is on and Graphify is installed. |
 
 linkC delivers tasks and messages by typing them into the receiving agent's terminal — every
 message queued for one agent goes in as a single paste. A task can carry a model tier (light,
@@ -242,6 +243,25 @@ answer or report comes back to the session that sent it, so the reading happens 
 project and only a short answer reaches the asker. Cross-project messages are at most 2,000
 characters, a back-and-forth stops after 10 replies, and the other project's Board and notes can be
 read but not changed.
+
+### Code graph
+
+`linkc_code_graph` answers "where is this defined", "what calls it", "how do these two connect" and
+"what does a change affect" from a graph of the project's code, so an agent reads the files the graph
+names instead of searching for them. In a small test it cut uncached input tokens by about a quarter on
+code-exploration questions.
+
+It is off by default. linkC does not install Graphify: run `uv tool install "graphifyy[mcp]"`, then turn on
+**Settings > Code graph (Graphify)**, which says whether it found `graphify` (in your `PATH`, `~/.local/bin`,
+`/opt/homebrew/bin` or `/usr/local/bin`). Without it, agents are not offered the tool. Graphify reads the code
+with tree-sitter on your Mac: no API key, and nothing leaves it.
+
+Graphs are kept in `~/Library/Caches/linkC/graphs/`, one folder per project folder (each worktree has its
+own), and nothing is written into the repository. A call builds the graph when it is missing or the commit or
+working tree has changed since, and a call made while a build runs waits for it. A build that fails is an
+error, never an answer from the old graph. The project must be in a git repository. Every answer starts with
+the commit the graph covers and how old it is: edits made after that are not in it, and it can miss some
+callers, so confirm with a search before changing a signature.
 
 ### Opening an agent from a terminal
 
