@@ -11,6 +11,7 @@ struct PanelView: View {
     let model: AppModel
 
     @Environment(\.displayScale) private var displayScale
+    @State private var projectListKey = ProjectListKey()
 
     var body: some View {
         Group {
@@ -71,6 +72,10 @@ struct PanelView: View {
                     .onChange(of: columns.inspectorFits) { _, fits in
                         if fits { model.inspectorOverlayOpen = false }
                     }
+                    .background(WindowReader { projectListKey.window = $0 })
+                    .onChange(of: columns.stacked, initial: true) { _, stacked in projectListKey.stacked = stacked }
+                    .onAppear { projectListKey.start(for: model) }
+                    .onDisappear { projectListKey.stop() }
                 }
             }
         }

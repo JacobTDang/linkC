@@ -23,7 +23,7 @@ struct ProjectTabStrip: View {
             if let onBack {
                 TUITextButton(label: "«", help: "Back", action: onBack)
             } else if let onExpandLeft {
-                TUITextButton(label: "»", help: "Show the project list", action: onExpandLeft)
+                TUITextButton(label: "»", help: ProjectListShortcut.showHelp, action: onExpandLeft)
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {

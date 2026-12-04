@@ -139,7 +139,7 @@ struct Sidebar: View {
                     .allowsHitTesting(false)
                 Spacer()
                 if isSplit, model.leftColumnCanFold {
-                    TUITextButton(label: "«", help: "Hide the project list") {
+                    TUITextButton(label: "«", help: ProjectListShortcut.hideHelp) {
                         model.preferences.leftColumnCollapsed = true
                     }
                 }
