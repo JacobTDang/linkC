@@ -29,7 +29,10 @@ extension AppCoordinator {
         }
         let closable = WorkerReaper.closable(
             sessions: workers, tasks: tasks, lastTypedAt: lastInjectionAt,
-            subagents: { [usageTracker] in usageTracker?.runningSubagents($0.id) ?? 0 }, now: now())
+            subagents: { [usageTracker] in usageTracker?.runningSubagents($0.id) ?? 0 },
+            subagentsEndedAt: Dictionary(uniqueKeysWithValues: workers.compactMap { worker in
+                usageTracker?.subagentsEndedAt(worker.id).map { (worker.id, $0) }
+            }), now: now())
         for id in closable {
             // Only typing into a worker clears `isWorker`, so a worker the user opens or watches
             // stays a worker; the reaper still never closes the one on screen.

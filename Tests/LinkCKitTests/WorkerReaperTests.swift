@@ -27,14 +27,16 @@ final class WorkerReaperTests: XCTestCase {
     }
 
     /// `typed` is when linkC last typed into each session, in seconds before `now`.
-    /// `subagents` is how many each session runs now, by id.
+    /// `subagents` is how many each session runs now, by id; `subagentsEnded` is when each one's last
+    /// subagent ended, in seconds before `now`.
     private func closable(
         _ sessions: [Session], tasks: [TaskRecord] = [], typed: [String: TimeInterval] = [:],
-        subagents: [String: Int] = [:]
+        subagents: [String: Int] = [:], subagentsEnded: [String: TimeInterval] = [:]
     ) -> [String] {
         WorkerReaper.closable(
             sessions: sessions, tasks: tasks, lastTypedAt: typed.mapValues { now.addingTimeInterval(-$0) },
-            subagents: { subagents[$0.id] ?? 0 }, now: now)
+            subagents: { subagents[$0.id] ?? 0 },
+            subagentsEndedAt: subagentsEnded.mapValues { now.addingTimeInterval(-$0) }, now: now)
     }
 
     // MARK: - The idle backstop
@@ -70,6 +72,40 @@ final class WorkerReaperTests: XCTestCase {
         let worker = session("W", .finished, idleFor: 2)
         XCTAssertEqual(closable([worker], tasks: tasks, subagents: ["W": 1]), [])
         XCTAssertEqual(closable([worker], tasks: tasks, subagents: ["W": 0]), ["W"])
+    }
+
+    /// A worker usually resumes its own turn right after its subagents finish, so a sweep landing in
+    /// that gap must not reap it: its idle time counts from the moment the count reached zero, however
+    /// long it sat before, and it gets the full grace again.
+    func testAWorkerWhoseSubagentsJustEndedGetsTheFullIdleGraceFromThatMoment() {
+        let worker = session("W", .finished, idleFor: 60)
+        XCTAssertEqual(closable([worker], subagents: ["W": 2]), [], "two running: kept")
+        XCTAssertEqual(closable([worker], subagents: ["W": 0], subagentsEnded: ["W": 1]), [], "just dropped to zero: kept")
+        XCTAssertEqual(closable([worker], subagents: ["W": 0], subagentsEnded: ["W": 9 * 60]), [], "9 minutes after the drop: kept")
+        XCTAssertEqual(closable([worker], subagents: ["W": 0], subagentsEnded: ["W": 10 * 60]), ["W"], "the grace has run out from the drop")
+    }
+
+    /// The completion grace counts from the drop too: a worker whose task ended long ago is not closed a
+    /// moment after its subagents did.
+    func testTheCompletionGraceCountsFromTheDropToo() {
+        let tasks = [task(.done, assignee: "W", endedAgo: 600)]
+        let worker = session("W", .finished, idleFor: 5)
+        XCTAssertEqual(closable([worker], tasks: tasks, subagentsEnded: ["W": 30]), [])
+        XCTAssertEqual(closable([worker], tasks: tasks, subagentsEnded: ["W": 60]), ["W"])
+    }
+
+    /// An ordinary idle worker keeps today's timing, whatever else is known: no drop, another worker's
+    /// drop, or a drop from before its own turn ended.
+    func testAnOrdinaryIdleWorkerKeepsItsTiming() {
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 10)]), ["W"])
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 9)]), [])
+        let both = [session("W", .finished, idleFor: 10), session("X", .finished, idleFor: 10)]
+        XCTAssertEqual(closable(both, subagentsEnded: ["X": 1]), ["W"], "another worker's drop keeps nothing")
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 10)], subagentsEnded: ["W": 5 * 3600]), ["W"],
+                       "a drop from before its own turn ended counts for nothing")
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 9)], subagentsEnded: ["W": 5 * 3600]), [])
+        let tasks = [task(.done, assignee: "W", endedAgo: 120)]
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 2)], tasks: tasks, subagentsEnded: ["W": 5 * 3600]), ["W"])
     }
 
     /// The count is the worker's own: another worker's subagents keep nothing.

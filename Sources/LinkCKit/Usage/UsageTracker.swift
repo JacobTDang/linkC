@@ -178,6 +178,14 @@ public final class UsageTracker {
         sessionAgents(sessionId).count { $0.isRunning }
     }
 
+    /// When the session's last subagent ended, or nil while one still runs or none ever ran: the moment
+    /// `runningSubagents` reached zero. The worker reaper counts a worker's idle time from it.
+    public func subagentsEndedAt(_ sessionId: String) -> Date? {
+        let runs = sessionAgents(sessionId)
+        guard !runs.contains(where: \.isRunning) else { return nil }
+        return runs.compactMap(\.endedAt).max()
+    }
+
     /// The turn-boundary reset for ALL per-turn transient state: still-running agent runs
     /// are ended (anything "running" past a turn boundary is a phantom) and the current
     /// activity is cleared (a new prompt must never open showing the last turn's action).

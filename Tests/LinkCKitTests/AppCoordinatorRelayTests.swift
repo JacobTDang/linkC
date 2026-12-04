@@ -4077,7 +4077,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
     }
 
     /// A worker whose own turn ended while a subagent still runs is not idle: the reaper keeps it past
-    /// the grace, and closes it once the count is back to zero.
+    /// the grace, and once the count is back to zero it gets the full grace again from that moment.
     @MainActor
     func testAWorkerWhoseSubagentsStillRunIsNotReapedUntilTheyEnd() throws {
         let ws = (tempDir.path as NSString).standardizingPath
@@ -4106,10 +4106,19 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
         XCTAssertNotNil(coordinator.store.session(id: worker.id), "a subagent still runs: not idle, not closed")
 
-        tracker.sweepAgents(worker.id)
+        // The count goes to zero: a worker that has sat idle for 11 minutes starts its grace over from here.
+        tracker.sweepAgents(worker.id, at: clock.now())
         XCTAssertEqual(tracker.runningSubagents(worker.id), 0)
         coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
-        XCTAssertNil(coordinator.store.session(id: worker.id), "no subagent left and past the grace: closed as before")
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "its subagents just ended: the full grace again")
+
+        clock.set(clock.now().addingTimeInterval(9 * 60))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "9 minutes after the drop: still inside the grace")
+
+        clock.set(clock.now().addingTimeInterval(61))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNil(coordinator.store.session(id: worker.id), "the grace has run out from the drop: closed")
         XCTAssertNotNil(coordinator.store.session(id: mine.id))
     }
 

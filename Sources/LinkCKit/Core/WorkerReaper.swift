@@ -30,9 +30,14 @@ public enum WorkerReaper {
     /// `lastTypedAt` is when linkC last typed into each session. linkC types only into a session
     /// that reads as idle, and the reading lags what it typed, so text typed in after the task
     /// ended (a peer note the worker may be acting on) keeps the worker from the completion rule
-    /// and restarts the backstop's clock. `subagents` is how many a session runs now.
+    /// and restarts the backstop's clock.
+    ///
+    /// `subagents` is how many a session runs now, and `subagentsEndedAt` when each session's last one
+    /// ended. A worker usually resumes its own turn right after its subagents finish, so its idle time
+    /// counts from that moment, however long it sat before: both graces start over at the drop.
     public static func closable(
-        sessions: [Session], tasks: [TaskRecord], lastTypedAt: [String: Date], subagents: (Session) -> Int, now: Date
+        sessions: [Session], tasks: [TaskRecord], lastTypedAt: [String: Date], subagents: (Session) -> Int,
+        subagentsEndedAt: [String: Date], now: Date
     ) -> [String] {
         let open = tasks.filter { $0.state.isOpen }
         let holders = Set(open.compactMap(\.assigneeSessionId)).union(open.compactMap(\.fromSessionId))
@@ -43,11 +48,12 @@ public enum WorkerReaper {
                 guard session.isWorker, !holders.contains(session.id),
                       isIdle(session, subagents: subagents(session)) else { return false }
                 let typed = lastTypedAt[session.id]
-                let idleSince = max(session.stateChangedAt, typed ?? .distantPast)
+                let dropped = subagentsEndedAt[session.id] ?? .distantPast
+                let idleSince = max(session.stateChangedAt, typed ?? .distantPast, dropped)
                 if now.timeIntervalSince(idleSince) >= idleGrace { return true }
                 guard let ended = lastEnded[session.id] else { return false }
                 if let typed, typed > ended { return false }
-                guard now.timeIntervalSince(max(ended, session.stateChangedAt)) >= completionGrace else { return false }
+                guard now.timeIntervalSince(max(ended, session.stateChangedAt, dropped)) >= completionGrace else { return false }
                 return !unassigned.contains { session.canCarry($0) }
             }
             .map(\.id)

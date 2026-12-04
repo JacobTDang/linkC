@@ -392,6 +392,56 @@ final class UsageTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.runningSubagents("L7"), 0, "a swept run no longer counts")
     }
 
+    /// When the last subagent ended, for the worker reaper's idle clock: nil while one runs or none ever did.
+    func testSubagentsEndedAtIsWhenTheLastOneEnded() throws {
+        let path = dir.appendingPathComponent("proj-a/ended.jsonl").path
+        func spawn(_ id: String) -> String {
+            """
+            {"type":"assistant","timestamp":"2026-07-23T04:00:00Z","message":{"content":[{"type":"tool_use","id":"\(id)","name":"Agent","input":{"description":"job","subagent_type":"Explore"}}]}}
+            """ + "\n"
+        }
+        func done(_ id: String, at time: String) -> String {
+            """
+            {"type":"user","timestamp":"2026-07-23T\(time)Z","message":{"content":"<task-notification>\\n<tool-use-id>\(id)</tool-use-id>\\n<result>ok</result>"}}
+            """ + "\n"
+        }
+        try (spawn("toolu_A") + spawn("toolu_B")).data(using: .utf8)!.write(to: URL(fileURLWithPath: path))
+
+        let tracker = UsageTracker()
+        XCTAssertNil(tracker.subagentsEndedAt("L8"), "nothing is known of the session")
+        tracker.bind(sessionId: "L8", transcriptPath: path)
+        tracker.refreshSession("L8")
+        XCTAssertNil(tracker.subagentsEndedAt("L8"), "two still run")
+
+        let handle = FileHandle(forWritingAtPath: path)!
+        try handle.seekToEnd()
+        try handle.write(contentsOf: done("toolu_A", at: "04:05:00").data(using: .utf8)!)
+        tracker.refreshSession("L8")
+        XCTAssertNil(tracker.subagentsEndedAt("L8"), "one still runs")
+
+        try handle.write(contentsOf: done("toolu_B", at: "04:09:00").data(using: .utf8)!)
+        try handle.close()
+        tracker.refreshSession("L8")
+        XCTAssertEqual(tracker.runningSubagents("L8"), 0)
+        let ended = try XCTUnwrap(tracker.subagentsEndedAt("L8"))
+        XCTAssertEqual(ended, try Date("2026-07-23T04:09:00Z", strategy: .iso8601), "the last one's end, not the first's")
+    }
+
+    func testASweepEndsTheRunsAtTheSweepTime() throws {
+        let path = dir.appendingPathComponent("proj-a/swept.jsonl").path
+        let spawn = """
+        {"type":"assistant","timestamp":"2026-07-23T04:00:00Z","message":{"content":[{"type":"tool_use","id":"toolu_S","name":"Agent","input":{"description":"job","subagent_type":"Explore"}}]}}
+
+        """
+        try spawn.data(using: .utf8)!.write(to: URL(fileURLWithPath: path))
+        let tracker = UsageTracker()
+        tracker.bind(sessionId: "L6", transcriptPath: path)
+        tracker.refreshSession("L6")
+        let sweptAt = Date(timeIntervalSince1970: 2_000_000_000)
+        tracker.sweepAgents("L6", at: sweptAt)
+        XCTAssertEqual(tracker.subagentsEndedAt("L6"), sweptAt)
+    }
+
     /// A subscript write to an Observation-tracked dictionary notifies observers even when
     /// the value is equal. An unchanged refresh must not re-write accumulators, assemblers,
     /// activities, or titles, so open views observing them do not invalidate.
