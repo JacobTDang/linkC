@@ -131,6 +131,7 @@ struct Sidebar: View {
     var isSplit: Bool
 
     @State private var inspectingWorkspace: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // The block's retry words read what is not observable (inbox files, the rate-limit clock); the
@@ -153,6 +154,8 @@ struct Sidebar: View {
             .padding(.bottom, 2)
             .background(WindowDragHandle().ignoresSafeArea(edges: .top))
             AttentionBlockView(block: attention) { model.focus($0) }
+                // Above the tree, which moves under it as the block comes and goes.
+                .zIndex(1)
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     // Observable state re-renders this on its own; the signal covers what is not
@@ -181,6 +184,10 @@ struct Sidebar: View {
                 ScreensMenu(model: model)
             }
         }
+        // The column's layout eases only when the block appears or goes: the tree follows it. Every other
+        // change, a row added to the block, a count, the tree, does not animate. With Reduce Motion the
+        // tree does not move by ease; the block alone fades.
+        .animation(reduceMotion ? nil : .easeOut(duration: AttentionBlock.slideDuration), value: attention.isShown)
         .sheet(isPresented: Binding(
             get: { inspectingWorkspace != nil },
             set: { if !$0 { inspectingWorkspace = nil } }

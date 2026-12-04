@@ -25,7 +25,7 @@ public struct AttentionBlock: Equatable, Sendable {
     /// Whether the block is on screen: only while something wants you.
     public var isShown: Bool { !items.isEmpty }
 
-    /// The header's dim words on the right: how many sessions want you.
+    /// The header's qualifier, on its right: how many sessions want you.
     public var qualifier: String { String(items.count) }
 
     /// The rows in view at once: all of them up to `maxVisibleRows`.

@@ -89,6 +89,9 @@ struct ProjectHeaderRow<Actions: View>: View {
 
 /// One attention entry: glyph, title, the project dim when it fits whole, and a limit's retry on the right.
 struct AttentionRow: View {
+    /// The row's padding above and below its text; the attention block sizes its rows by it.
+    static let verticalPadding: CGFloat = 2
+
     let item: AttentionItem
     let action: () -> Void
 
@@ -114,7 +117,7 @@ struct AttentionRow: View {
             }
             .font(Theme.mono())
             .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.vertical, Self.verticalPadding)
             .tuiRow(selected: false, hovering: hovering)
         }
         .buttonStyle(.plain)

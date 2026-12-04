@@ -5,37 +5,45 @@ import SwiftUI
 /// The attention block, pinned under the column's title row: a box in the UI blue with a faint blue wash,
 /// the `attention` header with how many want you, and one `AttentionRow` each. Nothing at all while
 /// nothing does. The block, and each row in it, slides in from the right edge and back out; with Reduce
-/// Motion on it only fades. The animation is scoped to this view, keyed on the items, so nothing else in
-/// the column eases because of it.
+/// Motion on it only fades. The box slides without fading, so it stays opaque over the tree moving under
+/// it. The caller eases the column when the block appears or goes, keyed on `isShown`; this view eases
+/// its rows, keyed on the items, so a row added to a block that stays shown does not ease the column.
 struct AttentionBlockView: View {
     let block: AttentionBlock
     let onOpen: (String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// A row's height: the body font's line plus the row's own 2pt above and below. Fixed so the block's
-    /// cap is a whole number of rows.
+    /// A row's height: the body font's line plus the row's own padding above and below. Fixed so the
+    /// block's cap is a whole number of rows.
     static let rowHeight: CGFloat = {
         let font = NSFont.monospacedSystemFont(ofSize: Theme.bodySize, weight: .regular)
-        return ceil(NSLayoutManager().defaultLineHeight(for: font)) + 4
+        return ceil(NSLayoutManager().defaultLineHeight(for: font)) + 2 * AttentionRow.verticalPadding
     }()
-
-    /// The wash inside the box.
-    private static let wash = Theme.ui.opacity(0.1)
 
     var body: some View {
         VStack(spacing: 0) {
             if block.isShown {
-                box.transition(entrance)
+                box.transition(boxEntrance)
             }
         }
-        .animation(.easeOut(duration: AttentionBlock.slideDuration), value: block.items.map(\.id))
+        // Under Reduce Motion the caller eases nothing, and this is what fades the block.
+        .animation(.easeOut(duration: AttentionBlock.slideDuration), value: block.isShown)
         .frame(maxWidth: .infinity)
         // A slide stays inside the column's width; it never paints over the pane beside it.
         .mask(Rectangle().padding(.vertical, -400))
     }
 
-    private var entrance: AnyTransition {
+    /// The box slides in and out opaque, or with Reduce Motion fades.
+    private var boxEntrance: AnyTransition {
+        switch AttentionBlock.entrance(reduceMotion: reduceMotion) {
+        case .slide: return .move(edge: .trailing)
+        case .fade: return .opacity
+        }
+    }
+
+    /// A row slides in and out fading, or with Reduce Motion only fades.
+    private var rowEntrance: AnyTransition {
         switch AttentionBlock.entrance(reduceMotion: reduceMotion) {
         case .slide: return .move(edge: .trailing).combined(with: .opacity)
         case .fade: return .opacity
@@ -50,14 +58,17 @@ struct AttentionBlockView: View {
                     ForEach(block.items) { item in
                         AttentionRow(item: item) { onOpen(item.id) }
                             .frame(height: Self.rowHeight)
-                            .transition(entrance)
+                            .transition(rowEntrance)
                     }
                 }
+                .animation(.easeOut(duration: AttentionBlock.slideDuration), value: block.items.map(\.id))
             }
             .frame(height: Self.rowHeight * CGFloat(block.visibleRowCount))
         }
         .padding(1)
-        .background(Self.wash)
+        .background(Theme.uiWash)
+        // Opaque under the wash: the tree moving past it never shows through.
+        .background(Theme.surface)
         .overlay(Rectangle().strokeBorder(Theme.ui, lineWidth: 1))
         .padding(.horizontal, TUISectionHeader.horizontalInset)
         .padding(.top, 6)
