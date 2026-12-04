@@ -46,6 +46,9 @@ The original session keeps running. Sessions and terminals that end are listed u
 **Restore earlier**: restore one, restore a session as another agent, forget it, or choose
 **Restore all**. Quitting linkC asks first if anything is still running, and quitting stops it.
 
+⌥E hides and shows the left column, as its **«** and the tab row's **»** do, while linkC's panel is key
+and a project's tab row is showing; a text field or an app tab's web page keeps the key.
+
 ![A Claude Code session in its terminal, next to the project sidebar](docs/images/session.png)
 
 The inspector sits beside the terminal. With a session selected it shows that session's status,
