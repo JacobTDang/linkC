@@ -6,11 +6,11 @@ final class SessionAttentionTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_000_000)
 
     private func status(
-        _ state: SessionState, lastSeen: Date? = nil, onScreen: Bool = false, rateLimited: Bool = false
+        _ state: SessionState, lastSeen: Date? = nil, onScreen: Bool = false, rateLimited: Bool = false, subagents: Int = 0
     ) -> SessionRowStatus {
         SessionAttention.status(
             state: state, stateChangedAt: t0, turnStartedAt: t0.addingTimeInterval(-60), lastSeen: lastSeen,
-            onScreen: onScreen, rateLimited: rateLimited, now: t0.addingTimeInterval(240))
+            onScreen: onScreen, rateLimited: rateLimited, subagents: subagents, now: t0.addingTimeInterval(240))
     }
 
     func testEachStateReadsAsTheSpecTableSays() {
@@ -52,15 +52,66 @@ final class SessionAttentionTests: XCTestCase {
         XCTAssertFalse(SessionRowStatus(text: "", tone: .quiet).isCoral)
     }
 
+    /// A session whose own turn ended while its subagents still run reads as working: the working tone
+    /// (so the row's glyph, the project's dot and every count read it as at work), and "N subagents"
+    /// where the idle age would be.
+    func testATurnThatEndedWithSubagentsRunningReadsAsWorkingAndSaysHowMany() {
+        let t240 = t0.addingTimeInterval(240)
+        for state in [SessionState.ready, .finished, .waitingIdle] {
+            XCTAssertEqual(status(state, subagents: 2),
+                           SessionRowStatus(format: .fixed("2 subagents"), tone: .working, marker: .none, now: t240), "\(state)")
+            XCTAssertEqual(status(state, subagents: 1).text, "1 subagent", "\(state)")
+        }
+        // The unseen coral dot of a finished turn waits behind the subagents, even for a turn nobody has seen.
+        XCTAssertFalse(status(.finished, subagents: 2).isCoral)
+        XCTAssertFalse(status(.waitingIdle, lastSeen: nil, onScreen: false, subagents: 2).isCoral)
+    }
+
+    /// The same session with no subagents running reads as its own state again, in both directions.
+    func testTheSubagentsFinishingHandsTheRowBackToItsOwnState() {
+        let t240 = t0.addingTimeInterval(240)
+        XCTAssertEqual(status(.ready, subagents: 3).tone, .working)
+        XCTAssertEqual(status(.ready, subagents: 0), SessionRowStatus(format: .age(prefix: "", since: t0), tone: .quiet, marker: .none, now: t240))
+        XCTAssertEqual(status(.finished, subagents: 3).tone, .working)
+        XCTAssertEqual(status(.finished, subagents: 0), SessionRowStatus(format: .age(prefix: "", since: t0), tone: .attention, marker: .dot, now: t240),
+                       "a finished turn nobody has seen is coral again once its subagents are done")
+        XCTAssertEqual(status(.finished, lastSeen: t0, subagents: 0).tone, .quiet)
+    }
+
+    /// A permission wait or an error comes first, and a turn that works reads as itself.
+    func testAPermissionWaitAnErrorAndAWorkingTurnReadAsThemselvesWithSubagents() {
+        let t240 = t0.addingTimeInterval(240)
+        XCTAssertEqual(status(.waitingPermission, subagents: 2),
+                       SessionRowStatus(format: .age(prefix: "", since: t0), tone: .attention, marker: .pingDot, now: t240))
+        XCTAssertEqual(status(.error, subagents: 2), SessionRowStatus(format: .fixed("error"), tone: .error, marker: .none, now: t240))
+        XCTAssertEqual(status(.error, rateLimited: true, subagents: 2),
+                       SessionRowStatus(format: .fixed("rate limited"), tone: .error, marker: .none, now: t240, isRateLimited: true))
+        XCTAssertEqual(status(.working, subagents: 2),
+                       SessionRowStatus(format: .elapsed(since: t0.addingTimeInterval(-60)), tone: .working, marker: .none, now: t240),
+                       "a turn that works keeps its own clock; the subagents do not change it")
+        XCTAssertEqual(status(.ended, subagents: 2), SessionRowStatus(format: .fixed("ended"), tone: .quiet, marker: .none, now: t240))
+        XCTAssertEqual(status(.starting, subagents: 2), SessionRowStatus(format: .fixed("starting"), tone: .quiet, marker: .none, now: t240),
+                       "a freshly restored session reads starting, not working")
+    }
+
+    /// The instance form, which the app calls, takes the count from its caller and follows the same rule.
+    func testTheSessionFormReadsTheSameRuleFromTheRunningCount() {
+        let attention = SessionAttention()
+        let finished = Session(id: "s1", cwd: "/p", title: "p", state: .finished, stateChangedAt: t0)
+        let now = t0.addingTimeInterval(60)
+        XCTAssertEqual(attention.status(for: finished, onScreen: false, rateLimited: false, subagents: 2, now: now).text, "2 subagents")
+        XCTAssertTrue(attention.status(for: finished, onScreen: false, rateLimited: false, subagents: 0, now: now).isCoral)
+    }
+
     func testMarkSeenClearsTheCurrentStateAndANewStateStartsUnseen() {
         let attention = SessionAttention()
         var s = Session(id: "s1", cwd: "/p", title: "p", state: .finished, stateChangedAt: t0)
         let now = t0.addingTimeInterval(60)
-        XCTAssertTrue(attention.status(for: s, onScreen: false, rateLimited: false, now: now).isCoral)
+        XCTAssertTrue(attention.status(for: s, onScreen: false, rateLimited: false, subagents: 0, now: now).isCoral)
         attention.markSeen(s, at: t0.addingTimeInterval(30))
-        XCTAssertFalse(attention.status(for: s, onScreen: false, rateLimited: false, now: now).isCoral)
+        XCTAssertFalse(attention.status(for: s, onScreen: false, rateLimited: false, subagents: 0, now: now).isCoral)
         s.stateChangedAt = t0.addingTimeInterval(90)   // finished again, a later turn
-        XCTAssertTrue(attention.status(for: s, onScreen: false, rateLimited: false, now: t0.addingTimeInterval(120)).isCoral)
+        XCTAssertTrue(attention.status(for: s, onScreen: false, rateLimited: false, subagents: 0, now: t0.addingTimeInterval(120)).isCoral)
     }
 
     func testMarkSeenWritesOncePerState() {
@@ -88,20 +139,20 @@ final class SessionAttentionTests: XCTestCase {
         let nudged = SessionReducer.apply(
             HookEvent(kind: .notificationIdle, linkcSessionId: "s1", claudeSessionId: "c1", cwd: "/p"),
             to: finished, now: t0.addingTimeInterval(60)).session
-        XCTAssertFalse(attention.status(for: nudged, onScreen: false, rateLimited: false,
+        XCTAssertFalse(attention.status(for: nudged, onScreen: false, rateLimited: false, subagents: 0,
                                         now: t0.addingTimeInterval(90)).isCoral)
     }
 
     func testStatusTextRendersAccuratelyAtGivenNow() {
         let readyStatus = SessionAttention.status(
-            state: .ready, stateChangedAt: t0, turnStartedAt: t0, lastSeen: nil, onScreen: false, rateLimited: false, now: t0
+            state: .ready, stateChangedAt: t0, turnStartedAt: t0, lastSeen: nil, onScreen: false, rateLimited: false, subagents: 0, now: t0
         )
         XCTAssertEqual(readyStatus.text(now: t0.addingTimeInterval(15)), "15s")
         XCTAssertEqual(readyStatus.text(now: t0.addingTimeInterval(125)), "2m")
         XCTAssertEqual(readyStatus.text(now: t0.addingTimeInterval(7200)), "2h")
 
         let permStatus = SessionAttention.status(
-            state: .waitingPermission, stateChangedAt: t0, turnStartedAt: t0, lastSeen: nil, onScreen: false, rateLimited: false, now: t0
+            state: .waitingPermission, stateChangedAt: t0, turnStartedAt: t0, lastSeen: nil, onScreen: false, rateLimited: false, subagents: 0, now: t0
         )
         XCTAssertEqual(permStatus.text(now: t0.addingTimeInterval(30)), "30s")
         XCTAssertEqual(permStatus.text(now: t0.addingTimeInterval(240)), "4m")
@@ -165,7 +216,7 @@ final class SessionAttentionTests: XCTestCase {
     func testAnUnchangedAgeStatusIsEqualAtEveryLaterTime() {
         func idle(at offset: TimeInterval) -> SessionRowStatus {
             SessionAttention.status(
-                state: .ready, stateChangedAt: t0, turnStartedAt: t0, lastSeen: nil, onScreen: false, rateLimited: false,
+                state: .ready, stateChangedAt: t0, turnStartedAt: t0, lastSeen: nil, onScreen: false, rateLimited: false, subagents: 0,
                 now: t0.addingTimeInterval(offset))
         }
         XCTAssertNotEqual(idle(at: 59).text, idle(at: 60).text, "the derived text does move with the clock")
@@ -213,7 +264,7 @@ final class SessionAttentionTests: XCTestCase {
         XCTAssertEqual(session.state, .working)
         XCTAssertEqual(session.turnStartedAt, t0.addingTimeInterval(10))
         let now = t0.addingTimeInterval(195)
-        XCTAssertEqual(SessionAttention().status(for: session, onScreen: false, rateLimited: false, now: now).text(now: now),
+        XCTAssertEqual(SessionAttention().status(for: session, onScreen: false, rateLimited: false, subagents: 0, now: now).text(now: now),
                        "3m 05s")
 
         apply(.stop, at: 200)

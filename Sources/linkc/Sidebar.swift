@@ -412,8 +412,8 @@ private struct SessionTreeRow: View {
     }
 }
 
-/// The state words on a session row's right: an age that ticks, or a fixed word. A working session says
-/// nothing: its spinner does.
+/// The state words on a session row's right: an age that ticks, or a fixed word, which for a session held
+/// at work by subagents is how many. A session whose own turn works says nothing: its spinner does.
 private struct SessionStatusLabel: View {
     let status: SessionRowStatus
 

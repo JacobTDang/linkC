@@ -3,14 +3,12 @@ import XCTest
 
 final class SidebarModelTests: XCTestCase {
     private func input(
-        _ id: String, cwd: String, agent: AgentKind = .claude,
-        tone: SessionRowStatus.Tone = .quiet, subagents: Bool = false
+        _ id: String, cwd: String, agent: AgentKind = .claude, tone: SessionRowStatus.Tone = .quiet
     ) -> SidebarModel.Input {
         SidebarModel.Input(
             session: Session(id: id, cwd: cwd, title: URL(fileURLWithPath: cwd).lastPathComponent, agentKind: agent),
             title: "title-\(id)",
-            status: SessionRowStatus(text: "text-\(id)", tone: tone),
-            hasRunningSubagents: subagents)
+            status: SessionRowStatus(text: "text-\(id)", tone: tone))
     }
 
     private func build(
@@ -37,13 +35,12 @@ final class SidebarModelTests: XCTestCase {
     }
 
     func testOneSessionsDotFollowsTheSameRule() {
-        func dot(_ tone: SessionRowStatus.Tone, subagents: Bool = false) -> ProjectDot {
-            SidebarModel.dot(status: SessionRowStatus(text: "", tone: tone), hasRunningSubagents: subagents)
+        func dot(_ tone: SessionRowStatus.Tone) -> ProjectDot {
+            SidebarModel.dot(status: SessionRowStatus(text: "", tone: tone))
         }
         XCTAssertEqual(dot(.attention), .attention)
         XCTAssertEqual(dot(.error), .attention)
         XCTAssertEqual(dot(.working), .working)
-        XCTAssertEqual(dot(.quiet, subagents: true), .working)
         XCTAssertEqual(dot(.quiet), .none)
     }
 
@@ -52,7 +49,6 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(dot([input("1", cwd: "/p", tone: .working), input("2", cwd: "/p", tone: .attention)]), .attention)
         XCTAssertEqual(dot([input("1", cwd: "/p", tone: .error)]), .attention)
         XCTAssertEqual(dot([input("1", cwd: "/p", tone: .working)]), .working)
-        XCTAssertEqual(dot([input("1", cwd: "/p", subagents: true)]), .working)
         XCTAssertEqual(dot([input("1", cwd: "/p")]), .none)
     }
 
@@ -188,10 +184,61 @@ final class SidebarModelTests: XCTestCase {
 
     func testASessionRowCarriesItsState() throws {
         let session = Session(id: "s1", cwd: "/repo", title: "Claude", state: .working, agentKind: .claude)
-        let input = SidebarModel.Input(session: session, title: "Claude",
-                                       status: SessionRowStatus(text: "1m", tone: .working), hasRunningSubagents: false)
+        let input = SidebarModel.Input(session: session, title: "Claude", status: SessionRowStatus(text: "1m", tone: .working))
         let row = try XCTUnwrap(SidebarModel.projects(inputs: [input], order: [], expandOverrides: [:], selectedId: nil)
             .projects.first?.sessions.first)
         XCTAssertEqual(row.state, .working)
+    }
+
+    // MARK: - A session whose subagents still run
+
+    private let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+    /// The project of one session in `state`, built the way the app builds it: the session's status from the
+    /// attention rule, given how many subagents run.
+    private func project(_ state: SessionState, subagents: Int, lastSeen: Date? = nil) -> SidebarProject {
+        let session = Session(id: "s1", cwd: "/repo", title: "Claude", state: state, stateChangedAt: t0)
+        let status = SessionAttention.status(
+            state: state, stateChangedAt: t0, turnStartedAt: t0, lastSeen: lastSeen, onScreen: false, rateLimited: false,
+            subagents: subagents, now: t0.addingTimeInterval(26 * 3600))
+        let input = SidebarModel.Input(session: session, title: "Claude", status: status)
+        return SidebarModel.projects(inputs: [input], order: [], expandOverrides: [:], selectedId: nil).projects[0]
+    }
+
+    private func row(_ state: SessionState, subagents: Int, lastSeen: Date? = nil) -> SidebarSessionRow {
+        project(state, subagents: subagents, lastSeen: lastSeen).sessions[0]
+    }
+
+    private func dot(_ state: SessionState, subagents: Int, lastSeen: Date? = nil) -> ProjectDot {
+        project(state, subagents: subagents, lastSeen: lastSeen).dot
+    }
+
+    /// The tree row of a session that finished but runs subagents draws the working glyph and says how many,
+    /// where it would otherwise read the idle age ("○ Claude 26h").
+    func testARowWithRunningSubagentsDrawsTheWorkingGlyphAndSaysHowMany() {
+        let idle = row(.finished, subagents: 0, lastSeen: t0)
+        XCTAssertEqual(TUIGlyph.session(state: idle.state, tone: idle.status.tone, limited: false), .idle)
+        XCTAssertEqual(idle.status.text, "26h")
+
+        let working = row(.finished, subagents: 2, lastSeen: t0)
+        XCTAssertEqual(TUIGlyph.session(state: working.state, tone: working.status.tone, limited: false), .working)
+        XCTAssertEqual(working.status.text, "2 subagents")
+    }
+
+    /// The project's dot follows the row, in both directions: the subagents finishing puts it back.
+    func testAProjectsDotIsWorkingWhileItsSessionsSubagentsRunAndIdleAfter() {
+        XCTAssertEqual(dot(.finished, subagents: 2, lastSeen: t0), .working)
+        XCTAssertEqual(dot(.ready, subagents: 1), .working)
+        XCTAssertEqual(dot(.finished, subagents: 0, lastSeen: t0), .none)
+        XCTAssertEqual(dot(.ready, subagents: 0), .none)
+    }
+
+    /// A permission wait or an error still colors the dot coral, and so does a finished turn nobody has seen
+    /// once its subagents are gone; while they run the session is at work.
+    func testWhatNeedsYouKeepsTheProjectsDotCoral() {
+        XCTAssertEqual(dot(.waitingPermission, subagents: 2), .attention)
+        XCTAssertEqual(dot(.error, subagents: 2), .attention)
+        XCTAssertEqual(dot(.finished, subagents: 2), .working)
+        XCTAssertEqual(dot(.finished, subagents: 0), .attention)
     }
 }

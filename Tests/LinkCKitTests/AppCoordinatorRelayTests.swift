@@ -4076,6 +4076,213 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertNotNil(coordinator.store.session(id: mine.id), "the user's session is never closed")
     }
 
+    // MARK: - A worker's subagents hold it at work only while they show signs of life
+
+    /// A worker whose transcript spawns one subagent, `toolu_W`, at `spawnedAt`; with `writtenAt`, the
+    /// subagent has its own transcript, last written then.
+    private func workerTranscript(spawnedAt: Date, subagentWrittenAt writtenAt: Date? = nil) throws -> URL {
+        let transcript = tempDir.appendingPathComponent("worker-transcript.jsonl")
+        try """
+        {"type":"assistant","timestamp":"\(spawnedAt.formatted(.iso8601))","message":{"content":[{"type":"tool_use","id":"toolu_W","name":"Agent","input":{"description":"Map the code","subagent_type":"Explore"}}]}}
+
+        """.write(to: transcript, atomically: true, encoding: .utf8)
+        if let writtenAt {
+            let folder = tempDir.appendingPathComponent("worker-transcript/subagents")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try #"{"agentType":"Explore","toolUseId":"toolu_W"}"#
+                .write(to: folder.appendingPathComponent("agent-w.meta.json"), atomically: true, encoding: .utf8)
+            try "\n".write(to: folder.appendingPathComponent("agent-w.jsonl"), atomically: true, encoding: .utf8)
+            try subagentWrote(at: writtenAt)
+        }
+        return transcript
+    }
+
+    /// The subagent's own transcript grows: its last write is at `date`.
+    private func subagentWrote(at date: Date) throws {
+        try FileManager.default.setAttributes(
+            [.modificationDate: date],
+            ofItemAtPath: tempDir.appendingPathComponent("worker-transcript/subagents/agent-w.jsonl").path)
+    }
+
+    /// A clock on a whole second, so the spawn timestamps (whole seconds) and the clock agree.
+    private func wholeSecondClock() -> ControllableClock {
+        ControllableClock(Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)))
+    }
+
+    /// A worker whose own turn ended while a subagent still runs is not idle: the reaper keeps it past
+    /// the grace, and once the count is back to zero it gets the full grace again from that moment.
+    @MainActor
+    func testAWorkerWhoseSubagentsStillRunIsNotReapedUntilTheyEnd() throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = wholeSecondClock()
+        let start = clock.now()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let transcript = try workerTranscript(spawnedAt: start, subagentWrittenAt: start)
+        let tracker = UsageTracker()
+        coordinator.usageTracker = tracker
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true)
+        let mine = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        tracker.bind(sessionId: worker.id, transcriptPath: transcript.path)
+        tracker.refreshSession(worker.id)
+        XCTAssertEqual(tracker.runningSubagents(worker.id, now: start), 1)
+
+        // Its subagent was still writing a minute ago.
+        clock.set(start.addingTimeInterval(11 * 60))
+        try subagentWrote(at: clock.now().addingTimeInterval(-60))
+        tracker.refreshSession(worker.id)
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "a subagent still runs: not idle, not closed")
+
+        // The count goes to zero: a worker that has sat idle for 11 minutes starts its grace over from here.
+        tracker.sweepAgents(worker.id, at: clock.now())
+        XCTAssertEqual(tracker.runningSubagents(worker.id, now: clock.now()), 0)
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "its subagents just ended: the full grace again")
+
+        clock.set(clock.now().addingTimeInterval(9 * 60))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "9 minutes after the drop: still inside the grace")
+
+        clock.set(clock.now().addingTimeInterval(61))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNil(coordinator.store.session(id: worker.id), "the grace has run out from the drop: closed")
+        XCTAssertNotNil(coordinator.store.session(id: mine.id))
+    }
+
+    /// A spawn that never completes (a crashed subagent, or a resumed transcript with an unmatched spawn)
+    /// and has no transcript of its own holds the worker for ten minutes after its spawn; then the
+    /// worker is reaped on the normal grace counted from that moment, not from when it went idle.
+    @MainActor
+    func testAWorkerWhoseSubagentNeverCompletesIsReapedOnTheGraceFromWhenItsRunWentStale() throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = wholeSecondClock()
+        let start = clock.now()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let transcript = try workerTranscript(spawnedAt: start)
+        let tracker = UsageTracker()
+        coordinator.usageTracker = tracker
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true)
+        _ = try coordinator.newSession(cwd: ws, agent: .codex)  // on screen, so the worker is not
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        tracker.bind(sessionId: worker.id, transcriptPath: transcript.path)
+        tracker.refreshSession(worker.id)
+
+        clock.set(start.addingTimeInterval(9 * 60))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "spawned 9 minutes ago: it still holds the worker")
+
+        clock.set(start.addingTimeInterval(11 * 60))
+        XCTAssertEqual(tracker.runningSubagents(worker.id, now: clock.now()), 0, "no completion and no transcript for over ten minutes")
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "the grace counts from the moment it went stale, at 10 minutes")
+
+        clock.set(start.addingTimeInterval(20 * 60 - 1))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "a second short of the grace from the moment it went stale")
+
+        clock.set(start.addingTimeInterval(20 * 60))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNil(coordinator.store.session(id: worker.id), "the normal grace has passed since it went stale: closed")
+    }
+
+    /// A run whose own transcript keeps growing keeps holding the worker however long ago it spawned;
+    /// once the transcript stops growing the run goes stale ten minutes later and the grace starts then.
+    @MainActor
+    func testAWorkerWhoseSubagentTranscriptKeepsGrowingIsKeptThenReapedOnceItStops() throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = wholeSecondClock()
+        let start = clock.now()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let transcript = try workerTranscript(spawnedAt: start, subagentWrittenAt: start)
+        let tracker = UsageTracker()
+        coordinator.usageTracker = tracker
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true)
+        _ = try coordinator.newSession(cwd: ws, agent: .codex)  // on screen, so the worker is not
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        tracker.bind(sessionId: worker.id, transcriptPath: transcript.path)
+        tracker.refreshSession(worker.id)
+
+        for minutes in [5.0, 12, 18, 25] {
+            clock.set(start.addingTimeInterval(minutes * 60))
+            try subagentWrote(at: clock.now().addingTimeInterval(-30))
+            tracker.refreshSession(worker.id)
+            coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+            XCTAssertNotNil(coordinator.store.session(id: worker.id), "still writing at minute \(minutes): kept")
+        }
+
+        // Its last write was at minute 24.5; it goes stale at 34.5, and the grace runs to 44.5.
+        clock.set(start.addingTimeInterval(34 * 60))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "ten minutes not yet passed since its last write")
+
+        clock.set(start.addingTimeInterval(35 * 60))
+        XCTAssertEqual(tracker.runningSubagents(worker.id, now: clock.now()), 0)
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "gone stale a moment ago: the grace has just begun")
+
+        clock.set(start.addingTimeInterval(45 * 60))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNil(coordinator.store.session(id: worker.id), "the grace has passed since it went stale: closed")
+    }
+
+    /// The delegator's request is decided with the worker's real subagent count: refused while one runs,
+    /// and granted once the count is back to zero and the grace has passed.
+    @MainActor
+    func testTheDelegatorsCloseRequestIsRefusedWhileASubagentRunsThenGranted() throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = wholeSecondClock()
+        let start = clock.now()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let tracker = UsageTracker()
+        coordinator.usageTracker = tracker
+        let (worker, mine, task) = try workerWithRequest(coordinator, inbox: inbox, by: .delegator)
+        let transcript = try workerTranscript(spawnedAt: start, subagentWrittenAt: start)
+        tracker.bind(sessionId: worker.id, transcriptPath: transcript.path)
+        tracker.refreshSession(worker.id)
+        XCTAssertEqual(tracker.runningSubagents(worker.id, now: start), 1)
+
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "a worker running a subagent is not closed for the delegator")
+        let refusal = try XCTUnwrap(closeRequest(inbox, task).refusal)
+        XCTAssertTrue(refusal.contains("not idle"), refusal)
+        XCTAssertTrue(refusal.contains("still running 1 subagent"), refusal)
+
+        // The subagent ends, and the delegator asks again once the grace has passed.
+        tracker.sweepAgents(worker.id, at: clock.now())
+        clock.set(start.addingTimeInterval(11 * 60))
+        XCTAssertEqual(tracker.runningSubagents(worker.id, now: clock.now()), 0)
+        _ = try inbox.requestClose(taskId: task.id, by: .delegator)
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertNil(coordinator.store.session(id: worker.id), "no subagent runs now: closed")
+        XCTAssertNotNil(coordinator.store.session(id: mine.id))
+        let granted = try closeRequest(inbox, task)
+        XCTAssertNotNil(granted.closedAt)
+        XCTAssertNil(granted.refusal)
+    }
+
     /// A worker can land on screen without ever being adopted — a relaunch, or the fallback that
     /// hands the selection to the newest terminal when the one on screen closes. If the user is
     /// looking at it (typing into it, even), the idle reaper must never close it out from under
@@ -5240,7 +5447,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.store.updateState(id: session.id, to: .finished)
         let transcript = tempDir.appendingPathComponent("t.jsonl")
         let spawn = """
-        {"type":"assistant","timestamp":"2026-07-23T04:00:00Z","message":{"content":[\
+        {"type":"assistant","timestamp":"\(Date().formatted(.iso8601))","message":{"content":[\
         {"type":"tool_use","id":"toolu_A","name":"Agent",\
         "input":{"description":"Survey","subagent_type":"Explore","prompt":"..."}}]}}
         """

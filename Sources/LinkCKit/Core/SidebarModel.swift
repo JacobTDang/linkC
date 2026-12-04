@@ -44,13 +44,11 @@ public enum SidebarModel {
         public let session: Session
         public let title: String
         public let status: SessionRowStatus
-        public let hasRunningSubagents: Bool
 
-        public init(session: Session, title: String, status: SessionRowStatus, hasRunningSubagents: Bool) {
+        public init(session: Session, title: String, status: SessionRowStatus) {
             self.session = session
             self.title = title
             self.status = status
-            self.hasRunningSubagents = hasRunningSubagents
         }
     }
 
@@ -122,15 +120,15 @@ public enum SidebarModel {
     }
 
     static func dot(for rows: [Input]) -> ProjectDot {
-        let dots = rows.map { dot(status: $0.status, hasRunningSubagents: $0.hasRunningSubagents) }
+        let dots = rows.map { dot(status: $0.status) }
         if dots.contains(.attention) { return .attention }
         return dots.contains(.working) ? .working : .none
     }
 
     /// One session's dot, by the rule a project's dot is built from: coral when it wants you, teal
-    /// when it is working or has a running subagent, none when idle.
-    public static func dot(status: SessionRowStatus, hasRunningSubagents: Bool) -> ProjectDot {
+    /// when its row says it works (its own turn, or the subagents it runs), none when idle.
+    public static func dot(status: SessionRowStatus) -> ProjectDot {
         if status.isCoral { return .attention }
-        return status.tone == .working || hasRunningSubagents ? .working : .none
+        return status.tone == .working ? .working : .none
     }
 }

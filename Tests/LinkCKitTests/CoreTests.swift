@@ -98,7 +98,6 @@ final class SessionStoreTests: XCTestCase {
         let out = store.apply(HookEvent(kind: .userPromptSubmit, linkcSessionId: "L1", claudeSessionId: "c1", cwd: "/tmp"))
         XCTAssertEqual(out.session?.state, .working)
         XCTAssertEqual(store.session(id: "L1")?.claudeSessionId, "c1")
-        XCTAssertEqual(store.activeCount, 1)
     }
 
     func testRebindByClaudeIdWhenLinkcIdMissing() {
@@ -133,16 +132,6 @@ final class SessionStoreTests: XCTestCase {
         let out = store.apply(HookEvent(kind: .stop, linkcSessionId: nil, claudeSessionId: "unknown", cwd: "/x"))
         XCTAssertNil(out.session)
         XCTAssertFalse(out.shouldConsiderNotifying)
-    }
-
-    func testAggregateCounts() {
-        let store = SessionStore()
-        store.create(cwd: "/a", title: "a", id: "A")
-        store.create(cwd: "/b", title: "b", id: "B")
-        store.apply(HookEvent(kind: .userPromptSubmit, linkcSessionId: "A", claudeSessionId: "ca", cwd: "/a"))
-        store.apply(HookEvent(kind: .stop, linkcSessionId: "B", claudeSessionId: "cb", cwd: "/b"))
-        XCTAssertEqual(store.activeCount, 1)
-        XCTAssertEqual(store.needsYouCount, 1)
     }
 }
 

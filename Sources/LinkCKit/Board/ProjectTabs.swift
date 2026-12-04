@@ -13,7 +13,7 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
     public let id: String
     public let kind: Kind
     public let title: String
-    /// Mid-turn: closing it asks first.
+    /// At work, in its own turn or through subagents it started: closing it asks first.
     public let isWorking: Bool
 
     public init(id: String, kind: Kind, title: String, isWorking: Bool) {
@@ -49,13 +49,13 @@ public enum ProjectTabs {
     }
 
     /// The Board, then the Split when `split` holds two or more live terminals, then the project's agent sessions, then its terminals, then its open apps — each in the order they were opened. `titles` holds live
-    /// session titles, which win over the stored ones.
+    /// session titles, which win over the stored ones. `subagents` is how many a session runs now.
     ///
     /// - Precondition: Each `Session.cwd` is canonicalized upon creation (`Session.init`), so comparing
     ///   `session.cwd == folder` avoids per-session path normalization syscalls on every tab evaluation.
     public static func tabs(
         project path: String, sessions: [Session], shells: [ShellRow], filed: [String: String] = [:], titles: [String: String],
-        openApps: [OpenApp] = [], split: ProjectSplit? = nil
+        openApps: [OpenApp] = [], split: ProjectSplit? = nil, subagents: (Session) -> Int = { _ in 0 }
     ) -> [ProjectTab] {
         let folder = standardized(path)
         var tabs = [ProjectTab(id: boardID(canonical: folder), kind: .board, title: "Board", isWorking: false)]
@@ -63,7 +63,7 @@ public enum ProjectTabs {
             tabs.append(ProjectTab(
                 id: session.id, kind: .agent(session.agentKind),
                 title: titles[session.id] ?? session.title,
-                isWorking: session.state.bucket == .active))
+                isWorking: SessionWork.of(state: session.state, subagents: subagents(session)).isAtWork))
         }
         for shell in shells {
             if TerminalFiling.project(forTerminal: shell.id, cwd: shell.cwd, filed: filed, projects: [folder]) == folder {

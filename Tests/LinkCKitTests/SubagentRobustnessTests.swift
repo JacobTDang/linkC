@@ -110,8 +110,9 @@ final class SubagentRobustnessTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let transcriptFile = tempDir.appendingPathComponent("transcript.jsonl")
+        // Spawned just now: a spawn older than `UsageTracker.subagentStaleAfter` no longer counts as in flight.
         let spawnLine = """
-        {"type":"assistant","timestamp":"2026-07-23T04:00:00Z","message":{"content":[\
+        {"type":"assistant","timestamp":"\(Date().formatted(.iso8601))","message":{"content":[\
         {"type":"tool_use","id":"toolu_sub_flight","name":"invoke_subagent",\
         "input":{"prompt":"Active in-flight subagent work","subagent_type":"Explore"}}]}}
         """

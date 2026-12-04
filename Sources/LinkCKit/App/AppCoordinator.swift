@@ -842,8 +842,8 @@ public final class AppCoordinator {
         let titles = sessionTitles?() ?? [:]
         let projects = KnownProjectsPublisher.projects(sidebar: sidebar, mcpFolders: mcpFolders, sessions: store.sessions,
                                                        action: { [sessionAction] in sessionAction?($0) },
-                                                       subagents: { [usageTracker] session in
-                                                           usageTracker?.sessionAgents(session.id).filter(\.isRunning).count ?? 0
+                                                       subagents: { [usageTracker, at = now()] session in
+                                                           usageTracker?.runningSubagents(session.id, now: at) ?? 0
                                                        },
                                                        liveModel: { [sessionStatuses] in sessionStatuses.status(for: $0.id)?.modelId },
                                                        title: { titles[$0.id] },
@@ -949,8 +949,7 @@ public final class AppCoordinator {
             if event.kind == .userPromptSubmit {
                 tracker.sweepAgents(session.id)
             } else if turnIsOver(session.state) {
-                let hasRunningSubagents = tracker.sessionAgents(session.id).contains { $0.isRunning }
-                if !hasRunningSubagents {
+                if tracker.runningSubagents(session.id, now: now()) == 0 {
                     tracker.sweepAgents(session.id)
                 }
             }
@@ -1987,13 +1986,18 @@ public final class AppCoordinator {
 
     // MARK: - Agent Dashboard Integration
 
+    /// The state word a dashboard shows for `session`: `working` while its subagents run after its own turn ended.
+    private func dashboardStatus(of session: Session) -> String {
+        SessionWork.shown(state: session.state, subagents: usageTracker?.runningSubagents(session.id, now: now()) ?? 0).rawValue
+    }
+
     public func fetchProjectDashboard(workspacePath: String) -> ProjectDashboardData {
         let norm = ProjectPath.canonical(workspacePath)
         let sessions = store.sessions.filter { $0.cwd == norm }.map { s in
             let term = terminals.session(id: s.id)
             let act = term?.liveActivityLine()
             let out = term?.recentOutput(lines: 15) ?? ""
-            return (id: s.id, agent: s.agentKind, status: s.state.rawValue, activity: act, recentOutput: out)
+            return (id: s.id, agent: s.agentKind, status: dashboardStatus(of: s), activity: act, recentOutput: out)
         }
         return dashboardAggregator.aggregateProject(workspacePath: norm, liveSessions: sessions)
     }
@@ -2004,7 +2008,7 @@ public final class AppCoordinator {
             let term = terminals.session(id: s.id)
             let act = term?.liveActivityLine()
             let out = term?.recentOutput(lines: 15) ?? ""
-            return (id: s.id, agent: s.agentKind, status: s.state.rawValue, activity: act, recentOutput: out)
+            return (id: s.id, agent: s.agentKind, status: dashboardStatus(of: s), activity: act, recentOutput: out)
         }
         let aggregator = dashboardAggregator
         return await Task.detached {
@@ -2018,7 +2022,7 @@ public final class AppCoordinator {
             let term = terminals.session(id: s.id)
             let act = term?.liveActivityLine()
             let out = term?.recentOutput(lines: 15) ?? ""
-            return (id: s.id, workspace: s.cwd, agent: s.agentKind, status: s.state.rawValue, activity: act, recentOutput: out)
+            return (id: s.id, workspace: s.cwd, agent: s.agentKind, status: dashboardStatus(of: s), activity: act, recentOutput: out)
         }
         return dashboardAggregator.aggregateGlobal(workspaces: workspaces, liveSessions: sessions)
     }
@@ -2029,7 +2033,7 @@ public final class AppCoordinator {
             let term = terminals.session(id: s.id)
             let act = term?.liveActivityLine()
             let out = term?.recentOutput(lines: 15) ?? ""
-            return (id: s.id, workspace: s.cwd, agent: s.agentKind, status: s.state.rawValue, activity: act, recentOutput: out)
+            return (id: s.id, workspace: s.cwd, agent: s.agentKind, status: dashboardStatus(of: s), activity: act, recentOutput: out)
         }
         let aggregator = dashboardAggregator
         return await Task.detached {

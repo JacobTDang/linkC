@@ -22,7 +22,7 @@ extension AppCoordinator {
             // The step and subagents from its transcript, as the hooks keep it read.
             return SessionLiveDetail(contextPercent: sessionStatuses.status(for: session.id)?.contextPercent,
                                      step: usageTracker?.sessionActivity(session.id),
-                                     subagents: usageTracker?.sessionSubagentSteps(session.id) ?? [])
+                                     subagents: usageTracker?.sessionSubagentSteps(session.id, now: now()) ?? [])
         default:
             return liveDetails.detail(for: session.id) ?? SessionLiveDetail()
         }

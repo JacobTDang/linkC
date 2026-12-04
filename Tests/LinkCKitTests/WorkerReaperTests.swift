@@ -27,11 +27,16 @@ final class WorkerReaperTests: XCTestCase {
     }
 
     /// `typed` is when linkC last typed into each session, in seconds before `now`.
+    /// `subagents` is how many each session runs now, by id; `subagentsEnded` is when each one's last
+    /// subagent ended, in seconds before `now`.
     private func closable(
-        _ sessions: [Session], tasks: [TaskRecord] = [], typed: [String: TimeInterval] = [:]
+        _ sessions: [Session], tasks: [TaskRecord] = [], typed: [String: TimeInterval] = [:],
+        subagents: [String: Int] = [:], subagentsEnded: [String: TimeInterval] = [:]
     ) -> [String] {
         WorkerReaper.closable(
-            sessions: sessions, tasks: tasks, lastTypedAt: typed.mapValues { now.addingTimeInterval(-$0) }, now: now)
+            sessions: sessions, tasks: tasks, lastTypedAt: typed.mapValues { now.addingTimeInterval(-$0) },
+            subagents: { subagents[$0.id] ?? 0 },
+            subagentsEndedAt: subagentsEnded.mapValues { now.addingTimeInterval(-$0) }, now: now)
     }
 
     // MARK: - The idle backstop
@@ -50,6 +55,63 @@ final class WorkerReaperTests: XCTestCase {
         for state in [SessionState.starting, .working, .waitingPermission, .error] {
             XCTAssertEqual(closable([session("W", state, idleFor: 60)]), [], "\(state)")
         }
+    }
+
+    /// A worker whose own turn ended while its subagents still run is at work, not idle: it is kept
+    /// however long it has sat, and closed as before once they are gone.
+    func testAWorkerWhoseSubagentsStillRunIsKeptPastTheIdleBackstop() {
+        for state in [SessionState.ready, .finished, .waitingIdle] {
+            let worker = session("W", state, idleFor: 60)
+            XCTAssertEqual(closable([worker], subagents: ["W": 2]), [], "\(state)")
+            XCTAssertEqual(closable([worker], subagents: ["W": 0]), ["W"], "\(state): the count at zero closes it again")
+        }
+    }
+
+    func testAWorkerWhoseSubagentsStillRunIsKeptPastTheCompletionGrace() {
+        let tasks = [task(.done, assignee: "W", endedAgo: 120)]
+        let worker = session("W", .finished, idleFor: 2)
+        XCTAssertEqual(closable([worker], tasks: tasks, subagents: ["W": 1]), [])
+        XCTAssertEqual(closable([worker], tasks: tasks, subagents: ["W": 0]), ["W"])
+    }
+
+    /// A worker usually resumes its own turn right after its subagents finish, so a sweep landing in
+    /// that gap must not reap it: its idle time counts from the moment the count reached zero, however
+    /// long it sat before, and it gets the full grace again.
+    func testAWorkerWhoseSubagentsJustEndedGetsTheFullIdleGraceFromThatMoment() {
+        let worker = session("W", .finished, idleFor: 60)
+        XCTAssertEqual(closable([worker], subagents: ["W": 2]), [], "two running: kept")
+        XCTAssertEqual(closable([worker], subagents: ["W": 0], subagentsEnded: ["W": 1]), [], "just dropped to zero: kept")
+        XCTAssertEqual(closable([worker], subagents: ["W": 0], subagentsEnded: ["W": 9 * 60]), [], "9 minutes after the drop: kept")
+        XCTAssertEqual(closable([worker], subagents: ["W": 0], subagentsEnded: ["W": 10 * 60]), ["W"], "the grace has run out from the drop")
+    }
+
+    /// The completion grace counts from the drop too: a worker whose task ended long ago is not closed a
+    /// moment after its subagents did.
+    func testTheCompletionGraceCountsFromTheDropToo() {
+        let tasks = [task(.done, assignee: "W", endedAgo: 600)]
+        let worker = session("W", .finished, idleFor: 5)
+        XCTAssertEqual(closable([worker], tasks: tasks, subagentsEnded: ["W": 30]), [])
+        XCTAssertEqual(closable([worker], tasks: tasks, subagentsEnded: ["W": 60]), ["W"])
+    }
+
+    /// An ordinary idle worker keeps today's timing, whatever else is known: no drop, another worker's
+    /// drop, or a drop from before its own turn ended.
+    func testAnOrdinaryIdleWorkerKeepsItsTiming() {
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 10)]), ["W"])
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 9)]), [])
+        let both = [session("W", .finished, idleFor: 10), session("X", .finished, idleFor: 10)]
+        XCTAssertEqual(closable(both, subagentsEnded: ["X": 1]), ["W"], "another worker's drop keeps nothing")
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 10)], subagentsEnded: ["W": 5 * 3600]), ["W"],
+                       "a drop from before its own turn ended counts for nothing")
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 9)], subagentsEnded: ["W": 5 * 3600]), [])
+        let tasks = [task(.done, assignee: "W", endedAgo: 120)]
+        XCTAssertEqual(closable([session("W", .finished, idleFor: 2)], tasks: tasks, subagentsEnded: ["W": 5 * 3600]), ["W"])
+    }
+
+    /// The count is the worker's own: another worker's subagents keep nothing.
+    func testAnotherWorkersSubagentsDoNotKeepThisOne() {
+        let sessions = [session("W", .finished, idleFor: 60), session("X", .finished, idleFor: 60)]
+        XCTAssertEqual(closable(sessions, subagents: ["X": 3]), ["W"])
     }
 
     func testAWorkerHoldingATaskIsKept() {
@@ -229,12 +291,21 @@ final class WorkerReaperTests: XCTestCase {
     /// `typed` is when linkC last typed into the session, in seconds before `now`.
     private func decide(
         _ by: CloseRequest.Requester = .delegator, task: TaskRecord? = nil, among: [TaskRecord] = [],
-        session: Session?, onScreen: Bool = false, typed: TimeInterval? = nil
+        session: Session?, onScreen: Bool = false, typed: TimeInterval? = nil, subagents: Int = 0
     ) -> CloseDecision {
         let asked = task ?? self.task(.reported, assignee: "W")
         return WorkerReaper.decision(
             for: CloseRequest(by: by), task: asked, among: [asked] + among, session: session, onScreen: onScreen,
-            lastTypedAt: typed.map { now.addingTimeInterval(-$0) })
+            lastTypedAt: typed.map { now.addingTimeInterval(-$0) }, subagents: subagents)
+    }
+
+    /// A worker busy in its own turn is refused with the old words, which do not mention subagents.
+    func testARequestWhileTheWorkerIsBusyKeepsItsReason() {
+        guard case .refuse(let reason) = decide(.delegator, session: session("W", .working, idleFor: 0), subagents: 2) else {
+            return XCTFail("a working worker must be refused")
+        }
+        XCTAssertTrue(reason.contains("still working or waiting on a prompt"), reason)
+        XCTAssertFalse(reason.contains("subagent"), reason)
     }
 
     func testAnIdleWorkerIsClosedOnRequest() {
@@ -244,6 +315,24 @@ final class WorkerReaperTests: XCTestCase {
                     decide(by, session: session("W", state, idleFor: 0)), .close(sessionId: "W"), "\(state) \(by)")
             }
         }
+    }
+
+    /// A worker running subagents is busy, whoever asks: the delegator is refused and the worker's own
+    /// request waits; with none running it closes.
+    func testARequestWhileSubagentsStillRunIsRefusedOrWaits() {
+        let worker = session("W", .finished, idleFor: 0)
+        guard case .refuse(let reason) = decide(.delegator, session: worker, subagents: 2) else {
+            return XCTFail("a worker running subagents must not be closed for the delegator")
+        }
+        XCTAssertTrue(reason.contains("not idle"), reason)
+        XCTAssertTrue(reason.contains("still running 2 subagents"), reason)
+        XCTAssertTrue(reason.contains("closes by itself once they end"), reason)
+        XCTAssertFalse(reason.contains("waiting on a prompt"), "it names what holds the worker, not what might: \(reason)")
+        guard case .refuse(let one) = decide(.delegator, session: worker, subagents: 1) else { return XCTFail("refused") }
+        XCTAssertTrue(one.contains("still running 1 subagent,"), one)
+        XCTAssertEqual(decide(.worker, session: worker, subagents: 2), .wait)
+        XCTAssertEqual(decide(.delegator, session: worker, subagents: 0), .close(sessionId: "W"))
+        XCTAssertEqual(decide(.worker, session: worker, subagents: 0), .close(sessionId: "W"))
     }
 
     func testARequestClosesAWorkerWithoutWaitingOutAGrace() {
