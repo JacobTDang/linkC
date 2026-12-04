@@ -181,8 +181,6 @@ struct Sidebar: View {
                 ScreensMenu(model: model)
             }
         }
-        // The block slides in and out, and the tree moves with it.
-        .animation(.easeOut(duration: AttentionBlock.slideDuration), value: attention.items.map(\.id))
         .sheet(isPresented: Binding(
             get: { inspectingWorkspace != nil },
             set: { if !$0 { inspectingWorkspace = nil } }

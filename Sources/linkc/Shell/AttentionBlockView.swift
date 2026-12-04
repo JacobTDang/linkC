@@ -5,7 +5,8 @@ import SwiftUI
 /// The attention block, pinned under the column's title row: a box in the UI blue with a faint blue wash,
 /// the `attention` header with how many want you, and one `AttentionRow` each. Nothing at all while
 /// nothing does. The block, and each row in it, slides in from the right edge and back out; with Reduce
-/// Motion on it only fades. The caller animates it: this view only says how it enters and leaves.
+/// Motion on it only fades. The animation is scoped to this view, keyed on the items, so nothing else in
+/// the column eases because of it.
 struct AttentionBlockView: View {
     let block: AttentionBlock
     let onOpen: (String) -> Void
@@ -28,6 +29,7 @@ struct AttentionBlockView: View {
                 box.transition(entrance)
             }
         }
+        .animation(.easeOut(duration: AttentionBlock.slideDuration), value: block.items.map(\.id))
         .frame(maxWidth: .infinity)
         // A slide stays inside the column's width; it never paints over the pane beside it.
         .mask(Rectangle().padding(.vertical, -400))
