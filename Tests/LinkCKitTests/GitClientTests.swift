@@ -61,6 +61,56 @@ final class GitClientTests: XCTestCase {
         XCTAssertEqual(try git.modifiedFiles(in: repo), ["Tests/Sub/X.swift"])
     }
 
+    /// Git prints a name with non-ASCII characters as an escaped, quoted string unless told not to; the paths it
+    /// names are looked up on disk, so they must come back as they are spelled.
+    func testStatusNamesANonAsciiFileAsItIsSpelled() throws {
+        try "x".write(to: repo.appendingPathComponent("café-naïve.swift"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(try git.modifiedFiles(in: repo), ["café-naïve.swift"])
+    }
+
+    /// A new folder is one `?? folder/` line unless asked otherwise; asked, git lists each file in it and leaves out
+    /// the ones the repository ignores, which a caller walking the folder itself could not tell.
+    func testStatusCanListEachUntrackedFileInsteadOfItsFolderAndLeavesOutTheIgnoredOnes() throws {
+        try write("a", "Feature/a.swift")
+        try write("b", "Feature/b.swift")
+        try write("c", "Feature/build/x.swift")
+        XCTAssertEqual(try git.statusPorcelain(in: repo), "?? Feature/")
+        let listed = try git.statusPorcelainListingUntrackedFiles(in: repo, excludingFolders: []).split(separator: "\n").map(String.init).sorted()
+        XCTAssertEqual(listed, ["?? Feature/a.swift", "?? Feature/b.swift"])
+    }
+
+    /// A folder git does not ignore, `node_modules` in a project with no `.gitignore`, can hold a hundred thousand files
+    /// that Graphify never reads: they are left out of the list, wherever the folder is.
+    func testListingUntrackedFilesLeavesOutTheFoldersItIsToldTo() throws {
+        try write("a", "Feature/a.swift")
+        try write("b", "node_modules/pkg/index.js")
+        try write("c", "Sources/web/node_modules/pkg/index.js")
+        try write("d", ".omc/state.json")
+        try write("e", "Sources/build.swift")
+        let listed = try git.statusPorcelainListingUntrackedFiles(in: repo, excludingFolders: ["node_modules", ".omc"])
+            .split(separator: "\n").map(String.init).sorted()
+        XCTAssertEqual(listed, ["?? Feature/a.swift", "?? Sources/build.swift"])
+    }
+
+    /// linkC's own `.linkc` state is no change in the project, listed or not.
+    func testListingUntrackedFilesLeavesOutLinkcsOwnFolder() throws {
+        try write("x", ".linkc/inbox.json")
+        XCTAssertEqual(try git.statusPorcelainListingUntrackedFiles(in: repo, excludingFolders: []), "")
+    }
+
+    /// `git status` refreshes the index and so takes `index.lock`, which would fail an agent's own commit that
+    /// lands at the same moment: status asks for no optional locks.
+    func testStatusTakesNoOptionalLocks() throws {
+        let log = repo.appendingPathComponent("git-args.txt")
+        let script = repo.appendingPathComponent("recording-git.sh")
+        try "#!/bin/sh\necho \"$@\" > '\(log.path)'\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        _ = try GitClient(gitPath: script.path).statusPorcelain(in: repo)
+        let arguments = try String(contentsOf: log, encoding: .utf8).split(separator: " ").map(String.init)
+        XCTAssertEqual(arguments.first, "--no-optional-locks")
+        XCTAssertTrue(arguments.contains("status"), "\(arguments)")
+    }
+
     func testIsAncestor() throws {
         let base = try git.headSha(in: repo)
         let next = try commitNewFile()

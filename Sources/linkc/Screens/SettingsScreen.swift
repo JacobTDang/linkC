@@ -10,11 +10,37 @@ struct SettingsScreen: View {
     @State private var launchAtLogin = false
     @State private var loginItemBusy = false
     @State private var errorText: String?
+    /// Where Graphify is, or nil when it is not installed. Read when the screen appears, like the
+    /// login item, not while drawing; `graphifyChecked` keeps "not found" off the first frame.
+    @State private var graphifyPath: String?
+    @State private var graphifyChecked = false
     @State private var addingDiscordProject: String?
     /// A decode error from a folder's own `.linkc/app.json`, surfaced once under the row
     /// `addApp()` just appended — keyed by folder so the right row seeds its error text from it
     /// the moment it's created.
     @State private var addedWithDecodeError: [String: String] = [:]
+
+    /// Why `models.json` refused the last change to the model tiers or the Code graph setting; nothing when it took it.
+    @ViewBuilder private var modelsSaveRefusalNote: some View {
+        if let modelsSaveRefusal = model.preferences.modelsSaveRefusal {
+            Text(modelsSaveRefusal)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.contextWarn)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    /// What is wrong with the Code graph value in `models.json`, from the moment the settings loaded.
+    @ViewBuilder private var codeGraphProblemNote: some View {
+        if let problem = model.preferences.codeGraphProblem {
+            Text(problem)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.contextWarn)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,6 +75,21 @@ struct SettingsScreen: View {
                         .controlSize(.mini)
                         .labelsHidden()
                     }
+
+                    SettingRow(
+                        title: "Code graph (Graphify)",
+                        detail: graphifyChecked ? Graphify.settingsDetail(foundAt: graphifyPath) : ""
+                    ) {
+                        Toggle("", isOn: Binding(
+                            get: { model.preferences.agentModels.codeGraphEnabled },
+                            set: { model.preferences.agentModels.setCodeGraphEnabled($0) }
+                        ))
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .labelsHidden()
+                    }
+                    codeGraphProblemNote
+                    modelsSaveRefusalNote
 
                     SectionHeader(title: "SHORTCUT").padding(.top, 6)
                     SettingRow(
@@ -178,13 +219,7 @@ struct SettingsScreen: View {
                             }
                         }
                     }
-                    if let modelsSaveRefusal = model.preferences.modelsSaveRefusal {
-                        Text(modelsSaveRefusal)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.contextWarn)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 4)
-                    }
+                    modelsSaveRefusalNote
 
                     SectionHeader(title: "APPS").padding(.top, 6)
                     Text(
@@ -270,6 +305,8 @@ struct SettingsScreen: View {
         }
         .onAppear {
             launchAtLogin = LoginItem.isEnabled
+            graphifyPath = Graphify.resolve()
+            graphifyChecked = true
             if let refresher = model.coordinator?.modelListRefresher {
                 Task { await refresher.refreshNow() }
             }

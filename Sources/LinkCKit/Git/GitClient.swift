@@ -8,6 +8,9 @@ public protocol GitInspecting: Sendable {
     func resolveCommit(_ rev: String, in workspace: URL) throws -> String
     /// `git status --porcelain` with linkC's own `.linkc` directory excluded.
     func statusPorcelain(in workspace: URL) throws -> String
+    /// `statusPorcelain` with each untracked file on a line of its own, not folded into its folder, and the
+    /// files the repository ignores left out; so are the files under any folder of that name, wherever it is.
+    func statusPorcelainListingUntrackedFiles(in workspace: URL, excludingFolders: [String]) throws -> String
     func isAncestor(_ ancestor: String, of descendant: String, in workspace: URL) throws -> Bool
     /// Which of `paths` differ between the two commits.
     func changedFiles(_ paths: [String], from: String, to: String, in workspace: URL) throws -> [String]
@@ -55,14 +58,7 @@ extension GitInspecting {
 
     /// Paths named by `git status --porcelain`; for a rename, the new path.
     public func modifiedFiles(in workspace: URL) throws -> [String] {
-        try statusPorcelain(in: workspace).split(separator: "\n").compactMap { line in
-            let text = String(line)
-            guard text.count >= 4 else { return nil }
-            var path = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-            if let arrow = path.range(of: " -> ") { path = String(path[arrow.upperBound...]) }
-            path = path.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            return path.isEmpty ? nil : path
-        }
+        GitClient.modifiedFiles(inPorcelain: try statusPorcelain(in: workspace))
     }
 }
 
@@ -84,12 +80,32 @@ public struct GitClient: GitInspecting {
     /// True when `workspace` or one of its ancestors holds a `.git` entry — a directory, or the
     /// file a linked worktree uses. A folder outside any repository is an answer, not an error.
     public static func isRepository(_ workspace: URL) -> Bool {
+        repositoryTop(of: workspace) != nil
+    }
+
+    /// The folder holding the `.git` entry of the repository `workspace` is in, or nil outside one.
+    /// The paths `git status --porcelain` prints are relative to it.
+    public static func repositoryTop(of workspace: URL) -> URL? {
         var path = (workspace.path as NSString).standardizingPath
         while true {
-            if FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".git")) { return true }
+            if FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".git")) {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
             let parent = (path as NSString).deletingLastPathComponent
-            if parent == path || parent.isEmpty { return false }
+            if parent == path || parent.isEmpty { return nil }
             path = parent
+        }
+    }
+
+    /// The paths a `git status --porcelain` output names; for a rename, the new path.
+    public static func modifiedFiles(inPorcelain porcelain: String) -> [String] {
+        porcelain.split(separator: "\n").compactMap { line in
+            let text = String(line)
+            guard text.count >= 4 else { return nil }
+            var path = String(text.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            if let arrow = path.range(of: " -> ") { path = String(path[arrow.upperBound...]) }
+            path = path.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            return path.isEmpty ? nil : path
         }
     }
 
@@ -107,8 +123,15 @@ public struct GitClient: GitInspecting {
         }
     }
 
+    /// Takes no optional locks, so linkC's look never makes an agent's own commit fail on `index.lock`, and
+    /// names a path as it is spelled instead of as an escaped, quoted string when it has non-ASCII characters.
     public func statusPorcelain(in workspace: URL) throws -> String {
-        try output(["status", "--porcelain", "--", ".", ":(exclude).linkc"], in: workspace)
+        try output(["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain", "--", ".", ":(exclude).linkc"], in: workspace)
+    }
+
+    public func statusPorcelainListingUntrackedFiles(in workspace: URL, excludingFolders folders: [String]) throws -> String {
+        try output(["--no-optional-locks", "-c", "core.quotepath=false", "status", "--porcelain", "--untracked-files=all",
+                    "--", ".", ":(exclude).linkc"] + folders.map { ":(exclude,glob)**/\($0)/**" }, in: workspace)
     }
 
     public func isAncestor(_ ancestor: String, of descendant: String, in workspace: URL) throws -> Bool {

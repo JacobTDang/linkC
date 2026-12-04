@@ -82,6 +82,7 @@ public final class AppPreferences {
             switch modelStore.save(agentModels) {
             case .success:
                 modelsSaveRefusal = nil
+                codeGraphProblem = nil   // the save wrote the setting over a value that was not true or false
             case .failure(let refusal):
                 modelsSaveRefusal = refusal.description
             }
@@ -91,6 +92,10 @@ public final class AppPreferences {
     /// Why the last `agentModels` write to `models.json` was refused, or nil if the last write
     /// (if any) succeeded. Settings surfaces this so a refused edit doesn't just vanish silently.
     public private(set) var modelsSaveRefusal: String?
+
+    /// What is wrong with the Code graph setting in `models.json`, found when the settings loaded: Settings shows
+    /// it under the row. Nil once a save has written the setting over it.
+    public private(set) var codeGraphProblem: String?
 
     /// Apps registered in Settings > APPS, available in every project. JSON in UserDefaults: only
     /// the app reads them.
@@ -126,7 +131,9 @@ public final class AppPreferences {
             .flatMap(HotKeyPreset.init(rawValue:)) ?? .none
         self.leftColumnCollapsed = defaults.bool(forKey: Keys.leftColumnCollapsed)
         self.sharedBrowserEnabled = defaults.object(forKey: Keys.sharedBrowser) as? Bool ?? true
-        self.agentModels = modelStore.load()
+        let loaded = modelStore.loaded()
+        self.agentModels = loaded.settings
+        self.codeGraphProblem = loaded.codeGraphProblem
         var apps: [LinkCAppSetting] = []
         if let data = defaults.data(forKey: Keys.linkCApps) {
             do {

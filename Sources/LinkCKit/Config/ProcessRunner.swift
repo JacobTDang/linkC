@@ -169,15 +169,19 @@ public struct LiveProcessRunner: ProcessRunner {
     /// and burn the timeout. stderr is captured because CLIs say WHY they failed there. The
     /// child leads its own process group, so a timeout stops everything the command started.
     /// `env` is merged into the child's inherited environment (D26b); empty means "inherit only".
+    /// `inheritsStdin: false` gives the child /dev/null for stdin, for a caller whose own stdin is
+    /// something the child must not read (the MCP server's protocol pipe).
     public static func runCapturingSync(
-        executable: String, args: [String], cwd: URL?, env: [String: String] = [:], timeout: TimeInterval
+        executable: String, args: [String], cwd: URL?, env: [String: String] = [:], timeout: TimeInterval,
+        inheritsStdin: Bool = true
     ) throws -> ProcessResult {
         let stdout = Pipe()
         let stderr = Pipe()
         let pid = try spawnGroupLeader(
             executable: executable, args: args, cwd: cwd, environment: env.isEmpty ? nil : env,
             stdout: stdout.fileHandleForWriting.fileDescriptor,
-            stderr: stderr.fileHandleForWriting.fileDescriptor
+            stderr: stderr.fileHandleForWriting.fileDescriptor,
+            inheritsStdin: inheritsStdin
         )
 
         let drainQueue = DispatchQueue(label: "linkc.process.drain", attributes: .concurrent)
@@ -234,11 +238,12 @@ public struct LiveProcessRunner: ProcessRunner {
     }
 
     /// Starts `executable` as the leader of a new process group (pgid = its pid). Like
-    /// `Process`, the child inherits stdin and the environment (plus `environment`, when given),
-    /// starts with default signal handling and an empty signal mask, and receives no other open
-    /// descriptors.
+    /// `Process`, the child inherits stdin (or reads /dev/null when `inheritsStdin` is false) and
+    /// the environment (plus `environment`, when given), starts with default signal handling and
+    /// an empty signal mask, and receives no other open descriptors.
     static func spawnGroupLeader(
-        executable: String, args: [String], cwd: URL?, environment: [String: String]? = nil, stdout: Int32, stderr: Int32
+        executable: String, args: [String], cwd: URL?, environment: [String: String]? = nil, stdout: Int32, stderr: Int32,
+        inheritsStdin: Bool = true
     ) throws -> pid_t {
         func require(_ result: Int32, _ call: String) throws {
             guard result == 0 else {
@@ -252,7 +257,11 @@ public struct LiveProcessRunner: ProcessRunner {
         try require(posix_spawnattr_init(&attributes), "posix_spawnattr_init")
         defer { posix_spawnattr_destroy(&attributes) }
 
-        try require(posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO), "posix_spawn_file_actions_addinherit_np")
+        if inheritsStdin {
+            try require(posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO), "posix_spawn_file_actions_addinherit_np")
+        } else {
+            try require(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0), "posix_spawn_file_actions_addopen")
+        }
         try require(posix_spawn_file_actions_adddup2(&actions, stdout, STDOUT_FILENO), "posix_spawn_file_actions_adddup2")
         try require(posix_spawn_file_actions_adddup2(&actions, stderr, STDERR_FILENO), "posix_spawn_file_actions_adddup2")
         if let cwd {
@@ -301,7 +310,7 @@ public struct LiveProcessRunner: ProcessRunner {
 
     /// SIGTERM to every process in the group, then SIGKILL to whatever is left after the grace
     /// period. The group id cannot be reused while any member of the group is still running.
-    private static func terminateGroup(_ group: pid_t, running executable: String, in cwd: URL?) {
+    static func terminateGroup(_ group: pid_t, running executable: String, in cwd: URL?) {
         signalGroup(group, SIGTERM, running: executable, in: cwd)
         let deadline = Date().addingTimeInterval(terminationGrace)
         while Date() < deadline {

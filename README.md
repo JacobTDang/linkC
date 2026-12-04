@@ -172,6 +172,7 @@ hand off work and share context with each other:
 | `linkc_get_board`, `linkc_edit_board` | Read or edit the Board, or a detail board. The `detail` step creates a component's detail board; the `column` step adds, changes or removes a table column. `linkc_get_board` with `project` reads another project's Board. |
 | `linkc_get_models`, `linkc_switch_model` | List the models each agent offers (with the tier using each, agy's quota pool and the active limits), or change one. With `task_id`, `linkc_switch_model` changes the worker holding that task. |
 | `linkc_get_usage_status` | Show the usage each agent has left. |
+| `linkc_code_graph` | Ask a local graph of the project's code where something is defined, what calls it, how two parts connect, or what a change affects. Listed only while **Settings > Code graph (Graphify)** is on and Graphify is installed. |
 
 `linkc_remote_control` types `/remote-control <project> · <session title>` into each running Claude Code session
 once it is idle, and accepts the first-run "Enable Remote Control" dialog for you. It reaches only the Claude Code
@@ -250,6 +251,34 @@ answer or report comes back to the session that sent it, so the reading happens 
 project and only a short answer reaches the asker. Cross-project messages are at most 2,000
 characters, a back-and-forth stops after 10 replies, and the other project's Board and notes can be
 read but not changed.
+
+### Code graph
+
+`linkc_code_graph` answers "where is this defined", "what calls it", "how do these two connect" and
+"what does a change affect" from a graph of the project's code, so an agent reads the files the graph
+names instead of searching for them. In a small test it cut uncached input tokens by about a quarter on
+code-exploration questions.
+
+It is off by default. linkC does not install Graphify: run `uv tool install "graphifyy[mcp]"`, then turn on
+**Settings > Code graph (Graphify)**, which says whether it found `graphify` (in your `PATH`, `~/.local/bin`,
+`/opt/homebrew/bin` or `/usr/local/bin`). Without it, agents are not offered the tool. Graphify reads the code
+with tree-sitter on your Mac: no API key, and nothing leaves it.
+
+Graphs are kept in `~/Library/Caches/linkC/graphs/`, one folder per project folder (each worktree has its
+own), and nothing is written into the repository. A graph is built by a background process at a low
+priority, so a call never holds the session up for a whole build. With no graph yet, a call waits for the
+build up to 20 seconds, then says the graph is still being built and the agent searches meanwhile. A graph
+that is behind the commit or working tree answers at once, its first line saying it is being rebuilt. The
+working tree counts only files Graphify reads: code files, package manifests (`pyproject.toml`, `Cargo.toml`,
+`go.mod`, `pom.xml`), and scripts that start with `#!`. Graphify reads `.github/` and `.claude/` too, so they
+count; `.git`, `.build`, `.omc`, `.superpowers`, `.claude/worktrees` and the files git ignores do not.
+A build that fails is reported as an error with Graphify's own output, or, when a graph that is behind can
+still answer, in the answer's first line. No other build starts for the same commit and working tree for 60
+seconds. The project must be in a git repository. An answer is cut at 12,000 characters, with a last line
+saying how much was left out, and `budget` is 1 to 8000 tokens. Every answer starts with the commit the graph
+covers, whether it includes uncommitted changes, and how old it is: edits made after that are not in it, and
+it can miss some callers, so confirm with a search before changing a signature. Graphs of project folders
+that no longer exist are deleted when a new build starts.
 
 ### Opening an agent from a terminal
 
