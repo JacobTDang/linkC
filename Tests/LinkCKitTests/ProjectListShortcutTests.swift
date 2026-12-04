@@ -82,8 +82,13 @@ final class ProjectListShortcutTests: XCTestCase {
         XCTAssertNil(collapsedAfter(collapsed: true, focus: .text))
     }
 
+    func testAWebPageKeepsTheKey() {
+        XCTAssertNil(collapsedAfter(collapsed: false, focus: .embedded))
+        XCTAssertNil(collapsedAfter(collapsed: true, focus: .embedded))
+    }
+
     func testATerminalAndTheRestOfLinkCDoNotKeepTheKey() {
-        for focus in [KeyFocus.terminal, .chrome, .embedded] {
+        for focus in [KeyFocus.terminal, .chrome] {
             XCTAssertEqual(collapsedAfter(collapsed: false, focus: focus), true, "\(focus)")
             XCTAssertEqual(collapsedAfter(collapsed: true, focus: focus), false, "\(focus)")
         }

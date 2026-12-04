@@ -23,10 +23,10 @@ public enum ProjectListShortcut {
     /// The fold the key sets: the new value of `leftColumnCollapsed`, or nil to leave the key alone (and so
     /// not swallow it). It does nothing where the column cannot fold (`canFold` is the app's
     /// `leftColumnCanFold`), in a narrow panel (`stacked`), where the tree fills the panel and nothing
-    /// folds, and while a text field or editor has the keyboard, which would type the ´ with it. A terminal
-    /// pane does not keep it: the key toggles there.
+    /// folds, and while a text field or editor or a web page linkC hosts has the keyboard, which would type
+    /// the ´ with it. A terminal pane does not keep it: the key toggles there.
     public static func collapsedAfter(collapsed: Bool, canFold: Bool, stacked: Bool, focus: KeyFocus) -> Bool? {
-        guard canFold, !stacked, focus != .text else { return nil }
+        guard canFold, !stacked, focus != .text, focus != .embedded else { return nil }
         return !collapsed
     }
 }

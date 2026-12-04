@@ -77,6 +77,20 @@ final class KeyFocusTests: XCTestCase {
         XCTAssertEqual(TabKeyMap.command(for: KeyPress(.tab, control: true), focus: .embedded), .next)
     }
 
+    /// A web form types ´ on ⌥E: the page keeps the key, so the project list does not fold under it.
+    func testAWebViewKeepsOptionE() throws {
+        let web = WKWebView(frame: .zero)
+        let window = window(Embedded(view: web))
+        let inside = NSView(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+        web.addSubview(inside)
+
+        XCTAssertTrue(window.makeFirstResponder(web))
+        for responder in [window.firstResponder, inside] {
+            XCTAssertNil(ProjectListShortcut.collapsedAfter(
+                collapsed: false, canFold: true, stacked: false, focus: KeyFocus.of(responder)))
+        }
+    }
+
     /// An AppKit view placed by SwiftUI, as `AppWebView` and `TerminalContainer` place theirs.
     private struct Embedded: NSViewRepresentable {
         let view: NSView
