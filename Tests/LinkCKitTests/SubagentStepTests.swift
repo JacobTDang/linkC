@@ -8,6 +8,8 @@ final class SubagentStepTests: XCTestCase {
     private var dir: URL!
     private var transcript: URL { dir.appendingPathComponent("made-up-session.jsonl") }
     private var subagents: URL { dir.appendingPathComponent("made-up-session/subagents") }
+    /// Two minutes after the fixtures' spawns (2026-08-18T04:00:00Z), so none of them has gone stale.
+    private let soon = Date(timeIntervalSince1970: 1787025720)
 
     override func setUp() async throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-substeps-\(UUID().uuidString)")
@@ -54,7 +56,7 @@ final class SubagentStepTests: XCTestCase {
 
         tracker.refreshSession("S1")
 
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1"), [.init(name: "Survey the readers", step: "⊙ Two.swift")])
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon), [.init(name: "Survey the readers", step: "⊙ Two.swift")])
     }
 
     /// The step follows the subagent's transcript as it grows.
@@ -70,7 +72,7 @@ final class SubagentStepTests: XCTestCase {
         try handle.close()
         tracker.refreshSession("S1")
 
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1").map(\.step), ["⊙ Three.swift"])
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon).map(\.step), ["⊙ Three.swift"])
     }
 
     /// One whose transcript is not there yet still shows by name; a finished one does not show.
@@ -81,7 +83,7 @@ final class SubagentStepTests: XCTestCase {
 
         tracker.refreshSession("S1")
 
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1"), [.init(name: "Plan the change", step: nil)])
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon), [.init(name: "Plan the change", step: nil)])
     }
 
     // MARK: - Reading the folder only when it changes
@@ -100,16 +102,16 @@ final class SubagentStepTests: XCTestCase {
         try setFolderModified(aMinuteAgo)
         let tracker = tracker()
         tracker.refreshSession("S1")
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1").map(\.step), [nil])
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon).map(\.step), [nil])
 
         try subagent("aaa", spawnedBy: "toolu_A", lines: [sidechainRead("One.swift")])
         try setFolderModified(aMinuteAgo)
         tracker.refreshSession("S1")
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1").map(\.step), [nil], "an unchanged folder is not listed again")
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon).map(\.step), [nil], "an unchanged folder is not listed again")
 
         try setFolderModified(aMinuteAgo.addingTimeInterval(30))
         tracker.refreshSession("S1")
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1").map(\.step), ["⊙ One.swift"])
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon).map(\.step), ["⊙ One.swift"])
     }
 
     /// A meta file names the tool_use that spawned it when it is made, and that never changes: each
@@ -128,7 +130,7 @@ final class SubagentStepTests: XCTestCase {
         try setFolderModified(aMinuteAgo.addingTimeInterval(30))
         tracker.refreshSession("S1")
 
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1").map(\.step), [nil])
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon).map(\.step), [nil])
     }
 
     /// A meta file caught half written is read again, rather than left out for good.
@@ -139,14 +141,14 @@ final class SubagentStepTests: XCTestCase {
         try setFolderModified(aMinuteAgo)
         let tracker = tracker()
         tracker.refreshSession("S1")
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1").map(\.step), [nil])
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon).map(\.step), [nil])
 
         try write([#"{"agentType":"Explore","description":"ignored","toolUseId":"toolu_A"}"#],
                   to: subagents.appendingPathComponent("agent-aaa.meta.json"))
         try setFolderModified(aMinuteAgo)
         tracker.refreshSession("S1")
 
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1").map(\.step), ["⊙ One.swift"])
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon).map(\.step), ["⊙ One.swift"])
     }
 
     // MARK: - What has been said of an unreadable meta file
@@ -220,6 +222,6 @@ final class SubagentStepTests: XCTestCase {
 
         tracker.unbind(sessionId: "S1")
 
-        XCTAssertEqual(tracker.sessionSubagentSteps("S1"), [])
+        XCTAssertEqual(tracker.sessionSubagentSteps("S1", now: soon), [])
     }
 }

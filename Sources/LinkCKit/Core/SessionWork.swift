@@ -2,8 +2,8 @@ import Foundation
 
 /// Whether a session reads as at work, in every view: its own turn works, or subagents it started
 /// still run after its own turn ended. A permission wait or an error comes first, so a session
-/// blocked on either never reads as at work, however many subagents run. This is the one place the
-/// rule lives; the agent cards, the sidebar rows and dots, the tabs and the counts all ask it.
+/// blocked on either never reads as at work, however many subagents run, and neither does one that
+/// is only starting (a restored session has no history yet). This is the one place the rule lives; the agent cards, the sidebar rows and dots, the tabs and the counts all ask it.
 public enum SessionWork: Equatable, Sendable {
     /// Its own turn works.
     case turn
@@ -12,12 +12,13 @@ public enum SessionWork: Equatable, Sendable {
     /// Neither: the session reads as its own state says.
     case notAtWork
 
-    /// `subagents` is how many run now; zero or fewer is none. An ended session has nothing running.
+    /// `subagents` is how many run now; zero or fewer is none. An ended session has nothing running, and
+    /// a starting one reads as starting.
     public static func of(state: SessionState, subagents: Int) -> SessionWork {
         switch state {
         case .working: return .turn
-        case .waitingPermission, .error, .ended: return .notAtWork
-        case .starting, .ready, .waitingIdle, .finished: return held(by: subagents)
+        case .waitingPermission, .error, .ended, .starting: return .notAtWork
+        case .ready, .waitingIdle, .finished: return held(by: subagents)
         }
     }
 
@@ -25,7 +26,8 @@ public enum SessionWork: Equatable, Sendable {
     public static func of(activity: KnownProject.OpenSession.Activity, subagents: Int) -> SessionWork {
         switch activity {
         case .busy: return .turn
-        case .idle, .starting: return held(by: subagents)
+        case .idle: return held(by: subagents)
+        case .starting: return .notAtWork
         }
     }
 

@@ -361,6 +361,11 @@ final class UsageTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.sessionAgents("L9")[0].resultText, "found it")
     }
 
+    /// A time on the day the fixtures' transcripts were written, so a spawn in one is minutes old, not stale.
+    private func july23(_ time: String) throws -> Date {
+        try Date("2026-07-23T\(time)Z", strategy: .iso8601)
+    }
+
     /// The count every view reads: the subagents running now, back to zero when they complete or the
     /// turn boundary sweeps the ones that never reported back.
     func testRunningSubagentsCountsThoseStillRunningAndFallsToZero() throws {
@@ -377,7 +382,7 @@ final class UsageTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.runningSubagents("L7"), 0, "a session nothing is known of has none")
         tracker.bind(sessionId: "L7", transcriptPath: path)
         tracker.refreshSession("L7")
-        XCTAssertEqual(tracker.runningSubagents("L7"), 2)
+        XCTAssertEqual(tracker.runningSubagents("L7", now: try july23("04:01:00")), 2)
 
         let handle = FileHandle(forWritingAtPath: path)!
         try handle.seekToEnd()
@@ -386,10 +391,10 @@ final class UsageTrackerTests: XCTestCase {
         """.appending("\n").data(using: .utf8)!)
         try handle.close()
         tracker.refreshSession("L7")
-        XCTAssertEqual(tracker.runningSubagents("L7"), 1, "a completion takes one off the count")
+        XCTAssertEqual(tracker.runningSubagents("L7", now: try july23("04:07:00")), 1, "a completion takes one off the count")
 
         tracker.sweepAgents("L7")
-        XCTAssertEqual(tracker.runningSubagents("L7"), 0, "a swept run no longer counts")
+        XCTAssertEqual(tracker.runningSubagents("L7", now: try july23("04:07:00")), 0, "a swept run no longer counts")
     }
 
     /// When the last subagent ended, for the worker reaper's idle clock: nil while one runs or none ever did.
@@ -411,13 +416,13 @@ final class UsageTrackerTests: XCTestCase {
         XCTAssertNil(tracker.subagentsEndedAt("L8"), "nothing is known of the session")
         tracker.bind(sessionId: "L8", transcriptPath: path)
         tracker.refreshSession("L8")
-        XCTAssertNil(tracker.subagentsEndedAt("L8"), "two still run")
+        XCTAssertNil(tracker.subagentsEndedAt("L8", now: try july23("04:01:00")), "two still run")
 
         let handle = FileHandle(forWritingAtPath: path)!
         try handle.seekToEnd()
         try handle.write(contentsOf: done("toolu_A", at: "04:05:00").data(using: .utf8)!)
         tracker.refreshSession("L8")
-        XCTAssertNil(tracker.subagentsEndedAt("L8"), "one still runs")
+        XCTAssertNil(tracker.subagentsEndedAt("L8", now: try july23("04:06:00")), "one still runs")
 
         try handle.write(contentsOf: done("toolu_B", at: "04:09:00").data(using: .utf8)!)
         try handle.close()

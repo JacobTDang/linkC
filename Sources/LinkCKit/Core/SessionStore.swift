@@ -151,7 +151,4 @@ public final class SessionStore {
         sessions[i] = updated
         return ApplyOutcome(session: updated, shouldConsiderNotifying: entered)
     }
-
-    public var activeCount: Int { sessions.filter { $0.state.bucket == .active }.count }
-    public var needsYouCount: Int { sessions.filter { $0.state.bucket == .needsYou }.count }
 }

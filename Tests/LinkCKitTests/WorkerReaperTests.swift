@@ -299,6 +299,15 @@ final class WorkerReaperTests: XCTestCase {
             lastTypedAt: typed.map { now.addingTimeInterval(-$0) }, subagents: subagents)
     }
 
+    /// A worker busy in its own turn is refused with the old words, which do not mention subagents.
+    func testARequestWhileTheWorkerIsBusyKeepsItsReason() {
+        guard case .refuse(let reason) = decide(.delegator, session: session("W", .working, idleFor: 0), subagents: 2) else {
+            return XCTFail("a working worker must be refused")
+        }
+        XCTAssertTrue(reason.contains("still working or waiting on a prompt"), reason)
+        XCTAssertFalse(reason.contains("subagent"), reason)
+    }
+
     func testAnIdleWorkerIsClosedOnRequest() {
         for state in [SessionState.ready, .finished, .waitingIdle] {
             for by in [CloseRequest.Requester.delegator, .worker] {
@@ -316,7 +325,11 @@ final class WorkerReaperTests: XCTestCase {
             return XCTFail("a worker running subagents must not be closed for the delegator")
         }
         XCTAssertTrue(reason.contains("not idle"), reason)
-        XCTAssertTrue(reason.contains("subagents"), reason)
+        XCTAssertTrue(reason.contains("still running 2 subagents"), reason)
+        XCTAssertTrue(reason.contains("closes by itself once they end"), reason)
+        XCTAssertFalse(reason.contains("waiting on a prompt"), "it names what holds the worker, not what might: \(reason)")
+        guard case .refuse(let one) = decide(.delegator, session: worker, subagents: 1) else { return XCTFail("refused") }
+        XCTAssertTrue(one.contains("still running 1 subagent,"), one)
         XCTAssertEqual(decide(.worker, session: worker, subagents: 2), .wait)
         XCTAssertEqual(decide(.delegator, session: worker, subagents: 0), .close(sessionId: "W"))
         XCTAssertEqual(decide(.worker, session: worker, subagents: 0), .close(sessionId: "W"))

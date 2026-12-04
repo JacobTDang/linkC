@@ -26,6 +26,9 @@ public final class UsageTracker {
     private var titles: [String: String] = [:]
     /// Each session's running subagents' own transcripts, by the spawning tool_use id.
     private var subagentFiles: [String: [String: String]] = [:]
+    /// When each running subagent's own transcript was last written, as of the last refresh, by the
+    /// spawning tool_use id. A run with no transcript yet has none.
+    private var subagentGrowth: [String: [String: Date]] = [:]
     /// The step each running subagent's own transcript is on, by the spawning tool_use id.
     private var subagentActivities: [String: [String: CurrentActivity]] = [:]
     /// One reader per session, so unbinding a session drops its subagents' offsets too.
@@ -35,6 +38,10 @@ public final class UsageTracker {
     /// Each session's meta files and subagents folder already said to be unreadable, so each is said
     /// once. A folder's go when it does, and a session's with the session.
     private var unreadableMeta: [String: Set<String>] = [:]
+
+    /// How long a subagent run still counts as running without a sign of life: its own transcript
+    /// growing or, where it has none, its spawn. Past it the run is stale and counts for nothing.
+    public static let subagentStaleAfter: TimeInterval = 10 * 60
 
     private let log: (String) -> Void
 
@@ -81,6 +88,7 @@ public final class UsageTracker {
     private func refreshSubagents(_ sessionId: String, transcriptPath: String, running: [String]) {
         var files = (subagentFiles[sessionId] ?? [:]).filter { running.contains($0.key) }
         var steps = (subagentActivities[sessionId] ?? [:]).filter { running.contains($0.key) }
+        var growth = (subagentGrowth[sessionId] ?? [:]).filter { running.contains($0.key) }
         let folder = ((transcriptPath as NSString).deletingPathExtension as NSString).appendingPathComponent("subagents")
         if running.contains(where: { files[$0] == nil }) {
             var known = subagentFolders[sessionId] ?? SubagentFolder()
@@ -101,9 +109,25 @@ public final class UsageTracker {
                 }
             }
             steps[toolUseId] = step
+            if let written = lastWritten(file, of: sessionId) { growth[toolUseId] = written }
         }
         if subagentFiles[sessionId] != files { subagentFiles[sessionId] = files }
+        if subagentGrowth[sessionId] != growth { subagentGrowth[sessionId] = growth }
         if subagentActivities[sessionId] != steps { subagentActivities[sessionId] = steps }
+    }
+
+    /// When `file` was last written; nil when it is gone, or unreadable (said once).
+    private func lastWritten(_ file: String, of sessionId: String) -> Date? {
+        do {
+            return try FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        } catch {
+            if unreadableMeta[sessionId, default: []].insert(file).inserted {
+                log("a subagent's transcript \(file) could not be read — \(error)")
+            }
+            return nil
+        }
     }
 
     private struct SubagentMeta: Decodable {
@@ -159,9 +183,9 @@ public final class UsageTracker {
 
     /// The session's running subagents, oldest first, each by the name it was spawned with and the
     /// step its own transcript is on (nil before it has taken one).
-    public func sessionSubagentSteps(_ sessionId: String) -> [KnownProject.OpenSession.Subagent] {
+    public func sessionSubagentSteps(_ sessionId: String, now: Date = Date()) -> [KnownProject.OpenSession.Subagent] {
         let steps = subagentActivities[sessionId] ?? [:]
-        return sessionAgents(sessionId).filter(\.isRunning).map { run in
+        return runningAgents(sessionId, now: now).map { run in
             KnownProject.OpenSession.Subagent(name: run.description, step: steps[run.id]?.label)
         }
     }
@@ -172,18 +196,32 @@ public final class UsageTracker {
         agentAssemblers[sessionId]?.runs ?? []
     }
 
-    /// How many subagents the session runs now: what every view reads to show a session at work after
-    /// its own turn ended. Zero once they complete or a turn boundary sweeps them.
-    public func runningSubagents(_ sessionId: String) -> Int {
-        sessionAgents(sessionId).count { $0.isRunning }
+    /// The session's subagent runs that count as running at `now`: unended, and not stale. A run is
+    /// stale once `subagentStaleAfter` has passed since its own transcript last grew, or since its
+    /// spawn when it has no transcript: a spawn that never completes (a subagent that crashed, or a
+    /// resumed conversation whose transcript holds a spawn with no completion) is not running forever.
+    private func runningAgents(_ sessionId: String, now: Date) -> [AgentRun] {
+        sessionAgents(sessionId).filter { $0.isRunning && staleSince($0, of: sessionId) > now }
     }
 
-    /// When the session's last subagent ended, or nil while one still runs or none ever ran: the moment
-    /// `runningSubagents` reached zero. The worker reaper counts a worker's idle time from it.
-    public func subagentsEndedAt(_ sessionId: String) -> Date? {
+    /// The moment the unended `run` goes stale.
+    private func staleSince(_ run: AgentRun, of sessionId: String) -> Date {
+        (subagentGrowth[sessionId]?[run.id] ?? run.startedAt).addingTimeInterval(Self.subagentStaleAfter)
+    }
+
+    /// How many subagents the session runs now: what every view reads to show a session at work after
+    /// its own turn ended. Zero once they complete, go stale, or a turn boundary sweeps them.
+    public func runningSubagents(_ sessionId: String, now: Date = Date()) -> Int {
+        runningAgents(sessionId, now: now).count
+    }
+
+    /// When the session's subagents last stopped counting, or nil while one still counts or none ever
+    /// ran: the moment `runningSubagents` reached zero, by a completion, a sweep, or a run going stale.
+    /// The worker reaper counts a worker's idle time from it.
+    public func subagentsEndedAt(_ sessionId: String, now: Date = Date()) -> Date? {
         let runs = sessionAgents(sessionId)
-        guard !runs.contains(where: \.isRunning) else { return nil }
-        return runs.compactMap(\.endedAt).max()
+        guard runningAgents(sessionId, now: now).isEmpty else { return nil }
+        return runs.map { $0.endedAt ?? staleSince($0, of: sessionId) }.max()
     }
 
     /// The turn-boundary reset for ALL per-turn transient state: still-running agent runs
@@ -219,6 +257,7 @@ public final class UsageTracker {
         titles[sessionId] = nil
         subagentFiles[sessionId] = nil
         subagentActivities[sessionId] = nil
+        subagentGrowth[sessionId] = nil
         subagentReaders[sessionId] = nil
         subagentFolders[sessionId] = nil
         unreadableMeta[sessionId] = nil

@@ -7,20 +7,6 @@ public struct ProjectGroup: Sendable, Identifiable, Equatable {
     public let title: String
     public var sessions: [Session]
 
-    /// Urgency resolution across sessions:
-    /// - `.needsYou` if any session needs attention (e.g. waiting permission/idle, error, finished)
-    /// - `.active` if any session is actively working
-    /// - else `.idle`
-    public var bucket: SessionState.Bucket {
-        if sessions.contains(where: { $0.state.bucket == .needsYou }) {
-            return .needsYou
-        }
-        if sessions.contains(where: { $0.state.bucket == .active }) {
-            return .active
-        }
-        return .idle
-    }
-
     public init(
         workspacePath: String,
         title: String? = nil,

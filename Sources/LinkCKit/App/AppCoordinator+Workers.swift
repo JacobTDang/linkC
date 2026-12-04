@@ -27,12 +27,13 @@ extension AppCoordinator {
         let workers = store.sessions.filter {
             $0.isWorker && $0.cwd == norm
         }
+        let at = now()
         let closable = WorkerReaper.closable(
             sessions: workers, tasks: tasks, lastTypedAt: lastInjectionAt,
-            subagents: { [usageTracker] in usageTracker?.runningSubagents($0.id) ?? 0 },
+            subagents: { [usageTracker, at] in usageTracker?.runningSubagents($0.id, now: at) ?? 0 },
             subagentsEndedAt: Dictionary(uniqueKeysWithValues: workers.compactMap { worker in
-                usageTracker?.subagentsEndedAt(worker.id).map { (worker.id, $0) }
-            }), now: now())
+                usageTracker?.subagentsEndedAt(worker.id, now: at).map { (worker.id, $0) }
+            }), now: at)
         for id in closable {
             // Only typing into a worker clears `isWorker`, so a worker the user opens or watches
             // stays a worker; the reaper still never closes the one on screen.
@@ -58,7 +59,7 @@ extension AppCoordinator {
             switch WorkerReaper.decision(
                 for: request, task: task, among: tasks, session: session, onScreen: onScreen,
                 lastTypedAt: session.flatMap { lastInjectionAt[$0.id] },
-                subagents: session.flatMap { usageTracker?.runningSubagents($0.id) } ?? 0) {
+                subagents: session.flatMap { usageTracker?.runningSubagents($0.id, now: now()) } ?? 0) {
             case .wait:
                 continue
             case .close(let sessionId):

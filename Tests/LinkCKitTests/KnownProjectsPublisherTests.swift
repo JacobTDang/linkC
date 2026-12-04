@@ -43,14 +43,15 @@ final class KnownProjectsPublisherTests: XCTestCase {
             Session(id: "S2", cwd: path, title: "ready", state: .ready),
             Session(id: "S3", cwd: path, title: "idle-wait", state: .waitingIdle),
             Session(id: "S4", cwd: path, title: "no subagents", state: .finished),
+            Session(id: "S5", cwd: path, title: "restored", state: .starting),
         ]
         func published(running: Int) throws -> [KnownProject.OpenSession.Activity] {
             let projects = KnownProjectsPublisher.projects(
                 sidebar: [path], mcpFolders: [], sessions: sessions, subagents: { $0.id == "S4" ? 0 : running })
             return try XCTUnwrap(projects.first).sessions.map(\.activity)
         }
-        XCTAssertEqual(try published(running: 2), [.busy, .busy, .busy, .idle])
-        XCTAssertEqual(try published(running: 0), [.idle, .idle, .idle, .idle])
+        XCTAssertEqual(try published(running: 2), [.busy, .busy, .busy, .idle, .starting])
+        XCTAssertEqual(try published(running: 0), [.idle, .idle, .idle, .idle, .starting])
     }
 
     /// What a panel beside a session needs to show the other sessions: title, state, since when,

@@ -90,6 +90,8 @@ final class SessionAttentionTests: XCTestCase {
                        SessionRowStatus(format: .elapsed(since: t0.addingTimeInterval(-60)), tone: .working, marker: .none, now: t240),
                        "a turn that works keeps its own clock; the subagents do not change it")
         XCTAssertEqual(status(.ended, subagents: 2), SessionRowStatus(format: .fixed("ended"), tone: .quiet, marker: .none, now: t240))
+        XCTAssertEqual(status(.starting, subagents: 2), SessionRowStatus(format: .fixed("starting"), tone: .quiet, marker: .none, now: t240),
+                       "a freshly restored session reads starting, not working")
     }
 
     /// The instance form, which the app calls, takes the count from its caller and follows the same rule.

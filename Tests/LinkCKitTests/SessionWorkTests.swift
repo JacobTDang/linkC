@@ -10,15 +10,16 @@ final class SessionWorkTests: XCTestCase {
 
     /// A session whose own turn ended while its subagents still run is at work.
     func testATurnThatEndedWithSubagentsRunningIsAtWork() {
-        for state in [SessionState.finished, .waitingIdle, .ready, .starting] {
+        for state in [SessionState.finished, .waitingIdle, .ready] {
             XCTAssertEqual(SessionWork.of(state: state, subagents: 2), .subagents(2), "\(state)")
             XCTAssertTrue(SessionWork.of(state: state, subagents: 2).isAtWork, "\(state)")
         }
     }
 
-    /// A permission wait or an error still comes first; an ended session has nothing running.
-    func testWhatNeedsYouOrEndedIsNeverAtWork() {
-        for state in [SessionState.waitingPermission, .error, .ended] {
+    /// A permission wait or an error still comes first; an ended session has nothing running; and a session
+    /// that is only starting (a restored one has no history yet) reads as starting, whatever count is known.
+    func testWhatNeedsYouEndedOrStartingIsNeverAtWork() {
+        for state in [SessionState.waitingPermission, .error, .ended, .starting] {
             XCTAssertEqual(SessionWork.of(state: state, subagents: 2), .notAtWork, "\(state)")
             XCTAssertFalse(SessionWork.of(state: state, subagents: 2).isAtWork, "\(state)")
         }
@@ -38,7 +39,7 @@ final class SessionWorkTests: XCTestCase {
         XCTAssertEqual(SessionWork.of(activity: .busy, subagents: 0), .turn)
         XCTAssertEqual(SessionWork.of(activity: .busy, subagents: 2), .turn)
         XCTAssertEqual(SessionWork.of(activity: .idle, subagents: 2), .subagents(2))
-        XCTAssertEqual(SessionWork.of(activity: .starting, subagents: 1), .subagents(1))
+        XCTAssertEqual(SessionWork.of(activity: .starting, subagents: 1), .notAtWork)
         XCTAssertEqual(SessionWork.of(activity: .idle, subagents: 0), .notAtWork)
         XCTAssertEqual(SessionWork.of(activity: .starting, subagents: 0), .notAtWork)
     }

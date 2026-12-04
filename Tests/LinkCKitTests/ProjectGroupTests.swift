@@ -43,38 +43,6 @@ final class ProjectGroupTests: XCTestCase {
         XCTAssertEqual(groups[0].sessions, [s1, s2, s3])
     }
 
-    func testUrgencyBucketPrecedence() {
-        // Session A (.idle) + Session B (.working) -> group bucket is .active
-        let idleSession = Session(id: "s1", cwd: "/proj", title: "T1", state: .ready)
-        let workingSession = Session(id: "s2", cwd: "/proj", title: "T2", state: .working)
-        let activeGroup = ProjectGroup(workspacePath: "/proj", sessions: [idleSession, workingSession])
-        XCTAssertEqual(activeGroup.bucket, .active)
-
-        // Session A (.working) + Session B (.waitingPermission) -> group bucket is .needsYou
-        let waitingSession = Session(id: "s3", cwd: "/proj", title: "T3", state: .waitingPermission)
-        let needsYouGroup = ProjectGroup(workspacePath: "/proj", sessions: [workingSession, waitingSession])
-        XCTAssertEqual(needsYouGroup.bucket, .needsYou)
-
-        // Session A (.idle) + Session B (.idle) -> group bucket is .idle
-        let endedSession = Session(id: "s4", cwd: "/proj", title: "T4", state: .ended)
-        let idleGroup = ProjectGroup(workspacePath: "/proj", sessions: [idleSession, endedSession])
-        XCTAssertEqual(idleGroup.bucket, .idle)
-
-        // Empty sessions -> .idle
-        let emptyGroup = ProjectGroup(workspacePath: "/proj", sessions: [])
-        XCTAssertEqual(emptyGroup.bucket, .idle)
-
-        // Additional states that map to .needsYou: .waitingIdle, .finished, .error
-        let finishedSession = Session(id: "s5", cwd: "/proj", title: "T5", state: .finished)
-        XCTAssertEqual(ProjectGroup(workspacePath: "/proj", sessions: [finishedSession, workingSession]).bucket, .needsYou)
-
-        let errorSession = Session(id: "s6", cwd: "/proj", title: "T6", state: .error)
-        XCTAssertEqual(ProjectGroup(workspacePath: "/proj", sessions: [errorSession]).bucket, .needsYou)
-
-        let waitingIdleSession = Session(id: "s7", cwd: "/proj", title: "T7", state: .waitingIdle)
-        XCTAssertEqual(ProjectGroup(workspacePath: "/proj", sessions: [waitingIdleSession]).bucket, .needsYou)
-    }
-
     func testGroupTitleDefaultsToFirstSessionTitleOrPathBasename() {
         // Defaults to first session title if present
         let s1 = Session(id: "s1", cwd: "/workspace/my-app", title: "App Title")

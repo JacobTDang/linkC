@@ -71,7 +71,7 @@ final class AppCoordinatorDashboardTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let transcript = tempDir.appendingPathComponent("transcript.jsonl")
         try """
-        {"type":"assistant","timestamp":"2026-07-23T04:00:00Z","message":{"content":[{"type":"tool_use","id":"toolu_X","name":"Agent","input":{"description":"Map the code","subagent_type":"Explore"}}]}}
+        {"type":"assistant","timestamp":"\(Date().formatted(.iso8601))","message":{"content":[{"type":"tool_use","id":"toolu_X","name":"Agent","input":{"description":"Map the code","subagent_type":"Explore"}}]}}
 
         """.write(to: transcript, atomically: true, encoding: .utf8)
 

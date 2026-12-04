@@ -265,6 +265,7 @@ final class AgentsColumnTests: XCTestCase {
         XCTAssertEqual(try line(session("A", activity: .busy, state: "someday", subagents: 2)),
                        Line("●", "running 2 subagents", working: true), "a busy session names its subagents, as a working one does")
         XCTAssertEqual(try line(session("A", activity: .idle, state: "someday")), Line("○", "idle", working: false))
+        XCTAssertEqual(try line(session("A", activity: .starting, state: "someday", subagents: 1)), Line("◌", "starting", working: false))
     }
 
     /// A permission wait or an error still comes first, subagents or not.
@@ -273,6 +274,7 @@ final class AgentsColumnTests: XCTestCase {
         XCTAssertEqual(try line(session("A", state: "waitingPermission", action: "Edit Foo.swift")), Line("!", "Edit Foo.swift", working: false))
         XCTAssertEqual(try line(session("A", state: "waitingPermission", subagents: 2)), Line("!", "needs permission", working: false))
         XCTAssertEqual(try line(session("A", state: "error", subagents: 2)), Line("✗", "error", working: false))
+        XCTAssertEqual(try line(session("A", state: "starting", subagents: 2)), Line("◌", "starting", working: false))
         XCTAssertEqual(try line(session("A", state: "waitingIdle")), Line("●", "waiting for you", working: false))
     }
 

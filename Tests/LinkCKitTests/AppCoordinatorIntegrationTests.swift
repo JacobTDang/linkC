@@ -515,8 +515,9 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let transcript = dir.appendingPathComponent("t.jsonl")
+        // Spawned just now: a spawn older than `UsageTracker.subagentStaleAfter` no longer counts as in flight.
         let spawn = """
-        {"type":"assistant","timestamp":"2026-07-23T04:00:00Z","message":{"content":[\
+        {"type":"assistant","timestamp":"\(Date().formatted(.iso8601))","message":{"content":[\
         {"type":"tool_use","id":"toolu_A","name":"Agent",\
         "input":{"description":"Survey","subagent_type":"Explore","prompt":"..."}}]}}
         """

@@ -51,7 +51,7 @@ extension AppModel {
             for: session,
             onScreen: session.id == onScreenSessionId,
             rateLimited: session.state == .error && agentLimit(for: session) != nil,
-            subagents: usage.runningSubagents(session.id),
+            subagents: usage.runningSubagents(session.id, now: now),
             now: now
         )
     }

@@ -96,7 +96,11 @@ public enum WorkerReaper {
             }
         }
         guard isIdle(session, subagents: subagents) else {
-            return hold("it is not idle (still working, running subagents or waiting on a prompt); a worker also closes by itself about a minute after its task ends.")
+            // An idle state that only its subagents hold at work: say so, and when it will close.
+            if idleStates.contains(session.state) {
+                return hold("it is not idle: it is still running \(SessionWork.words(subagents)), and a worker closes by itself once \(subagents == 1 ? "it ends" : "they end").")
+            }
+            return hold("it is not idle (still working or waiting on a prompt); a worker also closes by itself about a minute after its task ends.")
         }
         // Its idle reading dates from before what linkC typed in, or from before its task ended
         // when the text came after: it may be acting on it. (A task not yet settled has no end.)
