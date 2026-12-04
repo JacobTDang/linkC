@@ -91,6 +91,8 @@ enum Theme {
 
     static let hover = raisedHover
     static let errorWash = error.opacity(0.12)
+    /// The faint UI-blue wash inside the attention block's box.
+    static let uiWash = ui.opacity(0.1)
     static let contentMaxWidth: CGFloat = 560
 
     // Square everywhere. The panel window alone keeps a corner radius, as its window shape.

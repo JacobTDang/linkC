@@ -123,16 +123,21 @@ struct RestorableShellActions {
     }
 }
 
-/// The left column: the project tree with one line per session, unfiled terminals, the attention list while
-/// anything needs you, and the footer. `isSplit`: it sits beside the center, so it can collapse (where
+/// The left column: the attention block while anything needs you, the project tree with one line per
+/// session, unfiled terminals, and the footer. `isSplit`: it sits beside the center, so it can collapse (where
 /// `leftColumnCanFold` says it can); in a narrow panel it fills the panel instead.
 struct Sidebar: View {
     let model: AppModel
     var isSplit: Bool
 
     @State private var inspectingWorkspace: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // The block's retry words read what is not observable (inbox files, the rate-limit clock); the
+        // signal re-renders this when that changes.
+        let _ = model.sidebarSignal.signal
+        let attention = AttentionBlock(items: model.attentionItems())
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text("linkC").font(Theme.mono(weight: .semibold)).foregroundStyle(Theme.textPrimary)
@@ -148,6 +153,9 @@ struct Sidebar: View {
             .padding(.top, 10)
             .padding(.bottom, 2)
             .background(WindowDragHandle().ignoresSafeArea(edges: .top))
+            AttentionBlockView(block: attention) { model.focus($0) }
+                // Above the tree, which moves under it as the block comes and goes.
+                .zIndex(1)
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     // Observable state re-renders this on its own; the signal covers what is not
@@ -161,7 +169,6 @@ struct Sidebar: View {
                     if !sections.unfiled.isEmpty {
                         UnfiledTerminalsView(unfiled: sections.unfiled, model: model)
                     }
-                    AttentionSectionView(items: model.attentionItems()) { model.focus($0) }
                 }
                 .padding(.horizontal, 6)
                 .padding(.bottom, 8)
@@ -177,6 +184,10 @@ struct Sidebar: View {
                 ScreensMenu(model: model)
             }
         }
+        // The column's layout eases only when the block appears or goes: the tree follows it. Every other
+        // change, a row added to the block, a count, the tree, does not animate. With Reduce Motion the
+        // tree does not move by ease; the block alone fades.
+        .animation(reduceMotion ? nil : .easeOut(duration: AttentionBlock.slideDuration), value: attention.isShown)
         .sheet(isPresented: Binding(
             get: { inspectingWorkspace != nil },
             set: { if !$0 { inspectingWorkspace = nil } }
@@ -503,23 +514,6 @@ private struct UnfiledTerminalsView: View {
                     return true
                 }
             ForEach(unfiled) { TerminalTreeRow(row: $0, underProject: false, model: model) }
-        }
-    }
-}
-
-/// What wants you, across projects. Nothing at all while nothing does.
-private struct AttentionSectionView: View {
-    let items: [AttentionItem]
-    let onOpen: (String) -> Void
-
-    var body: some View {
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                TUISectionHeader(title: "attention", qualifier: "priority")
-                ForEach(items) { item in
-                    AttentionRow(item: item) { onOpen(item.id) }
-                }
-            }
         }
     }
 }
