@@ -27,11 +27,14 @@ final class WorkerReaperTests: XCTestCase {
     }
 
     /// `typed` is when linkC last typed into each session, in seconds before `now`.
+    /// `subagents` is how many each session runs now, by id.
     private func closable(
-        _ sessions: [Session], tasks: [TaskRecord] = [], typed: [String: TimeInterval] = [:]
+        _ sessions: [Session], tasks: [TaskRecord] = [], typed: [String: TimeInterval] = [:],
+        subagents: [String: Int] = [:]
     ) -> [String] {
         WorkerReaper.closable(
-            sessions: sessions, tasks: tasks, lastTypedAt: typed.mapValues { now.addingTimeInterval(-$0) }, now: now)
+            sessions: sessions, tasks: tasks, lastTypedAt: typed.mapValues { now.addingTimeInterval(-$0) },
+            subagents: { subagents[$0.id] ?? 0 }, now: now)
     }
 
     // MARK: - The idle backstop
@@ -50,6 +53,29 @@ final class WorkerReaperTests: XCTestCase {
         for state in [SessionState.starting, .working, .waitingPermission, .error] {
             XCTAssertEqual(closable([session("W", state, idleFor: 60)]), [], "\(state)")
         }
+    }
+
+    /// A worker whose own turn ended while its subagents still run is at work, not idle: it is kept
+    /// however long it has sat, and closed as before once they are gone.
+    func testAWorkerWhoseSubagentsStillRunIsKeptPastTheIdleBackstop() {
+        for state in [SessionState.ready, .finished, .waitingIdle] {
+            let worker = session("W", state, idleFor: 60)
+            XCTAssertEqual(closable([worker], subagents: ["W": 2]), [], "\(state)")
+            XCTAssertEqual(closable([worker], subagents: ["W": 0]), ["W"], "\(state): the count at zero closes it again")
+        }
+    }
+
+    func testAWorkerWhoseSubagentsStillRunIsKeptPastTheCompletionGrace() {
+        let tasks = [task(.done, assignee: "W", endedAgo: 120)]
+        let worker = session("W", .finished, idleFor: 2)
+        XCTAssertEqual(closable([worker], tasks: tasks, subagents: ["W": 1]), [])
+        XCTAssertEqual(closable([worker], tasks: tasks, subagents: ["W": 0]), ["W"])
+    }
+
+    /// The count is the worker's own: another worker's subagents keep nothing.
+    func testAnotherWorkersSubagentsDoNotKeepThisOne() {
+        let sessions = [session("W", .finished, idleFor: 60), session("X", .finished, idleFor: 60)]
+        XCTAssertEqual(closable(sessions, subagents: ["X": 3]), ["W"])
     }
 
     func testAWorkerHoldingATaskIsKept() {
@@ -229,12 +255,12 @@ final class WorkerReaperTests: XCTestCase {
     /// `typed` is when linkC last typed into the session, in seconds before `now`.
     private func decide(
         _ by: CloseRequest.Requester = .delegator, task: TaskRecord? = nil, among: [TaskRecord] = [],
-        session: Session?, onScreen: Bool = false, typed: TimeInterval? = nil
+        session: Session?, onScreen: Bool = false, typed: TimeInterval? = nil, subagents: Int = 0
     ) -> CloseDecision {
         let asked = task ?? self.task(.reported, assignee: "W")
         return WorkerReaper.decision(
             for: CloseRequest(by: by), task: asked, among: [asked] + among, session: session, onScreen: onScreen,
-            lastTypedAt: typed.map { now.addingTimeInterval(-$0) })
+            lastTypedAt: typed.map { now.addingTimeInterval(-$0) }, subagents: subagents)
     }
 
     func testAnIdleWorkerIsClosedOnRequest() {
@@ -244,6 +270,20 @@ final class WorkerReaperTests: XCTestCase {
                     decide(by, session: session("W", state, idleFor: 0)), .close(sessionId: "W"), "\(state) \(by)")
             }
         }
+    }
+
+    /// A worker running subagents is busy, whoever asks: the delegator is refused and the worker's own
+    /// request waits; with none running it closes.
+    func testARequestWhileSubagentsStillRunIsRefusedOrWaits() {
+        let worker = session("W", .finished, idleFor: 0)
+        guard case .refuse(let reason) = decide(.delegator, session: worker, subagents: 2) else {
+            return XCTFail("a worker running subagents must not be closed for the delegator")
+        }
+        XCTAssertTrue(reason.contains("not idle"), reason)
+        XCTAssertTrue(reason.contains("subagents"), reason)
+        XCTAssertEqual(decide(.worker, session: worker, subagents: 2), .wait)
+        XCTAssertEqual(decide(.delegator, session: worker, subagents: 0), .close(sessionId: "W"))
+        XCTAssertEqual(decide(.worker, session: worker, subagents: 0), .close(sessionId: "W"))
     }
 
     func testARequestClosesAWorkerWithoutWaitingOutAGrace() {

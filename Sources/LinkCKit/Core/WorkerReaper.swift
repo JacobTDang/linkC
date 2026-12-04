@@ -3,8 +3,8 @@ import Foundation
 /// Which workers to close now. A worker holding no open task is closed once it is idle
 /// (finished, ready, or waiting for input) and either it has been idle for a `completionGrace`
 /// since its last task ended or it has sat idle for the `idleGrace` backstop. A session the user
-/// opened is never closed, and neither is one still working or waiting on a prompt. Pure: `now`
-/// is injected.
+/// opened is never closed, and neither is one still working, still running subagents (`SessionWork`)
+/// or waiting on a prompt. Pure: `now` is injected.
 public enum WorkerReaper {
     /// Long enough for back-to-back tasks and a follow-up to reuse a worker and its context.
     public static let idleGrace: TimeInterval = 10 * 60
@@ -15,6 +15,12 @@ public enum WorkerReaper {
 
     private static let idleStates: Set<SessionState> = [.ready, .finished, .waitingIdle]
 
+    /// Idle: in an idle state with no subagents running. A worker whose own turn ended while its
+    /// subagents still run is at work.
+    private static func isIdle(_ session: Session, subagents: Int) -> Bool {
+        idleStates.contains(session.state) && !SessionWork.of(state: session.state, subagents: subagents).isAtWork
+    }
+
     /// `tasks` is every task in the workspace. An open task holds the session it is assigned to
     /// and the one that delegated it (the report comes back there); a final one starts its
     /// completion grace. A queued or gating task a worker could take keeps
@@ -24,9 +30,9 @@ public enum WorkerReaper {
     /// `lastTypedAt` is when linkC last typed into each session. linkC types only into a session
     /// that reads as idle, and the reading lags what it typed, so text typed in after the task
     /// ended (a peer note the worker may be acting on) keeps the worker from the completion rule
-    /// and restarts the backstop's clock.
+    /// and restarts the backstop's clock. `subagents` is how many a session runs now.
     public static func closable(
-        sessions: [Session], tasks: [TaskRecord], lastTypedAt: [String: Date], now: Date
+        sessions: [Session], tasks: [TaskRecord], lastTypedAt: [String: Date], subagents: (Session) -> Int, now: Date
     ) -> [String] {
         let open = tasks.filter { $0.state.isOpen }
         let holders = Set(open.compactMap(\.assigneeSessionId)).union(open.compactMap(\.fromSessionId))
@@ -35,7 +41,7 @@ public enum WorkerReaper {
         return sessions
             .filter { session in
                 guard session.isWorker, !holders.contains(session.id),
-                      idleStates.contains(session.state) else { return false }
+                      isIdle(session, subagents: subagents(session)) else { return false }
                 let typed = lastTypedAt[session.id]
                 let idleSince = max(session.stateChangedAt, typed ?? .distantPast)
                 if now.timeIntervalSince(idleSince) >= idleGrace { return true }
@@ -62,10 +68,11 @@ public enum WorkerReaper {
     /// app knows it (nil once it is gone) and `onScreen` says whether the user is looking at it.
     /// `lastTypedAt` is when linkC last typed into it. The delegator is answered at once, so a
     /// worker that is busy, or that may be acting on what linkC typed in, is refused; the worker's
-    /// own request is made mid-turn by definition, so it waits for the turn to settle.
+    /// own request is made mid-turn by definition, so it waits for the turn to settle. `subagents`
+    /// is how many the session runs now.
     public static func decision(
         for request: CloseRequest, task: TaskRecord, among tasks: [TaskRecord],
-        session: Session?, onScreen: Bool, lastTypedAt: Date?
+        session: Session?, onScreen: Bool, lastTypedAt: Date?, subagents: Int
     ) -> CloseDecision {
         if task.assigneeSessionId != nil, session == nil { return .alreadyClosed }
         if let reason = CloseRequest.refusal(for: task, among: tasks) { return .refuse(reason) }
@@ -82,8 +89,8 @@ public enum WorkerReaper {
             case .delegator: return .refuse(reason)
             }
         }
-        guard idleStates.contains(session.state) else {
-            return hold("it is not idle (still working or waiting on a prompt); a worker also closes by itself about a minute after its task ends.")
+        guard isIdle(session, subagents: subagents) else {
+            return hold("it is not idle (still working, running subagents or waiting on a prompt); a worker also closes by itself about a minute after its task ends.")
         }
         // Its idle reading dates from before what linkC typed in, or from before its task ended
         // when the text came after: it may be acting on it. (A task not yet settled has no end.)

@@ -4076,6 +4076,43 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertNotNil(coordinator.store.session(id: mine.id), "the user's session is never closed")
     }
 
+    /// A worker whose own turn ended while a subagent still runs is not idle: the reaper keeps it past
+    /// the grace, and closes it once the count is back to zero.
+    @MainActor
+    func testAWorkerWhoseSubagentsStillRunIsNotReapedUntilTheyEnd() throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = ControllableClock()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let transcript = tempDir.appendingPathComponent("worker-transcript.jsonl")
+        try """
+        {"type":"assistant","timestamp":"2026-07-23T04:00:00Z","message":{"content":[{"type":"tool_use","id":"toolu_W","name":"Agent","input":{"description":"Map the code","subagent_type":"Explore"}}]}}
+
+        """.write(to: transcript, atomically: true, encoding: .utf8)
+        let tracker = UsageTracker()
+        coordinator.usageTracker = tracker
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true)
+        let mine = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        tracker.bind(sessionId: worker.id, transcriptPath: transcript.path)
+        tracker.refreshSession(worker.id)
+        XCTAssertEqual(tracker.runningSubagents(worker.id), 1)
+
+        clock.set(Date().addingTimeInterval(11 * 60))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: worker.id), "a subagent still runs: not idle, not closed")
+
+        tracker.sweepAgents(worker.id)
+        XCTAssertEqual(tracker.runningSubagents(worker.id), 0)
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNil(coordinator.store.session(id: worker.id), "no subagent left and past the grace: closed as before")
+        XCTAssertNotNil(coordinator.store.session(id: mine.id))
+    }
+
     /// A worker can land on screen without ever being adopted — a relaunch, or the fallback that
     /// hands the selection to the newest terminal when the one on screen closes. If the user is
     /// looking at it (typing into it, even), the idle reaper must never close it out from under
