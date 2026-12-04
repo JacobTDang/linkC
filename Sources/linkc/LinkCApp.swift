@@ -779,7 +779,8 @@ final class AppModel {
         return ProjectTabs.tabs(
             project: canonicalProject, sessions: sessions, shells: shellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
             openApps: sidebarState.openApps(in: canonicalProject),
-            split: sidebarState.split(for: canonicalProject))
+            split: sidebarState.split(for: canonicalProject),
+            subagents: { usage.runningSubagents($0.id) })
     }
 
     /// The tab showing: the project's Board or Split, an app tab, or the selected session or terminal.
@@ -904,9 +905,7 @@ final class AppModel {
     /// terminal, which has no state to show.
     func splitPaneDot(_ id: String) -> ProjectDot? {
         guard let session = sessions.first(where: { $0.id == id }) else { return nil }
-        return SidebarModel.dot(
-            status: rowStatus(session),
-            hasRunningSubagents: usage.sessionAgents(id).contains(where: \.isRunning))
+        return SidebarModel.dot(status: rowStatus(session))
     }
 
     /// Shows `project`'s Split tab, its focused live member selected. Does nothing when the project

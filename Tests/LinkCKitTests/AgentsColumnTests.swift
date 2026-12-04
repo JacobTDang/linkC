@@ -258,6 +258,15 @@ final class AgentsColumnTests: XCTestCase {
         XCTAssertEqual(try line(session("A", state: "waitingIdle", subagents: 1)), Line("●", "running 1 subagent", working: true))
     }
 
+    /// A state this build does not know reads by the coarse activity, by the same rule.
+    func testAnUnknownStateReadsByItsActivityAndTheSameRule() throws {
+        XCTAssertEqual(try line(session("A", activity: .idle, state: "someday", subagents: 2)),
+                       Line("●", "running 2 subagents", working: true))
+        XCTAssertEqual(try line(session("A", activity: .busy, state: "someday", subagents: 2)),
+                       Line("●", "running 2 subagents", working: true), "a busy session names its subagents, as a working one does")
+        XCTAssertEqual(try line(session("A", activity: .idle, state: "someday")), Line("○", "idle", working: false))
+    }
+
     /// A permission wait or an error still comes first, subagents or not.
     func testWhatNeedsYouReadsAsItsStateAndIsNotWorking() throws {
         XCTAssertEqual(try line(session("A", state: "waitingPermission")), Line("!", "needs permission", working: false))

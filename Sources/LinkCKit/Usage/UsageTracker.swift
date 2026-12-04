@@ -172,6 +172,12 @@ public final class UsageTracker {
         agentAssemblers[sessionId]?.runs ?? []
     }
 
+    /// How many subagents the session runs now: what every view reads to show a session at work after
+    /// its own turn ended. Zero once they complete or a turn boundary sweeps them.
+    public func runningSubagents(_ sessionId: String) -> Int {
+        sessionAgents(sessionId).count { $0.isRunning }
+    }
+
     /// The turn-boundary reset for ALL per-turn transient state: still-running agent runs
     /// are ended (anything "running" past a turn boundary is a phantom) and the current
     /// activity is cleared (a new prompt must never open showing the last turn's action).

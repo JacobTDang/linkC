@@ -34,6 +34,21 @@ final class ProjectTabsTests: XCTestCase {
         XCTAssertEqual(tabs.map(\.isWorking), [false, true, false])
     }
 
+    /// A session whose own turn ended while its subagents still run is mid-work: closing it asks first.
+    func testASessionWithRunningSubagentsIsMarkedWorkingAndStopsBeingOnceTheyEnd() {
+        let sessions = [
+            session("a", "/p", .finished), session("b", "/p", .finished), session("c", "/p", .waitingPermission),
+            session("d", "/p", .error), session("e", "/p", .working),
+        ]
+        func marks(running: Int) -> [Bool] {
+            ProjectTabs.tabs(project: "/p", sessions: sessions, shells: [], titles: [:],
+                             subagents: { $0.id == "b" ? 0 : running }).map(\.isWorking)
+        }
+        // The Board, then a finished with subagents, b finished without, a permission wait, an error, a working turn.
+        XCTAssertEqual(marks(running: 2), [false, true, false, false, false, true])
+        XCTAssertEqual(marks(running: 0), [false, false, false, false, false, true])
+    }
+
     func testDigitsPickTabsInOrder() {
         let tabs = ProjectTabs.tabs(project: "/p", sessions: [session("a", "/p")], shells: [], titles: [:])
         XCTAssertEqual(ProjectTabs.tab(forDigit: 1, in: tabs)?.kind, .board)

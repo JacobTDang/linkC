@@ -62,6 +62,44 @@ final class AppCoordinatorDashboardTests: XCTestCase {
         XCTAssertEqual(claudeDossier?.status, "working")
     }
 
+    /// A session whose own turn ended while its subagents still run reads as working on the Activity screen and
+    /// the project sheet, and as its own state again once they are gone.
+    @MainActor
+    func testASessionWhoseSubagentsStillRunShowsAsWorkingOnTheDashboard() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let transcript = tempDir.appendingPathComponent("transcript.jsonl")
+        try """
+        {"type":"assistant","timestamp":"2026-07-23T04:00:00Z","message":{"content":[{"type":"tool_use","id":"toolu_X","name":"Agent","input":{"description":"Map the code","subagent_type":"Explore"}}]}}
+
+        """.write(to: transcript, atomically: true, encoding: .utf8)
+
+        let coordinator = AppCoordinator()
+        defer { coordinator.shutdown() }
+        let tracker = UsageTracker()
+        coordinator.usageTracker = tracker
+        let session = coordinator.store.create(cwd: tempDir.path, title: "claude-session", agentKind: .claude)
+        coordinator.store.updateState(id: session.id, to: .finished)
+        tracker.bind(sessionId: session.id, transcriptPath: transcript.path)
+        tracker.refreshSession(session.id)
+
+        func statuses() async -> [String?] {
+            let project = coordinator.fetchProjectDashboard(workspacePath: tempDir.path)
+            let projectAsync = await coordinator.fetchProjectDashboardAsync(workspacePath: tempDir.path)
+            let global = coordinator.fetchGlobalDashboard()
+            let globalAsync = await coordinator.fetchGlobalDashboardAsync()
+            return [project.dossiers, projectAsync.dossiers, global.dossiers, globalAsync.dossiers]
+                .map { $0.first { $0.agent == .claude }?.status }
+        }
+        let running = await statuses()
+        XCTAssertEqual(running, Array(repeating: "working", count: 4))
+
+        tracker.sweepAgents(session.id)
+        let swept = await statuses()
+        XCTAssertEqual(swept, Array(repeating: "finished", count: 4))
+    }
+
     @MainActor
     func testCoordinatorFetchesGlobalDashboardMultipleWorkspaces() throws {
         let dir1 = FileManager.default.temporaryDirectory.appendingPathComponent("ws1-\(UUID().uuidString)")

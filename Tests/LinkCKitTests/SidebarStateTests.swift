@@ -89,7 +89,7 @@ final class SidebarStateTests: XCTestCase {
         XCTAssertEqual(SidebarModel.projects(
             inputs: [SidebarModel.Input(
                 session: Session(id: "s2", cwd: "/a", title: "a"),
-                title: "t", status: SessionRowStatus(text: "", tone: .quiet), hasRunningSubagents: false)],
+                title: "t", status: SessionRowStatus(text: "", tone: .quiet))],
             order: ["/a"], expandOverrides: state.expandOverrides, selectedId: nil
         ).projects.first?.isExpanded, true)
     }

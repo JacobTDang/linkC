@@ -69,7 +69,7 @@ struct HintBarHost: View {
         HintBarView(
             badge: badge,
             hints: KeyHints.hints(for: badge),
-            working: model.sessions.count { $0.state == .working },
+            working: model.workingCount,
             needsYou: model.needsYouCount,
             error: model.lastError,
             inspectorShown: columns.inspector != .hidden,

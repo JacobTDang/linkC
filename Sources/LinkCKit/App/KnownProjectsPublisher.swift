@@ -26,8 +26,9 @@ public enum KnownProjectsPublisher {
 
     /// Sidebar projects ∪ MCP folders ∪ live sessions' folders, canonical, sorted by path. Each project's
     /// live sessions (state != .ended), sorted by id: .starting → .starting; ready/finished/waitingIdle → .idle;
-    /// anything else → .busy. Each session also carries what its row shows; `action` reads the action
-    /// line of a session working or waiting on a permission, and is never asked of another.
+    /// anything else → .busy, and so is any session whose subagents still run (`SessionWork`). Each session
+    /// also carries what its row shows; `action` reads the action line of a session working or waiting on a
+    /// permission, and is never asked of another.
     /// `liveModel` is the model a session runs now where its agent reports one, else its launch model.
     /// `live` is what its agent reports first-hand (`SessionLiveDetail`).
     public static func projects(
@@ -49,7 +50,7 @@ public enum KnownProjectsPublisher {
                     return KnownProject.OpenSession(
                         id: session.id,
                         agent: session.agentKind.rawValue,
-                        activity: activity(for: session.state),
+                        activity: activity(for: session.state, subagents: running),
                         title: title(session) ?? session.title,
                         state: session.state.rawValue,
                         since: session.stateChangedAt.formatted(.iso8601),
@@ -110,7 +111,8 @@ public enum KnownProjectsPublisher {
         return (paths, liveByPath)
     }
 
-    private static func activity(for state: SessionState) -> KnownProject.OpenSession.Activity {
+    private static func activity(for state: SessionState, subagents: Int) -> KnownProject.OpenSession.Activity {
+        if SessionWork.of(state: state, subagents: subagents).isAtWork { return .busy }
         switch state {
         case .starting: return .starting
         case .ready, .finished, .waitingIdle: return .idle

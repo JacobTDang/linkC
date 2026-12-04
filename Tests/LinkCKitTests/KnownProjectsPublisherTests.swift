@@ -34,6 +34,25 @@ final class KnownProjectsPublisherTests: XCTestCase {
         XCTAssertTrue(projectC.sessions.isEmpty)
     }
 
+    /// A session whose own turn ended while its subagents still run publishes as busy, and as idle again
+    /// once they are gone.
+    func testASessionWhoseSubagentsStillRunPublishesBusy() throws {
+        let path = "/tmp/linkc-pub-subagents-\(UUID().uuidString)"
+        let sessions = [
+            Session(id: "S1", cwd: path, title: "finished", state: .finished),
+            Session(id: "S2", cwd: path, title: "ready", state: .ready),
+            Session(id: "S3", cwd: path, title: "idle-wait", state: .waitingIdle),
+            Session(id: "S4", cwd: path, title: "no subagents", state: .finished),
+        ]
+        func published(running: Int) throws -> [KnownProject.OpenSession.Activity] {
+            let projects = KnownProjectsPublisher.projects(
+                sidebar: [path], mcpFolders: [], sessions: sessions, subagents: { $0.id == "S4" ? 0 : running })
+            return try XCTUnwrap(projects.first).sessions.map(\.activity)
+        }
+        XCTAssertEqual(try published(running: 2), [.busy, .busy, .busy, .idle])
+        XCTAssertEqual(try published(running: 0), [.idle, .idle, .idle, .idle])
+    }
+
     /// What a panel beside a session needs to show the other sessions: title, state, since when,
     /// model, whether linkC started it for a task, and the action its row reads.
     func testEachSessionCarriesWhatItsRowShows() throws {

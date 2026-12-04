@@ -51,6 +51,7 @@ extension AppModel {
             for: session,
             onScreen: session.id == onScreenSessionId,
             rateLimited: session.state == .error && agentLimit(for: session) != nil,
+            subagents: usage.runningSubagents(session.id),
             now: now
         )
     }
@@ -84,8 +85,7 @@ extension AppModel {
             SidebarModel.Input(
                 session: session,
                 title: titles[session.id] ?? session.agentKind.shortName,
-                status: rowStatus(session, now: now),
-                hasRunningSubagents: usage.sessionAgents(session.id).contains(where: \.isRunning)
+                status: rowStatus(session, now: now)
             )
         }
         return SidebarModel.projects(
@@ -106,14 +106,24 @@ extension AppModel {
             .union(shellRows.compactMap { sidebarState.terminalProjects[$0.id] })
     }
 
+    /// What the sessions' rows say, counted: how many work, wait on the user, or are coral.
+    private var sessionCounts: SessionCounts {
+        SessionCounts(sessions.map { rowStatus($0) })
+    }
+
     /// Sessions that want the user — drives the menu-bar tint.
     var attentionCount: Int {
-        sessions.count { rowStatus($0).isCoral }
+        sessionCounts.coral
     }
 
     /// Sessions waiting on the user, errors excluded: the hint bar's "needs you" and the project headers' count.
     var needsYouCount: Int {
-        sessions.count { rowStatus($0).tone == .attention }
+        sessionCounts.needsYou
+    }
+
+    /// Sessions at work, whether their own turn works or subagents they started still run: the hint bar's "working".
+    var workingCount: Int {
+        sessionCounts.working
     }
 
     /// Once a second while the panel is visible or a torn-off window is open (`syncSweepVisibility()`),

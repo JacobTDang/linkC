@@ -84,11 +84,11 @@ struct ProjectTabStrip: View {
             Button("Stop", role: .destructive) { model.close(tab) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("It's in the middle of a turn.")
+            Text("It's still working.")
         }
     }
 
-    /// A session mid-turn asks first; an idle one closes at once.
+    /// A session at work, in its own turn or through its subagents, asks first; an idle one closes at once.
     private func requestClose(_ tab: ProjectTab) {
         if tab.isWorking {
             confirming = tab

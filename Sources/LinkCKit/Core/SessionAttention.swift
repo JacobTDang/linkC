@@ -101,18 +101,25 @@ public final class SessionAttention {
         }
     }
 
-    public func status(for session: Session, onScreen: Bool, rateLimited: Bool, now: Date = Date()) -> SessionRowStatus {
+    public func status(
+        for session: Session, onScreen: Bool, rateLimited: Bool, subagents: Int, now: Date = Date()
+    ) -> SessionRowStatus {
         Self.status(
             state: session.state, stateChangedAt: session.stateChangedAt, turnStartedAt: session.turnStartedAt,
-            lastSeen: lastSeen[session.id], onScreen: onScreen, rateLimited: rateLimited, now: now)
+            lastSeen: lastSeen[session.id], onScreen: onScreen, rateLimited: rateLimited, subagents: subagents, now: now)
     }
 
     /// The spec's state table. `lastSeen` is when the session was last on screen; `onScreen` is
-    /// whether it is on screen right now.
+    /// whether it is on screen right now; `subagents` is how many the session runs now. A session
+    /// whose own turn ended while they run reads as working (`SessionWork`), with their count where
+    /// its age would be.
     public nonisolated static func status(
         state: SessionState, stateChangedAt: Date, turnStartedAt: Date, lastSeen: Date?, onScreen: Bool,
-        rateLimited: Bool, now: Date = Date()
+        rateLimited: Bool, subagents: Int, now: Date = Date()
     ) -> SessionRowStatus {
+        if case .subagents(let running) = SessionWork.of(state: state, subagents: subagents) {
+            return SessionRowStatus(format: .fixed(SessionWork.words(running)), tone: .working, marker: .none, now: now)
+        }
         switch state {
         case .starting:
             return SessionRowStatus(format: .fixed("starting"), tone: .quiet, marker: .none, now: now)

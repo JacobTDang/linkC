@@ -361,6 +361,37 @@ final class UsageTrackerTests: XCTestCase {
         XCTAssertEqual(tracker.sessionAgents("L9")[0].resultText, "found it")
     }
 
+    /// The count every view reads: the subagents running now, back to zero when they complete or the
+    /// turn boundary sweeps the ones that never reported back.
+    func testRunningSubagentsCountsThoseStillRunningAndFallsToZero() throws {
+        let path = dir.appendingPathComponent("proj-a/running.jsonl").path
+        func spawn(_ id: String, _ description: String) -> String {
+            """
+            {"type":"assistant","timestamp":"2026-07-23T04:00:00Z","message":{"content":[{"type":"tool_use","id":"\(id)","name":"Agent","input":{"description":"\(description)","subagent_type":"Explore"}}]}}
+            """ + "\n"
+        }
+        try (spawn("toolu_A", "Map the code") + spawn("toolu_B", "Read the docs")).data(using: .utf8)!
+            .write(to: URL(fileURLWithPath: path))
+
+        let tracker = UsageTracker()
+        XCTAssertEqual(tracker.runningSubagents("L7"), 0, "a session nothing is known of has none")
+        tracker.bind(sessionId: "L7", transcriptPath: path)
+        tracker.refreshSession("L7")
+        XCTAssertEqual(tracker.runningSubagents("L7"), 2)
+
+        let handle = FileHandle(forWritingAtPath: path)!
+        try handle.seekToEnd()
+        try handle.write(contentsOf: """
+        {"type":"user","timestamp":"2026-07-23T04:06:00Z","message":{"content":"<task-notification>\\n<tool-use-id>toolu_A</tool-use-id>\\n<result>done</result>"}}
+        """.appending("\n").data(using: .utf8)!)
+        try handle.close()
+        tracker.refreshSession("L7")
+        XCTAssertEqual(tracker.runningSubagents("L7"), 1, "a completion takes one off the count")
+
+        tracker.sweepAgents("L7")
+        XCTAssertEqual(tracker.runningSubagents("L7"), 0, "a swept run no longer counts")
+    }
+
     /// A subscript write to an Observation-tracked dictionary notifies observers even when
     /// the value is equal. An unchanged refresh must not re-write accumulators, assemblers,
     /// activities, or titles, so open views observing them do not invalidate.

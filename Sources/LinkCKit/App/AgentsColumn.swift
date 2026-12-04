@@ -43,7 +43,7 @@ public struct AgentCardLook: Equatable, Sendable {
     }
 
     static func running(_ subagents: Int) -> AgentCardLook {
-        AgentCardLook(glyph: "●", label: "running \(AgentCard.subagentWords(subagents))", tint: .working, rank: workingRank)
+        AgentCardLook(glyph: "●", label: "running \(SessionWork.words(subagents))", tint: .working, rank: workingRank)
     }
 }
 
@@ -79,19 +79,22 @@ public struct AgentCard: Equatable, Sendable, Identifiable {
         cacheExpiry = session.cacheExpiresAt.flatMap(Self.date)
 
         let state = session.state.flatMap(SessionState.init(rawValue:))
-        let atWork = state.map { $0 == .working } ?? (session.activity == .busy)
-        self.atWork = atWork
         let running = session.subagents ?? 0
+        let work = state.map { SessionWork.of(state: $0, subagents: running) }
+            ?? SessionWork.of(activity: session.activity, subagents: running)
+        let atWork = work == .turn
+        self.atWork = atWork
         let base = state.map(AgentCardLook.of) ?? AgentCardLook.of(session.activity)
         // A session whose own turn ended while its subagents still run is at work, not idle or waiting;
         // a permission wait or an error still comes first.
-        let look = running == 0 || atWork || state == .waitingPermission || state == .error ? base : .running(running)
+        let look: AgentCardLook
+        if case .subagents(let held) = work { look = .running(held) } else { look = base }
         self.look = look
 
         // A session at work shows what it does, never the word for its state: the dot already says it
         // works. What its agent records first-hand (its step, its subagents by name) outranks what its
         // screen shows; what needs you reads its screen and comes first.
-        let counted = running > 0 ? Self.subagentWords(running) : ""
+        let counted = running > 0 ? SessionWork.words(running) : ""
         let named = look.needsYou ? "" : Self.namedSubagents(session)
         let doing = look.needsYou ? session.action : (session.step ?? session.action)
         if let doing, !doing.isEmpty {
@@ -161,10 +164,6 @@ public struct AgentCard: Equatable, Sendable, Identifiable {
         let more = max(steps.count - 1, (session.subagents ?? 0) - 1)
         let step = first.step.flatMap { $0.isEmpty ? nil : ": \($0)" } ?? ""
         return "\(first.name)\(step)\(more > 0 ? " +\(more)" : "")"
-    }
-
-    static func subagentWords(_ count: Int) -> String {
-        "\(count) subagent\(count == 1 ? "" : "s")"
     }
 
     /// An ISO 8601 time as the app publishes it, with or without fractions of a second.
