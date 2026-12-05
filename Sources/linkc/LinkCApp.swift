@@ -619,7 +619,7 @@ final class AppModel {
         var shellAgents: [String: [AgentKind]] = [:]
         let projects = knownProjectPaths
         for row in shellRows {
-            if let agent = row.detectedAgent {
+            if let agent = row.runningAgent {
                 // The same resolution `currentProject` uses: a filed terminal counts toward the
                 // project it is filed under, wherever its shell has `cd`'d to.
                 let key = TerminalFiling.project(
@@ -765,12 +765,24 @@ final class AppModel {
         return nil
     }
 
-    /// A tab's glyph: only for a session that needs you, errs, or works. nil draws no glyph.
+    /// A tab's glyph: only for a session, or an agent in a terminal, that needs you, errs, or works. nil
+    /// draws no glyph.
     func tabStatus(_ tabID: String) -> TUIStatus? {
-        guard let session = sessions.first(where: { $0.id == tabID }) else { return nil }
-        let status = rowStatus(session)
-        let glyph = TUIGlyph.session(state: session.state, tone: status.tone, limited: status.isRateLimited)
+        let glyph: TUIStatus
+        if let session = sessions.first(where: { $0.id == tabID }) {
+            let status = rowStatus(session)
+            glyph = TUIGlyph.session(state: session.state, tone: status.tone, limited: status.isRateLimited)
+        } else if let shell = shellRows.first(where: { $0.id == tabID }) {
+            glyph = TUIGlyph.terminal(shell)
+        } else {
+            return nil
+        }
         return glyph == .needsYou || glyph == .error || glyph == .working || glyph == .limited ? glyph : nil
+    }
+
+    /// Whether terminal `id` has an agent the user started in it running: it then reads as that agent.
+    func terminalRunsAgent(_ id: String) -> Bool {
+        shellRows.first { $0.id == id }?.runningAgent != nil
     }
 
     var projectTabs: [ProjectTab] {
@@ -898,14 +910,17 @@ final class AppModel {
     /// A split pane's title: the tab strip's own, so the two never disagree. The live title (from
     /// `titles`, the live titles) first, then the session's stored one, then a shell terminal's, then the id.
     func splitPaneTitle(_ id: String, titles: [String: String]) -> String {
-        titles[id] ?? sessions.first { $0.id == id }?.title ?? shellRows.first { $0.id == id }?.title ?? id
+        titles[id] ?? sessions.first { $0.id == id }?.title ?? shellRows.first { $0.id == id }?.displayTitle ?? id
     }
 
-    /// The state dot beside the pane's title, by the rule the sidebar's dots follow. nil for a shell
-    /// terminal, which has no state to show.
+    /// The state dot beside the pane's title, by the rule the sidebar's dots follow: a session's, or the
+    /// agent's in a terminal one runs in. nil for a plain shell terminal, which has no state to show.
     func splitPaneDot(_ id: String) -> ProjectDot? {
-        guard let session = sessions.first(where: { $0.id == id }) else { return nil }
-        return SidebarModel.dot(status: rowStatus(session))
+        if let session = sessions.first(where: { $0.id == id }) {
+            return SidebarModel.dot(status: rowStatus(session))
+        }
+        guard let shell = shellRows.first(where: { $0.id == id }), shell.runningAgent != nil else { return nil }
+        return SidebarModel.dot(terminal: shell)
     }
 
     /// Shows `project`'s Split tab, its focused live member selected. Does nothing when the project

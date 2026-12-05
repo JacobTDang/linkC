@@ -13,6 +13,9 @@ public final class ShellCoordinator {
 
     private let terminals: TerminalSessionManager
     private let shellPath: () -> String
+    /// What a Claude the user started in one of these terminals reports doing.
+    @ObservationIgnored
+    private let claudeActivity: ClaudeActivityReader
     let manifest: ShellManifest?
     /// Shells remembered from a previous run — restorable rows, not live ones. Kept in
     /// sync with the manifest so the UI can observe one source.
@@ -26,10 +29,12 @@ public final class ShellCoordinator {
     public init(
         terminals: TerminalSessionManager,
         manifestDir: URL? = nil,
-        shellPath: @escaping () -> String = { ShellResolver.loginShell() }
+        shellPath: @escaping () -> String = { ShellResolver.loginShell() },
+        claudeActivity: ClaudeActivityReader = ClaudeActivityReader()
     ) {
         self.terminals = terminals
         self.shellPath = shellPath
+        self.claudeActivity = claudeActivity
         self.manifest = manifestDir.map { ShellManifest(directory: $0) }
         // Everything the manifest already holds is from a previous run — nothing is live
         // yet, so all of it surfaces as restorable.
@@ -96,11 +101,13 @@ public final class ShellCoordinator {
         for var entry in toRestore {
             entry.wasActiveOnQuit = false
             if FileManager.default.fileExists(atPath: entry.cwd) {
+                // A fresh shell, so no agent runs in it yet: sampling finds one if its command starts one.
+                // Seeding the old agent would pin the terminal to it, since a terminal falls back to the
+                // kind it launched as.
                 if (try? launch(
                     cwd: entry.cwd,
                     command: entry.command,
                     title: entry.title,
-                    agent: entry.detectedAgent ?? .shell,
                     id: entry.id
                 )) == nil {
                     manifest.upsert(entry)
@@ -112,12 +119,16 @@ public final class ShellCoordinator {
         syncRestorables()
     }
 
-    /// Sample active foreground agents across all live shell terminals.
+    /// Sample active foreground agents across all live shell terminals, and what a Claude among them
+    /// reports doing: the terminal then reads as that agent.
     public func sampleAgents() {
         for row in store.rows {
             if let terminal = terminals.session(id: row.id) {
-                let agent = terminal.sampleForegroundAgent()
-                store.updateDetectedAgent(id: row.id, agent: agent == .shell ? nil : agent)
+                let sampled = terminal.sampleForegroundAgent()
+                let agent = sampled == .shell ? nil : sampled
+                let activity = agent == .claude && terminal.isRunning
+                    ? claudeActivity.activity(underShell: terminal.processId) : nil
+                store.updateDetectedAgent(id: row.id, agent: agent, activity: activity)
             }
         }
     }

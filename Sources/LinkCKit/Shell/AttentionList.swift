@@ -35,6 +35,14 @@ public enum AttentionList {
             self.limitRetry = limitRetry
             self.since = since
         }
+
+        /// A terminal whose agent waits on you, as a session needing permission; nil for any other.
+        public init?(terminal row: ShellRow, project: String) {
+            guard row.runningAgent != nil, let activity = row.agentActivity,
+                  activity.state == .waiting else { return nil }
+            self.init(id: row.id, title: row.displayTitle, project: project, state: .waitingPermission,
+                      tone: .attention, limitRetry: nil, since: activity.since)
+        }
     }
 
     public static func build(_ inputs: [Input]) -> [AttentionItem] {

@@ -14,7 +14,10 @@ public struct ShellRow: Sendable, Identifiable, Equatable {
     /// Non-nil for command-mode shells (docker logs, a dev server) — relaunch re-runs it.
     public var command: String?
     public var state: ShellState
+    /// The agent the user started in this terminal, while it runs. The terminal then reads as that agent.
     public var detectedAgent: AgentKind?
+    /// What that agent reports it is doing; nil when it reports nothing (only Claude does).
+    public var agentActivity: TerminalAgentActivity?
 
     public init(
         id: String,
@@ -22,7 +25,8 @@ public struct ShellRow: Sendable, Identifiable, Equatable {
         title: String,
         command: String? = nil,
         state: ShellState,
-        detectedAgent: AgentKind? = nil
+        detectedAgent: AgentKind? = nil,
+        agentActivity: TerminalAgentActivity? = nil
     ) {
         self.id = id
         self.cwd = cwd
@@ -30,6 +34,22 @@ public struct ShellRow: Sendable, Identifiable, Equatable {
         self.command = command
         self.state = state
         self.detectedAgent = detectedAgent
+        self.agentActivity = agentActivity
+    }
+
+    /// The agent running in it now: none once the terminal has exited, whatever the last sample said.
+    public var runningAgent: AgentKind? {
+        state == .running ? detectedAgent : nil
+    }
+
+    /// The name the tree, the tabs, a split pane and a window give it: its agent's while one runs, else its own.
+    public var displayTitle: String {
+        runningAgent?.shortName ?? title
+    }
+
+    /// Whether its agent is at work.
+    public var agentIsWorking: Bool {
+        runningAgent != nil && agentActivity?.state == .working
     }
 }
 
@@ -62,13 +82,17 @@ public final class ShellTerminalStore {
         rows[index].state = .exited(code)
     }
 
-    /// Update the detected active agent running in this shell terminal. Writes only on a real
-    /// change: sampling runs every second, and an unconditional write would invalidate every
-    /// observer of `rows` each tick.
-    public func updateDetectedAgent(id: String, agent: AgentKind?) {
+    /// Update the detected active agent running in this shell terminal, and what it reports doing; with
+    /// no agent there is no activity. Writes only on a real change: sampling runs every second, and an
+    /// unconditional write would invalidate every observer of `rows` each tick.
+    public func updateDetectedAgent(id: String, agent: AgentKind?, activity: TerminalAgentActivity? = nil) {
         guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        let activity = agent == nil ? nil : activity
         if rows[index].detectedAgent != agent {
             rows[index].detectedAgent = agent
+        }
+        if rows[index].agentActivity != activity {
+            rows[index].agentActivity = activity
         }
     }
 
