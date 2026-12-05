@@ -769,7 +769,8 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         XCTAssertNil(coordinator.manifest.entries.first(where: { $0.linkcId == "ACT2" })?.endedAt)
     }
 
-    /// ShellCoordinator.restoreActiveShells() revives active shells with wasActiveOnQuit == true and their detectedAgent.
+    /// ShellCoordinator.restoreActiveShells() revives active shells with wasActiveOnQuit == true, as fresh shells: the
+    /// agent that ran in one before the quit is not running in the new one, so it does not read as that agent.
     func testShellCoordinatorRestoreActiveShellsRevivesShells() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-shell-restore-\(UUID().uuidString)")
         let cwd1 = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-cwd1-\(UUID().uuidString)")
@@ -809,7 +810,9 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         defer { shellCoordinator.store.rows.forEach { shellCoordinator.stop($0.id) } }
 
         XCTAssertTrue(shellCoordinator.store.rows.contains(where: { $0.id == "SH1" }))
-        XCTAssertEqual(shellCoordinator.store.row(id: "SH1")?.detectedAgent, .codex)
+        XCTAssertNil(shellCoordinator.store.row(id: "SH1")?.detectedAgent)
+        XCTAssertEqual(terminals.session(id: "SH1")?.sampleForegroundAgent(fresh: true), .shell,
+                       "a revived shell does not fall back to the agent it ran before")
         XCTAssertTrue(terminals.sessions.contains(where: { $0.id == "SH1" }))
 
         // Inactive shell should NOT have been revived into store

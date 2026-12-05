@@ -28,7 +28,9 @@ struct ProjectTabStrip: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
                     ForEach(tabs) { tab in
-                        TabChip(tab: tab, status: model.tabStatus(tab.id), isSelected: tab.id == selected,
+                        TabChip(tab: tab, status: model.tabStatus(tab.id),
+                                showsShellMark: tab.kind == .terminal && !model.terminalRunsAgent(tab.id),
+                                isSelected: tab.id == selected,
                                 windowActions: windowActions(for: tab),
                                 onSelect: { model.select(tab) },
                                 onClose: tab.kind == .board ? nil : { requestClose(tab) })
@@ -172,6 +174,8 @@ private struct TabChip: View {
 
     let tab: ProjectTab
     let status: TUIStatus?
+    /// A plain terminal's `$`: not for one an agent runs in, which reads as that agent.
+    let showsShellMark: Bool
     let isSelected: Bool
     var windowActions: WindowActions?
     let onSelect: () -> Void
@@ -218,7 +222,7 @@ private struct TabChip: View {
 
     private func face(labelHitTests: Bool, windowActions: WindowActions?) -> some View {
         TabChipFace(
-            label: label, status: status, showsShellMark: tab.kind == .terminal,
+            label: label, status: status, showsShellMark: showsShellMark,
             isTornOff: windowActions?.isTornOff == true, isSelected: isSelected, hovering: hovering,
             labelHitTests: labelHitTests, onClose: onClose,
             closeHelp: tab.kind == .split ? "Close the split" : "Stop this session")

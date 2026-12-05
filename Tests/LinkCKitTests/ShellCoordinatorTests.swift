@@ -328,4 +328,45 @@ final class ShellPersistenceTests: XCTestCase {
 
         XCTAssertEqual(coordinator.store.row(id: row.id)?.cwd, "/tmp", "command terminals keep the folder they were launched in")
     }
+
+    /// A Claude the user starts in a terminal turns it into Claude: sampling finds the process, and reads the
+    /// status Claude keeps for it. The process here is `sleep` started through a link named `claude`, found by the
+    /// path it was started by as a Homebrew `claude` link is (a `#!` script would read as its interpreter, and a copied
+    /// system binary is killed), its status file written by the test.
+    func testAClaudeStartedInATerminalReadsAsClaudeWithItsStatus() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-claude-\(UUID().uuidString)")
+        let bin = root.appendingPathComponent("bin")
+        let sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = bin.appendingPathComponent("claude")
+        try FileManager.default.createSymbolicLink(atPath: script.path, withDestinationPath: "/bin/sleep")
+
+        let terminals = TerminalSessionManager()
+        defer { for session in terminals.sessions { terminals.terminate(session.id) } }
+        let coordinator = ShellCoordinator(terminals: terminals, shellPath: { "/bin/sh" },
+                                           claudeActivity: ClaudeActivityReader(directory: sessions))
+        // `; true` keeps the shell from replacing itself with the program, so it runs under the shell.
+        let row = try coordinator.launch(cwd: "/tmp", command: "'\(script.path)' 30; true")
+        let shellPid = try XCTUnwrap(terminals.session(id: row.id)).processId
+        var claudePid: pid_t?
+        // The login shell runs its profile first (`path_helper` on macOS), so wait for the child that is the agent.
+        for _ in 0..<250 where claudePid == nil {
+            claudePid = ProcessSnooper.childPids(of: shellPid).first { ProcessSnooper.detectAgent(ofProcess: $0) == .claude }
+            if claudePid == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        let pid = try XCTUnwrap(claudePid, "the program never started")
+        let status: [String: Any] = ["pid": Int(pid), "status": "waiting", "waitingFor": "dialog open",
+                                     "statusUpdatedAt": 1_790_000_000_000]
+        try JSONSerialization.data(withJSONObject: status).write(to: sessions.appendingPathComponent("\(pid).json"))
+
+        coordinator.sampleAgents()
+
+        let sampled = try XCTUnwrap(coordinator.store.row(id: row.id))
+        XCTAssertEqual(sampled.detectedAgent, .claude)
+        XCTAssertEqual(sampled.agentActivity?.state, .waiting)
+        XCTAssertEqual(sampled.agentActivity?.waitingFor, "dialog open")
+        XCTAssertEqual(TUIGlyph.terminal(sampled), .needsYou)
+    }
 }

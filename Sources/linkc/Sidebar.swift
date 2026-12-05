@@ -336,7 +336,8 @@ private struct ProjectGroupView: View {
             ProjectHeaderRow(
                 name: project.name,
                 isExpanded: project.isExpanded,
-                wantsYou: project.sessions.filter { $0.status.tone == .attention }.count,
+                wantsYou: project.sessions.filter { $0.status.tone == .attention }.count
+                    + project.terminals.filter { TUIGlyph.terminal($0) == .needsYou }.count,
                 rowCount: project.rowCount,
                 help: (project.path as NSString).abbreviatingWithTildeInPath,
                 onToggle: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
@@ -460,14 +461,22 @@ private struct TerminalTreeRow: View {
     var underProject = true
     let model: AppModel
 
+    /// An agent started in the terminal names itself and what it waits for; a plain one its folder.
+    private var help: String {
+        guard row.state == .running else { return "View \(row.title)'s last output" }
+        guard let agent = row.detectedAgent else { return "Open \(row.title)" }
+        let waiting = row.agentActivity?.waitingFor.map { " — waiting: \($0)" } ?? ""
+        return "\(agent.displayName) in \(row.title)\(waiting)"
+    }
+
     var body: some View {
         let isRunning = row.state == .running
         let state = TUIGlyph.terminal(row.state)
-        TreeRow(status: .shell, title: row.title,
+        TreeRow(status: TUIGlyph.terminal(row), title: row.displayTitle,
                 titleTone: isRunning ? Theme.textPrimary : Theme.textSecondary,
                 underProject: underProject,
                 isSelected: model.treeRowIsSelected(row.id),
-                help: isRunning ? "Open \(row.title)" : "View \(row.title)'s last output",
+                help: help,
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
                 if hovering {

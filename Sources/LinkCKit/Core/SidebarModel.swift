@@ -1,7 +1,7 @@
 import Foundation
 
-/// A project row's state dot: coral when any session wants you, teal when any is working or has a
-/// running subagent, none when everything is idle.
+/// A project row's state dot: coral when any session, or agent in one of its terminals, wants you, teal
+/// when any is working or has a running subagent, none when everything is idle.
 public enum ProjectDot: Equatable, Sendable {
     case none, working, attention
 }
@@ -105,7 +105,7 @@ public enum SidebarModel {
             return SidebarProject(
                 path: path,
                 name: name,
-                dot: dot(for: rows),
+                dot: dot(for: rows, terminals: terms),
                 isExpanded: expandOverrides[path] ?? holdsSelection,
                 sessions: rows.map {
                     SidebarSessionRow(
@@ -119,10 +119,19 @@ public enum SidebarModel {
         return (projects: projectsList, unfiled: unfiled)
     }
 
-    static func dot(for rows: [Input]) -> ProjectDot {
-        let dots = rows.map { dot(status: $0.status) }
+    static func dot(for rows: [Input], terminals: [ShellRow] = []) -> ProjectDot {
+        let dots = rows.map { dot(status: $0.status) } + terminals.map { dot(terminal: $0) }
         if dots.contains(.attention) { return .attention }
         return dots.contains(.working) ? .working : .none
+    }
+
+    /// A terminal's dot: its agent's, coral while it waits on you, teal while it works.
+    public static func dot(terminal: ShellRow) -> ProjectDot {
+        switch TUIGlyph.terminal(terminal) {
+        case .needsYou: return .attention
+        case .working: return .working
+        default: return .none
+        }
     }
 
     /// One session's dot, by the rule a project's dot is built from: coral when it wants you, teal

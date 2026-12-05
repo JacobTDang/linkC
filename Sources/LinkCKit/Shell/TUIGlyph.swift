@@ -58,6 +58,18 @@ public enum TUIGlyph {
         }
     }
 
+    /// A terminal in the tree: a running one with an agent in it reads as that agent, by what the agent
+    /// reports (green while it reports nothing); any other shows its `$`.
+    public static func terminal(_ row: ShellRow) -> TUIStatus {
+        guard row.runningAgent != nil else { return .shell }
+        switch row.agentActivity?.state {
+        case .waiting: return .needsYou
+        case .working: return .working
+        case .idle: return .idle
+        case nil: return .running
+        }
+    }
+
     /// The words beside an ended terminal's glyph; none while it runs.
     public static func terminalNote(_ state: ShellState) -> String {
         switch state {

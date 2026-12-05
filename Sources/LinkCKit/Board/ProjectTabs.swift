@@ -67,7 +67,7 @@ public enum ProjectTabs {
         }
         for shell in shells {
             if TerminalFiling.project(forTerminal: shell.id, cwd: shell.cwd, filed: filed, projects: [folder]) == folder {
-                tabs.append(ProjectTab(id: shell.id, kind: .terminal, title: shell.title, isWorking: false))
+                tabs.append(ProjectTab(id: shell.id, kind: .terminal, title: shell.displayTitle, isWorking: shell.agentIsWorking))
             }
         }
         for app in openApps {

@@ -111,19 +111,25 @@ extension AppModel {
         SessionCounts(sessions.map { rowStatus($0) })
     }
 
-    /// Sessions that want the user — drives the menu-bar tint.
+    /// Agents started in terminals, by the glyph they draw.
+    private var terminalAgentGlyphs: [TUIStatus] {
+        shellRows.filter { $0.runningAgent != nil }.map(TUIGlyph.terminal)
+    }
+
+    /// Sessions, and agents started in terminals, that want the user — drives the menu-bar tint.
     var attentionCount: Int {
-        sessionCounts.coral
+        sessionCounts.coral + terminalAgentGlyphs.count { $0 == .needsYou }
     }
 
-    /// Sessions waiting on the user, errors excluded: the hint bar's "needs you" and the project headers' count.
+    /// Sessions, and agents started in terminals, waiting on the user, errors excluded: the hint bar's "needs you".
     var needsYouCount: Int {
-        sessionCounts.needsYou
+        sessionCounts.needsYou + terminalAgentGlyphs.count { $0 == .needsYou }
     }
 
-    /// Sessions at work, whether their own turn works or subagents they started still run: the hint bar's "working".
+    /// Sessions at work, whether their own turn works or subagents they started still run, and agents at work
+    /// in terminals: the hint bar's "working".
     var workingCount: Int {
-        sessionCounts.working
+        sessionCounts.working + terminalAgentGlyphs.count { $0 == .working }
     }
 
     /// Once a second while the panel is visible or a torn-off window is open (`syncSweepVisibility()`),
@@ -156,8 +162,13 @@ extension AppModel {
             sessions: sessions,
             heldTitle: { heldTask(for: $0).map(SessionTitles.taskTitle) },
             isRateLimited: { agentLimit(for: $0) != nil }))
-        // A project is coral while any of its sessions is: the same test its row's dot uses.
-        sidebarState.noteCoral(Set(sessions.filter { rowStatus($0, now: now).isCoral }.map(\.cwd)))
+        // A project is coral while any of its sessions, or an agent in a terminal filed under it, is: the same
+        // test its row's dot uses.
+        let projects = knownProjectPaths
+        let coralTerminals = shellRows.filter { SidebarModel.dot(terminal: $0) == .attention }.compactMap {
+            TerminalFiling.project(forTerminal: $0.id, cwd: $0.cwd, filed: sidebarState.terminalProjects, projects: projects)
+        }
+        sidebarState.noteCoral(Set(sessions.filter { rowStatus($0, now: now).isCoral }.map(\.cwd) + coralTerminals))
     }
 
     /// A split holds its project's live terminals: a member that ended or was stopped drops out, so the
@@ -235,10 +246,19 @@ extension AppModel {
         }
     }
 
-    /// The left column's attention list: every live session that wants you, needs you first.
+    /// The left column's attention list: every live session, and agent started in a terminal, that wants
+    /// you, needs you first.
     func attentionItems(now: Date = Date()) -> [AttentionItem] {
         let titles = sessionTitles
-        return AttentionList.build(sessions.map { session in
+        let projects = knownProjectPaths
+        let terminals = shellRows.compactMap { row in
+            // The project it is filed under, wherever its shell has `cd`'d to, as the tree files it.
+            let project = TerminalFiling.project(
+                forTerminal: row.id, cwd: row.cwd, filed: sidebarState.terminalProjects, projects: projects
+            ) ?? row.cwd
+            return AttentionList.Input(terminal: row, project: URL(fileURLWithPath: project).lastPathComponent)
+        }
+        return AttentionList.build(terminals + sessions.map { session in
             let limit = session.state == .error ? agentLimit(for: session) : nil
             return AttentionList.Input(
                 id: session.id,

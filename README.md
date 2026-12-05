@@ -28,7 +28,11 @@ project's name, then the title, with no tree lines. A working session's glyph sp
 clock. A session waiting for permission, or whose finished turn you have not seen, shows a coral ◉
 and how long it has waited; a ready or finished one you have seen shows how long it has been idle.
 **starting**, **ended**, **rate limited** and **error** show a word. A running terminal shows `$`
-and its title. A collapsed project shows how many rows it hides, or a coral ◉ and a count while
+and its title. A terminal you start an agent in (type `claude`, `codex` or `opencode`) reads as that
+agent until it quits: the agent's name replaces `$` and the folder in the tree and its tab. A Claude
+there shows whether it works, idles or waits on you, read from the status Claude Code keeps in
+`~/.claude/sessions`, and one that waits on you lights its project and joins **attention**; another
+agent shows a green ●. A collapsed project shows how many rows it hides, or a coral ◉ and a count while
 some session in it needs you. Terminals no project owns sit under **terminals**. **attention**
 appears only while something needs you: it lists, across every project, the sessions that need you,
 then errors, then usage limits; click a row to go to that session. The inspector shows a session's model and what it is doing. At the foot of the column,
