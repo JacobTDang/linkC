@@ -351,8 +351,9 @@ final class ShellPersistenceTests: XCTestCase {
         let row = try coordinator.launch(cwd: "/tmp", command: "'\(script.path)' 30; true")
         let shellPid = try XCTUnwrap(terminals.session(id: row.id)).processId
         var claudePid: pid_t?
-        for _ in 0..<100 where claudePid == nil {
-            claudePid = ProcessSnooper.childPids(of: shellPid).first
+        // The login shell runs its profile first (`path_helper` on macOS), so wait for the child that is the agent.
+        for _ in 0..<250 where claudePid == nil {
+            claudePid = ProcessSnooper.childPids(of: shellPid).first { ProcessSnooper.detectAgent(ofProcess: $0) == .claude }
             if claudePid == nil { try await Task.sleep(for: .milliseconds(20)) }
         }
         let pid = try XCTUnwrap(claudePid, "the program never started")
