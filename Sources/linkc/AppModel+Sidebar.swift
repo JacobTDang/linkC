@@ -141,7 +141,7 @@ extension AppModel {
     func sampleSidebar() {
         let now = Date()
         repairSplitSelection()
-        attention.retain(only: Set(sessions.map(\.id)))
+        attention.retain(only: Set(sessions.map(\.id) + shellRows.map(\.id)))
         markOnScreenSeen(at: now)
         pruneSplits()
         pruneTornOff()
@@ -247,7 +247,7 @@ extension AppModel {
     }
 
     /// The left column's attention list: every live session, and agent started in a terminal, that wants
-    /// you, needs you first.
+    /// you and that you have not looked at since it began, needs you first.
     func attentionItems(now: Date = Date()) -> [AttentionItem] {
         let titles = sessionTitles
         let projects = knownProjectPaths
@@ -268,7 +268,28 @@ extension AppModel {
                 tone: rowStatus(session, now: now).tone,
                 limitRetry: limit.map { "retry \(AgeFormat.compact(from: now, to: $0.cooldownExpiresAt))" },
                 since: session.stateChangedAt)
-        })
+        }, lastSeen: attention.lastSeen)
+    }
+
+    /// A click on an attention item: opens it, says why it was listed in the error strip, and takes it off
+    /// the list until its state changes again. The reason is read first: opening a session can change its state.
+    func openAttentionItem(_ id: String, now: Date = Date()) {
+        let reason = attentionReason(for: id, now: now)
+        focus(id)
+        if let session = sessions.first(where: { $0.id == id }) {
+            attention.markSeen(session, at: now)
+        } else if let since = shellRows.first(where: { $0.id == id })?.agentActivity?.since {
+            attention.markSeen(id: id, since: since, at: now)
+        }
+        if let reason { surface(error: reason) }
+    }
+
+    private func attentionReason(for id: String, now: Date) -> String? {
+        if let session = sessions.first(where: { $0.id == id }) {
+            return AttentionReason.line(agent: session.agentKind, state: session.state, limit: agentLimit(for: session),
+                                        usage: coordinator?.claudeUsage, now: now)
+        }
+        return shellRows.first(where: { $0.id == id })?.runningAgent.map(AttentionReason.terminalLine)
     }
 
     /// Live sessions, for the `projects` header's qualifier.

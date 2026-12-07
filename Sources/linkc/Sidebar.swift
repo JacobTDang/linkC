@@ -153,7 +153,7 @@ struct Sidebar: View {
             .padding(.top, 10)
             .padding(.bottom, 2)
             .background(WindowDragHandle().ignoresSafeArea(edges: .top))
-            AttentionBlockView(block: attention) { model.focus($0) }
+            AttentionBlockView(block: attention) { model.openAttentionItem($0) }
                 // Above the tree, which moves under it as the block comes and goes.
                 .zIndex(1)
             ScrollView(.vertical, showsIndicators: false) {
