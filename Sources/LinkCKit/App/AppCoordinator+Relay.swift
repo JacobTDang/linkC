@@ -1042,11 +1042,13 @@ extension AppCoordinator {
                 if heldAhead && !isCommand { continue }
                 let standalone = isCommand || message.kind == .task
                 if standalone && !batch.isEmpty { break }
-                // Recheck before marking, since a prior group's store work can take time.
+                // Recheck before marking, since a prior group's store work can take time. The shell of an adopted
+                // terminal outlives its agent, so its agent is looked at too (it says why in the log).
                 guard terminals.session(id: sessionId)?.isRunning == true else {
                     NSLog("[linkC relay] dispatchMessages: session %@ child exited — leaving queued", sessionId)
                     break
                 }
+                guard agentRunsInTerminal(group.session, purpose: "a message") else { break }
                 var text = message.prompt
                 var flattened = false
                 if (texts + [text]).joined(separator: "\n").contains("\n"), !pasteSettled(sessionId: sessionId) {

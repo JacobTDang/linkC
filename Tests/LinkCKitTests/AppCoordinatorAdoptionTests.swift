@@ -819,6 +819,30 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertNotNil(coordinator.lastInjectionAt[id])
     }
 
+    private final class OnMark: @unchecked Sendable {
+        var action: (String) -> Void = { _ in }
+    }
+
+    /// Marking a message delivered waits on the inbox lock, and the agent can exit in that wait: the next message of
+    /// the batch is looked at again before it is marked, and stays queued when nothing runs in the terminal anymore.
+    func testAMessageStaysQueuedWhenTheAgentExitsWhileAnEarlierOneIsMarked() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let first = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: id, body: "first")
+        let second = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: id, body: "second")
+        let hook = OnMark()
+        hook.action = { [terminal, first, processTree = processTree(showing: nil)] markedId in
+            if markedId == first.id { MainActor.assumeIsolated { terminal.agentProbe = processTree } }
+        }
+        let store = InboxStore(workspaceRoot: world.folder, failureInjector: { hook.action($0); return nil })
+
+        coordinator.dispatchMessages(workspacePath: world.folder, inboxStore: store)
+
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [second.id], "the second was not marked delivered")
+    }
+
     /// Ctrl-Z stops the agent and gives the terminal back to the shell, though the agent's process stays in the
     /// tree: what is typed then is pasted at the shell and run as a command.
     func testNothingIsTypedAtAShellWhoseAgentIsStopped() async throws {
