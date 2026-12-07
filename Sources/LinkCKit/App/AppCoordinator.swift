@@ -378,6 +378,10 @@ public final class AppCoordinator {
     /// delegator was named by the terminal's id, which the next agent there has too: nothing about them goes
     /// to a session as their delegator.
     var orphanedDelegations: [String: Set<String>] = [:]
+    /// Per adopted Claude, when it was adopted, until it reports a status or the wait for one is over.
+    var adoptedStatusWaiting: [String: Date] = [:]
+    /// Where adoption says what it found wrong. A test collects the lines.
+    var adoptionWarning: (String) -> Void = { NSLog("[linkC] terminal adoption: %@", $0) }
     /// Per adopted session, the process of the agent in its terminal: what the blackboard lists it by.
     var adoptedAgentPids: [String: pid_t] = [:]
 
@@ -1113,6 +1117,7 @@ public final class AppCoordinator {
         limitScans.removeValue(forKey: sessionId)
         limitHolds.removeValue(forKey: sessionId)
         limitHeldModelTasks.removeValue(forKey: sessionId)
+        adoptedStatusWaiting.removeValue(forKey: sessionId)
     }
 
     /// Last non-empty line of a screen snapshot's recent output.

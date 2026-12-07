@@ -37,6 +37,13 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         }
     }
 
+    private final class TestClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var date = Date()
+        func advance(_ seconds: TimeInterval) { lock.lock(); date = date.addingTimeInterval(seconds); lock.unlock() }
+        func now() -> Date { lock.lock(); defer { lock.unlock() }; return date }
+    }
+
     /// One coordinator and the shell coordinator it adopts from, sharing a terminal manager.
     private struct World {
         let coordinator: AppCoordinator
@@ -53,7 +60,8 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         shellPath: String = "/bin/cat",
         claudeSessions: URL? = nil,
         knownProjectsFile: KnownProjectsFile? = nil,
-        remoteControlRequests: OpenRequestStore? = nil
+        remoteControlRequests: OpenRequestStore? = nil,
+        now: @escaping @MainActor @Sendable () -> Date = Date.init
     ) throws -> World {
         let terminals = TerminalSessionManager()
         terminalManagers.append(terminals)
@@ -73,6 +81,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
             modelSettings: { .seeded },
             modelLists: TestModelLists.none,
             deliverySettle: 0,
+            now: now,
             knownProjectsFile: knownProjectsFile,
             remoteControlRequests: remoteControlRequests,
             isWatching: watching
@@ -496,6 +505,68 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         row(world, agent: .claude, activity: nil)
         world.coordinator.reconcileAdoptedTerminals()
         XCTAssertEqual(state(), .finished, "a Claude that reports nothing leaves the state as it was")
+    }
+
+    /// Claude keeps its status under `CLAUDE_CONFIG_DIR` when that is set, and linkC reads the default folder:
+    /// a Claude that never shows up there would otherwise sit at its first state without a word said.
+    func testAnAdoptedClaudeThatReportsNoStatusIsReportedOnceAfterThirtySeconds() throws {
+        let clock = TestClock()
+        let world = try makeWorld(now: { clock.now() })
+        var lines: [String] = []
+        world.coordinator.adoptionWarning = { lines.append($0) }
+        row(world, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        clock.advance(29)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(lines, [], "not yet")
+
+        clock.advance(2)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(lines.count, 1)
+        XCTAssertTrue(lines.first?.contains("CLAUDE_CONFIG_DIR") == true, "\(lines)")
+        XCTAssertTrue(lines.first?.contains("T1") == true, "it names the terminal: \(lines)")
+
+        clock.advance(120)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(lines.count, 1, "said once")
+    }
+
+    func testAnAdoptedClaudeThatReportsStatusIsNotReported() throws {
+        let clock = TestClock()
+        let world = try makeWorld(now: { clock.now() })
+        var lines: [String] = []
+        world.coordinator.adoptionWarning = { lines.append($0) }
+        row(world, agent: .claude, activity: activity(.idle))
+        world.coordinator.reconcileAdoptedTerminals()
+
+        clock.advance(120)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        XCTAssertEqual(lines, [])
+    }
+
+    /// Only a Claude keeps the file, so another agent in the terminal is not waited on for it, and a Claude that
+    /// replaces it starts the wait again.
+    func testTheWaitForAClaudesStatusStartsWithTheClaude() throws {
+        let clock = TestClock()
+        let world = try makeWorld(now: { clock.now() })
+        var lines: [String] = []
+        world.coordinator.adoptionWarning = { lines.append($0) }
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        clock.advance(120)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(lines, [], "Codex has no status file")
+
+        row(world, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+        clock.advance(29)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(lines, [], "the wait began when Claude did")
+        clock.advance(2)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(lines.count, 1)
     }
 
     func testAnAdoptedClaudeWaitingOrFinishedNotifiesWhenTheUserIsNotWatching() throws {

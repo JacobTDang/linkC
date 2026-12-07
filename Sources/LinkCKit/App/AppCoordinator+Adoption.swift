@@ -11,6 +11,9 @@ extension AppCoordinator {
     /// to a worker that ended.
     static let adoptionMissesBeforeDrop = 2
 
+    /// How long an adopted Claude may go without a status file before linkC says so.
+    static let claudeStatusWait: TimeInterval = 30
+
     /// The start of every pass: where each terminal's shell is and which agent runs in it, then what that
     /// calls for. Sampling is cheap and the panel's own pass repeats it, with the same result.
     func sampleAdoptedTerminals() {
@@ -39,6 +42,7 @@ extension AppCoordinator {
             forgetState(of: retype.id)
             remoteControl.lastUserInput[retype.id] = lastKey
             terminals.session(id: retype.id)?.restartPasteSettle()
+            if retype.agent == .claude { adoptedStatusWaiting[retype.id] = now() }
         }
         let dropping = Set(plan.drop)
         for id in adoptionMisses.keys where !dropping.contains(id) { adoptionMisses.removeValue(forKey: id) }
@@ -200,7 +204,24 @@ extension AppCoordinator {
         store.create(cwd: adoption.cwd, title: adoption.title, id: adoption.id,
                      agentKind: adoption.agent, adoptedTerminal: true)
         terminals.session(id: adoption.id)?.restartPasteSettle()
+        if adoption.agent == .claude { adoptedStatusWaiting[adoption.id] = now() }
         NSLog("[linkC] terminal adoption: %@ runs %@; adopted as a session", adoption.id, adoption.agent.displayName)
+    }
+
+    /// Says once, when an adopted Claude has shown no status `claudeStatusWait` after it was adopted. linkC
+    /// reads `~/.claude/sessions`, and Claude keeps its status under `CLAUDE_CONFIG_DIR` when that is set (and
+    /// a Claude old enough keeps none): without it the session stays in its first state whatever Claude does.
+    private func noteMissingClaudeStatus(of sessionId: String, row: ShellRow) {
+        guard let since = adoptedStatusWaiting[sessionId] else { return }
+        if row.agentActivity != nil {
+            adoptedStatusWaiting.removeValue(forKey: sessionId)
+            return
+        }
+        guard now().timeIntervalSince(since) >= Self.claudeStatusWait else { return }
+        adoptedStatusWaiting.removeValue(forKey: sessionId)
+        adoptionWarning(
+            "the Claude in terminal \(sessionId) has reported no status in \(Int(Self.claudeStatusWait))s, so its session cannot say what it is doing. "
+            + "linkC reads ~/.claude/sessions; if Claude runs with CLAUDE_CONFIG_DIR set it keeps its status elsewhere.")
     }
 
     /// A Claude the user started by hand has no linkC hooks, so its state is what it reports in its own status
@@ -209,6 +230,7 @@ extension AppCoordinator {
     private func applyAdoptedClaudeStates(_ rows: [ShellRow]) {
         for session in store.sessions where session.adoptedTerminal && session.agentKind == .claude {
             guard let row = rows.first(where: { $0.id == session.id }) else { continue }
+            noteMissingClaudeStatus(of: session.id, row: row)
             let next = AdoptedClaudeState.state(for: row.agentActivity, current: session.state)
             guard next != session.state else { continue }
             store.updateState(id: session.id, to: next)
