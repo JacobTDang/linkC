@@ -1868,8 +1868,10 @@ public final class AppCoordinator {
             // Detect dynamic agent kind changes in child process tree. Only for sessions that
             // could change: a hook-driven launch's kind is known, and walking its tree tells
             // nothing. Decided by the launch, not the current kind: an agent that runs a `claude`
-            // child reads as Claude until the child exits, and this walk is what turns it back.
-            if !term.isHookDriven {
+            // child reads as Claude until the child exits, and this walk is what turns it back. Not for an
+            // adopted session: `reconcileAdoptedTerminals` retypes it, and the cleanup a retype does (its work,
+            // Remote Control run and state) would never run if the kind changed here first.
+            if !term.isHookDriven && !session.adoptedTerminal {
                 let liveAgent = term.sampleForegroundAgent()
                 if liveAgent != session.agentKind && liveAgent != .shell {
                     store.updateAgentKind(id: session.id, to: liveAgent)

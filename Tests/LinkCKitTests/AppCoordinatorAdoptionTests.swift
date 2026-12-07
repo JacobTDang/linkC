@@ -393,6 +393,25 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         assertNothingKept(world, kept, userInputIsKept: true)  // the user's last key belongs to the terminal
     }
 
+    /// The state sampler reads a session's agent from its terminal too, but an adopted session's kind is the
+    /// reconcile pass's to change: retyping it there is what ends what the old agent held.
+    func testTheStateSamplerLeavesTheKindOfAnAdoptedSessionToTheReconcilePass() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .claude)
+        coordinator.remoteControl.runs[id] = RemoteControlRun(name: "work", startedAt: Date(), baseline: .nothing)
+
+        terminal.agentProbe = processTree(showing: .codex)
+        coordinator.sampleAgentStates()
+
+        XCTAssertEqual(coordinator.store.session(id: id)?.agentKind, .claude, "the sampler did not retype it")
+        row(world, id: id, agent: .codex)
+        coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(coordinator.store.session(id: id)?.agentKind, .codex)
+        XCTAssertEqual(coordinator.remoteControl.runs[id]?.outcome, .failed(RemoteControl.agentChanged),
+                       "the retype's cleanup ran")
+    }
+
     /// `cleanup` and `unadopt` share one purge: a launched session's end still clears all of it.
     func testEndingALaunchedSessionStillClearsWhatTheCoordinatorKeptForIt() throws {
         let world = try makeWorld()
