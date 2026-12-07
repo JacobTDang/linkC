@@ -332,6 +332,19 @@ public final class BlackboardStore: Sendable {
     /// How long an agent record may go without a beat before any call that reads the board prunes it.
     public static let staleAgentAge: TimeInterval = 15 * 60
 
+    /// Takes the record of the agent running as `pid` off the board, for an agent known to have ended: it
+    /// would otherwise stay listed until it went stale. Nothing is written when `pid` has no record.
+    public func removeAgent(pid: pid_t, timeout: TimeInterval = 5.0) throws {
+        try withFileLock(timeout: timeout) {
+            var board = try loadUnlocked()
+            let before = board.activeAgents.count
+            board.activeAgents.removeAll { $0.pid == pid }
+            guard board.activeAgents.count != before else { return }
+            board.updatedAt = Date()
+            try saveUnlocked(board)
+        }
+    }
+
     /// How stale a record must be before a heartbeat rewrites it. Presence only has to outlive the
     /// 15-minute prune, and rewriting the board on every heartbeat — once a second per agent plus
     /// once per MCP call — showed every agent that had read the file a diff on each edit.

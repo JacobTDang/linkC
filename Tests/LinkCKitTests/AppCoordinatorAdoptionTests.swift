@@ -745,6 +745,99 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertEqual(try inbox.fetchPending().count, 1)
     }
 
+    // MARK: - The agent's own presence on the board
+
+    /// Starts `kind`'s program (a link to `sleep`, found by the name it was started by) in `shell` and waits for
+    /// its process.
+    private func startProgram(_ kind: AgentKind, in shell: TerminalSession) async throws -> pid_t {
+        let bin = tempDir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let program = bin.appendingPathComponent(kind.rawValue)
+        if !FileManager.default.fileExists(atPath: program.path) {
+            try FileManager.default.createSymbolicLink(atPath: program.path, withDestinationPath: "/bin/sleep")
+        }
+        _ = shell.sendInput("'\(program.path)' 600")
+        var found: pid_t?
+        for _ in 0..<TestWait.polls where found == nil {
+            found = ProcessSnooper.childPids(of: shell.processId).first { ProcessSnooper.detectAgent(ofProcess: $0) == kind }
+            if found == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        return try XCTUnwrap(found, "\(kind.rawValue) never started")
+    }
+
+    private func tick(_ coordinator: AppCoordinator, until done: () -> Bool) async throws {
+        var ticks = 0
+        while !done(), ticks < 200 {
+            await coordinator.runSweepTickForTests()
+            ticks += 1
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// The board lists agents by process: the agent's, not the shell's, which outlives it and would keep the
+    /// first agent's kind through a swap. An agent that ends or is swapped is taken off the board.
+    func testTheBoardNamesTheAgentsProcessAndForgetsItWhenItEnds() async throws {
+        let world = try makeWorld(shellPath: "/bin/sh")
+        let coordinator = world.coordinator
+        let shell = try world.shells.launch(cwd: world.folder)
+        let terminal = try XCTUnwrap(coordinator.terminals.session(id: shell.id))
+        let board = BlackboardStore(workspaceRoot: world.folder)
+        func agents() throws -> [AgentRecord] { try board.load(timeout: 1).activeAgents }
+
+        let claude = try await startProgram(.claude, in: terminal)
+        try await tick(coordinator) { coordinator.store.session(id: shell.id) != nil && (try? agents().isEmpty) == false }
+
+        XCTAssertEqual(try agents().map(\.pid), [claude], "the agent's process, not the shell's \(terminal.processId)")
+        XCTAssertEqual(try agents().map(\.agentKind), [.claude])
+
+        // The user ends Claude and starts Codex in the same terminal.
+        kill(claude, SIGKILL)
+        let codex = try await startProgram(.codex, in: terminal)
+        try await tick(coordinator) { (try? agents().map(\.pid)) == [codex] }
+
+        XCTAssertEqual(coordinator.store.session(id: shell.id)?.agentKind, .codex)
+        XCTAssertEqual(try agents().map(\.pid), [codex], "Claude is off the board and Codex is on it")
+        XCTAssertEqual(try agents().map(\.agentKind), [.codex])
+
+        // Codex ends: the session goes, and so does its record.
+        kill(codex, SIGKILL)
+        try await tick(coordinator) { coordinator.store.session(id: shell.id) == nil }
+        XCTAssertNil(coordinator.store.session(id: shell.id))
+        XCTAssertEqual(try agents().map(\.pid), [], "nothing of the agent stays on the board")
+    }
+
+    /// The two ways a session ends or changes without a tick that first finds its agent missing.
+    func testAnAgentsRecordIsOffTheBoardAtOnceWhenItsSessionIsDroppedOrRetyped() async throws {
+        let world = try makeWorld(shellPath: "/bin/sh")
+        let coordinator = world.coordinator
+        let shell = try world.shells.launch(cwd: world.folder)
+        let terminal = try XCTUnwrap(coordinator.terminals.session(id: shell.id))
+        let board = BlackboardStore(workspaceRoot: world.folder)
+        func agents() throws -> [AgentRecord] { try board.load(timeout: 1).activeAgents }
+        let claude = try await startProgram(.claude, in: terminal)
+        try await tick(coordinator) { (try? agents().isEmpty) == false }
+        XCTAssertEqual(try agents().map(\.pid), [claude])
+
+        // The row reads another agent: the session is retyped, and Claude's record goes with it.
+        world.shells.store.updateDetectedAgent(id: shell.id, agent: .codex)
+        coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(coordinator.store.session(id: shell.id)?.agentKind, .codex)
+        XCTAssertEqual(try agents().map(\.pid), [])
+        XCTAssertNil(coordinator.adoptedAgentPids[shell.id])
+
+        // The row reads Claude again, its record is back, and the shell exiting drops the session and the record.
+        world.shells.store.updateDetectedAgent(id: shell.id, agent: .claude)
+        coordinator.reconcileAdoptedTerminals()
+        try await tick(coordinator) { (try? agents().isEmpty) == false }
+        XCTAssertEqual(try agents().map(\.pid), [claude])
+
+        coordinator.shellExited(shell.id)
+
+        XCTAssertNil(coordinator.store.session(id: shell.id))
+        XCTAssertEqual(try agents().map(\.pid), [])
+        XCTAssertNil(coordinator.adoptedAgentPids[shell.id])
+    }
+
     // MARK: - A real terminal, end to end
 
     /// A Claude started by hand in a terminal, driven through the sweep: a program named `claude` (a link to

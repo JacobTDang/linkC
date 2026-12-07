@@ -66,6 +66,11 @@ public struct ProcessSnooper: Sendable {
     }
 
     public static func detectAgent(inProcessTreeOf ppid: pid_t) -> AgentKind? {
+        detectAgentProcess(inProcessTreeOf: ppid)?.agent
+    }
+
+    /// The agent running beneath `ppid`, and its process: the first found, each child's subtree searched in turn.
+    static func detectAgentProcess(inProcessTreeOf ppid: pid_t) -> (agent: AgentKind, pid: pid_t)? {
         guard ppid > 0 else { return nil }
 
         var childPids = [pid_t](repeating: 0, count: 64)
@@ -84,11 +89,11 @@ public struct ProcessSnooper: Sendable {
             guard childPid > 0 else { continue }
 
             if let agent = detectAgent(ofProcess: childPid) {
-                return agent
+                return (agent, childPid)
             }
             // Recursively check grandchildren (e.g. wrapper script -> node -> agent)
-            if let grandChildAgent = detectAgent(inProcessTreeOf: childPid) {
-                return grandChildAgent
+            if let grandChild = detectAgentProcess(inProcessTreeOf: childPid) {
+                return grandChild
             }
         }
 

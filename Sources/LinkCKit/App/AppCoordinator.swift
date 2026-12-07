@@ -371,6 +371,8 @@ public final class AppCoordinator {
     /// Per adopted session, how many ticks in a row its running terminal has shown no agent. Cleared when the
     /// agent is seen again or the session goes.
     var adoptionMisses: [String: Int] = [:]
+    /// Per adopted session, the process of the agent in its terminal: what the blackboard lists it by.
+    var adoptedAgentPids: [String: pid_t] = [:]
 
     /// Designated initializer — all collaborators injected (used by tests).
     public init(
@@ -1809,8 +1811,11 @@ public final class AppCoordinator {
             guard let term = terminals.session(id: session.id) else { continue }
 
             if session.agentKind != .shell, term.processId > 0 {
-                try? BlackboardStore(workspaceRoot: session.cwd)
-                    .heartbeat(agentKind: session.agentKind, pid: term.processId, timeout: 0.5)
+                // An adopted session's terminal process is the user's shell, which outlives its agent: the
+                // board lists the agent's own process.
+                if let pid = session.adoptedTerminal ? adoptedAgentPid(of: session, in: term) : term.processId {
+                    try? BlackboardStore(workspaceRoot: session.cwd).heartbeat(agentKind: session.agentKind, pid: pid, timeout: 0.5)
+                }
             }
 
             // One read of the screen serves every check below.

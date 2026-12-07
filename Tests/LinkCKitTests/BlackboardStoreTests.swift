@@ -152,6 +152,18 @@ final class BlackboardStoreTests: XCTestCase {
         XCTAssertEqual(board.activeAgents.filter { $0.pid == 4242 }.count, 1)
     }
 
+    func testRemovingAnAgentTakesOnlyItsRecordOffTheBoard() throws {
+        let store = BlackboardStore(workspaceRoot: tempDir.path)
+        try store.heartbeat(agentKind: .claude, pid: 4242)
+        try store.heartbeat(agentKind: .codex, pid: 4343)
+
+        try store.removeAgent(pid: 4242)
+        XCTAssertEqual(try store.load().activeAgents.map(\.pid), [4343])
+
+        try store.removeAgent(pid: 4242)
+        XCTAssertEqual(try store.load().activeAgents.map(\.pid), [4343], "an agent with no record is nothing to remove")
+    }
+
     /// Presence only has to outlive the 15-minute prune. Rewriting the board on every heartbeat —
     /// once a second per agent, plus once per MCP call — showed every agent that had read the file a
     /// diff on each edit. The record is seeded 10 s old so a rewrite could never produce identical

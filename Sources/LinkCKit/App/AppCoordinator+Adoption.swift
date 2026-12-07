@@ -29,6 +29,7 @@ extension AppCoordinator {
         for adoption in plan.adopt { adopt(adoption) }
         for retype in plan.retype {
             // A new agent has none of the last one's injections, limit holds, watches or paste readiness.
+            if let folder = store.session(id: retype.id)?.cwd { takeAgentOffBoard(of: retype.id, in: folder) }
             store.updateAgentKind(id: retype.id, to: retype.agent)
             forgetState(of: retype.id)
             terminals.session(id: retype.id)?.restartPasteSettle()
@@ -69,6 +70,36 @@ extension AppCoordinator {
         return true
     }
 
+    /// The process of the agent running in an adopted session's terminal, the one it is listed by on the
+    /// blackboard; nil when none of its kind runs there now. The process found last time is kept while it is
+    /// still that agent, so the tree is walked only when the agent changed.
+    func adoptedAgentPid(of session: Session, in terminal: TerminalSession) -> pid_t? {
+        if let known = adoptedAgentPids[session.id], ProcessSnooper.detectAgent(ofProcess: known) == session.agentKind {
+            return known
+        }
+        guard let found = ProcessSnooper.detectAgentProcess(inProcessTreeOf: terminal.processId),
+              found.agent == session.agentKind else {
+            takeAgentOffBoard(of: session.id, in: session.cwd)
+            return nil
+        }
+        // A swap leaves the last agent's record behind unless it goes now.
+        if adoptedAgentPids[session.id] != found.pid { takeAgentOffBoard(of: session.id, in: session.cwd) }
+        adoptedAgentPids[session.id] = found.pid
+        return found.pid
+    }
+
+    /// Forgets the agent process kept for `sessionId` and takes its record off the blackboard of `workspacePath`:
+    /// the agent ended or was swapped, and the record would stay until it went stale.
+    private func takeAgentOffBoard(of sessionId: String, in workspacePath: String) {
+        guard let pid = adoptedAgentPids.removeValue(forKey: sessionId) else { return }
+        do {
+            try BlackboardStore(workspaceRoot: workspacePath).removeAgent(pid: pid, timeout: 0.5)
+        } catch {
+            NSLog("[linkC] terminal adoption: could not take the agent of %@ (pid %d) off the board — %@",
+                  sessionId, pid, String(describing: error))
+        }
+    }
+
     /// A shell's exit: its adopted session, if it has one, goes before the row reads as exited.
     func shellExited(_ id: String) {
         guard store.session(id: id)?.adoptedTerminal == true else { return }
@@ -78,11 +109,13 @@ extension AppCoordinator {
     /// Ends an adopted session without touching its terminal, the manifest or any settings file: the session
     /// and everything the coordinator kept for it go, and the terminal carries on as a plain one.
     func unadopt(sessionId: String) {
+        let folder = store.session(id: sessionId)?.cwd
         guard store.removeAdopted(id: sessionId) else {
             NSLog("[linkC] terminal adoption: %@ is not an adopted session, so none was dropped", sessionId)
             return
         }
         adoptionMisses.removeValue(forKey: sessionId)
+        if let folder { takeAgentOffBoard(of: sessionId, in: folder) }
         forgetState(of: sessionId)
         NSLog("[linkC] terminal adoption: %@ runs no agent anymore; its session was dropped and its terminal kept", sessionId)
     }
