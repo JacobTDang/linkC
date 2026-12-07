@@ -81,6 +81,13 @@ extension AppCoordinator {
             run.fail(RemoteControl.sessionClosed)
             return
         }
+        // The run was for a Claude Code session: what runs in an adopted terminal now is another agent, and its
+        // screen is not Claude's.
+        guard session.agentKind == .claude else {
+            run.fail(RemoteControl.agentChanged)
+            reportFailure(of: run, in: session)
+            return
+        }
         let rows = terminal.screenSnapshot().rows
         let reading = RemoteControlScreen.read(rows)
         // An idle session is still not typed into within `userQuiet` of the user's last key, or while their draft
@@ -108,10 +115,14 @@ extension AppCoordinator {
                 run.fail("the keys did not reach its terminal")
             }
         }
-        if case .failed(let reason) = run.outcome {
-            NSLog("[linkC] Remote Control did not turn on in %@ — %@", run.name, reason)
-            notifications.post(title: "linkC: Remote Control did not turn on", body: "\(run.name): \(reason)", project: session.cwd)
-        }
+        reportFailure(of: run, in: session)
+    }
+
+    /// Tells the user, in the log and a notice, that `run` failed; nothing for one that did not.
+    func reportFailure(of run: RemoteControlRun, in session: Session) {
+        guard case .failed(let reason) = run.outcome else { return }
+        NSLog("[linkC] Remote Control did not turn on in %@ — %@", run.name, reason)
+        notifications.post(title: "linkC: Remote Control did not turn on", body: "\(run.name): \(reason)", project: session.cwd)
     }
 
     private func answerRemoteControlRequests(in requests: OpenRequestStore) {

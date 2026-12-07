@@ -829,6 +829,45 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertTrue(coordinator.remoteControl.holds(id))
     }
 
+    /// A Remote Control run is for a Claude Code session. When the agent in the terminal changes mid-run, the run
+    /// fails, and says so, before its command can reach the other agent.
+    func testARemoteControlRunFailsLoudlyWhenTheAgentInTheTerminalIsRetyped() async throws {
+        let requests = OpenRequestStore(directory: tempDir.appendingPathComponent("rc-requests"))
+        let world = try makeWorld(shellPath: try pasteEnabledShell(), remoteControlRequests: requests)
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .claude)
+        terminal.terminalView.feed(text: ScreenFixture.terminalInput(spinnerSeconds: nil))
+        coordinator.remoteControl.runs[id] = RemoteControlRun(name: "work", startedAt: Date(), baseline: .nothing)
+
+        terminal.agentProbe = processTree(showing: .codex)
+        row(world, id: id, agent: .codex)
+        coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(coordinator.remoteControl.runs[id]?.outcome, .failed(RemoteControl.agentChanged), "the swap ends the run")
+        coordinator.handleRemoteControl()
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "/remote-control was not typed at the other agent")
+        let notice = try XCTUnwrap(world.sink.deliveries.first, "the user is told the run failed")
+        XCTAssertEqual(notice.title, "linkC: Remote Control did not turn on")
+        XCTAssertTrue(notice.body.contains("changed"), notice.body)
+    }
+
+    /// Whatever moved a run onto a session that is not Claude Code, its command is not typed.
+    func testARemoteControlRunIsNotAdvancedForASessionThatIsNotClaudeCode() async throws {
+        let requests = OpenRequestStore(directory: tempDir.appendingPathComponent("rc-requests"))
+        let world = try makeWorld(shellPath: try pasteEnabledShell(), remoteControlRequests: requests)
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        terminal.terminalView.feed(text: ScreenFixture.terminalInput(spinnerSeconds: nil))
+        coordinator.remoteControl.runs[id] = RemoteControlRun(name: "work", startedAt: Date(), baseline: .nothing)
+
+        coordinator.handleRemoteControl()
+
+        XCTAssertNil(coordinator.lastInjectionAt[id])
+        let notice = try XCTUnwrap(world.sink.deliveries.first, "the user is told the run failed")
+        XCTAssertTrue(notice.body.contains(RemoteControl.agentChanged), notice.body)
+        XCTAssertEqual(world.sink.deliveries.count, 1)
+    }
+
     /// The keys that answer Remote Control's dialog are typed input too: an arrow and Enter at a shell rerun
     /// its last command.
     func testRemoteControlsKeysAreNotPressedAtAShellAfterItsAgentEnded() async throws {

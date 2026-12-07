@@ -35,6 +35,12 @@ extension AppCoordinator {
             if let ended = store.session(id: retype.id) {
                 takeAgentOffBoard(of: ended.id, in: ended.cwd)
                 failWorkBound(toTheAgentOf: ended)
+                // Remote Control's command was for the Claude that was here, not for the agent that is.
+                if var run = remoteControl.runs[ended.id], run.outcome == nil {
+                    run.fail(RemoteControl.agentChanged)
+                    remoteControl.runs[ended.id] = run
+                    reportFailure(of: run, in: ended)
+                }
             }
             store.updateAgentKind(id: retype.id, to: retype.agent)
             // The user's last key is the terminal's, not the agent's.
