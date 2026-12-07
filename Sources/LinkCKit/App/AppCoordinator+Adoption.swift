@@ -77,6 +77,13 @@ extension AppCoordinator {
                   purpose, session.id, session.agentKind.displayName, running.displayName)
             return false
         }
+        // An agent stopped with Ctrl-Z, or sent to the background, is still in the process tree, but the shell has
+        // the terminal back: it would take what is typed.
+        guard terminal.agentHoldsTerminal() else {
+            NSLog("[linkC] %@ was not typed into %@: the %@ in that terminal is stopped or in the background",
+                  purpose, session.id, session.agentKind.displayName)
+            return false
+        }
         return true
     }
 

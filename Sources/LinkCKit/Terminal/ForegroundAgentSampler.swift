@@ -10,6 +10,9 @@ struct AgentProbe {
     /// The foreground process group of the terminal `pid` runs in; nil when the kernel refuses.
     var foregroundGroup: (_ pid: pid_t) -> pid_t?
     var now: () -> Date
+    /// Whether an agent runs beneath the terminal process `pid` and is the terminal's foreground job, not one the shell
+    /// has stopped or put in the background.
+    var agentHoldsTerminal: (_ pid: pid_t) -> Bool = { ProcessSnooper.agentHoldsTerminal(of: $0) }
 
     static var live: AgentProbe {
         AgentProbe(

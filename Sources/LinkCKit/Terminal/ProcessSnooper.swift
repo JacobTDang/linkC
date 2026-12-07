@@ -184,6 +184,17 @@ public struct ProcessSnooper: Sendable {
         return pid_t(info.e_tpgid)
     }
 
+    /// Whether an agent runs beneath the terminal process `pid` and is the terminal's foreground job. A shell takes the
+    /// terminal back from a job it stops (Ctrl-Z) or sends to the background, yet that job's process stays in the
+    /// tree: what is typed then reaches the shell. False with no agent, or when the kernel answers neither group.
+    static func agentHoldsTerminal(of pid: pid_t) -> Bool {
+        guard let agent = detectAgentProcess(inProcessTreeOf: pid), let foreground = terminalForegroundGroup(of: pid) else {
+            return false
+        }
+        let group = getpgid(agent.pid)
+        return group > 0 && group == foreground
+    }
+
     /// The canonical, symlink-resolved form of `path` via `realpath(3)`. Nil when the path
     /// doesn't exist or the kernel refuses. Unlike `URL.resolvingSymlinksInPath` and
     /// `NSString.resolvingSymlinksInPath`, this never re-strips `/private` off a path the

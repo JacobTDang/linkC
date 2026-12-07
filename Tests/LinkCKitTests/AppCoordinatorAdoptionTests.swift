@@ -117,9 +117,11 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
     }
 
     /// What a terminal's process tree shows: `agent` runs in it, or nothing does.
-    private func processTree(showing agent: AgentKind?) -> AgentProbe {
-        AgentProbe(inTree: { _ in agent }, atOrUnder: { _ in agent }, foregroundGroup: { _ in nil }, now: Date.init)
+    private func processTree(showing agent: AgentKind?, holdingTheTerminal: Bool = true) -> AgentProbe {
+        AgentProbe(inTree: { _ in agent }, atOrUnder: { _ in agent }, foregroundGroup: { _ in nil }, now: Date.init,
+                   agentHoldsTerminal: { _ in agent != nil && holdingTheTerminal })
     }
+
 
     /// An idle `agent` adopted in a real terminal that has turned paste on, as a shell does, with the agent
     /// running in it.
@@ -608,16 +610,17 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
     /// never the terminal a user is typing into, unless that one is named.
     func testSwitchingAModelNeverFallsBackToAnAdoptedSession() throws {
         let world = try makeWorld()
-        row(world, agent: .claude)
+        let shell = try world.shells.launch(cwd: world.folder)
+        row(world, id: shell.id, agent: .claude)
         world.coordinator.reconcileAdoptedTerminals()
-        _ = world.coordinator.terminals.makeSession(id: "T1", cwd: world.folder, title: "work", agentKind: .claude)
+        try XCTUnwrap(world.coordinator.terminals.session(id: shell.id)).agentProbe = processTree(showing: .claude)
 
         XCTAssertThrowsError(try world.coordinator.switchModel(in: world.folder, agent: .claude, to: "haiku")) { error in
             guard case LinkCError.process(let message) = error else { return XCTFail("\(error)") }
             XCTAssertTrue(message.contains("No active session found"), message)
         }
-        let named = try world.coordinator.switchModel(in: world.folder, agent: .claude, to: "haiku", sessionId: "T1")
-        XCTAssertTrue(named.contains("in session T1."), named)
+        let named = try world.coordinator.switchModel(in: world.folder, agent: .claude, to: "haiku", sessionId: shell.id)
+        XCTAssertTrue(named.contains("in session \(shell.id)."), named)
 
         _ = world.coordinator.store.create(cwd: world.folder, title: "launched", id: "L1", agentKind: .claude)
         let fallback = try world.coordinator.switchModel(in: world.folder, agent: .claude, to: "haiku")
@@ -705,6 +708,67 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         coordinator.processPendingMessages(workspacePath: world.folder)
         XCTAssertNotNil(coordinator.lastInjectionAt[id])
         XCTAssertEqual(try inbox.fetchPending().count, 0)
+    }
+
+    /// Ctrl-Z stops the agent and gives the terminal back to the shell, though the agent's process stays in the
+    /// tree: what is typed then is pasted at the shell and run as a command.
+    func testNothingIsTypedAtAShellWhoseAgentIsStopped() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        terminal.agentProbe = processTree(showing: .codex, holdingTheTerminal: false)
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let message = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: id, body: "rm -rf nothing")
+
+        coordinator.processPendingMessages(workspacePath: world.folder)
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing was typed")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [message.id], "the message stays queued")
+
+        // The agent comes back to the foreground: the same message goes in.
+        terminal.agentProbe = processTree(showing: .codex)
+        coordinator.processPendingMessages(workspacePath: world.folder)
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+        XCTAssertEqual(try inbox.fetchPending().count, 0)
+    }
+
+    /// The same, with a real shell and a real Ctrl-Z, which is what the user does.
+    func testAnAgentStoppedWithCtrlZDoesNotHoldItsTerminalUntilItIsResumed() async throws {
+        let bin = tempDir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let program = bin.appendingPathComponent("claude")
+        try FileManager.default.createSymbolicLink(atPath: program.path, withDestinationPath: "/bin/sleep")
+        let world = try makeWorld(shellPath: "/bin/sh")
+        let coordinator = world.coordinator
+        let shell = try world.shells.launch(cwd: world.folder)
+        let terminal = try XCTUnwrap(coordinator.terminals.session(id: shell.id))
+        coordinator.terminals.sendInput(sessionId: shell.id, text: "'\(program.path)' 600")
+        var running = false
+        for _ in 0..<TestWait.polls where !running {
+            running = ProcessSnooper.childPids(of: terminal.processId).contains { ProcessSnooper.detectAgent(ofProcess: $0) == .claude }
+            if !running { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertTrue(running, "the program never started")
+        row(world, id: shell.id, agent: .claude)
+        coordinator.reconcileAdoptedTerminals()
+        let session = try XCTUnwrap(coordinator.store.session(id: shell.id))
+        func waitUntil(holds expected: Bool) async throws -> Bool {
+            for _ in 0..<TestWait.polls {
+                if coordinator.agentRunsInTerminal(session, purpose: "test") == expected { return true }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        let held = try await waitUntil(holds: true)
+        XCTAssertTrue(held, "a running agent holds its terminal")
+
+        XCTAssertTrue(terminal.sendKeys(["\u{1A}"]))
+        let stopped = try await waitUntil(holds: false)
+        XCTAssertTrue(stopped, "a stopped agent does not")
+
+        coordinator.terminals.sendInput(sessionId: shell.id, text: "fg")
+        let resumed = try await waitUntil(holds: true)
+        XCTAssertTrue(resumed, "and does again once the shell has put it back")
     }
 
     func testATaskIsNotTypedAtAShellAfterItsAgentEnded() async throws {
