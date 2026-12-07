@@ -86,7 +86,7 @@ extension AppCoordinator {
         // An idle session is still not typed into within `userQuiet` of the user's last key, or while their draft
         // or another menu is on its screen, or with no prompt on it at all. A draft is text in the composer that is
         // not drawn dim: the dimmed example an empty box shows is the agent's own.
-        let idle = isReadyForTyping(session, terminal: terminal)
+        let idle = isReadyForTyping(session, terminal: terminal, purpose: "Remote Control's command")
         let blocker = idle ? RemoteControlRun.Blocker(input: RemoteControlScreen.input(in: rows, plainRows: terminal.plainRows)) : nil
         let quiet = remoteControl.lastUserInput[id].map { now().timeIntervalSince($0) >= RemoteControl.userQuiet } ?? true
         let ready = idle && quiet
@@ -100,7 +100,10 @@ extension AppCoordinator {
                 run.fail("the command did not reach its terminal")
             }
         case .press(let keys):
-            if !terminal.sendKeys(keys.map(\.sequence)) {
+            // An arrow and Enter at a shell would run its last command.
+            if !agentRunsInTerminal(session, purpose: "Remote Control's keys") {
+                run.fail("the agent in that terminal ended")
+            } else if !terminal.sendKeys(keys.map(\.sequence)) {
                 NSLog("[linkC] the keys for Remote Control's dialog did not reach %@'s terminal", id)
                 run.fail("the keys did not reach its terminal")
             }

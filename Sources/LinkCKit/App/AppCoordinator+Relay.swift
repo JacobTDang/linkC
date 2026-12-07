@@ -575,6 +575,10 @@ extension AppCoordinator {
                 continue
             }
 
+            // The task stays queued while nothing runs in an adopted terminal: a shell would run its brief.
+            if let session = store.session(id: assignee), !agentRunsInTerminal(session, purpose: "task \(task.shortId)") {
+                continue
+            }
             do {
                 try inboxStore.markTaskDelivered(taskId: task.id, sessionId: assignee, timeout: Self.relayLockTimeout)
             } catch {
@@ -1023,6 +1027,9 @@ extension AppCoordinator {
         // once, and that message starts the next pass's batch.
         for sessionId in sessionOrder {
             guard let group = groups[sessionId] else { continue }
+            // A terminal the user started the agent in may have gone back to its shell since the last sample:
+            // the messages stay queued for as long as nothing runs there.
+            guard agentRunsInTerminal(group.session, purpose: "a message") else { continue }
             var batch: [PendingMessage] = []
             var texts: [String] = []  // what is typed for each message of `batch`: its prompt, or its one-line form
             var heldAhead = false

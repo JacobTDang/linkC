@@ -2113,6 +2113,9 @@ public final class AppCoordinator {
             }
             throw LinkCError.process("No active session found for \(agent.displayName) in \(workspacePath).")
         }
+        guard agentRunsInTerminal(session, purpose: "the model switch") else {
+            throw LinkCError.process("The \(agent.displayName) in session \(session.id) no longer runs in its terminal, so the model was not switched.")
+        }
         let cmd = AgentModelCatalog.interactiveSwitchCommand(model: modelName, for: agent)
         terminals.sendInput(sessionId: session.id, text: cmd)
         recordInjection(sessionId: session.id, text: cmd)

@@ -43,6 +43,27 @@ extension AppCoordinator {
         applyAdoptedClaudeStates(rows)
     }
 
+    /// Whether `session`'s agent runs in its terminal right now, for whatever is about to be typed into it (what
+    /// `purpose` names, for the log). An adopted session outlives its agent by up to `adoptionMissesBeforeDrop`
+    /// ticks, idle, and a shell has bracketed paste on: text typed then is pasted and run as a command. So the
+    /// row's last sample is not enough; this looks at the terminal itself. A session linkC launched is its
+    /// agent's own process and always passes. An agent of another kind than the session's does not: what was
+    /// meant for the one is not for the other.
+    func agentRunsInTerminal(_ session: Session, purpose: String) -> Bool {
+        guard session.adoptedTerminal else { return true }
+        guard let terminal = terminals.session(id: session.id) else {
+            NSLog("[linkC] %@ was not typed into %@: its terminal is gone", purpose, session.id)
+            return false
+        }
+        let running = terminal.sampleForegroundAgent(fresh: true)
+        guard running == session.agentKind else {
+            NSLog("[linkC] %@ was not typed into %@: the %@ in that terminal is no longer running (the terminal shows %@)",
+                  purpose, session.id, session.agentKind.displayName, running.displayName)
+            return false
+        }
+        return true
+    }
+
     /// A shell's exit: its adopted session, if it has one, goes before the row reads as exited.
     func shellExited(_ id: String) {
         guard store.session(id: id)?.adoptedTerminal == true else { return }

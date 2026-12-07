@@ -52,7 +52,8 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         watching: @escaping @MainActor @Sendable (String) -> Bool = { _ in false },
         shellPath: String = "/bin/cat",
         claudeSessions: URL? = nil,
-        knownProjectsFile: KnownProjectsFile? = nil
+        knownProjectsFile: KnownProjectsFile? = nil,
+        remoteControlRequests: OpenRequestStore? = nil
     ) throws -> World {
         let terminals = TerminalSessionManager()
         terminalManagers.append(terminals)
@@ -73,6 +74,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
             modelLists: TestModelLists.none,
             deliverySettle: 0,
             knownProjectsFile: knownProjectsFile,
+            remoteControlRequests: remoteControlRequests,
             isWatching: watching
         )
         coordinators.append(coordinator)
@@ -94,6 +96,49 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         if world.shells.store.row(id: id) == nil { world.shells.store.add(id: id, cwd: world.folder, title: "work") }
         world.shells.store.updateDetectedAgent(id: id, agent: agent, activity: activity)
         return world.shells.store.row(id: id)!
+    }
+
+    /// A program to stand in for the user's shell: it turns bracketed paste on, as an interactive shell does,
+    /// and then only echoes what it is typed.
+    private func pasteEnabledShell() throws -> String {
+        let script = tempDir.appendingPathComponent("paste-shell")
+        try "#!/bin/sh\nstty -echo 2>/dev/null\nprintf '\\033[?2004h'\nexec /bin/cat\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return script.path
+    }
+
+    /// What a terminal's process tree shows: `agent` runs in it, or nothing does.
+    private func processTree(showing agent: AgentKind?) -> AgentProbe {
+        AgentProbe(inTree: { _ in agent }, atOrUnder: { _ in agent }, foregroundGroup: { _ in nil }, now: Date.init)
+    }
+
+    /// An idle `agent` adopted in a real terminal that has turned paste on, as a shell does, with the agent
+    /// running in it.
+    private func adoptedAgent(
+        _ world: World, _ agent: AgentKind
+    ) async throws -> (id: String, terminal: TerminalSession) {
+        let shell = try world.shells.launch(cwd: world.folder)
+        let terminal = try XCTUnwrap(world.coordinator.terminals.session(id: shell.id))
+        terminal.agentProbe = processTree(showing: agent)
+        terminal.terminalView.getTerminal().resize(cols: 120, rows: 40)
+        var negotiated = false
+        for _ in 0..<TestWait.polls where !negotiated {
+            negotiated = terminal.acceptsPaste
+            if !negotiated { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertTrue(negotiated, "the terminal never turned paste on")
+        row(world, id: shell.id, agent: agent)
+        world.coordinator.reconcileAdoptedTerminals()
+        world.coordinator.store.updateState(id: shell.id, to: .ready)
+        return (shell.id, terminal)
+    }
+
+    /// The agent has exited back to the shell, and the row has shown no agent for one tick: the session still
+    /// stands, idle, as it does for the ticks before its drop.
+    private func agentExits(_ world: World, id: String, terminal: TerminalSession) {
+        terminal.agentProbe = processTree(showing: nil)
+        row(world, id: id, agent: nil)
+        world.coordinator.reconcileAdoptedTerminals()
     }
 
     private func activity(_ state: TerminalAgentActivity.State) -> TerminalAgentActivity {
@@ -472,6 +517,142 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertEqual(try world.coordinator.deliveryTarget(for: addressed, in: world.folder, inboxStore: inbox, caller: "test")?.id,
                        shell.id)
         XCTAssertFalse(world.coordinator.relayWork.isEmpty, "a message to its id has a live target")
+    }
+
+    // MARK: - Typing into a terminal whose agent ended
+
+    /// The session outlives its agent by up to two ticks, idle, and a shell has bracketed paste on: whatever
+    /// linkC typed then would be pasted and run as a command. Every way in looks at the terminal itself first.
+    func testARelayedMessageIsNotTypedAtAShellAfterItsAgentEnded() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        agentExits(world, id: id, terminal: terminal)
+        XCTAssertNotNil(coordinator.store.session(id: id), "one quiet tick does not drop it yet")
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let message = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: id, body: "rm -rf nothing")
+
+        coordinator.processPendingMessages(workspacePath: world.folder)
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing was typed")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [message.id], "the message stays queued")
+
+        // The agent runs again: the same message goes in.
+        terminal.agentProbe = processTree(showing: .codex)
+        coordinator.processPendingMessages(workspacePath: world.folder)
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+        XCTAssertEqual(try inbox.fetchPending().count, 0)
+    }
+
+    func testATaskIsNotTypedAtAShellAfterItsAgentEnded() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        agentExits(world, id: id, terminal: terminal)
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let task = try inbox.createTask(from: .claude, to: .codex, targetSessionId: id, prompt: "carry", files: [])
+
+        coordinator.processPendingMessages(workspacePath: world.folder)
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing was typed")
+        XCTAssertNil(try inbox.task(id: task.id)?.assigneeSessionId, "the task was not marked delivered")
+
+        terminal.agentProbe = processTree(showing: .codex)
+        coordinator.processPendingMessages(workspacePath: world.folder)
+        XCTAssertEqual(try inbox.task(id: task.id)?.assigneeSessionId, id)
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+    }
+
+    func testRemoteControlIsNotTypedAtAShellAfterItsAgentEnded() async throws {
+        let requests = OpenRequestStore(directory: tempDir.appendingPathComponent("rc-requests"))
+        let world = try makeWorld(shellPath: try pasteEnabledShell(), remoteControlRequests: requests)
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .claude)
+        terminal.terminalView.feed(text: ScreenFixture.terminalInput(spinnerSeconds: nil))
+        agentExits(world, id: id, terminal: terminal)
+        coordinator.remoteControl.runs[id] = RemoteControlRun(name: "work", startedAt: Date(), baseline: .nothing)
+
+        coordinator.handleRemoteControl()
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "/remote-control was not typed")
+        XCTAssertFalse(coordinator.remoteControl.holds(id))
+
+        terminal.agentProbe = processTree(showing: .claude)
+        coordinator.handleRemoteControl()
+        XCTAssertNotNil(coordinator.lastInjectionAt[id], "with the agent running the run types its command")
+        XCTAssertTrue(coordinator.remoteControl.holds(id))
+    }
+
+    /// The keys that answer Remote Control's dialog are typed input too: an arrow and Enter at a shell rerun
+    /// its last command.
+    func testRemoteControlsKeysAreNotPressedAtAShellAfterItsAgentEnded() async throws {
+        let requests = OpenRequestStore(directory: tempDir.appendingPathComponent("rc-requests"))
+        let world = try makeWorld(shellPath: try pasteEnabledShell(), remoteControlRequests: requests)
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .claude)
+        // The command was typed and its panel is up; the agent then ends with the panel still on screen.
+        terminal.terminalView.feed(text: try CodexScreenFixture.terminalInput("claude-remote-control-status-panel"))
+        var run = RemoteControlRun(name: "work", startedAt: Date().addingTimeInterval(-10), baseline: .nothing)
+        _ = run.advance(reading: .nothing, isReadyToType: true, now: Date().addingTimeInterval(-10))
+        coordinator.remoteControl.runs[id] = run
+        agentExits(world, id: id, terminal: terminal)
+
+        coordinator.handleRemoteControl()
+
+        // The run ended with a notice that says why, and no key was pressed.
+        let notice = try XCTUnwrap(world.sink.deliveries.first, "the user is told the run failed")
+        XCTAssertEqual(notice.title, "linkC: Remote Control did not turn on")
+        XCTAssertTrue(notice.body.contains("the agent in that terminal ended"), notice.body)
+    }
+
+    func testAnOpeningPromptIsNotTypedAtAShellAfterItsAgentEnded() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        agentExits(world, id: id, terminal: terminal)
+        coordinator.openingPrompts[id] = OpeningPrompt(text: "start here", since: Date())
+
+        coordinator.typeOpeningPrompts()
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing was typed")
+        XCTAssertNotNil(coordinator.openingPrompts[id], "the prompt keeps waiting")
+
+        terminal.agentProbe = processTree(showing: .codex)
+        coordinator.typeOpeningPrompts()
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+        XCTAssertNil(coordinator.openingPrompts[id])
+    }
+
+    func testAModelSwitchIsNotTypedAtAShellAfterItsAgentEnded() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .claude)
+        agentExits(world, id: id, terminal: terminal)
+
+        XCTAssertThrowsError(try coordinator.switchModel(in: world.folder, agent: .claude, to: "haiku", sessionId: id)) { error in
+            guard case LinkCError.process(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(message.contains("no longer runs"), message)
+        }
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing was typed")
+
+        terminal.agentProbe = processTree(showing: .claude)
+        _ = try coordinator.switchModel(in: world.folder, agent: .claude, to: "haiku", sessionId: id)
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+    }
+
+    /// An agent swapped for another inside the window is not the one a message was addressed to either.
+    func testAMessageIsNotTypedAtAnotherAgentStartedInThePlaceOfTheAdoptedOne() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        terminal.agentProbe = processTree(showing: .claude)
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        _ = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: id, body: "for codex")
+
+        coordinator.processPendingMessages(workspacePath: world.folder)
+
+        XCTAssertNil(coordinator.lastInjectionAt[id])
+        XCTAssertEqual(try inbox.fetchPending().count, 1)
     }
 
     // MARK: - A real terminal, end to end
