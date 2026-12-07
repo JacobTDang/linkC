@@ -92,9 +92,8 @@ public enum UsageRows {
     }
 
     /// One window's line: `0% · reset` once its reset time has passed, else its figure and the wait to
-    /// the reset. The one rule for every window the inspector draws, whether a provider's reading or a limit
-    /// the session reported. `isStale` says the reading may no longer be true; `readAge` is how old it is,
-    /// nil when that is not known, and only the help says it.
+    /// the reset. The one rule for every window the inspector draws. `isStale` says the reading may no longer
+    /// be true; `readAge` is how old it is, nil when that is not known, and only the help says it.
     static func windowLine(
         label: String, percent: Double, resetsAt: Date?, isStale: Bool, readAge: TimeInterval?, plan: String?,
         now: Date
@@ -138,7 +137,7 @@ public enum UsageRows {
         seconds < 86_400 ? AgeFormat.compact(seconds) : AgeFormat.longSpan(seconds)
     }
 
-    /// What a cap line says on the right: "⊘ limit · retry 15m". The overview and the session view both use it.
+    /// What a cap line says on the right: "⊘ limit · retry 15m".
     static func capText(retryAt: Date, now: Date) -> String {
         "⊘ limit · retry \(span(retryAt.timeIntervalSince(now)))"
     }
@@ -148,7 +147,7 @@ public enum UsageRows {
                   help: usage.unavailableReason ?? "no reason given")
     }
 
-    private static func capLine(_ limit: AgentLimitStatus, now: Date) -> UsageLine {
+    static func capLine(_ limit: AgentLimitStatus, now: Date) -> UsageLine {
         // agy limits one quota pool at a time: the hover says which.
         let pool = limit.pool.map { ModelPool.displayName($0) }
         return UsageLine(

@@ -56,14 +56,13 @@ and a project's tab row is showing; a text field or an app tab's web page keeps 
 ![A Claude Code session in its terminal, next to the project sidebar](docs/images/session.png)
 
 The inspector sits beside the terminal. With a session selected it shows that session's status,
-model and what it is doing; its **context**, how full it is and when the prompt cache goes cold; its
-agent's **usage**, one meter per plan window; its **tasks**; and **in this repo**, the agent cards of
-every session in that session's repo, its worktrees included, one line each with what needs you
-first. Click a row to go to that session.
-With no session selected it shows the usage of each agent that has some to show, and the open tasks
-across your projects. **▐** at the right of the hint bar turns the inspector on or off. In a panel
-too narrow to leave the terminal 80 columns beside it, **▐** opens the inspector over the terminal's
-right edge instead.
+model and what it is doing; its **context**, how full it is and when the prompt cache goes cold; the
+**usage** of every agent that has some to show, the session's own agent first; its **tasks**; and
+**in this repo**, the agent cards of every session in that session's repo, its worktrees included, one
+line each with what needs you first. Click a row to go to that session.
+With no session selected it shows the same usage, and the open tasks across your projects. **▐** at the
+right of the hint bar turns the inspector on or off. In a panel too narrow to leave the terminal 80
+columns beside it, **▐** opens the inspector over the terminal's right edge instead.
 
 The hint bar along the bottom names what has the keyboard (**TERM**, **PROMPT**, **BOARD** or
 **SCREEN**) and lists linkC's shortcuts for it, dropping hints from the right when the panel is
@@ -329,8 +328,8 @@ posting, and linkC tells you so.
 ### Usage and limits
 
 The inspector shows what each agent has left, including its 5-hour and 7-day windows where the agent
-reports one: its **usage** block covers the selected session's agent, or each agent that has
-something to show when no session is selected. linkC reads Claude Code's 5-hour and 7-day limits
+reports one: its **usage** block covers each agent that has something to show, with the selected
+session's agent first. linkC reads Claude Code's 5-hour and 7-day limits
 from the status line it adds to each Claude Code session, and Codex usage from session files under
 `~/.codex/sessions` — none of it leaves your machine. If you have a status line of your own, linkC
 runs it behind its own: yours still shows, and linkC reads the usage it reports. Cursor Agent, Grok,
