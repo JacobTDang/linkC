@@ -1451,9 +1451,11 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         let inbox = InboxStore(workspaceRoot: folder)
         let unaddressed = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "nobody-addressed-this")
         _ = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, toSessionId: shell.id, body: "addressed-to-the-terminal")
-        await coordinator.runSweepTickForTests()
+        // Delivery waits until a fresh look at the terminal finds the agent holding it, which a loaded machine can
+        // take more than one sweep to show: sweep until the text is there.
         var reached = false
-        for _ in 0..<100 where !reached {
+        for _ in 0..<TestWait.polls where !reached {
+            await coordinator.runSweepTickForTests()
             reached = terminal.recentOutput(lines: 40).contains("addressed-to-the-terminal")
             if !reached { try await Task.sleep(for: .milliseconds(20)) }
         }
