@@ -291,6 +291,28 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertTrue(out.projects[0].isExpanded, "the project holding the selected row is open")
     }
 
+    /// A row filed away from its folder can be moved back out; one at home has nothing to move out of.
+    func testAnAdoptedSessionFiledAwayFromItsFolderNamesTheProjectItCanLeave() {
+        let out = SidebarModel.projects(
+            inputs: [input("s1", cwd: "/p/june"), adoptedInput("t1", cwd: "/p/linkc"), adoptedInput("t2", cwd: "/p/june")],
+            filed: ["t1": "/p/june", "t2": "/p/june"], order: [], expandOverrides: [:], selectedId: nil)
+        let rows = Dictionary(uniqueKeysWithValues: out.projects[0].sessions.map { ($0.id, $0) })
+        XCTAssertEqual(rows["t1"]?.filedUnder, "/p/june")
+        XCTAssertNil(rows["t2"]?.filedUnder, "filed under its own folder: the folder rule would file it back")
+        XCTAssertNil(rows["s1"]?.filedUnder)
+    }
+
+    /// "Stop all sessions" has nothing to stop in a project whose sessions are all terminals of the user's.
+    func testAProjectWithOnlyAdoptedSessionsHasNoLaunchedOnes() {
+        let only = SidebarModel.projects(
+            inputs: [adoptedInput("t1", cwd: "/p/linkc")], filed: [:], order: [], expandOverrides: [:], selectedId: nil)
+        XCTAssertFalse(only.projects[0].hasLaunchedSessions)
+        let mixed = SidebarModel.projects(
+            inputs: [input("s1", cwd: "/p/linkc"), adoptedInput("t1", cwd: "/p/linkc")],
+            filed: [:], order: [], expandOverrides: [:], selectedId: nil)
+        XCTAssertTrue(mixed.projects[0].hasLaunchedSessions)
+    }
+
     func testAnAdoptedSessionWithNoFilingIsListedUnderItsFolder() {
         let out = SidebarModel.projects(
             inputs: [adoptedInput("t1", cwd: "/p/linkc")], filed: ["other": "/p/june"],

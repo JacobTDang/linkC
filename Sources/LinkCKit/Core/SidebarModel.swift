@@ -15,10 +15,13 @@ public struct SidebarSessionRow: Identifiable, Equatable, Sendable {
     public let state: SessionState
     /// The row stands for a terminal the user started the agent in: closing it closes that terminal.
     public let adopted: Bool
+    /// The project the row sits under when that is not its folder's: the user filed its terminal there, and
+    /// moving it out puts it back. nil for a row at home.
+    public let filedUnder: String?
 
     public init(
         id: String, agentKind: AgentKind, title: String, status: SessionRowStatus, state: SessionState = .ready,
-        adopted: Bool = false
+        adopted: Bool = false, filedUnder: String? = nil
     ) {
         self.id = id
         self.agentKind = agentKind
@@ -26,6 +29,7 @@ public struct SidebarSessionRow: Identifiable, Equatable, Sendable {
         self.status = status
         self.state = state
         self.adopted = adopted
+        self.filedUnder = filedUnder
     }
 }
 
@@ -42,6 +46,9 @@ public struct SidebarProject: Identifiable, Equatable, Sendable {
 
     /// The rows the project lists while open, and hides while collapsed.
     public var rowCount: Int { sessions.count + terminals.count }
+
+    /// Whether any session was started by linkC: the terminals the user started agents in are theirs to close.
+    public var hasLaunchedSessions: Bool { sessions.contains { !$0.adopted } }
 }
 
 /// Builds the sidebar's Projects section from live sessions. Pure: every input is a value.
@@ -122,7 +129,8 @@ public enum SidebarModel {
                 sessions: rows.map {
                     SidebarSessionRow(
                         id: $0.session.id, agentKind: $0.session.agentKind, title: $0.title, status: $0.status,
-                        state: $0.session.state, adopted: $0.session.adoptedTerminal)
+                        state: $0.session.state, adopted: $0.session.adoptedTerminal,
+                        filedUnder: path == $0.session.cwd ? nil : path)
                 },
                 terminals: terms
             )

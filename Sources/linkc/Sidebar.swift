@@ -362,6 +362,7 @@ private struct ProjectGroupView: View {
                     Button("Stop all sessions") {
                         for session in project.sessions where !session.adopted { model.stop(session.id) }
                     }
+                    .disabled(!project.hasLaunchedSessions)
                 } label: {
                     Text(" … ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
                 }
@@ -408,6 +409,12 @@ private struct SessionTreeRow: View {
         }
         .draggable(LinkCTerminalDrag(id: row.id))
         .contextMenu {
+            // A terminal the user filed under another project goes back to its folder's.
+            if let filed = row.filedUnder {
+                Button("Move out of \(URL(fileURLWithPath: filed).lastPathComponent)") {
+                    model.sidebarState.unfile(terminal: row.id)
+                }
+            }
             Menu("Hand off to") {
                 ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
                     Menu(kind.displayName) {
