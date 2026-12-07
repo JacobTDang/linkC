@@ -51,8 +51,17 @@ struct ModRegistrations {
         let run: JSValue
     }
 
+    /// A tab, section or widget the mod added: what it draws is `render`.
+    struct Surface {
+        let kind: ModSurface.Kind
+        let id: String
+        let title: String
+        let render: JSValue
+    }
+
     var listeners: [Listener] = []
     var commands: [Command] = []
+    var surfaces: [Surface] = []
 }
 
 /// An error a `$` call raises in the mod. Becomes a JavaScript `Error` at the call.
@@ -72,6 +81,8 @@ final class ModRuntime {
         let toast: (ModToast) -> Void
         /// Who has `shortcut` already: "linkC", or "mod <name>". Nil when it is free.
         let shortcutOwner: (ModShortcut) -> String?
+        /// The mod asked to be drawn again (`$.ui.refresh()`, a store write).
+        let refresh: () -> Void
     }
 
     static let entryFile = "index.ts"
@@ -80,6 +91,7 @@ final class ModRuntime {
     static let fileLimit = 120
     static let toastLimit = 200
     static let titleLimit = 80
+    static let surfaceLimit = 16
 
     let id: ModID
     let manifest: ModManifest
@@ -96,7 +108,16 @@ final class ModRuntime {
     private var parse: JSValue?
     private var stringify: JSValue?
     private var typeOf: JSValue?
+    private var flatten: JSValue?
+    private var assign: JSValue?
     private var running = 0
+    /// True while a render runs: a render is pure, so it may not ask to be drawn again.
+    private(set) var rendering = false
+    /// The functions the drawn elements hold, by `ModActionID`. The ids never repeat, so a click on an
+    /// element that has since been drawn over finds nothing instead of the wrong function.
+    private var actions: [Int: JSValue] = [:]
+    private var actionsBySurface: [String: [Int]] = [:]
+    private var nextAction = 0
 
     init(id: ModID, manifest: ModManifest, folder: URL, machine: ModMachine, transformer: ModTransformer,
          store: ModStore, sinks: Sinks) {
@@ -113,6 +134,8 @@ final class ModRuntime {
 
     var commandInfos: [ModCommandInfo] { registrations.commands.map(\.info) }
 
+    var hasSurfaces: Bool { !registrations.surfaces.isEmpty }
+
     /// Whether the mod has a handler for `event`.
     func listens(to event: ModEventName) -> Bool { registrations.listeners.contains { $0.event == event } }
 
@@ -125,6 +148,10 @@ final class ModRuntime {
         parse = nil
         stringify = nil
         typeOf = nil
+        flatten = nil
+        assign = nil
+        actions = [:]
+        actionsBySurface = [:]
         context = nil
     }
 
@@ -137,6 +164,18 @@ final class ModRuntime {
         parse = context.evaluateScript("JSON.parse")
         stringify = context.evaluateScript("JSON.stringify")
         typeOf = context.evaluateScript("(function (value) { return typeof value })")
+        flatten = context.evaluateScript(Self.flattenSource)
+        assign = context.evaluateScript("""
+        (function () {
+          var keys = Object.keys;
+          return function (type, fields) {
+            var out = {}, names = keys(fields);
+            for (var i = 0; i < names.length; i++) out[names[i]] = fields[names[i]];
+            out.type = type;
+            return out;
+          };
+        })()
+        """)
         installConsole(in: context)
         try enter {
             guard let exports = loadModule(Self.entryFile) else { return }
@@ -176,6 +215,104 @@ final class ModRuntime {
     func runCommand(_ commandID: String) throws {
         guard let command = registrations.commands.first(where: { $0.info.id == commandID }) else { return }
         try enter { _ = command.run.call(withArguments: []) }
+    }
+
+    // MARK: - Drawing
+
+    /// Turns a render's result into plain data: each function in it is set aside (the tree holds `{"$fn": n}`
+    /// in its place) and the tree is read as JSON. Written to keep `Array.isArray` and `Object.keys` as they
+    /// were when the mod started, and to stop at a tree nested deeper than any element may be.
+    private static let flattenSource = """
+    (function () {
+      var isArray = Array.isArray, keys = Object.keys, limit = 40;
+      return function (value) {
+        var fns = [];
+        function walk(v, depth) {
+          if (typeof v === 'function') { fns.push(v); return { '$fn': fns.length - 1 }; }
+          if (v === null || typeof v !== 'object') return v;
+          if (depth > limit) throw new Error('the tree is nested too deeply');
+          var out;
+          if (isArray(v)) { out = []; for (var i = 0; i < v.length; i++) out.push(walk(v[i], depth + 1)); return out; }
+          out = {}; var names = keys(v);
+          for (var j = 0; j < names.length; j++) out[names[j]] = walk(v[names[j]], depth + 1);
+          return out;
+        }
+        return { tree: walk(value, 0), fns: fns };
+      };
+    })()
+    """
+
+    /// What a render returned, as JSON, and the functions in it.
+    private func flattened(_ value: JSValue) throws -> (json: JSONValue?, functions: [JSValue]) {
+        guard let flatten, let context, let result = flatten.call(withArguments: [value]) else {
+            throw ModFailure(message: "the mod is not running")
+        }
+        if let exception = context.exception {
+            context.exception = nil
+            throw ModFailure(message: ModText.line(exception.forProperty("message")?.toString() ?? "unreadable", limit: Self.messageLimit))
+        }
+        let tree = result.forProperty("tree") ?? JSValue(undefinedIn: context)!
+        guard !tree.isUndefined else { return (nil, []) }
+        let fns = result.forProperty("fns")
+        let count = Int(fns?.forProperty("length")?.toInt32() ?? 0)
+        return (try json(from: tree, call: "a render"), (0..<count).compactMap { fns?.atIndex($0) })
+    }
+
+    /// A copy of `fields` with the element's `type`: what `$.ui.<type>` returns.
+    func makeElement(_ type: String, from fields: JSValue) -> JSValue? {
+        assign?.call(withArguments: [type, fields])
+    }
+
+    /// Whether `value` is a good element: what the `$.ui.*` builders check, so a mistake is reported at
+    /// the line that made it.
+    func validate(element value: JSValue) throws {
+        let (json, functions) = try flattened(value)
+        guard let json else { throw ModAPIError(message: "an element is an object made with $.ui.*") }
+        do {
+            _ = try ModElement.decodeOne(json, functionCount: functions.count)
+        } catch let error as ModElementError {
+            throw ModAPIError(message: error.description)
+        }
+    }
+
+    /// Runs every render the mod registered and returns what they drew. Each is its own entry into the mod's
+    /// JavaScript, with its own time limit. A render that throws, runs long or returns something that is not
+    /// a tree of elements is a `ModFailure`, and the mod draws nothing.
+    func renderSurfaces() throws -> [ModSurface] {
+        var drawn: [ModSurface] = []
+        for surface in registrations.surfaces {
+            let key = "\(surface.kind.rawValue)#\(surface.id)"
+            var elements: [ModElement] = []
+            try enter {
+                rendering = true
+                defer { rendering = false }
+                guard let value = surface.render.call(withArguments: []), context?.exception == nil else { return }
+                let what = #"\#(surface.kind.rawValue) "\#(surface.id)""#
+                let (json, functions) = try flattened(value)
+                guard let json else {
+                    throw ModFailure(message: "\(what): a render returned nothing: it must return an array of elements")
+                }
+                do {
+                    elements = try ModElement.decodeRender(
+                        json, functionCount: functions.count, firstAction: nextAction, inline: surface.kind == .bar)
+                } catch let error as ModElementError {
+                    throw ModFailure(message: "\(what): \(error.description)")
+                }
+                for id in actionsBySurface[key] ?? [] { actions[id] = nil }
+                actionsBySurface[key] = functions.indices.map { nextAction + $0 }
+                for (index, function) in functions.enumerated() { actions[nextAction + index] = function }
+                nextAction += functions.count
+            }
+            drawn.append(ModSurface(mod: id, kind: surface.kind, surfaceID: surface.id, title: surface.title, elements: elements))
+        }
+        return drawn
+    }
+
+    /// Runs what a click on an element asked for. False when the element has been drawn over since.
+    func perform(_ action: ModActionID) throws -> Bool {
+        guard let function = actions[action.raw] else { return false }
+        try enter { _ = function.call(withArguments: []) }
+        return true
     }
 
     // MARK: - Entering JavaScript
@@ -362,12 +499,33 @@ final class ModRuntime {
 
     func add(command: ModRegistrations.Command) { registrations.commands.append(command) }
 
+    /// Registers a surface. At most `surfaceLimit` of one kind, and each id once per kind.
+    func add(surface: ModRegistrations.Surface) throws {
+        let same = registrations.surfaces.filter { $0.kind == surface.kind }
+        guard !same.contains(where: { $0.id == surface.id }) else {
+            throw ModAPIError(message: #"\#(surface.kind.rawValue) "\#(surface.id)" is already added"#)
+        }
+        guard same.count < Self.surfaceLimit else {
+            throw ModAPIError(message: "a mod may add at most \(Self.surfaceLimit) of one kind of surface")
+        }
+        registrations.surfaces.append(surface)
+        sinks.refresh()
+    }
+
+    /// `$.ui.refresh()`, or a store write: draw the mod again, soon. Not from inside a render.
+    func requestRefresh(call: String) throws {
+        guard !rendering else { throw ModAPIError(message: "a render must be pure: \(call) is not allowed inside it") }
+        sinks.refresh()
+    }
+
     func storeValue(_ key: String) throws -> JSValue? {
         try store.get(key).flatMap(toJS)
     }
 
     func setStoreValue(_ key: String, _ value: JSONValue) throws {
+        guard !rendering else { throw ModAPIError(message: "a render must be pure: $.store.set is not allowed inside it") }
         try store.set(key, value)
+        sinks.refresh()
     }
 
     func toJS(_ json: JSONValue) -> JSValue? {

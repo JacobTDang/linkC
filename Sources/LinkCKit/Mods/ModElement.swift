@@ -124,6 +124,8 @@ public indirect enum ModElement: Equatable, Sendable {
         let firstAction: Int
         var nodes = 0
 
+        private func join(_ path: Path, _ part: String) -> Path { path.isEmpty ? part : "\(path).\(part)" }
+
         mutating func element(_ json: JSONValue, at path: Path, depth: Int) throws -> ModElement {
             func fail(_ message: String) -> ModElementError { ModElementError(path: path, message: message) }
             guard case .object(let object) = json else {
@@ -153,7 +155,7 @@ public indirect enum ModElement: Equatable, Sendable {
                 for (index, item) in items.enumerated() {
                     nodes += 1
                     guard nodes <= ModElement.nodeLimit else { throw fail("a render may have at most \(ModElement.nodeLimit) elements") }
-                    rows.append(try listItem(item, at: "\(path).items[\(index)]"))
+                    rows.append(try listItem(item, at: join(path, "items[\(index)]")))
                 }
                 return .list(rows)
             case .image:
@@ -165,7 +167,7 @@ public indirect enum ModElement: Equatable, Sendable {
                 guard case .array(let children)? = object["children"] else { throw fail("\(kind.rawValue) needs children, an array of elements") }
                 var decoded: [ModElement] = []
                 for (index, child) in children.enumerated() {
-                    decoded.append(try element(child, at: "\(path).children[\(index)]", depth: depth + 1))
+                    decoded.append(try element(child, at: join(path, "children[\(index)]"), depth: depth + 1))
                 }
                 return kind == .row ? .row(decoded) : .column(decoded)
             case .button:

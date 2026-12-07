@@ -159,4 +159,41 @@ enum ModFixtures {
           })
         }
         """)
+
+    /// A repo mod like the roblox-automation progress tab: a tab, an inspector section, a sidebar block and a
+    /// bar widget, all drawn from one state that a button changes.
+    static let progress: (manifest: String, index: String) = (
+        manifest: """
+        { "name": "progress", "version": "1.0.0", "description": "Progress of the retest run",
+          "permissions": ["tab", "inspector", "sidebar", "bar", "fs:read"] }
+        """,
+        index: """
+        let step = 2
+
+        function steps($: LinkC) {
+          return [1, 2, 3, 4, 5].map((n) => ({
+            glyph: n < step ? "●" : n === step ? "◉" : "○",
+            title: "step " + n,
+            detail: n === step ? "now" : undefined,
+            onClick: () => { step = n; $.ui.refresh() },
+          }))
+        }
+
+        export function register($: LinkC): void {
+          $.tab.add("overview", "Progress", () => [
+            $.ui.Text({ text: "retest boo-louder", tone: "primary", bold: true }),
+            $.ui.Meter({ label: "run", value: step / 5, detail: step + "/5" }),
+            $.ui.List({ items: steps($) }),
+            $.ui.Divider(),
+            $.ui.Row({ children: [
+              $.ui.Button({ title: "next", onClick: () => { step = Math.min(5, step + 1); $.ui.refresh() } }),
+              $.ui.Text({ text: "updated by agents", tone: "tertiary" }),
+            ] }),
+            $.ui.Markdown({ text: "**note** the sheet is in `progress/`" }),
+          ])
+          $.inspector.section("run", "Run", () => [$.ui.Meter({ label: "run", value: step / 5 })])
+          $.sidebar.section("run", "Run", () => [$.ui.Text({ text: "step " + step + " of 5", tone: "secondary" })])
+          $.bar.widget("run", () => [$.ui.Text({ text: "run " + step + "/5", tone: "attention" })])
+        }
+        """)
 }
