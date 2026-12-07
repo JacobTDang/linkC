@@ -1,0 +1,424 @@
+import XCTest
+@testable import LinkCKit
+
+/// A microphone-less engine: the test decides what permission says and emits the partial and final results
+/// and levels itself.
+@MainActor
+private final class FakeDictationEngine: DictationEngine {
+    var authorization: DictationAuthorization = .granted
+    var authorizationFailure: Error?
+    var startFailure: Error?
+    /// Holds `requestAuthorization()` until `answerAuthorization(_:)`, as the system's prompt does.
+    var holdsAuthorization = false
+    private(set) var authorizationRequests = 0
+    private(set) var startCount = 0
+    private(set) var stopCount = 0
+    private var handler: (@MainActor (DictationEvent) -> Void)?
+    private var held: CheckedContinuation<DictationAuthorization, Never>?
+
+    func requestAuthorization() async throws -> DictationAuthorization {
+        authorizationRequests += 1
+        if let authorizationFailure { throw authorizationFailure }
+        guard holdsAuthorization else { return authorization }
+        return await withCheckedContinuation { held = $0 }
+    }
+
+    func start(_ onEvent: @escaping @MainActor (DictationEvent) -> Void) throws {
+        if let startFailure { throw startFailure }
+        startCount += 1
+        handler = onEvent
+    }
+
+    func stop() { stopCount += 1 }
+
+    func emit(_ event: DictationEvent) { handler?(event) }
+
+    /// Waits until the controller is asking, then answers.
+    func answerAuthorization(_ answer: DictationAuthorization) async {
+        while held == nil { await Task.yield() }
+        held?.resume(returning: answer)
+        held = nil
+    }
+}
+
+/// Collects what would be typed into the focused prompt.
+@MainActor
+private final class TypedTextSink: DictationTextSink {
+    private(set) var typed: [String] = []
+    var failure: Error?
+
+    func insert(_ text: String) throws {
+        if let failure { throw failure }
+        typed.append(text)
+    }
+}
+
+/// ⌥Q dictation: the toggle and Esc state machine, what gets typed and when, and every way it can fail.
+@MainActor
+final class DictationControllerTests: XCTestCase {
+    private var engine: FakeDictationEngine!
+    private var sink: TypedTextSink!
+    private var errors: [String]!
+    private var now: TimeInterval = 0
+    private var controller: DictationController!
+
+    override func setUp() async throws {
+        engine = FakeDictationEngine()
+        sink = TypedTextSink()
+        errors = []
+        now = 0
+        controller = DictationController(engine: engine, sink: sink, surface: { [unowned self] in errors.append($0) },
+                                         clock: { [unowned self] in now })
+    }
+
+    /// ⌥Q until the controller is listening.
+    private func listen() async {
+        controller.toggle()
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .listening)
+    }
+
+    /// ⌥Q again, and the engine winding down.
+    private func stopAndEnd() {
+        controller.toggle()
+        engine.emit(.ended)
+    }
+
+    // MARK: - Toggle and Esc
+
+    func testAFreshControllerIsIdle() {
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(controller.transcript, "")
+        XCTAssertEqual(controller.waveform, LevelMeter().text)
+    }
+
+    func testTheFirstToggleAsksForPermissionThenListens() async {
+        controller.toggle()
+        XCTAssertEqual(controller.state, .requesting)
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .listening)
+        XCTAssertEqual(engine.authorizationRequests, 1)
+        XCTAssertEqual(engine.startCount, 1)
+        XCTAssertEqual(errors, [])
+    }
+
+    func testTogglingWhileListeningStopsTheEngineAndTheEngineEndingMakesItIdle() async {
+        await listen()
+        controller.toggle()
+        XCTAssertEqual(controller.state, .stopping)
+        XCTAssertEqual(engine.stopCount, 1)
+        engine.emit(.ended)
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(errors, [])
+    }
+
+    func testEscapeStopsWhileListeningAndSaysItTookTheKey() async {
+        await listen()
+        XCTAssertTrue(controller.escape())
+        XCTAssertEqual(controller.state, .stopping)
+        XCTAssertEqual(engine.stopCount, 1)
+    }
+
+    func testEscapePassesThroughInEveryOtherState() async {
+        XCTAssertFalse(controller.escape(), "idle")
+        XCTAssertEqual(controller.state, .idle)
+
+        engine.holdsAuthorization = true
+        controller.toggle()
+        XCTAssertFalse(controller.escape(), "requesting")
+        XCTAssertEqual(controller.state, .requesting)
+        await engine.answerAuthorization(.granted)
+        await controller.waitForStart()
+
+        controller.toggle()
+        XCTAssertFalse(controller.escape(), "stopping")
+        XCTAssertEqual(controller.state, .stopping)
+        XCTAssertEqual(engine.stopCount, 1)
+    }
+
+    func testStopIfListeningStopsOnlyAListeningDictation() async {
+        controller.stopIfListening()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(engine.stopCount, 0)
+
+        engine.holdsAuthorization = true
+        controller.toggle()
+        controller.stopIfListening()
+        XCTAssertEqual(controller.state, .requesting, "the system's prompt takes the key from linkC: that must not cancel it")
+        await engine.answerAuthorization(.granted)
+        await controller.waitForStart()
+
+        controller.stopIfListening()
+        XCTAssertEqual(controller.state, .stopping)
+        XCTAssertEqual(engine.stopCount, 1)
+        controller.stopIfListening()
+        XCTAssertEqual(engine.stopCount, 1)
+    }
+
+    func testTogglingWhileStoppingChangesNothing() async {
+        await listen()
+        controller.toggle()
+        controller.toggle()
+        XCTAssertEqual(controller.state, .stopping)
+        XCTAssertEqual(engine.stopCount, 1)
+    }
+
+    func testTogglingWhileRequestingCancelsAndALateGrantStartsNothing() async {
+        engine.holdsAuthorization = true
+        controller.toggle()
+        controller.toggle()
+        XCTAssertEqual(controller.state, .idle)
+        await engine.answerAuthorization(.granted)
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(engine.startCount, 0)
+    }
+
+    func testItCanListenAgainAfterAStop() async {
+        await listen()
+        stopAndEnd()
+        await listen()
+        XCTAssertEqual(engine.startCount, 2)
+    }
+
+    // MARK: - What is typed
+
+    func testPartialResultsAreShownButNeverTyped() async {
+        await listen()
+        engine.emit(.partial("hel"))
+        engine.emit(.partial("hello wor"))
+        XCTAssertEqual(controller.transcript, "hello wor")
+        XCTAssertEqual(sink.typed, [])
+    }
+
+    func testAFinalResultIsTypedOnceAndClearsThePartial() async {
+        await listen()
+        engine.emit(.partial("hello wor"))
+        engine.emit(.final("hello world"))
+        XCTAssertEqual(sink.typed, ["hello world"])
+        XCTAssertEqual(controller.transcript, "")
+        stopAndEnd()
+        XCTAssertEqual(sink.typed, ["hello world"], "nothing is left to flush, so stopping types nothing more")
+    }
+
+    func testStoppingFlushesTheWordsThatNeverSettled() async {
+        await listen()
+        engine.emit(.partial("and then"))
+        controller.toggle()
+        XCTAssertEqual(sink.typed, [], "the engine may still settle them: wait for it")
+        engine.emit(.ended)
+        XCTAssertEqual(sink.typed, ["and then"])
+        XCTAssertEqual(controller.transcript, "")
+    }
+
+    func testAFinalThatArrivesWhileStoppingIsTheOnlyThingTyped() async {
+        await listen()
+        engine.emit(.partial("hello"))
+        controller.toggle()
+        engine.emit(.final("hello there"))
+        engine.emit(.ended)
+        XCTAssertEqual(sink.typed, ["hello there"])
+    }
+
+    func testSegmentsAreSeparatedByOneSpace() async {
+        await listen()
+        engine.emit(.final("one"))
+        engine.emit(.final("two"))
+        engine.emit(.partial("three"))
+        stopAndEnd()
+        XCTAssertEqual(sink.typed, ["one", " two", " three"])
+    }
+
+    func testWhitespaceAroundASegmentIsTrimmedSoSegmentsNeverDoubleSpace() async {
+        await listen()
+        engine.emit(.final("  one \n"))
+        engine.emit(.final(" two"))
+        XCTAssertEqual(sink.typed, ["one", " two"])
+    }
+
+    func testAnEmptyFinalTypesNothingAndTheNextSegmentStillStartsClean() async {
+        await listen()
+        engine.emit(.final(""))
+        engine.emit(.final("   "))
+        engine.emit(.final("first"))
+        XCTAssertEqual(sink.typed, ["first"])
+    }
+
+    func testANewDictationStartsWithoutALeadingSpace() async {
+        await listen()
+        engine.emit(.final("one"))
+        stopAndEnd()
+        await listen()
+        engine.emit(.final("again"))
+        XCTAssertEqual(sink.typed, ["one", "again"])
+    }
+
+    func testResultsAfterTheEngineEndedAreIgnored() async {
+        await listen()
+        stopAndEnd()
+        engine.emit(.partial("late"))
+        engine.emit(.final("late"))
+        XCTAssertEqual(sink.typed, [])
+        XCTAssertEqual(controller.transcript, "")
+    }
+
+    func testResultsWhileRequestingAreIgnored() async {
+        engine.holdsAuthorization = true
+        controller.toggle()
+        engine.emit(.final("early"))
+        XCTAssertEqual(sink.typed, [])
+        await engine.answerAuthorization(.granted)
+        await controller.waitForStart()
+    }
+
+    // MARK: - The waveform
+
+    func testLevelsDrawTheWaveformWhileListeningAndItBlanksWhenDone() async {
+        await listen()
+        engine.emit(.level(1))
+        XCTAssertEqual(controller.waveform.count, 20)
+        XCTAssertEqual(controller.waveform.last, "█")
+        now += LevelMeter.interval
+        engine.emit(.level(0))
+        XCTAssertEqual(controller.waveform.suffix(2), "█▁")
+        stopAndEnd()
+        XCTAssertEqual(controller.waveform, LevelMeter().text)
+    }
+
+    func testANewDictationStartsWithABlankWaveform() async {
+        await listen()
+        engine.emit(.level(1))
+        stopAndEnd()
+        await listen()
+        XCTAssertEqual(controller.waveform, LevelMeter().text)
+    }
+
+    // MARK: - Errors
+
+    func testADeniedMicrophoneSaysWhichPermissionAndWhereToTurnItOn() async {
+        engine.authorization = .denied(.microphone)
+        controller.toggle()
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(engine.startCount, 0)
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("Microphone"), (errors.first ?? ""))
+        XCTAssertTrue((errors.first ?? "").contains("System Settings › Privacy & Security › Microphone"), (errors.first ?? ""))
+    }
+
+    func testADeniedSpeechRecognitionSaysSo() async {
+        engine.authorization = .denied(.speechRecognition)
+        controller.toggle()
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertTrue((errors.first ?? "").contains("Speech Recognition"), (errors.first ?? ""))
+        XCTAssertTrue((errors.first ?? "").contains("System Settings › Privacy & Security › Speech Recognition"), (errors.first ?? ""))
+    }
+
+    func testAnAuthorizationThatFailsIsSurfacedAndLeavesItIdle() async {
+        engine.authorizationFailure = DictationError.engine("no Info.plist")
+        controller.toggle()
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("no Info.plist"), (errors.first ?? ""))
+    }
+
+    func testOnDeviceRecognitionBeingUnavailableIsSurfacedNotFallenBackFrom() async {
+        engine.startFailure = DictationError.onDeviceUnavailable(locale: "fr_FR")
+        controller.toggle()
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("fr_FR"), (errors.first ?? ""))
+        XCTAssertTrue((errors.first ?? "").contains("On-device speech recognition"), (errors.first ?? ""))
+    }
+
+    func testAnEngineThatCannotStartIsSurfacedWithItsReason() async {
+        struct Broken: LocalizedError { var errorDescription: String? { "the input device vanished" } }
+        engine.startFailure = Broken()
+        controller.toggle()
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("the input device vanished"), (errors.first ?? ""))
+    }
+
+    func testNothingFocusedSurfacesAnErrorThatKeepsTheWords() async {
+        sink.failure = DictationError.noTarget
+        await listen()
+        engine.emit(.final("remember the milk"))
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("remember the milk"), (errors.first ?? ""))
+        XCTAssertEqual(controller.state, .listening, "one lost segment does not end the dictation")
+        XCTAssertEqual(controller.transcript, "")
+    }
+
+    func testAFocusedTerminalThatEndedSurfacesAnErrorThatKeepsTheWords() async {
+        sink.failure = DictationError.targetEnded
+        await listen()
+        engine.emit(.partial("write the tests"))
+        stopAndEnd()
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("write the tests"), (errors.first ?? ""))
+        XCTAssertTrue((errors.first ?? "").contains("ended"), (errors.first ?? ""))
+    }
+
+    func testASegmentThatFailedToTypeDoesNotCostTheNextOneALeadingSpace() async {
+        await listen()
+        sink.failure = DictationError.noTarget
+        engine.emit(.final("lost"))
+        sink.failure = nil
+        engine.emit(.final("kept"))
+        XCTAssertEqual(sink.typed, ["kept"])
+    }
+
+    func testAnUnexpectedSinkFailureIsSurfacedWithTheWords() async {
+        struct Odd: LocalizedError { var errorDescription: String? { "pty closed" } }
+        sink.failure = Odd()
+        await listen()
+        engine.emit(.final("hello"))
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("pty closed"), (errors.first ?? ""))
+        XCTAssertTrue((errors.first ?? "").contains("hello"), (errors.first ?? ""))
+    }
+
+    func testAnEngineFailureEndsTheDictationSurfacesItAndKeepsTheWordsHeard() async {
+        await listen()
+        engine.emit(.partial("half a sentence"))
+        engine.emit(.failed("the microphone went away"))
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(sink.typed, ["half a sentence"])
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("the microphone went away"), (errors.first ?? ""))
+        XCTAssertEqual(engine.stopCount, 0, "a failed engine has already torn itself down")
+    }
+
+    func testWordsLostOnTopOfAnEngineFailureAreTheLastErrorShown() async {
+        sink.failure = DictationError.noTarget
+        await listen()
+        engine.emit(.partial("do not lose me"))
+        engine.emit(.failed("recognizer died"))
+        XCTAssertEqual(errors.count, 2)
+        XCTAssertTrue((errors.first ?? "").contains("recognizer died"), (errors.first ?? ""))
+        XCTAssertTrue((errors.last ?? "").contains("do not lose me"), (errors.last ?? ""))
+    }
+
+    func testAnEngineThatEndsOnItsOwnIsSurfacedAndStillFlushes() async {
+        await listen()
+        engine.emit(.partial("so far"))
+        engine.emit(.ended)
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(sink.typed, ["so far"])
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("stopped"), (errors.first ?? ""))
+    }
+
+    func testAnEngineFailureWhileStoppingIsSurfacedToo() async {
+        await listen()
+        controller.toggle()
+        engine.emit(.failed("recognizer died"))
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(errors.count, 1)
+    }
+}

@@ -285,6 +285,15 @@ public final class TerminalSession {
         return [.text(trimmed), .wait(milliseconds: pasteSettleMilliseconds), .submit]
     }
 
+    /// Puts `text` into the prompt and leaves it there: pasted when the child has negotiated bracketed paste, typed
+    /// as is when it has not, with no settle wait and no Return after it. Line breaks become spaces: a Return in
+    /// the text would submit it, and speech has none to keep. Nothing for no text.
+    static func pastePlan(for text: String, negotiatedPaste: Bool) -> [InputStep] {
+        let line = text.components(separatedBy: .newlines).joined(separator: " ")
+        guard !line.isEmpty else { return [] }
+        return negotiatedPaste ? [.pasteStart, .text(line), .pasteEnd] : [.text(line)]
+    }
+
     /// Where `keyPlan` pauses between two keys.
     static let keyGapMilliseconds = 50
 
@@ -331,6 +340,19 @@ public final class TerminalSession {
             NSLog("linkC: session %@ has not negotiated bracketed paste; sending raw multi-line text", id)
         }
         queue(plan)
+        return true
+    }
+
+    /// Puts `text` into the child's prompt without submitting it — see `pastePlan`. Queued behind whatever this
+    /// session is already sending, like `sendInput`. Returns whether the child was alive and the text was queued
+    /// to it; a caller that cannot say where the text went must surface that, not drop it.
+    @discardableResult
+    public func insertText(_ text: String) -> Bool {
+        guard liveness.withLock({ $0 }) else {
+            NSLog("linkC: session %@ dropped pasted text — child process is not running", id)
+            return false
+        }
+        queue(Self.pastePlan(for: text, negotiatedPaste: terminalView.getTerminal().bracketedPasteMode))
         return true
     }
 
