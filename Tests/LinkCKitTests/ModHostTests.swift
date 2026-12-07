@@ -31,7 +31,7 @@ final class ModHostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         XCTAssertEqual(status(host, "hello")?.state, .on)
-        XCTAssertEqual(harness.toastTexts, ["hello from register"])
+        XCTAssertEqual(harness.said, ["hello from register"])
     }
 
     func testTypeScriptWithTypesInterfacesAndGenericsRuns() async throws {
@@ -47,7 +47,7 @@ final class ModHostTests: XCTestCase {
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        XCTAssertEqual(harness.toastTexts, ["answer=42"])
+        XCTAssertEqual(harness.said, ["answer=42"])
         XCTAssertEqual(status(host, "typed")?.state, .on)
     }
 
@@ -63,7 +63,7 @@ final class ModHostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         XCTAssertEqual(status(host, "multi")?.state, .on, status(host, "multi")?.lastError ?? "")
-        XCTAssertEqual(harness.toastTexts, ["HELLO WORLD!"])
+        XCTAssertEqual(harness.said, ["HELLO WORLD!"])
     }
 
     func testImportsOutsideTheModAreRefusedAtLoad() async throws {
@@ -186,7 +186,7 @@ final class ModHostTests: XCTestCase {
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        XCTAssertEqual(harness.toastTexts, ["ok 1"])
+        XCTAssertEqual(harness.said, ["ok 1"])
     }
 
     func testBadArgumentsAreErrorsNotSilence() async throws {
@@ -248,7 +248,7 @@ final class ModHostTests: XCTestCase {
         host.deliver(event(.sessionStarted, project: nil))
         host.deliver(event(.sessionStarted, project: nil))
 
-        XCTAssertEqual(harness.toastTexts, ["heard 1", "heard 2", "mod fragile: second one hurts (index.ts:6)"])
+        XCTAssertEqual(harness.toastTexts, ["mod fragile: heard 1", "mod fragile: heard 2", "mod fragile: second one hurts (index.ts:6)"])
         XCTAssertEqual(status(host, "fragile")?.state, .error)
         XCTAssertEqual(host.commands(for: nil), [], "a mod that is off has no commands")
     }
@@ -272,7 +272,7 @@ final class ModHostTests: XCTestCase {
         XCTAssertEqual(status(host, "spinner")?.lastError, "mod spinner: ran longer than 250 ms and was stopped (index.ts:2)")
         XCTAssertEqual(status(host, "bystander")?.state, .on)
         XCTAssertEqual(harness.toastTexts.filter { $0.contains("spinner") }.count, 1)
-        XCTAssertTrue(harness.toastTexts.contains("still here"), "the next mod still got the event: \(harness.toastTexts)")
+        XCTAssertTrue(harness.said.contains("still here"), "the next mod still got the event: \(harness.toastTexts)")
     }
 
     func testARunawayRegisterIsCutOffToo() async throws {
@@ -300,13 +300,13 @@ final class ModHostTests: XCTestCase {
         await host.start(projects: [harness.projectA, harness.projectB])
 
         host.deliver(event(.sessionStarted, project: harness.projectA, ["id": .string("1"), "project": .string(harness.projectA)]))
-        XCTAssertEqual(harness.toastTexts, ["user 1 roblox-automation", "repoA 1 roblox-automation"])
+        XCTAssertEqual(harness.said, ["user 1 roblox-automation", "repoA 1 roblox-automation"])
 
         host.deliver(event(.sessionStarted, project: harness.projectB, ["id": .string("2"), "project": .string(harness.projectB)]))
-        XCTAssertEqual(harness.toastTexts.suffix(2), ["user 2 other-repo", "repoB 2 other-repo"])
+        XCTAssertEqual(harness.said.suffix(2), ["user 2 other-repo", "repoB 2 other-repo"])
 
         host.deliver(event(.sessionStarted, project: nil, ["id": .string("3"), "project": .string("/")]))
-        XCTAssertEqual(harness.toastTexts.suffix(1), ["user 3 "], "an event with no project is only a user mod's")
+        XCTAssertEqual(harness.said.suffix(1), ["user 3"], "an event with no project is only a user mod's")
         XCTAssertEqual(harness.toasts.count, 5)
     }
 
@@ -320,7 +320,7 @@ final class ModHostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         host.deliver(ModEvents.limit(.limitHit, agent: .claude, pool: nil, project: harness.projectA, resetsAt: Date(timeIntervalSince1970: 1_800_000_000)))
-        XCTAssertEqual(harness.toastTexts, [
+        XCTAssertEqual(harness.said, [
             #"{"agent":"tampered","resetsAt":"2027-01-15T08:00:00Z","window":null}"#,
             "claude null 2027-01-15T08:00:00Z",
         ])
@@ -347,7 +347,7 @@ final class ModHostTests: XCTestCase {
         host.deliver(try XCTUnwrap(ModEvents.session(session, change: .state(from: .working))))
         host.deliver(try XCTUnwrap(ModEvents.session(session, change: .created)))   // nobody listens for this one
 
-        XCTAssertEqual(harness.toastTexts, ["codex is waiting: Port the lobby"])
+        XCTAssertEqual(harness.said, ["codex is waiting: Port the lobby"])
         XCTAssertEqual(harness.toasts.first?.tone, .attention)
         XCTAssertEqual(harness.toasts.first?.mod, "session-toasts")
     }
@@ -370,7 +370,7 @@ final class ModHostTests: XCTestCase {
         XCTAssertEqual(hello.shortcut?.label, "⌥⇧P")
 
         host.run(hello)
-        XCTAssertEqual(harness.toastTexts, ["hello!"])
+        XCTAssertEqual(harness.said, ["hello!"])
 
         XCTAssertEqual(host.command(forKeyCode: 35, modifiers: [.option, .shift], project: nil), hello)
         XCTAssertNil(host.command(forKeyCode: 35, modifiers: [.option], project: nil))
@@ -462,12 +462,12 @@ final class ModHostTests: XCTestCase {
         try harness.writeMod("counter-b", index: counter)
         var host = try harness.makeHost()
         await host.start(projects: [])
-        XCTAssertEqual(harness.toastTexts, [#"seen 1 {"list":[1,2],"name":"x"}"#, #"seen 1 {"list":[1,2],"name":"x"}"#])
+        XCTAssertEqual(harness.said, [#"seen 1 {"list":[1,2],"name":"x"}"#, #"seen 1 {"list":[1,2],"name":"x"}"#])
 
         host.stop()
         host = try harness.makeHost()
         await host.start(projects: [])
-        XCTAssertEqual(harness.toastTexts.suffix(2), [#"seen 2 {"list":[1,2],"name":"x"}"#, #"seen 2 {"list":[1,2],"name":"x"}"#])
+        XCTAssertEqual(harness.said.suffix(2), [#"seen 2 {"list":[1,2],"name":"x"}"#, #"seen 2 {"list":[1,2],"name":"x"}"#])
     }
 
     func testAStoreWriteFailureTurnsTheModOff() async throws {
@@ -500,7 +500,7 @@ final class ModHostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         host.deliver(event(.sessionStarted, project: nil))
-        XCTAssertEqual(harness.toastTexts, ["register v1", "event v1"])
+        XCTAssertEqual(harness.said, ["register v1", "event v1"])
         XCTAssertEqual(host.commands(for: nil).map(\.id), ["cmd-v1"])
 
         try Data(source("v2").utf8).write(to: folder.appendingPathComponent("index.ts"))
@@ -508,12 +508,12 @@ final class ModHostTests: XCTestCase {
         await harness.settleReload(host)
 
         XCTAssertEqual(status(host, "live")?.state, .on)
-        XCTAssertEqual(harness.toastTexts.suffix(2), ["unregister v1", "register v2"], "the old mod is told first, then the new one registers")
+        XCTAssertEqual(harness.said.suffix(2), ["unregister v1", "register v2"], "the old mod is told first, then the new one registers")
         // v2 reuses v1's shortcut: it could only register because v1's commands were dropped first.
         XCTAssertEqual(host.commands(for: nil).map(\.id), ["cmd-v2"], "v1's command was dropped")
         host.deliver(event(.sessionStarted, project: nil))
-        XCTAssertEqual(harness.toastTexts.last, "event v2")
-        XCTAssertEqual(harness.toastTexts.filter { $0 == "event v1" }.count, 1, "v1's listener was dropped")
+        XCTAssertEqual(harness.said.last, "event v2")
+        XCTAssertEqual(harness.said.filter { $0 == "event v1" }.count, 1, "v1's listener was dropped")
     }
 
     func testReloadCallsTheOldModsUnregister() async throws {
@@ -527,7 +527,7 @@ final class ModHostTests: XCTestCase {
         harness.watchers.fire()
         await harness.settleReload(host)
 
-        XCTAssertEqual(harness.toastTexts, ["hi", "mod bye: goodbye from unregister (index.ts:2)", "hi again"],
+        XCTAssertEqual(harness.toastTexts, ["mod bye: hi", "mod bye: goodbye from unregister (index.ts:2)", "mod bye: hi again"],
                        "an unregister that throws is reported, and the reload goes on")
         XCTAssertEqual(status(host, "bye")?.state, .on)
         XCTAssertEqual(status(host, "bye")?.lastError, "mod bye: goodbye from unregister (index.ts:2)")
@@ -540,7 +540,7 @@ final class ModHostTests: XCTestCase {
         harness.watchers.fire()
         await harness.settleReload(host)
         await host.rescan()
-        XCTAssertEqual(harness.toastTexts, ["registered"])
+        XCTAssertEqual(harness.said, ["registered"])
     }
 
     func testEditingAFileThatWasBrokenBringsTheModBack() async throws {
@@ -553,7 +553,7 @@ final class ModHostTests: XCTestCase {
         await harness.settleReload(host)
         XCTAssertEqual(status(host, "mend")?.state, .on)
         XCTAssertNil(status(host, "mend")?.lastError)
-        XCTAssertEqual(harness.toastTexts.last, "fixed")
+        XCTAssertEqual(harness.said.last, "fixed")
     }
 
     func testAnImportedFileChangingReloadsTheMod() async throws {
@@ -566,7 +566,7 @@ final class ModHostTests: XCTestCase {
         try Data(#"export const word = "three""#.utf8).write(to: folder.appendingPathComponent("word.ts"))
         harness.watchers.fire()
         await harness.settleReload(host)
-        XCTAssertEqual(harness.toastTexts, ["one", "three"])
+        XCTAssertEqual(harness.said, ["one", "three"])
     }
 
     func testANewAndARemovedModFolderAreSeenOnTheNextChange() async throws {
@@ -595,9 +595,9 @@ final class ModHostTests: XCTestCase {
         harness.watchers.fire()   // another write 200 ms later: the 300 ms starts over
         for _ in 0..<10_000 where harness.clock.pendingSleeps.isEmpty { await Task.yield() }
         harness.clock.advance(by: .milliseconds(200))
-        XCTAssertEqual(harness.toastTexts, ["v1"], "300 ms after the last write has not passed yet")
+        XCTAssertEqual(harness.said, ["v1"], "300 ms after the last write has not passed yet")
         await harness.settleReload(host)
-        XCTAssertEqual(harness.toastTexts, ["v1", "v22"])
+        XCTAssertEqual(harness.said, ["v1", "v22"])
     }
 
     func testEachFolderThatCanBeWatchedIsWatched() async throws {
@@ -633,20 +633,20 @@ final class ModHostTests: XCTestCase {
 
         await host.setEnabled(id, false)
         XCTAssertEqual(status(host, "toggle")?.state, .off)
-        XCTAssertEqual(harness.toastTexts, ["on", "unregistered"])
+        XCTAssertEqual(harness.said, ["on", "unregistered"])
         host.deliver(event(.sessionStarted, project: nil))
-        XCTAssertEqual(harness.toastTexts.count, 2, "an off mod hears nothing")
+        XCTAssertEqual(harness.said.count, 2, "an off mod hears nothing")
 
         // The choice is kept across launches.
         let relaunched = try harness.makeHost()
         await relaunched.start(projects: [])
         XCTAssertEqual(status(relaunched, "toggle")?.state, .off)
-        XCTAssertEqual(harness.toastTexts.count, 2)
+        XCTAssertEqual(harness.said.count, 2)
 
         await relaunched.setEnabled(id, true)
         XCTAssertEqual(status(relaunched, "toggle")?.state, .on)
         relaunched.deliver(event(.sessionStarted, project: nil))
-        XCTAssertEqual(harness.toastTexts.suffix(2), ["on", "heard"])
+        XCTAssertEqual(harness.said.suffix(2), ["on", "heard"])
     }
 
     func testTurningAFailedModOnTriesItAgain() async throws {
@@ -657,7 +657,7 @@ final class ModHostTests: XCTestCase {
         try Data("export function register($: LinkC): void { $.toast('second try') }  ".utf8).write(to: folder.appendingPathComponent("index.ts"))
         await host.setEnabled(ModID(scope: .user, name: "retry"), true)
         XCTAssertEqual(status(host, "retry")?.state, .on)
-        XCTAssertEqual(harness.toastTexts.last, "second try")
+        XCTAssertEqual(harness.said.last, "second try")
     }
 
     // MARK: - Trust
@@ -673,7 +673,7 @@ final class ModHostTests: XCTestCase {
         XCTAssertEqual(harness.asked.first?.title, #"Trust mod "progress" from roblox-automation?"#)
         XCTAssertEqual(harness.asked.first?.detail, "It can: watch agent activity, read files in this repo, receive agent data.")
         XCTAssertEqual(host.mods.first?.state, .on)
-        XCTAssertEqual(harness.toastTexts, ["progress is on"])
+        XCTAssertEqual(harness.said, ["progress is on"])
 
         host.stop()
         host = try harness.makeHost()
@@ -698,7 +698,7 @@ final class ModHostTests: XCTestCase {
         await host.start(projects: [harness.projectA])
         let id = repoModID(harness.projectA)
         XCTAssertEqual(host.mods.first?.state, .declined)
-        XCTAssertEqual(harness.toastTexts, [])
+        XCTAssertEqual(harness.said, [])
 
         host.stop()
         host = try harness.makeHost()
@@ -709,7 +709,7 @@ final class ModHostTests: XCTestCase {
         // The user changes their mind in Settings > Mods.
         await host.trust(id)
         XCTAssertEqual(host.mods.first?.state, .on)
-        XCTAssertEqual(harness.toastTexts, ["must not run"])
+        XCTAssertEqual(harness.said, ["must not run"])
         XCTAssertEqual(harness.asked.count, 1, "trusting from Settings is the answer: no second prompt")
 
         // And a new version is a different mod: it asks again, decline or not.
@@ -755,7 +755,7 @@ final class ModHostTests: XCTestCase {
 
         XCTAssertEqual(harness.asked.count, 2)
         XCTAssertEqual(host.mods.first?.state, .declined)
-        XCTAssertEqual(harness.toastTexts, ["v1"], "v2 never ran")
+        XCTAssertEqual(harness.said, ["v1"], "v2 never ran")
     }
 
     func testARepoModOfAProjectThatLeavesTheListIsUnloaded() async throws {

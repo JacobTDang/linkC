@@ -107,4 +107,31 @@ final class ModManifestTests: XCTestCase {
                        "mod progress: boom (index.ts)")
         XCTAssertEqual(ModFailure(message: "boom", file: nil, line: nil).described(mod: "progress"), "mod progress: boom")
     }
+
+    // MARK: - Version and description
+
+    func testVersionsThatLookLikeVersionsAreAccepted() throws {
+        for version in ["1", "1.2", "1.2.3", "10.20.30", "1.2.3-beta.1", "1.0.0+build5", "2.0.0-rc.1+exp.sha-5114f85"] {
+            XCTAssertEqual(try parse(#"{ "name": "progress", "version": "\#(version)" }"#).version, version)
+        }
+    }
+
+    func testVersionsThatAreNotAreRefused() {
+        let tooLong = "1." + String(repeating: "9", count: 40)
+        for version in ["latest", "v1", "1.2.3.4", "1..2", "1.2.", " 1.0", "1.0\\n", "1.0 beta", "1.0-<b>", tooLong, "1.0-é"] {
+            let found = failure(#"{ "name": "progress", "version": "\#(version)" }"#)
+            XCTAssertEqual(
+                found?.message, #""version" must look like 1.2.3 (numbers and dots, then an optional -suffix), at most 32 characters"#,
+                "version \(version)")
+            XCTAssertEqual(found?.file, "mod.json")
+        }
+    }
+
+    func testALongDescriptionIsCutToOneLine() throws {
+        let long = String(repeating: "word ", count: 200)
+        let manifest = try parse(#"{ "name": "progress", "version": "1", "description": "first\nsecond \#(long)" }"#)
+        XCTAssertEqual(manifest.description?.count, 280)
+        XCTAssertTrue(manifest.description?.hasPrefix("first second word") == true)
+        XCTAssertTrue(manifest.description?.hasSuffix("…") == true)
+    }
 }

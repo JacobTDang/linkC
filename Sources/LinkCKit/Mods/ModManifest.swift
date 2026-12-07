@@ -74,6 +74,14 @@ public struct ModManifest: Equatable, Sendable {
         return name.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
     }
 
+    /// One to three numbers joined by dots, then an optional `-` or `+` suffix of letters, digits, dots and
+    /// dashes; at most 32 characters. The version is shown in the trust prompt and in Settings, and a mod
+    /// writes it.
+    static func isValidVersion(_ version: String) -> Bool {
+        version.count <= 32
+            && version.range(of: #"^[0-9]+(\.[0-9]+){0,2}([-+][0-9A-Za-z.+-]+)?\z"#, options: .regularExpression) != nil
+    }
+
     /// Reads a `mod.json`. `folderName` is the mod's folder: a mod's name is its folder's, so a name is
     /// unique within its scope without a second rule.
     public static func parse(_ data: Data, folderName: String) throws -> ModManifest {
@@ -99,11 +107,14 @@ public struct ModManifest: Equatable, Sendable {
         }
         guard name == folderName else { throw refuse(#"name "\#(name)" must match its folder name "\#(folderName)""#) }
         let version = try text("version")
+        guard isValidVersion(version) else {
+            throw refuse(#""version" must look like 1.2.3 (numbers and dots, then an optional -suffix), at most 32 characters"#)
+        }
 
         var description: String?
         if let value = object["description"] {
             guard let string = value as? String else { throw refuse(#""description" must be a string"#) }
-            description = string
+            description = ModText.line(string, limit: 280)
         }
 
         var permissions: [ModPermission] = []

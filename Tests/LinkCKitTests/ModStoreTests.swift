@@ -62,4 +62,39 @@ final class ModStoreTests: XCTestCase {
         }
         XCTAssertThrowsError(try store().set("k", .int(1)), "a write must not overwrite what it could not read")
     }
+
+    // MARK: - Size limits
+
+    func testAValueOverTheLimitForOneKeyIsRefusedAndNothingIsKept() throws {
+        let store = store()
+        try store.set("small", .string("kept"))
+        let big = JSONValue.string(String(repeating: "x", count: 300 * 1024))
+        XCTAssertThrowsError(try store.set("big", big)) { error in
+            XCTAssertEqual((error as? ModFailure)?.message, #"$.store.set: the value for "big" is 301 KB, over the 256 KB limit for one key"#)
+        }
+        XCTAssertNil(try store.get("big"))
+        XCTAssertEqual(try self.store().get("small"), .string("kept"), "what was saved is untouched")
+        XCTAssertNil(try self.store().get("big"))
+    }
+
+    func testAValueJustUnderTheLimitIsKept() throws {
+        let store = store()
+        try store.set("edge", .string(String(repeating: "x", count: 255 * 1024)))
+        XCTAssertNotNil(try store.get("edge"))
+    }
+
+    func testTheWholeFileIsLimitedToo() throws {
+        let store = store()
+        let chunk = JSONValue.string(String(repeating: "y", count: 240 * 1024))
+        for index in 0..<4 { try store.set("k\(index)", chunk) }
+        XCTAssertThrowsError(try store.set("k4", chunk)) { error in
+            let message = (error as? ModFailure)?.message ?? ""
+            XCTAssertTrue(message.hasPrefix("$.store.set: this mod's saved values would be "), message)
+            XCTAssertTrue(message.hasSuffix(" KB, over the 1024 KB limit"), message)
+        }
+        XCTAssertNil(try store.get("k4"))
+        XCTAssertNotNil(try store.get("k3"))
+        try store.set("k0", .string("replaced, so there is room"))
+        try store.set("k4", chunk)
+    }
 }

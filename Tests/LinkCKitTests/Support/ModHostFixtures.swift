@@ -35,6 +35,8 @@ final class ModHostHarness {
     let projectB: String
     let defaults = InMemoryUserDefaults()
     let clock = ManualClock()
+    /// What the host takes for the time now.
+    private(set) var date = Date(timeIntervalSince1970: 1_800_000_000)
     let watchers = FakeWatchers()
     private(set) var toasts: [ModToast] = []
     private(set) var asked: [ModTrustRequest] = []
@@ -64,6 +66,7 @@ final class ModHostHarness {
             trust: ModTrustStore(defaults: defaults),
             transformer: ModTransformer.bundled(),
             clock: clock,
+            now: { [unowned self] in date },
             timeLimit: timeLimit,
             watch: { [watchers] root, onChange in try watchers.make(root: root, onChange: onChange) },
             askTrust: { [unowned self] request in
@@ -79,6 +82,15 @@ final class ModHostHarness {
     }
 
     var toastTexts: [String] { toasts.map(\.text) }
+
+    /// What mods themselves said with `$.toast`, without the "mod <name>: " the strip puts in front.
+    var said: [String] {
+        toasts.filter { $0.tone != .error }.compactMap { toast in
+            toast.mod.map { String(toast.text.dropFirst("mod \($0): ".count)) }
+        }
+    }
+
+    func advanceDate(by seconds: TimeInterval) { date.addTimeInterval(seconds) }
 
     /// `<project>/.linkc/mods`.
     func repoMods(_ project: String) -> URL {

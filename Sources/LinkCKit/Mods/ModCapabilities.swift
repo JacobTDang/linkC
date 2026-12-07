@@ -92,7 +92,10 @@ struct ToastCapability: ModCapability {
                 guard let named = ModTone(rawValue: raw) else { throw ModAPIError(message: #"unknown tone "\#(raw)""#) }
                 tone = named
             }
-            arguments.runtime.toast(ModToast(mod: arguments.runtime.name, text: text, tone: tone))
+            // Whatever the mod wrote, the strip says whose it is, on one line, and not too long.
+            let name = arguments.runtime.name
+            let said = ModText.line(text, limit: ModRuntime.toastLimit)
+            arguments.runtime.toast(ModToast(mod: name, text: "mod \(name): \(said)", tone: tone))
             return nil
         }
     }
@@ -142,7 +145,7 @@ struct CommandCapability: ModCapability {
                 return string
             }
             let id = try text("id", wants: "an id")
-            let title = try text("title", wants: "a title")
+            let title = ModText.line(try text("title", wants: "a title"), limit: ModRuntime.titleLimit)
             guard let run = spec.forProperty("run"), arguments.runtime.isFunction(run) else {
                 throw ModAPIError(message: "$.command.add needs a run function")
             }

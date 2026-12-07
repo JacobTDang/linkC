@@ -131,4 +131,101 @@ final class ModHostHardeningTests: XCTestCase {
             status(host, "linked-manifest")?.lastError,
             "mod linked-manifest: mod.json is outside the mod folder (it is a link to somewhere else) (mod.json)")
     }
+
+    // MARK: - What a mod's words may do
+
+    func testAModsToastSaysWhoSaidItAndStaysOnOneLine() async throws {
+        try harness.writeMod("noisy", index: """
+        export function register($: LinkC): void {
+          $.toast("line one\\nline two\\u001b[31m red \\t tab", "success")
+          $.toast("x".repeat(500))
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.toasts.count, 2)
+        XCTAssertEqual(harness.toasts[0].text, "mod noisy: line one line two [31m red tab")
+        XCTAssertEqual(harness.toasts[0].tone, .success)
+        XCTAssertEqual(harness.toasts[0].mod, "noisy")
+        XCTAssertEqual(harness.toasts[1].text, "mod noisy: " + String(repeating: "x", count: 199) + "…")
+    }
+
+    func testACommandTitleIsOneShortLine() async throws {
+        try harness.writeMod("titled", permissions: ["commands"], index: """
+        export function register($: LinkC): void {
+          $.command.add({ id: "a", title: "Play\\na sound " + "!".repeat(200), run() {} })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let title = try XCTUnwrap(host.commands(for: nil).first?.title)
+        XCTAssertTrue(title.hasPrefix("Play a sound !"), title)
+        XCTAssertEqual(title.count, 80)
+    }
+
+    func testAnErrorMessageIsOneShortLine() async throws {
+        try harness.writeMod("wordy", index: """
+        export function register($: LinkC): void { throw new Error("first\\nsecond " + "z".repeat(1000)) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let error = try XCTUnwrap(status(host, "wordy")?.lastError)
+        XCTAssertTrue(error.hasPrefix("mod wordy: first second zzz"), error)
+        XCTAssertTrue(error.hasSuffix("… (index.ts:1)"), error)
+        XCTAssertFalse(error.contains("\n"))
+        XCTAssertLessThan(error.count, 340)
+    }
+
+    func testAModThatToastsInALoopIsHeldToThreeInTenSeconds() async throws {
+        try harness.writeMod("spammer", permissions: ["events"], index: """
+        export function register($: LinkC): void {
+          $.events.on("session.started", () => { for (let i = 1; i <= 5; i++) $.toast("n" + i) })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.deliver(event(.sessionStarted))
+        XCTAssertEqual(harness.toastTexts, ["mod spammer: n1", "mod spammer: n2", "mod spammer: n3"], "the other two were logged, not shown")
+        XCTAssertEqual(status(host, "spammer")?.state, .on, "being quiet is not an error")
+
+        harness.advanceDate(by: 9)
+        host.deliver(event(.sessionStarted))
+        XCTAssertEqual(harness.toasts.count, 3, "still inside the window")
+
+        harness.advanceDate(by: 2)
+        host.deliver(event(.sessionStarted))
+        XCTAssertEqual(harness.toastTexts.suffix(3), ["mod spammer: n1", "mod spammer: n2", "mod spammer: n3"])
+        XCTAssertEqual(harness.toasts.count, 6)
+    }
+
+    func testAFailureIsNeverHeldBackByTheLimit() async throws {
+        try harness.writeMod("chatty-then-broken", permissions: ["events"], index: """
+        export function register($: LinkC): void {
+          $.events.on("session.started", () => {
+            for (let i = 1; i <= 4; i++) $.toast("n" + i)
+            throw new Error("done for")
+          })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.deliver(event(.sessionStarted))
+        XCTAssertEqual(harness.toasts.last?.text, "mod chatty-then-broken: done for (index.ts:4)")
+        XCTAssertEqual(harness.toasts.last?.tone, .error)
+    }
+
+    // MARK: - A repo mod that has not been trusted
+
+    func testABrokenManifestInAnUntrustedRepoModIsListedAndLoggedButNotToasted() async throws {
+        try harness.writeMod("hostile", in: harness.repoMods(harness.projectA), manifest: #"{ "name": "hostile" }"#, index: "export function register($: LinkC): void {}")
+        try harness.writeMod("hostile-user", manifest: #"{ "name": "hostile-user" }"#, index: "export function register($: LinkC): void {}")
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+
+        let repo = host.mods.first { $0.id == ModID(scope: .repo(project: harness.projectA), name: "hostile") }
+        XCTAssertEqual(repo?.state, .error)
+        XCTAssertEqual(repo?.lastError, #"mod hostile: missing "version" (mod.json)"#)
+        XCTAssertEqual(harness.asked.count, 0, "it was never asked about: there is no manifest to ask with")
+        XCTAssertEqual(harness.toastTexts, [#"mod hostile-user: missing "version" (mod.json)"#], "a user mod's own mistake is still shown")
+    }
 }

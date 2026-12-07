@@ -93,6 +93,8 @@ public final class ModHost {
         public var trust: ModTrustStore
         public var transformer: ModTransformer
         public var clock: any Clock<Duration>
+        /// The time now, for how often a mod may show a message.
+        public var now: @MainActor () -> Date
         /// How long after the last change to a mod's files it reloads.
         public var reloadDelay: Duration
         /// How long one entry into a mod's JavaScript may take.
@@ -107,7 +109,8 @@ public final class ModHost {
 
         public init(
             userModsDirectory: URL, storeDirectory: URL, trust: ModTrustStore, transformer: ModTransformer,
-            clock: any Clock<Duration> = ContinuousClock(), reloadDelay: Duration = .milliseconds(300),
+            clock: any Clock<Duration> = ContinuousClock(), now: @escaping @MainActor () -> Date = { Date() },
+            reloadDelay: Duration = .milliseconds(300),
             timeLimit: TimeInterval = Configuration.defaultTimeLimit, builtInShortcuts: Set<ModShortcut> = ModShortcut.builtIn,
             watch: @escaping @MainActor (URL, @escaping @Sendable () -> Void) throws -> any ModFolderWatching = {
                 try FSEventsFolderWatcher(directory: $0, onChange: $1)
@@ -120,6 +123,7 @@ public final class ModHost {
             self.trust = trust
             self.transformer = transformer
             self.clock = clock
+            self.now = now
             self.reloadDelay = reloadDelay
             self.timeLimit = timeLimit
             self.builtInShortcuts = builtInShortcuts
@@ -146,6 +150,7 @@ public final class ModHost {
     @ObservationIgnored private var projects: [String] = []
     @ObservationIgnored private var watchers: [String: any ModFolderWatching] = [:]
     @ObservationIgnored private var unwatchable: Set<String> = []
+    @ObservationIgnored private var toastLimiter = ModToastLimiter()
     @ObservationIgnored private var syncing = false
     @ObservationIgnored private var syncRequested = false
     /// The reload waiting out its delay, or running: tests wait on it.
@@ -227,7 +232,9 @@ public final class ModHost {
         let manifest: ModManifest
         switch candidate.manifest {
         case .failure(let failure):
-            fail(id, failure)
+            // A repo mod's files are the repo's, not yet trusted by anyone: its mistakes are listed in
+            // Settings and logged, but it does not get to put a message on screen.
+            fail(id, failure, toast: id.scope.project == nil)
             return
         case .success(let found):
             manifest = found
@@ -256,11 +263,12 @@ public final class ModHost {
     /// Builds a mod's runtime and runs its `register`. A failure turns the mod off.
     private func start(_ id: ModID, manifest: ModManifest) {
         guard let candidate = entries[id]?.candidate else { return }
+        toastLimiter.forget(id.id)
         let runtime = ModRuntime(
             id: id, manifest: manifest, folder: candidate.folder, machine: machine, transformer: configuration.transformer,
             store: ModStore(file: ModStore.file(in: configuration.storeDirectory, for: id)),
             sinks: .init(
-                toast: { [weak self] in self?.configuration.toast($0) },
+                toast: { [weak self] in self?.relay($0, from: id) },
                 shortcutOwner: { [weak self] in self?.owner(of: $0) }))
         do {
             try runtime.start(capabilities: capabilities)
@@ -306,20 +314,32 @@ public final class ModHost {
 
     // MARK: - Failing loud
 
-    /// Turns a mod off with its error: kept for Settings, logged, and shown as a toast.
-    private func fail(_ id: ModID, _ failure: ModFailure) {
+    /// Turns a mod off with its error: kept for Settings, logged, and shown as a toast (unless `toast` is
+    /// false: see `load`).
+    private func fail(_ id: ModID, _ failure: ModFailure, toast: Bool = true) {
         entries[id]?.runtime?.dispose()
         entries[id]?.runtime = nil
         entries[id]?.state = .error
         entries[id]?.lastError = failure
-        report(failure, for: id)
+        report(failure, for: id, toast: toast)
         publish()
     }
 
-    private func report(_ failure: ModFailure, for id: ModID) {
+    /// A failure is never held back by the limit on messages: a mod that has failed is off, so it cannot
+    /// repeat itself.
+    private func report(_ failure: ModFailure, for id: ModID, toast: Bool = true) {
         let text = failure.described(mod: id.name)
         NSLog("[linkC] %@", text)
-        configuration.toast(ModToast(mod: id.name, text: text, tone: .error))
+        if toast { configuration.toast(ModToast(mod: id.name, text: text, tone: .error)) }
+    }
+
+    /// A message a mod raised itself, if it has not raised too many lately. The ones held back are logged.
+    private func relay(_ toast: ModToast, from id: ModID) {
+        guard toastLimiter.allows(id.id, at: configuration.now()) else {
+            NSLog("[linkC] mod %@: message held back (more than 3 in 10 seconds): %@", id.name, toast.text)
+            return
+        }
+        configuration.toast(toast)
     }
 
     // MARK: - Turning mods on and off

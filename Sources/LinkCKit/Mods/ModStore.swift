@@ -30,19 +30,36 @@ public final class ModStore {
         try load()[key]
     }
 
+    /// The most one value may take, as JSON.
+    public static let keyLimit = 256 * 1024
+    /// The most all of one mod's values may take in their file.
+    public static let fileLimit = 1024 * 1024
+
     public func set(_ key: String, _ value: JSONValue) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let valueSize = try encoder.encode(value).count
+        guard valueSize <= Self.keyLimit else {
+            throw ModFailure(message: #"$.store.set: the value for "\#(key)" is \#(Self.kilobytes(valueSize)) KB, over the \#(Self.keyLimit / 1024) KB limit for one key"#)
+        }
         var all = try load()
         all[key] = value
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        let data = try encoder.encode(all)
+        guard data.count <= Self.fileLimit else {
+            throw ModFailure(message: "$.store.set: this mod's saved values would be \(Self.kilobytes(data.count)) KB, over the \(Self.fileLimit / 1024) KB limit")
+        }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
-            try encoder.encode(all).write(to: file, options: .atomic)
+            try data.write(to: file, options: .atomic)
         } catch {
             throw ModFailure(message: "$.store: could not save to \(file.path): \(error.localizedDescription)")
         }
         values = all
     }
+
+    /// Rounded up, so a value over a limit never reads as the limit.
+    private static func kilobytes(_ bytes: Int) -> Int { (bytes + 1023) / 1024 }
 
     private func load() throws -> [String: JSONValue] {
         if let values { return values }
