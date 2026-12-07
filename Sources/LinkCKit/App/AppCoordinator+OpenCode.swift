@@ -20,45 +20,146 @@ extension AppCoordinator {
 
     /// The OpenCode conversation a launch opens.
     struct OpenCodeConversationChoice: Equatable {
-        /// The id passed to `--session`.
-        let id: String
+        /// The id passed to `--session`, to reopen a conversation OpenCode saved; nil for a new conversation,
+        /// which OpenCode creates and names itself.
+        let id: String?
         /// The free model the reopened conversation last ran on; nil when the conversation is new.
         let model: String?
         /// Why the user gets a new conversation instead of an earlier one; nil when they do not.
         let notice: String?
     }
 
-    /// The conversation an OpenCode launch opens. A new session gets a new conversation, named by
-    /// linkC. A continue or a restore reopens `conversationId`, or without one the folder's newest
-    /// conversation that no session or card holds, but only when that conversation last ran on a
-    /// free model: OpenCode reopens a conversation on its own model, ahead of linkC's pin. Throws
+    /// The ids of the OpenCode conversations a session or a manifest entry holds.
+    func heldOpenCodeConversations() -> Set<String> {
+        Set(store.sessions.filter { $0.agentKind == .opencode }.compactMap(\.claudeSessionId))
+            .union(manifest.entries.filter { $0.agentKind == .opencode }.compactMap(\.claudeSessionId))
+    }
+
+    /// The conversation an OpenCode launch opens. A new session gets a new conversation, which OpenCode
+    /// creates and names: `--session` with an id of linkC's own would create it, and OpenCode's free tier
+    /// refuses a conversation created that way. A continue or a restore reopens `conversationId`, or without
+    /// one the folder's newest conversation that no session or card holds, but only when that conversation
+    /// last ran on a free model: OpenCode reopens a conversation on its own model, ahead of linkC's pin. Throws
     /// when OpenCode cannot say which conversations the folder has or which model one ran on.
     func openCodeConversation(mode: LaunchMode, conversationId: String?, cwd: String) throws -> OpenCodeConversationChoice {
         guard mode != .new else {
-            return OpenCodeConversationChoice(id: OpenCodeConversations.newId(), model: nil, notice: nil)
+            return OpenCodeConversationChoice(id: nil, model: nil, notice: nil)
         }
         let candidate: String
         if let conversationId, !conversationId.isEmpty {
             candidate = conversationId
         } else {
-            let held = Set(store.sessions.filter { $0.agentKind == .opencode }.compactMap(\.claudeSessionId))
-                .union(manifest.entries.filter { $0.agentKind == .opencode }.compactMap(\.claudeSessionId))
-            guard let newest = try openCodeConversations.conversations(cwd).first(where: { !held.contains($0) }) else {
-                return OpenCodeConversationChoice(id: OpenCodeConversations.newId(), model: nil,
+            let held = heldOpenCodeConversations()
+            guard let newest = try openCodeConversations.conversations(cwd).first(where: { !held.contains($0.id) }) else {
+                return OpenCodeConversationChoice(id: nil, model: nil,
                                                   notice: "OpenCode has no earlier conversation here, so it started a new one.")
             }
-            candidate = newest
+            candidate = newest.id
         }
-        // A conversation OpenCode has not saved never got a message: `--session` creates it under this id.
+        // A conversation OpenCode has not saved never got a message: there is nothing to reopen, and
+        // `--session` would create it, which the free tier refuses. It opens as a new conversation.
         guard let model = try openCodeConversations.model(candidate, cwd) else {
-            return OpenCodeConversationChoice(id: candidate, model: nil, notice: nil)
+            return OpenCodeConversationChoice(id: nil, model: nil, notice: nil)
         }
         guard OpenCodeFreeModels.isFree(model) else {
             return OpenCodeConversationChoice(
-                id: OpenCodeConversations.newId(), model: nil,
+                id: nil, model: nil,
                 notice: "its last conversation ran on \(model), which is not free, so OpenCode started a new one.")
         }
         return OpenCodeConversationChoice(id: candidate, model: model, notice: nil)
+    }
+
+    // MARK: - Learning a new conversation's id
+
+    /// A new OpenCode conversation whose id linkC has yet to learn. OpenCode names it, and only once it
+    /// has a message, so linkC asks `session list` after the session's first message.
+    struct OpenCodeIdSearch {
+        /// When the session's OpenCode started: its conversation is made after this.
+        let launchedAt: Date
+        /// Whether OpenCode has been given a message, so that the conversation exists to be found.
+        var hasMessage = false
+        /// The lookups that finished, whatever they found, and when the newest one began.
+        var lookups = 0
+        var lastLookupAt: Date?
+        /// The `session list` in flight, read off the main actor.
+        var lookup: Task<Void, Never>?
+    }
+
+    /// How long after one lookup the next may begin: each runs `opencode session list`.
+    static let openCodeLookupRetry: TimeInterval = 5
+    /// How many lookups a session gets in all, whatever they found.
+    static let openCodeLookupLimit = 12
+
+    /// For each session whose OpenCode has had a message and whose conversation id is not known yet, asks
+    /// OpenCode for the folder's conversations. The one made since the launch that no other session or
+    /// card holds is the session's. Several are not told apart, so none is taken: the id stays unknown,
+    /// and a later continue or restore picks the folder's newest conversation nobody holds.
+    func learnOpenCodeConversations() {
+        for (sessionId, var search) in openCodeIdSearches {
+            guard let session = store.session(id: sessionId), session.agentKind == .opencode,
+                  session.state != .ended, session.claudeSessionId == nil else {
+                openCodeIdSearches.removeValue(forKey: sessionId)?.lookup?.cancel()
+                continue
+            }
+            switch session.state {
+            case .working, .finished, .error:
+                search.hasMessage = true
+            case .starting, .ready, .waitingPermission, .waitingIdle, .ended:
+                break
+            }
+            let due = search.lastLookupAt.map { now().timeIntervalSince($0) >= Self.openCodeLookupRetry } ?? true
+            if search.hasMessage, search.lookup == nil, due {
+                search.lastLookupAt = now()
+                let reader = openCodeConversations
+                let folder = session.cwd
+                search.lookup = Task { [weak self] in
+                    let listed = await Task.detached { Result { try reader.conversations(folder) } }.value
+                    self?.finishOpenCodeLookup(sessionId: sessionId, listed)
+                }
+            }
+            openCodeIdSearches[sessionId] = search
+        }
+    }
+
+    private func finishOpenCodeLookup(sessionId: String, _ listed: Result<[OpenCodeConversation], Error>) {
+        guard var search = openCodeIdSearches[sessionId], let session = store.session(id: sessionId) else { return }
+        search.lookup = nil
+        search.lookups += 1
+        let who = "\(session.title) (\(session.cwd))"
+        switch listed {
+        case .failure(let error):
+            NSLog("[linkC] %@: could not read OpenCode's conversations to learn the id of its new one — %@",
+                  who, String(describing: error))
+        case .success(let conversations):
+            let held = heldOpenCodeConversations()
+            let fresh = conversations.filter { $0.created >= search.launchedAt && !held.contains($0.id) }
+            if fresh.count > 1 {
+                NSLog("[linkC] %@: %d new OpenCode conversations could be its own (%@), so its id stays unknown",
+                      who, fresh.count, fresh.map(\.id).joined(separator: ", "))
+                openCodeIdSearches.removeValue(forKey: sessionId)
+                return
+            }
+            if let conversation = fresh.first {
+                store.bindConversation(conversation.id, toSession: sessionId)
+                manifest.bindClaudeId(linkcId: sessionId, claudeSessionId: conversation.id)
+                openCodeIdSearches.removeValue(forKey: sessionId)
+                return
+            }
+        }
+        if search.lookups >= Self.openCodeLookupLimit {
+            NSLog("[linkC] %@: gave up learning the id of its new OpenCode conversation after %d lookups",
+                  who, search.lookups)
+            openCodeIdSearches.removeValue(forKey: sessionId)
+            return
+        }
+        openCodeIdSearches[sessionId] = search
+    }
+
+    /// Test seam: wait for the lookups in flight.
+    func settleOpenCodeLookupsForTests() async {
+        for lookup in openCodeIdSearches.values.compactMap(\.lookup) {
+            await lookup.value
+        }
     }
 
     /// Says why an OpenCode session that was meant to continue got a new conversation, in the log

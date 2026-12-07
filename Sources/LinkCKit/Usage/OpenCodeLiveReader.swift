@@ -26,7 +26,8 @@ public struct OpenCodeLiveReader: SessionLiveReader {
             modelsFile: home.appendingPathComponent(".cache/opencode/models.json"))
     }
 
-    /// The conversation is found by the id linkC passes OpenCode, never by an open file.
+    /// The conversation is found by the id linkC knows (the one it reopened, or the one OpenCode named,
+    /// once linkC has learned it), never by an open file.
     public var readsOpenFiles: Bool { false }
 
     public func sources(of target: LiveSessionTarget) throws -> [String] {

@@ -1,21 +1,20 @@
 import XCTest
 @testable import LinkCKit
 
-/// How linkC names an OpenCode conversation and reads OpenCode's own answers about it. The JSON
-/// below is the shape OpenCode 2.2.5 printed for `session export --sanitize` and
-/// `session list --format json`.
+/// How linkC opens an OpenCode conversation and reads OpenCode's own answers about it. The JSON
+/// below is the shape OpenCode printed for `session export --sanitize` (2.2.5) and
+/// `session list --format json` (2.4.1).
 final class OpenCodeConversationsTests: XCTestCase {
-    /// OpenCode takes any `--session` id that starts with "ses" and creates the conversation under it.
-    func testANewIdIsOneOpenCodeAccepts() {
-        let id = OpenCodeConversations.newId()
-        XCTAssertTrue(id.hasPrefix("ses_linkc"), id)
-        XCTAssertEqual(id.count, "ses_linkc".count + 32, id)
-        XCTAssertTrue(id.dropFirst("ses_linkc".count).allSatisfy { $0.isHexDigit && !$0.isUppercase }, id)
-        XCTAssertNotEqual(OpenCodeConversations.newId(), OpenCodeConversations.newId())
+    /// OpenCode's free tier refuses a conversation created through `--session <id>` (2.4.1), so a new
+    /// conversation is launched with no flag at all and OpenCode names it.
+    func testANewConversationIsLaunchedWithNoSessionFlag() {
+        XCTAssertEqual(OpenCodeConversations.launchArguments(conversationId: nil), [])
     }
 
-    func testTheLaunchArgumentsNameTheConversation() {
-        XCTAssertEqual(OpenCodeConversations.launchArguments(conversationId: "ses_linkcabc"), ["--session", "ses_linkcabc"])
+    /// `--session` reopens a conversation OpenCode already saved, which the free tier allows.
+    func testAReopenedConversationIsNamedWithTheSessionFlag() {
+        XCTAssertEqual(OpenCodeConversations.launchArguments(conversationId: "ses_db055f6dcffegzQcBHah4xkRAs"),
+                       ["--session", "ses_db055f6dcffegzQcBHah4xkRAs"])
     }
 
     func testTheModelIsReadFromTheExportsInfo() throws {
@@ -30,20 +29,32 @@ final class OpenCodeConversationsTests: XCTestCase {
     }
 
     /// `session list` covers the whole project (every worktree of the repo); only the folder's own count.
+    /// `created` and `updated` are milliseconds since 1970.
     func testTheListKeepsOnlyTheFoldersConversationsNewestFirst() throws {
         let list = """
         [
-          {"id": "ses_c", "updated": 3, "directory": "/repo"},
-          {"id": "ses_b", "updated": 2, "directory": "/repo/.worktrees/other"},
-          {"id": "ses_a", "updated": 1, "directory": "/repo/"}
+          {"id": "ses_c", "updated": 3000, "created": 2500, "directory": "/repo"},
+          {"id": "ses_b", "updated": 2000, "created": 1500, "directory": "/repo/.worktrees/other"},
+          {"id": "ses_a", "updated": 1000, "created": 500, "directory": "/repo/"}
         ]
         """
-        XCTAssertEqual(try OpenCodeConversations.ids(fromList: list, in: "/repo"), ["ses_c", "ses_a"])
-        XCTAssertEqual(try OpenCodeConversations.ids(fromList: "[]", in: "/repo"), [])
+        XCTAssertEqual(try OpenCodeConversations.conversations(fromList: list, in: "/repo"), [
+            OpenCodeConversation(id: "ses_c", created: Date(timeIntervalSince1970: 2.5)),
+            OpenCodeConversation(id: "ses_a", created: Date(timeIntervalSince1970: 0.5))
+        ])
+        XCTAssertEqual(try OpenCodeConversations.conversations(fromList: "[]", in: "/repo"), [])
     }
 
     func testAListThatIsNotJSONIsAnError() {
-        XCTAssertThrowsError(try OpenCodeConversations.ids(fromList: "Error: something", in: "/repo"))
+        XCTAssertThrowsError(try OpenCodeConversations.conversations(fromList: "Error: something", in: "/repo"))
+    }
+
+    /// linkC tells a new conversation by when OpenCode made it; a list that cannot say is an error, not a guess.
+    func testAConversationWithNoCreatedTimeIsAnError() {
+        XCTAssertThrowsError(try OpenCodeConversations.conversations(
+            fromList: #"[{"id": "ses_a", "updated": 1000, "directory": "/repo"}]"#, in: "/repo")) { error in
+            XCTAssertTrue(String(describing: error).contains("ses_a"), String(describing: error))
+        }
     }
 
     /// Only a missing conversation is an answer; any other failure is reported, with OpenCode's reason.

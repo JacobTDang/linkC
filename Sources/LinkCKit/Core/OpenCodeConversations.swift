@@ -1,21 +1,20 @@
 import Foundation
 
-/// How linkC names an OpenCode conversation so it can reopen exactly that one, and how it reads
-/// OpenCode's own answers about a conversation. Verified against OpenCode 2.2.5:
-/// - `--session <id>` reopens the conversation, or creates it under that id on its first message.
-///   The id must start with "ses".
+/// How linkC opens an OpenCode conversation, and how it reads OpenCode's own answers about one.
+/// - A new conversation is launched with no `--session`: OpenCode creates and names it, and only
+///   once it has a message. OpenCode 2.4.1's free tier refuses a conversation created through
+///   `--session <id>`, whatever the id looks like.
+/// - `--session <id>` reopens a conversation OpenCode already saved. linkC learns the id OpenCode
+///   gave a new conversation from `session list`, after its first message.
 /// - A reopened conversation runs on the model it last used, ahead of the model linkC pins in
 ///   `OPENCODE_CONFIG_CONTENT`. So linkC reads that model (`session export`) before reopening it.
-/// - `session list` lists the whole project (every worktree of a repo), newest first.
+/// - `session list` lists the top-level conversations of the whole project (every worktree of a
+///   repo), newest updated first, each with the milliseconds it was `created` and `updated`.
 public enum OpenCodeConversations {
-    /// A conversation id OpenCode accepts, marked as linkC's.
-    public static func newId() -> String {
-        "ses_linkc" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-    }
-
-    /// The flags that open (or create) the conversation `conversationId`.
-    public static func launchArguments(conversationId: String) -> [String] {
-        ["--session", conversationId]
+    /// The flags that open a conversation: `--session <id>` to reopen one OpenCode saved, none for
+    /// a new one, which OpenCode names itself.
+    public static func launchArguments(conversationId: String?) -> [String] {
+        conversationId.map { ["--session", $0] } ?? []
     }
 
     /// `session export` without the transcript text: linkC reads only the model.
@@ -39,37 +38,53 @@ public enum OpenCodeConversations {
         return "\(provider)/\(id)"
     }
 
-    /// The ids in `session list --format json` whose folder is `folder`, in the list's order
-    /// (newest first).
-    static func ids(fromList json: String, in folder: String) throws -> [String] {
+    /// The conversations in `session list --format json` whose folder is `folder`, in the list's
+    /// order (newest updated first). Throws for one in the folder with no `created` time: linkC tells
+    /// a new conversation by it.
+    static func conversations(fromList json: String, in folder: String) throws -> [OpenCodeConversation] {
         guard let entries = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] else {
             throw LinkCError.process("`opencode session list` did not print a JSON list")
         }
         let wanted = ProjectPath.canonical(folder)
-        return entries.compactMap { entry in
+        return try entries.compactMap { entry in
             guard let id = entry["id"] as? String, let directory = entry["directory"] as? String,
                   ProjectPath.canonical(directory) == wanted else { return nil }
-            return id
+            guard let milliseconds = (entry["created"] as? NSNumber)?.doubleValue else {
+                throw LinkCError.process("`opencode session list` gave no created time for \(id)")
+            }
+            return OpenCodeConversation(id: id, created: Date(timeIntervalSince1970: milliseconds / 1000))
         }
     }
 
-    /// True when `session export` failed only because OpenCode has no such conversation: a
-    /// conversation linkC named that never got a message.
+    /// True when `session export` failed only because OpenCode has no such conversation: one that
+    /// never got a message, or an id from before linkC left naming conversations.
     static func isMissing(_ result: ProcessResult) -> Bool {
         result.status != 0 && result.stderr.contains("Session not found")
     }
 }
 
-/// What linkC asks OpenCode before it reopens a conversation. A seam: tests answer for OpenCode.
+/// A conversation OpenCode saved, as `session list` names it.
+public struct OpenCodeConversation: Equatable, Sendable {
+    public let id: String
+    public let created: Date
+
+    public init(id: String, created: Date) {
+        self.id = id
+        self.created = created
+    }
+}
+
+/// What linkC asks OpenCode before it reopens a conversation, and to learn the id of a new one.
+/// A seam: tests answer for OpenCode.
 public struct OpenCodeConversationReader: Sendable {
     /// The model the conversation last ran on ("opencode/big-pickle"), or nil when OpenCode has no
     /// conversation with that id. Throws when OpenCode cannot answer.
     public var model: @Sendable (_ conversationId: String, _ folder: String) throws -> String?
-    /// The folder's conversations, newest first. Throws when OpenCode cannot answer.
-    public var conversations: @Sendable (_ folder: String) throws -> [String]
+    /// The folder's conversations, newest updated first. Throws when OpenCode cannot answer.
+    public var conversations: @Sendable (_ folder: String) throws -> [OpenCodeConversation]
 
     public init(model: @escaping @Sendable (String, String) throws -> String?,
-                conversations: @escaping @Sendable (String) throws -> [String]) {
+                conversations: @escaping @Sendable (String) throws -> [OpenCodeConversation]) {
         self.model = model
         self.conversations = conversations
     }
@@ -90,7 +105,7 @@ public struct OpenCodeConversationReader: Sendable {
             },
             conversations: { folder in
                 let result = try run(OpenCodeConversations.listArguments, in: folder, timeout: timeout)
-                return try OpenCodeConversations.ids(fromList: try output(of: result, command: "session list"), in: folder)
+                return try OpenCodeConversations.conversations(fromList: try output(of: result, command: "session list"), in: folder)
             })
     }
 
