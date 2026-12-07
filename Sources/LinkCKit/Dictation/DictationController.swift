@@ -29,19 +29,24 @@ public final class DictationController {
     @ObservationIgnored private let engine: any DictationEngine
     @ObservationIgnored private let sink: any DictationTextSink
     @ObservationIgnored private let surface: @MainActor (String) -> Void
+    @ObservationIgnored private let hasKeyWindow: @MainActor () -> Bool
     @ObservationIgnored private let clock: @MainActor () -> TimeInterval
     @ObservationIgnored private var meter = LevelMeter()
     /// Bumped by every start and every cancel, so a permission answer that arrives late knows it is stale.
     @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var starting: Task<Void, Never>?
 
-    /// `surface` shows a message in the hint bar. `clock` is steady seconds, for the waveform's pace.
+    /// `surface` shows a message in the hint bar. `hasKeyWindow` says whether linkC has a key window: once permission
+    /// comes back and it has none, the system's prompt took the keyboard and nothing can stop a microphone that
+    /// starts now, so dictation does not start. `clock` is steady seconds, for the waveform's pace.
     public init(engine: any DictationEngine, sink: any DictationTextSink,
                 surface: @escaping @MainActor (String) -> Void,
+                hasKeyWindow: @escaping @MainActor () -> Bool,
                 clock: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.engine = engine
         self.sink = sink
         self.surface = surface
+        self.hasKeyWindow = hasKeyWindow
         self.clock = clock
     }
 
@@ -94,6 +99,11 @@ public final class DictationController {
             if case .denied(let permission) = authorization {
                 state = .idle
                 surface(DictationError.permissionDenied(permission).message())
+                return
+            }
+            guard hasKeyWindow() else {
+                state = .idle
+                surface("Dictation didn't start: linkC lost focus to the permission prompt. Press \(DictationShortcut.label) again.")
                 return
             }
             transcript = ""

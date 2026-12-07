@@ -8,6 +8,8 @@ private final class FakeDictationEngine: DictationEngine {
     var authorization: DictationAuthorization = .granted
     var authorizationFailure: Error?
     var startFailure: Error?
+    /// Sent from inside `start`, before it throws `startFailure`: an engine that got as far as hearing something.
+    var eventsBeforeStartFails: [DictationEvent] = []
     /// Holds `requestAuthorization()` until `answerAuthorization(_:)`, as the system's prompt does.
     var holdsAuthorization = false
     private(set) var authorizationRequests = 0
@@ -24,9 +26,10 @@ private final class FakeDictationEngine: DictationEngine {
     }
 
     func start(_ onEvent: @escaping @MainActor (DictationEvent) -> Void) throws {
+        handler = onEvent
+        for event in eventsBeforeStartFails { onEvent(event) }
         if let startFailure { throw startFailure }
         startCount += 1
-        handler = onEvent
     }
 
     func stop() { stopCount += 1 }
@@ -60,6 +63,8 @@ final class DictationControllerTests: XCTestCase {
     private var sink: TypedTextSink!
     private var errors: [String]!
     private var now: TimeInterval = 0
+    /// Whether linkC has a key window when permission comes back.
+    private var linkCIsKey = true
     private var controller: DictationController!
 
     override func setUp() async throws {
@@ -67,8 +72,9 @@ final class DictationControllerTests: XCTestCase {
         sink = TypedTextSink()
         errors = []
         now = 0
+        linkCIsKey = true
         controller = DictationController(engine: engine, sink: sink, surface: { [unowned self] in errors.append($0) },
-                                         clock: { [unowned self] in now })
+                                         hasKeyWindow: { [unowned self] in linkCIsKey }, clock: { [unowned self] in now })
     }
 
     /// ⌥Q until the controller is listening.
@@ -263,12 +269,19 @@ final class DictationControllerTests: XCTestCase {
     }
 
     func testResultsWhileRequestingAreIgnored() async {
+        // The engine of the dictation before still holds its handler, so a late event from it reaches the controller.
+        await listen()
+        stopAndEnd()
         engine.holdsAuthorization = true
         controller.toggle()
+        XCTAssertEqual(controller.state, .requesting)
         engine.emit(.final("early"))
+        engine.emit(.partial("early"))
         XCTAssertEqual(sink.typed, [])
+        XCTAssertEqual(controller.transcript, "")
         await engine.answerAuthorization(.granted)
         await controller.waitForStart()
+        XCTAssertEqual(sink.typed, [])
     }
 
     // MARK: - The waveform
@@ -285,12 +298,45 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(controller.waveform, LevelMeter().text)
     }
 
-    func testANewDictationStartsWithABlankWaveform() async {
-        await listen()
-        engine.emit(.level(1))
-        stopAndEnd()
+    func testANewDictationStartsWithABlankWaveformAndNoWordsLeftFromAStartThatFailed() async {
+        // An engine that heard something and then failed to start leaves its level and words behind.
+        engine.eventsBeforeStartFails = [.level(1), .partial("leftover")]
+        engine.startFailure = DictationError.engine("no microphone")
+        controller.toggle()
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        engine.eventsBeforeStartFails = []
+        engine.startFailure = nil
         await listen()
         XCTAssertEqual(controller.waveform, LevelMeter().text)
+        XCTAssertEqual(controller.transcript, "")
+    }
+
+    // MARK: - Losing the keyboard to the permission prompt
+
+    func testNothingStartsWhenLinkCLostTheKeyWindowToThePermissionPrompt() async {
+        linkCIsKey = false
+        controller.toggle()
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(engine.startCount, 0, "a microphone nobody can switch off is never started")
+        XCTAssertEqual(errors, ["Dictation didn't start: linkC lost focus to the permission prompt. Press ⌥Q again."])
+    }
+
+    func testAKeyWindowAtThatMomentStartsAsUsual() async {
+        linkCIsKey = true
+        await listen()
+        XCTAssertEqual(engine.startCount, 1)
+        XCTAssertEqual(errors, [])
+    }
+
+    func testADeniedPermissionIsReportedAsDeniedEvenWithoutAKeyWindow() async {
+        linkCIsKey = false
+        engine.authorization = .denied(.microphone)
+        controller.toggle()
+        await controller.waitForStart()
+        XCTAssertEqual(errors.count, 1)
+        XCTAssertTrue((errors.first ?? "").contains("Microphone"), errors.first ?? "")
     }
 
     // MARK: - Errors

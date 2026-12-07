@@ -1,3 +1,4 @@
+import AppKit
 import LinkCKit
 
 /// ⌥Q dictation. The controller is built at start-up, once there are terminals to type into.
@@ -16,7 +17,8 @@ extension AppModel {
         let controller = DictationController(
             engine: SpeechDictationEngine(),
             sink: TerminalDictationSink(model: self),
-            surface: { [weak self] message in self?.surface(error: message) })
+            surface: { [weak self] message in self?.surface(error: message) },
+            hasKeyWindow: { NSApp.keyWindow != nil })
         dictation = controller
         dictationKey.start(for: controller)
     }
