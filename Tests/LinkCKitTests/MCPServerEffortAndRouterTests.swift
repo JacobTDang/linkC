@@ -181,6 +181,23 @@ final class MCPServerEffortAndRouterTests: XCTestCase {
             result.text)
     }
 
+    /// A terminal the user started an agent in is not "already active in the folder" for a task: the relay never
+    /// hands it one, so it cannot be what breaks the tie.
+    func testAutoRouteIgnoresAnAdoptedTerminalWhenBreakingATie() throws {
+        try knownProjects.write([
+            KnownProject(path: ProjectPath.canonical(tempDir.path), sessions: [
+                .init(id: "S-terminal", agent: "opencode", activity: .idle, adopted: true),
+            ])
+        ])
+        let result = try call(server(), "linkc_delegate_task", [
+            "prompt": "Implement the login form and add unit tests",
+        ])
+        XCTAssertFalse(result.isError, result.text)
+        let task = try XCTUnwrap(try InboxStore(workspaceRoot: tempDir.path).openTasks().first)
+        XCTAssertNotEqual(task.toAgent, .opencode)
+        XCTAssertFalse(result.text.contains("tie → already active in folder"), result.text)
+    }
+
     func testAutoRouteWithNoInstalledAgentsReportsError() throws {
         let result = try call(server(installed: []), "linkc_delegate_task", [
             "prompt": "Rename a typo in the header",

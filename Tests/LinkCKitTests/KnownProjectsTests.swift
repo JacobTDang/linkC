@@ -57,6 +57,26 @@ final class KnownProjectsTests: XCTestCase {
         XCTAssertNil(open.since)
     }
 
+    /// A terminal the user started an agent in is a session too; the mark tells a reader it is not one linkC picks.
+    func testAnAdoptedSessionRoundTrips() throws {
+        let file = KnownProjectsFile(url: dir.appendingPathComponent("projects.json"))
+        let open = KnownProject.OpenSession(id: "T1", agent: "claude", activity: .idle, adopted: true)
+        try file.write([project("/p/a", [open])])
+        XCTAssertEqual(try file.read().first?.sessions, [open])
+        XCTAssertEqual(try file.read().first?.sessions.first?.adopted, true)
+    }
+
+    /// A file an older app wrote has no `adopted`: its sessions read as launched.
+    func testAFileWithoutTheAdoptedMarkStillReads() throws {
+        let url = dir.appendingPathComponent("projects.json")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"{"projects":[{"path":"/p/a","sessions":[{"id":"S1","agent":"claude","activity":"busy","worker":true}]}]}"#.utf8)
+            .write(to: url)
+        let open = try XCTUnwrap(try KnownProjectsFile(url: url).read().first?.sessions.first)
+        XCTAssertNil(open.adopted)
+        XCTAssertEqual(open.worker, true)
+    }
+
     /// Each agent's plan limits are written beside the projects, keyed by agent, and the projects
     /// still read.
     func testTheLimitsAreWrittenBesideTheProjects() throws {

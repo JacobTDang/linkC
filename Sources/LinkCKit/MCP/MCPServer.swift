@@ -2313,7 +2313,8 @@ public final class MCPServer: Sendable {
     }
 
     /// The agents with a session open in `folder`, from the app's project list, leaving out the
-    /// caller's own session: it is mid-turn and cannot take the task. No list means linkC is not
+    /// caller's own session: it is mid-turn and cannot take the task, and a terminal the user started an
+    /// agent in, which is never handed one. No list means linkC is not
     /// running, so nothing is open; a list that cannot be read is returned as the problem.
     private func agentsOpen(in folder: String) -> (agents: Set<AgentKind>, problem: String?) {
         let projects: [KnownProject]
@@ -2327,7 +2328,7 @@ public final class MCPServer: Sendable {
         let norm = ProjectPath.canonical(folder)
         let own = callerSessionId()
         let sessions = projects.first { $0.path == norm }?.sessions ?? []
-        return (Set(sessions.filter { $0.id != own }.compactMap(\.agentKind)), nil)
+        return (Set(sessions.filter { $0.id != own && $0.adopted != true }.compactMap(\.agentKind)), nil)
     }
 
     /// Shared body after `to` (and optional auto-route) has been resolved.
@@ -2825,10 +2826,17 @@ public final class MCPServer: Sendable {
         return URL(fileURLWithPath: originPath).lastPathComponent.caseInsensitiveCompare(trimmed) == .orderedSame
     }
 
-    /// Refusal when `projects.json` shows no live session of `to` in `project`.
+    /// Refusal when `projects.json` shows no live session of `to` in `project` that a message to its kind can
+    /// reach. A terminal the user started the agent in does not count: linkC delivers to it only when it is
+    /// addressed by its id, so a sender whose only match is such a terminal is told that id.
     private func openSessionRefusal(to agent: AgentKind, in project: KnownProject) -> String? {
-        let open = project.sessions.contains { $0.agentKind == agent }
-        guard !open else { return nil }
+        let ofKind = project.sessions.filter { $0.agentKind == agent }
+        guard !ofKind.contains(where: { $0.adopted != true }) else { return nil }
+        if !ofKind.isEmpty {
+            return "Every \(agent.displayName) session open in \(project.name) is a terminal its user started, "
+                + "and linkC never picks one for a message to \(agent.displayName). "
+                + "Address one by its session id: \(ofKind.map(\.id).joined(separator: ", "))."
+        }
         return "No \(agent.displayName) session is open in \(project.name). Use linkc_ask or linkc_delegate_task, which start one."
     }
 
