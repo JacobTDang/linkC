@@ -1055,6 +1055,34 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertEqual(world.sink.deliveries.count, 1)
     }
 
+    /// A run unfinished when its agent leaves the terminal ends there, loudly: the session's id comes back when
+    /// the next agent starts in the same terminal, and the old command must not be typed into that one.
+    func testARemoteControlRunEndsWhenItsAgentLeavesTheTerminal() async throws {
+        let requests = OpenRequestStore(directory: tempDir.appendingPathComponent("rc-requests"))
+        let world = try makeWorld(shellPath: try pasteEnabledShell(), remoteControlRequests: requests)
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .claude)
+        coordinator.remoteControl.runs[id] = RemoteControlRun(name: "work", startedAt: Date(), baseline: .nothing)
+
+        agentExits(world, id: id, terminal: terminal)
+        coordinator.reconcileAdoptedTerminals()
+        XCTAssertNil(coordinator.store.session(id: id), "its session is gone")
+
+        XCTAssertEqual(coordinator.remoteControl.runs[id]?.outcome, .failed(RemoteControl.agentExited))
+        let notice = try XCTUnwrap(world.sink.deliveries.first, "the user is told the run failed")
+        XCTAssertEqual(notice.title, "linkC: Remote Control did not turn on")
+        XCTAssertTrue(notice.body.contains(RemoteControl.agentExited), notice.body)
+
+        // Another Claude starts in the terminal under the same id: nothing is typed for the old run.
+        terminal.agentProbe = processTree(showing: .claude)
+        terminal.terminalView.feed(text: ScreenFixture.terminalInput(spinnerSeconds: nil))
+        row(world, id: id, agent: .claude)
+        coordinator.reconcileAdoptedTerminals()
+        coordinator.store.updateState(id: id, to: .ready)
+        coordinator.handleRemoteControl()
+        XCTAssertNil(coordinator.lastInjectionAt[id], "/remote-control was not typed at the new agent")
+    }
+
     /// The keys that answer Remote Control's dialog are typed input too: an arrow and Enter at a shell rerun
     /// its last command.
     func testRemoteControlsKeysAreNotPressedAtAShellAfterItsAgentEnded() async throws {

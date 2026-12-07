@@ -35,12 +35,7 @@ extension AppCoordinator {
             if let ended = store.session(id: retype.id) {
                 takeAgentOffBoard(of: ended.id, in: ended.cwd)
                 failWorkBound(toTheAgentOf: ended)
-                // Remote Control's command was for the Claude that was here, not for the agent that is.
-                if var run = remoteControl.runs[ended.id], run.outcome == nil {
-                    run.fail(RemoteControl.agentChanged)
-                    remoteControl.runs[ended.id] = run
-                    reportFailure(of: run, in: ended)
-                }
+                failRemoteControlRun(of: ended, because: RemoteControl.agentChanged)
             }
             store.retypeAdopted(id: retype.id, to: retype.agent)
             // The user's last key is the terminal's, not the agent's.
@@ -221,9 +216,20 @@ extension AppCoordinator {
         if let ended {
             takeAgentOffBoard(of: sessionId, in: ended.cwd)
             failWorkBound(toTheAgentOf: ended)
+            failRemoteControlRun(of: ended, because: RemoteControl.agentExited)
         }
         forgetState(of: sessionId)
         NSLog("[linkC] terminal adoption: %@ runs no agent anymore; its session was dropped and its terminal kept", sessionId)
+    }
+
+    /// Ends the Remote Control run of an agent that left its session's terminal, and tells the user. Its command
+    /// was for that agent: the session's id comes back when the next agent starts there, and it must not be typed
+    /// into that one.
+    private func failRemoteControlRun(of session: Session, because reason: String) {
+        guard var run = remoteControl.runs[session.id], run.outcome == nil else { return }
+        run.fail(reason)
+        remoteControl.runs[session.id] = run
+        reportFailure(of: run, in: session)
     }
 
     private func adopt(_ adoption: TerminalAdoption.Adoption) {
