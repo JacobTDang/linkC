@@ -384,13 +384,17 @@ public enum LinkCFrame {
     /// A peer note as pasted: the marker line (with the sending project's name for a note from another
     /// project), then the sender's `context`, the `message`, and the `output_format` they asked for, each in
     /// its block. With `replyId`, the first eight characters of the note's id, a note from another project
-    /// ends with the `<instructions>` that say how to answer it.
+    /// ends with the `<instructions>` that say how to answer it. A note from a session of the same project, with no
+    /// other project to name, says to answer with `session: <fromSession>`.
     public static func peerNotePrompt(
-        from sender: AgentKind, project: String?, body: String, context: String?, outputFormat: String?, replyId: String?
+        from sender: AgentKind, project: String?, body: String, context: String?, outputFormat: String?, replyId: String?,
+        fromSession: String? = nil
     ) -> String {
         let marker = project.map { "\(peerNotePrefix) \(sender.displayName) · \($0)]" } ?? "\(peerNotePrefix) \(sender.displayName)]"
         let reply: String? = if let project, let replyId {
             "Reply with linkc_send_message(project: \"\(project)\", reply_to: \"\(replyId)\"). linkC uses reply_to to send your answer back to the session that wrote this note."
+        } else if let fromSession {
+            "Reply with linkc_send_message(session: \"\(fromSession)\"). linkC types your answer into the session that wrote this note."
         } else {
             nil
         }

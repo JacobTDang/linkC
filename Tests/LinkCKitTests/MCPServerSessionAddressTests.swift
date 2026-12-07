@@ -144,6 +144,30 @@ final class MCPServerSessionAddressTests: XCTestCase {
         XCTAssertTrue(try awayInbox.fetchPending().isEmpty)
     }
 
+    /// A message inside the project is answerable: it names its sender's session, and says to answer with `session`.
+    func testAMessageInsideTheProjectCarriesItsSendersSessionAndSaysHowToAnswer() throws {
+        let result = try send(["session": "home-terminal"])
+        XCTAssertFalse(result.isError, result.text)
+        let queued = try XCTUnwrap(homeInbox.fetchPending().first)
+        XCTAssertEqual(queued.fromSessionId, "home-claude")
+        XCTAssertNil(queued.fromProject)
+        XCTAssertTrue(queued.prompt.contains("linkc_send_message(session: \"home-claude\")"), queued.prompt)
+
+        // The answer, from the session that was written to, lands in the sender's session.
+        let answer = try send(["session": "home-claude", "message": "pong"], as: homeServer(session: "home-terminal"))
+        XCTAssertFalse(answer.isError, answer.text)
+        let reply = try XCTUnwrap(homeInbox.fetchPending().first { $0.toSessionId == "home-claude" })
+        XCTAssertEqual(reply.fromSessionId, "home-terminal")
+    }
+
+    func testAMessageFromACallerWithNoSessionHasNoOneToAnswerTo() throws {
+        let result = try send(["session": "home-terminal"], as: homeServer(session: nil))
+        XCTAssertFalse(result.isError, result.text)
+        let queued = try XCTUnwrap(homeInbox.fetchPending().first)
+        XCTAssertNil(queued.fromSessionId)
+        XCTAssertFalse(queued.prompt.contains("session:"), queued.prompt)
+    }
+
     func testToIsNotNeededButMustAgreeWhenGiven() throws {
         let mismatch = try send(["session": "away-terminal", "to": "claude"])
         XCTAssertTrue(mismatch.isError)

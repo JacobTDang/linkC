@@ -2772,7 +2772,7 @@ public final class MCPServer: Sendable {
         let pending = try destination.enqueue(
             from: caller.agent, to: toAgent, kind: .peerNote, toSessionId: sessionId, body: messageText,
             fromProject: crossesProjects ? ownRoot : nil,
-            fromSessionId: crossesProjects ? callerSessionId() : nil,
+            fromSessionId: callerSessionId(),
             context: note.context, outputFormat: note.outputFormat)
         let place = crossesProjects ? " in \(project.name)" : ""
         return toolResultResponse(
