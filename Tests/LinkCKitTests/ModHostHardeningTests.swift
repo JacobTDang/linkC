@@ -266,4 +266,63 @@ final class ModHostHardeningTests: XCTestCase {
         XCTAssertEqual(harness.said, ["ran"])
         XCTAssertNil(harness.defaults.data(forKey: ModTrustStore.key))
     }
+
+    // MARK: - Watching for what is new
+
+    func testTheFirstModInAProjectIsPickedUpWhenItsFolderAppears() async throws {
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertTrue(harness.watchers.active.contains(harness.projectA), "no .linkc/mods yet, so the project folder is watched for it")
+
+        let mods = harness.repoMods(harness.projectA)
+        try harness.writeMod("fresh", in: mods, index: "export function register($: LinkC): void { $.toast('hello') }")
+
+        harness.watchers.fire(path: harness.projectA + "/Sources/main.swift")
+        XCTAssertTrue(harness.clock.pendingSleeps.isEmpty, "a change elsewhere in the project is not looked at")
+
+        harness.watchers.fire(path: harness.projectA + "/.linkc/mods/fresh/mod.json")
+        await harness.settleReload(host)
+
+        XCTAssertEqual(harness.asked.map(\.manifest.name), ["fresh"])
+        XCTAssertEqual(harness.said, ["hello"])
+        XCTAssertEqual(host.mods.map(\.state), [.on])
+        XCTAssertFalse(harness.watchers.active.contains(harness.projectA), "the project folder is let go")
+        XCTAssertTrue(harness.watchers.active.contains(mods.path), "and the mods folder watched in its place")
+    }
+
+    func testChangesInsideAClaudeCodeModDoNotReload() async throws {
+        try harness.writeMod("steady", index: "export function register($: LinkC): void { $.toast('registered') }")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+
+        harness.watchers.fire(path: harness.userMods.path + "/inline-images/.claude-plugin/types/api.d.ts")
+        XCTAssertTrue(harness.clock.pendingSleeps.isEmpty)
+
+        harness.watchers.fire(path: harness.userMods.path + "/steady/index.ts")
+        await harness.settleReload(host)
+    }
+
+    func testTheListIsPublishedOnlyWhenItChanged() async throws {
+        let folder = try harness.writeMod("steady", index: "export function register($: LinkC): void {}")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+
+        final class Count: @unchecked Sendable { var value = 0 }
+        let changes = Count()
+        func watch() {
+            withObservationTracking { _ = host.mods } onChange: { changes.value += 1 }
+        }
+        watch()
+        await host.rescan()
+        await host.rescan()
+        XCTAssertEqual(changes.value, 0, "a scan that found nothing new tells nobody")
+
+        try Data("export function register($: LinkC): void { $.toast('v2') }".utf8).write(to: folder.appendingPathComponent("index.ts"))
+        await host.rescan()
+        XCTAssertEqual(changes.value, 0, "the same mod, still on: the list reads the same")
+
+        try Data("export function register($: LinkC): void { throw new Error('x') }".utf8).write(to: folder.appendingPathComponent("index.ts"))
+        await host.rescan()
+        XCTAssertEqual(changes.value, 1)
+    }
 }

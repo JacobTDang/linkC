@@ -8,18 +8,27 @@ import XCTest
 final class ModHostHarness {
     /// A watcher a test fires by hand.
     final class FakeWatchers {
-        struct Watch { let root: URL; let onChange: @Sendable () -> Void }
+        struct Watch { let root: URL; let filter: ModWatchFilter; let onChange: @Sendable () -> Void }
         private(set) var started: [Watch] = []
         private(set) var stopped: [String] = []
         var failing: Set<String> = []
 
-        func make(root: URL, onChange: @escaping @Sendable () -> Void) throws -> any ModFolderWatching {
+        func make(root: URL, filter: ModWatchFilter, onChange: @escaping @Sendable () -> Void) throws -> any ModFolderWatching {
             if failing.contains(root.path) { throw ModFailure(message: "no watching \(root.path)") }
-            started.append(Watch(root: root, onChange: onChange))
+            started.append(Watch(root: root, filter: filter, onChange: onChange))
             return Stop { [self] in stopped.append(root.path) }
         }
 
+        /// Roots being watched now.
+        var active: [String] { started.map(\.root.path).filter { !stopped.contains($0) } }
+
+        /// A change somewhere the host cares about.
         func fire() { for watch in started where !stopped.contains(watch.root.path) { watch.onChange() } }
+
+        /// A change at `path`: heard by the watchers whose filter says it matters.
+        func fire(path: String) {
+            for watch in started where !stopped.contains(watch.root.path) && watch.filter.isRelevant(path) { watch.onChange() }
+        }
 
         private final class Stop: ModFolderWatching {
             let action: () -> Void
@@ -68,7 +77,7 @@ final class ModHostHarness {
             clock: clock,
             now: { [unowned self] in date },
             timeLimit: timeLimit,
-            watch: { [watchers] root, onChange in try watchers.make(root: root, onChange: onChange) },
+            watch: { [watchers] root, filter, onChange in try watchers.make(root: root, filter: filter, onChange: onChange) },
             askTrust: { [unowned self] request in
                 asked.append(request)
                 return trustAnswer

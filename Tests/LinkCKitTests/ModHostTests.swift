@@ -605,7 +605,9 @@ final class ModHostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [harness.projectA, harness.projectB])
         let watched = Set(harness.watchers.started.map(\.root.path))
-        XCTAssertEqual(watched, [harness.userMods.path, harness.repoMods(harness.projectA).path], "projectB has no .linkc/mods")
+        XCTAssertEqual(
+            watched, [harness.userMods.path, harness.repoMods(harness.projectA).path, harness.projectB],
+            "projectB has no .linkc/mods yet, so its own folder is watched for one")
     }
 
     func testAFolderThatCannotBeWatchedIsReported() async throws {

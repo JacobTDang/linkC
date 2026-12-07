@@ -101,7 +101,7 @@ public final class ModHost {
         public var timeLimit: TimeInterval
         public var builtInShortcuts: Set<ModShortcut>
         /// Starts watching a folder tree; `onChange` may run on any thread.
-        public var watch: @MainActor (_ root: URL, _ onChange: @escaping @Sendable () -> Void) throws -> any ModFolderWatching
+        public var watch: @MainActor (_ root: URL, _ filter: ModWatchFilter, _ onChange: @escaping @Sendable () -> Void) throws -> any ModFolderWatching
         /// Asks the user about a repo mod. True: trust it.
         public var askTrust: @MainActor (ModTrustRequest) async -> Bool
         /// Shows a message: a mod's `$.toast`, or a failure.
@@ -112,8 +112,8 @@ public final class ModHost {
             clock: any Clock<Duration> = ContinuousClock(), now: @escaping @MainActor () -> Date = { Date() },
             reloadDelay: Duration = .milliseconds(300),
             timeLimit: TimeInterval = Configuration.defaultTimeLimit, builtInShortcuts: Set<ModShortcut> = ModShortcut.builtIn,
-            watch: @escaping @MainActor (URL, @escaping @Sendable () -> Void) throws -> any ModFolderWatching = {
-                try FSEventsFolderWatcher(directory: $0, onChange: $1)
+            watch: @escaping @MainActor (URL, ModWatchFilter, @escaping @Sendable () -> Void) throws -> any ModFolderWatching = {
+                try FSEventsFolderWatcher(directory: $0, filter: $1, onChange: $2)
             },
             askTrust: @escaping @MainActor (ModTrustRequest) async -> Bool,
             toast: @escaping @MainActor (ModToast) -> Void
@@ -458,24 +458,33 @@ public final class ModHost {
 
     // MARK: - Hot reload
 
-    /// Watches the user mods folder and each project's mods folder that exists. A change waits out
-    /// `reloadDelay` after the last one, then looks at every folder again.
+    /// Watches the user mods folder and each project's mods folder. A project that has no `.linkc/mods` yet
+    /// has its own folder watched for one to appear, so the first mod in a project is seen. A change waits
+    /// out `reloadDelay` after the last one, then looks at every folder again.
     private func rewatch() {
-        var wanted: [URL] = []
-        if FileManager.default.fileExists(atPath: configuration.userModsDirectory.path) { wanted.append(configuration.userModsDirectory) }
+        var wanted: [(url: URL, filter: ModWatchFilter)] = []
+        let fileManager = FileManager.default
+        if fileManager.fileExists(atPath: configuration.userModsDirectory.path) {
+            wanted.append((configuration.userModsDirectory, .mods(in: configuration.userModsDirectory)))
+        }
         for project in projects {
             let directory = ModLoader.repoModsDirectory(of: project)
-            if FileManager.default.fileExists(atPath: directory.path) { wanted.append(directory) }
+            if fileManager.fileExists(atPath: directory.path) {
+                wanted.append((directory, .mods(in: directory)))
+            } else if fileManager.fileExists(atPath: project) {
+                let root = URL(fileURLWithPath: project)
+                wanted.append((root, .projectRoot(root)))
+            }
         }
-        let wantedPaths = Set(wanted.map(\.path))
+        let wantedPaths = Set(wanted.map(\.url.path))
         for (path, watcher) in watchers where !wantedPaths.contains(path) {
             watcher.stop()
             watchers[path] = nil
         }
         unwatchable.formIntersection(wantedPaths)
-        for root in wanted where watchers[root.path] == nil && !unwatchable.contains(root.path) {
+        for (root, filter) in wanted where watchers[root.path] == nil && !unwatchable.contains(root.path) {
             do {
-                watchers[root.path] = try configuration.watch(root) { [weak self] in
+                watchers[root.path] = try configuration.watch(root, filter) { [weak self] in
                     Task { @MainActor in self?.filesChanged() }
                 }
             } catch {
@@ -517,8 +526,8 @@ public final class ModHost {
     // MARK: - Published state
 
     private func publish() {
-        trustProblem = configuration.trust.unreadable
-        mods = orderedIDs.compactMap { id -> ModStatus? in
+        if trustProblem != configuration.trust.unreadable { trustProblem = configuration.trust.unreadable }
+        let list = orderedIDs.compactMap { id -> ModStatus? in
             guard let entry = entries[id] else { return nil }
             let manifest = try? entry.candidate.manifest.get()
             return ModStatus(
@@ -526,5 +535,7 @@ public final class ModHost {
                 version: manifest?.version, description: manifest?.description, permissions: manifest?.permissions ?? [],
                 folder: entry.candidate.folder)
         }
+        // A scan that found nothing new must not wake everything that watches the list.
+        if list != mods { mods = list }
     }
 }
