@@ -9,7 +9,7 @@ import Foundation
 public enum LimitCooldown {
     /// At or past this, a usage window counts as exhausted — matches how close to 100% a
     /// provider's own reporting tends to sit right when it starts refusing requests.
-    private static let exhaustedThreshold: Double = 99.5
+    static let exhaustedThreshold: Double = 99.5
 
     /// No computed expiry may sit closer to `now` than this: a limit that "clears" immediately
     /// would just have `checkLimitsAndReroute` re-detect the same banner on the very next tick.

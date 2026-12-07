@@ -122,6 +122,17 @@ final class SessionAttentionTests: XCTestCase {
         XCTAssertEqual(attention.lastSeen["s1"], t0.addingTimeInterval(5))
     }
 
+    /// A terminal's agent has no `Session`: its state began at `since`, and a look after that clears it.
+    func testMarkSeenByIdClearsTheCurrentStateAndANewOneStartsUnseen() {
+        let attention = SessionAttention()
+        attention.markSeen(id: "term", since: t0, at: t0.addingTimeInterval(5))
+        attention.markSeen(id: "term", since: t0, at: t0.addingTimeInterval(6))
+        XCTAssertEqual(attention.lastSeen["term"], t0.addingTimeInterval(5), "written once per state")
+
+        attention.markSeen(id: "term", since: t0.addingTimeInterval(60), at: t0.addingTimeInterval(70))
+        XCTAssertEqual(attention.lastSeen["term"], t0.addingTimeInterval(70), "a later state is a new look")
+    }
+
     func testRetainDropsGoneSessions() {
         let attention = SessionAttention()
         attention.markSeen(Session(id: "a", cwd: "/p", title: "p", stateChangedAt: t0), at: t0)

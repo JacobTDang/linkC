@@ -92,7 +92,7 @@ public final class AppCoordinator {
     /// before the first report. Relaunching a session leaves it alone, since this instance lives
     /// on regardless. `start()` seeds it from the status line the hook server cached last run,
     /// whose file time is the reading's time, so a reading from before a restart reads as old as it is.
-    public private(set) var claudeUsage: AgentUsage?
+    public internal(set) var claudeUsage: AgentUsage?
     /// How to read what each agent has left, keyed by agent kind — the same closures the MCP
     /// server's usage-status tool calls (`MCPServer.defaultUsageReaders()`). Read from
     /// `checkLimitsAndReroute` (a different file in this module, hence no access modifier —
@@ -237,6 +237,9 @@ public final class AppCoordinator {
     /// Per session: the reroute `checkLimitsAndReroute` is holding back because the worker is busy.
     /// Cleared by `cleanup`.
     var limitHolds: [String: LimitHold] = [:]
+    /// The status-line reading, and the workspaces, that `clearRefutedClaudeLimits` last cleared limits
+    /// for: a reading is acted on once per set of workspaces, not once a tick.
+    var claudeLimitSweep: (reading: Date, workspaces: Set<String>)?
     /// How long a reroute is held back for a worker that stays busy, from when the hold began. A
     /// worker whose state stays working, or whose screen keeps changing, must not keep its task
     /// for ever once the agent is out of quota.
@@ -833,6 +836,8 @@ public final class AppCoordinator {
         relayWork.retain(only: watched)
         taskEvents.retain(only: watched)
         inboxWatcher?.watch(workspaces: watched)
+        // Before the sampling, so a session held in `.error` by a limit just cleared recovers in this pass.
+        clearRefutedClaudeLimits(in: watched)
         sampleAgentStates()
         refreshLiveDetails(liveSessions)
         // After the sampling, so the file holds the states it just settled.

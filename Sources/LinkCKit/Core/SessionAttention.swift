@@ -82,15 +82,20 @@ public enum AgeScheduleRule {
 @MainActor
 @Observable
 public final class SessionAttention {
-    private(set) var lastSeen: [String: Date] = [:]
+    public private(set) var lastSeen: [String: Date] = [:]
 
     public init() {}
 
     /// Record that `session` is on screen at `date`. Writes only when that changes the outcome —
     /// once per state — so a once-a-second caller does not re-render the sidebar every second.
     public func markSeen(_ session: Session, at date: Date) {
-        if (lastSeen[session.id] ?? .distantPast) < session.stateChangedAt {
-            lastSeen[session.id] = date
+        markSeen(id: session.id, since: session.stateChangedAt, at: date)
+    }
+
+    /// The same for anything with an id and a time its state began, such as an agent in a terminal.
+    public func markSeen(id: String, since: Date, at date: Date) {
+        if (lastSeen[id] ?? .distantPast) < since {
+            lastSeen[id] = date
         }
     }
 

@@ -45,8 +45,12 @@ public enum AttentionList {
         }
     }
 
-    public static func build(_ inputs: [Input]) -> [AttentionItem] {
+    /// `lastSeen` is when each session was last looked at (`SessionAttention.lastSeen`). Whatever has
+    /// been looked at since its state began leaves the list, whatever its kind, and comes back only
+    /// when its state changes again: a new limit, a new permission prompt.
+    public static func build(_ inputs: [Input], lastSeen: [String: Date] = [:]) -> [AttentionItem] {
         let ranked = inputs.compactMap { input -> (rank: Int, since: Date, item: AttentionItem)? in
+            if let seen = lastSeen[input.id], seen >= input.since { return nil }
             let status = TUIGlyph.session(state: input.state, tone: input.tone, limited: input.limitRetry != nil)
             let rank: Int
             switch status {
