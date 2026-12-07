@@ -105,6 +105,15 @@ public final class SessionStore {
         return true
     }
 
+    /// The agent in an adopted session's terminal was swapped for another: the session carries on under the same id,
+    /// title and folder, as a session adopted for the first time would start, with none of the last agent's state,
+    /// model or conversation.
+    public func retypeAdopted(id: String, to agentKind: AgentKind) {
+        guard let idx = sessions.firstIndex(where: { $0.id == id && $0.adoptedTerminal }) else { return }
+        let old = sessions[idx]
+        sessions[idx] = Session(id: old.id, cwd: old.cwd, title: old.title, agentKind: agentKind, adoptedTerminal: true)
+    }
+
     /// The user typed into this worker: from now on it is theirs, and never closed for them.
     public func adopt(id: String) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }), sessions[idx].isWorker else { return }

@@ -42,7 +42,7 @@ extension AppCoordinator {
                     reportFailure(of: run, in: ended)
                 }
             }
-            store.updateAgentKind(id: retype.id, to: retype.agent)
+            store.retypeAdopted(id: retype.id, to: retype.agent)
             // The user's last key is the terminal's, not the agent's.
             let lastKey = remoteControl.lastUserInput[retype.id]
             forgetState(of: retype.id)

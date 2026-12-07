@@ -216,6 +216,31 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertEqual(world.coordinator.store.sessions.count, 1)
     }
 
+    /// The new agent is not the old one: it takes none of its state, model or conversation, as a session adopted for
+    /// the first time has none.
+    func testARetypedSessionStartsAsAFreshlyAdoptedOneDoes() throws {
+        let world = try makeWorld()
+        let store = world.coordinator.store
+        row(world, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+        store.updateState(id: "T1", to: .waitingPermission)
+        store.updateModel(id: "T1", model: "opus", modelTier: .deep)
+        let fresh = try XCTUnwrap(store.session(id: "T1"))
+
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        let retyped = try XCTUnwrap(store.session(id: "T1"))
+        XCTAssertEqual(retyped.agentKind, .codex)
+        XCTAssertEqual(retyped.state, .starting, "not the old agent's waiting-for-permission")
+        XCTAssertNil(retyped.model)
+        XCTAssertNil(retyped.modelTier)
+        XCTAssertNil(retyped.claudeSessionId)
+        XCTAssertEqual(retyped.title, fresh.title)
+        XCTAssertTrue(retyped.adoptedTerminal)
+        XCTAssertEqual(retyped.cwd, fresh.cwd)
+    }
+
     /// One sample that misses the agent must not end its session, and a message to the session's id in that
     /// window must not fail as "worker ended": the session goes after two ticks in a row with no agent.
     func testASessionGoesOnlyAfterTwoTicksWithNoAgent() throws {
