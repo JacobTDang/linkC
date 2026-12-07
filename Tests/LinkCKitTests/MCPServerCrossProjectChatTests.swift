@@ -471,7 +471,7 @@ final class MCPServerCrossProjectChatTests: XCTestCase {
         XCTAssertEqual(
             result.text,
             "Every Codex session open in away is a terminal its user started, and linkC never picks one for a message to Codex. "
-                + "Address one by its session id: away-terminal."
+                + "Pass its id as `session`: away-terminal."
         )
         XCTAssertTrue(try awayInbox.fetchPending().isEmpty)
     }
