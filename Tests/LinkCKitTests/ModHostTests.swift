@@ -1,0 +1,780 @@
+import XCTest
+@testable import LinkCKit
+
+/// The mod runtime end to end: folders on disk in, toasts, commands and states out.
+@MainActor
+final class ModHostTests: XCTestCase {
+    nonisolated(unsafe) private var harness: ModHostHarness!
+
+    override func setUpWithError() throws {
+        harness = try ModHostHarness()
+    }
+
+    override func tearDown() {
+        harness.cleanUp()
+    }
+
+    private func status(_ host: ModHost, _ name: String, in scope: ModScope = .user, file: StaticString = #filePath, line: UInt = #line) -> ModStatus? {
+        let found = host.mods.first { $0.id == ModID(scope: scope, name: name) }
+        XCTAssertNotNil(found, "no mod \(name) in \(host.mods.map(\.id.id))", file: file, line: line)
+        return found
+    }
+
+    private func event(_ name: ModEventName, project: String?, _ payload: [String: JSONValue] = [:]) -> ModEvent {
+        ModEvent(name: name, project: project, payload: .object(payload))
+    }
+
+    // MARK: - Loading
+
+    func testAModLoadsAndRegisters() async throws {
+        try harness.writeMod("hello", index: #"export function register($) { $.toast("hello from register") }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "hello")?.state, .on)
+        XCTAssertEqual(harness.toastTexts, ["hello from register"])
+    }
+
+    func testTypeScriptWithTypesInterfacesAndGenericsRuns() async throws {
+        try harness.writeMod("typed", index: """
+        interface Box<T> { value: T }
+        type Pair<A, B> = [A, B]
+        function wrap<T>(value: T): Box<T> { return { value } }
+        export function register($: LinkC): void {
+          const box: Box<number> = wrap<number>(41)
+          const pair: Pair<string, number> = ["answer", box.value + 1]
+          $.toast(`${pair[0]}=${pair[1]}`)
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.toastTexts, ["answer=42"])
+        XCTAssertEqual(status(host, "typed")?.state, .on)
+    }
+
+    func testRelativeImportsInsideTheModWork() async throws {
+        try harness.writeMod("multi", index: """
+        import { greet } from "./lib/greet"
+        import { shout } from "./lib/shout.ts"
+        export function register($: LinkC): void { $.toast(shout(greet("world"))) }
+        """, files: [
+            "lib/greet.ts": #"export function greet(name: string): string { return "hello " + name }"#,
+            "lib/shout.ts": #"import { greet } from "./greet"; export const shout = (s: string): string => s.toUpperCase() + (greet === undefined ? "?" : "!")"#,
+        ])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "multi")?.state, .on, status(host, "multi")?.lastError ?? "")
+        XCTAssertEqual(harness.toastTexts, ["HELLO WORLD!"])
+    }
+
+    func testImportsOutsideTheModAreRefusedAtLoad() async throws {
+        try Data("export const x = 1".utf8).write(to: harness.userMods.appendingPathComponent("outside.ts"))
+        let cases: [(name: String, spec: String)] = [
+            ("up", "../outside"), ("absolute", "/etc/hosts"), ("bare", "lodash"), ("node", "node:fs"), ("json", "./data.json"),
+        ]
+        for (name, spec) in cases {
+            try harness.writeMod(name, index: """
+            import * as other from "\(spec)"
+            export function register($: LinkC): void { $.toast(String(other)) }
+            """, files: ["data.json": "{}"])
+        }
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        for (name, spec) in cases {
+            let status = try XCTUnwrap(status(host, name))
+            XCTAssertEqual(status.state, .error, spec)
+            XCTAssertTrue(status.lastError?.hasPrefix(#"mod \#(name): import "\#(spec)" refused"#) == true, "\(spec): \(status.lastError ?? "")")
+            XCTAssertTrue(status.lastError?.hasSuffix("(index.ts:1)") == true, "\(spec): \(status.lastError ?? "")")
+        }
+        XCTAssertEqual(harness.toasts.count, cases.count, "each refusal is a toast, and nothing else toasted")
+    }
+
+    func testAnImportThroughASymlinkOutOfTheFolderIsRefused() async throws {
+        let outside = harness.root.appendingPathComponent("elsewhere.ts")
+        try Data("export const x = 1".utf8).write(to: outside)
+        let folder = try harness.writeMod("linked", index: """
+        import { x } from "./sneaky"
+        export function register($: LinkC): void { $.toast(String(x)) }
+        """)
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("sneaky.ts"), withDestinationURL: outside)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "linked")?.state, .error)
+        XCTAssertTrue(status(host, "linked")?.lastError?.contains("refused") == true, status(host, "linked")?.lastError ?? "")
+    }
+
+    func testAMissingImportIsNamed() async throws {
+        try harness.writeMod("gone", index: """
+        import { nothing } from "./nowhere"
+        export function register($: LinkC): void { $.toast(String(nothing)) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertTrue(status(host, "gone")?.lastError?.contains(#"cannot find "./nowhere""#) == true, status(host, "gone")?.lastError ?? "")
+    }
+
+    func testASyntaxErrorTurnsTheModOffWithFileAndLine() async throws {
+        try harness.writeMod("broken", index: "const a = 1\nexport function register($ {\n}\n")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let status = try XCTUnwrap(status(host, "broken"))
+        XCTAssertEqual(status.state, .error)
+        XCTAssertTrue(status.lastError?.hasPrefix("mod broken: ") == true && status.lastError?.hasSuffix("(index.ts:2)") == true, status.lastError ?? "")
+    }
+
+    func testAModWithoutRegisterIsRefused() async throws {
+        try harness.writeMod("inert", index: "export const nothing = 1")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "inert")?.lastError, "mod inert: index.ts must export a function named register (index.ts)")
+    }
+
+    func testAnInvalidManifestIsAnErrorInTheList() async throws {
+        try harness.writeMod("bad-perm", permissions: ["tab", "network"], index: "export function register($) {}")
+        try harness.writeMod("no-version", manifest: #"{ "name": "no-version" }"#, index: "export function register($) {}")
+        try harness.writeMod("Wrong_Name", manifest: #"{ "name": "Wrong_Name", "version": "1" }"#, index: "export function register($) {}")
+        let folder = harness.userMods.appendingPathComponent("no-manifest")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "bad-perm")?.lastError, #"mod bad-perm: unknown permission "network" (mod.json)"#)
+        XCTAssertEqual(status(host, "no-version")?.lastError, #"mod no-version: missing "version" (mod.json)"#)
+        XCTAssertEqual(status(host, "Wrong_Name")?.state, .error)
+        XCTAssertEqual(status(host, "no-manifest")?.lastError, "mod no-manifest: mod.json not found (mod.json)")
+        for name in ["bad-perm", "no-version", "Wrong_Name", "no-manifest"] { XCTAssertEqual(status(host, name)?.state, .error) }
+        XCTAssertEqual(harness.toasts.count, 4)
+    }
+
+    func testClaudeCodeModsInTheSameFolderAreNotLinkCMods() async throws {
+        let plugin = harness.userMods.appendingPathComponent("inline-images/.claude-plugin")
+        try FileManager.default.createDirectory(at: plugin, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: plugin.appendingPathComponent("plugin.json"))
+        try FileManager.default.createDirectory(at: harness.userMods.appendingPathComponent(".hidden"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: harness.userMods.appendingPathComponent("notes.txt"))
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(host.mods, [])
+        XCTAssertEqual(harness.toasts.count, 0)
+    }
+
+    // MARK: - Permissions
+
+    func testEveryCallNeedingAPermissionNamesItWhenItIsMissing() async throws {
+        try harness.writeMod("no-events", index: """
+        export function register($: LinkC): void {
+          $.events.on("session.started", () => {})
+        }
+        """)
+        try harness.writeMod("no-commands", index: """
+        export function register($: LinkC): void {
+
+          $.command.add({ id: "x", title: "X", run() {} })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "no-events")?.lastError, #"mod no-events: permission "events" not declared in mod.json (index.ts:2)"#)
+        XCTAssertEqual(status(host, "no-commands")?.lastError, #"mod no-commands: permission "commands" not declared in mod.json (index.ts:3)"#)
+        XCTAssertEqual(harness.toastTexts, [
+            #"mod no-commands: permission "commands" not declared in mod.json (index.ts:3)"#,
+            #"mod no-events: permission "events" not declared in mod.json (index.ts:2)"#,
+        ], "mods load in name order")
+    }
+
+    func testToastAndStoreNeedNoPermission() async throws {
+        try harness.writeMod("free", index: """
+        export function register($: LinkC): void { $.store.set("k", 1); $.toast("ok " + $.store.get("k")) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.toastTexts, ["ok 1"])
+    }
+
+    func testBadArgumentsAreErrorsNotSilence() async throws {
+        let calls = [
+            ("event", #"$.events.on("session.nope", () => {})"#, #"unknown event "session.nope""#),
+            ("handler", #"$.events.on("session.started", 5)"#, "$.events.on needs a function"),
+            ("tone", #"$.toast("x", "purple")"#, #"unknown tone "purple""#),
+            ("text", "$.toast(5)", "$.toast needs a text string"),
+            ("circular", #"const a: any = {}; a.a = a; $.store.set("k", a)"#, "$.store.set: the value is not JSON"),
+            ("undefined", #"$.store.set("k", undefined)"#, "$.store.set: the value is not JSON"),
+            ("key", "$.store.get(5)", "$.store.get needs a string key"),
+        ]
+        for (name, call, _) in calls {
+            try harness.writeMod(name, permissions: ["events"], index: "export function register($: LinkC): void {\n  \(call)\n}")
+        }
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        for (name, _, expected) in calls {
+            let error = status(host, name)?.lastError ?? ""
+            XCTAssertTrue(error.hasPrefix("mod \(name): \(expected)") && error.hasSuffix("(index.ts:2)"), "\(name): \(error)")
+        }
+    }
+
+    // MARK: - Failing loud
+
+    func testAThrowInRegisterTurnsTheModOffAndSaysWhere() async throws {
+        try harness.writeMod("thrower", index: """
+        export function register($: LinkC): void {
+          $.toast("before")
+          throw new Error("kaput")
+        }
+        """)
+        try harness.writeMod("fine", index: "export function register($) { $.toast('fine') }")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "thrower")?.state, .error)
+        XCTAssertEqual(status(host, "thrower")?.lastError, "mod thrower: kaput (index.ts:3)")
+        XCTAssertEqual(status(host, "fine")?.state, .on)
+        XCTAssertTrue(harness.toasts.contains { $0.text == "mod thrower: kaput (index.ts:3)" && $0.tone == .error })
+    }
+
+    func testAThrowInACallbackTurnsTheModOffAndItHearsNothingMore() async throws {
+        try harness.writeMod("fragile", permissions: ["events", "commands"], index: """
+        export function register($: LinkC): void {
+          let n = 0
+          $.events.on("session.started", () => {
+            n += 1
+            $.toast("heard " + n)
+            if (n === 2) throw new TypeError("second one hurts")
+          })
+          $.command.add({ id: "go", title: "Go", run() {} })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(host.commands(for: nil).map(\.id), ["go"])
+
+        host.deliver(event(.sessionStarted, project: nil))
+        host.deliver(event(.sessionStarted, project: nil))
+        host.deliver(event(.sessionStarted, project: nil))
+
+        XCTAssertEqual(harness.toastTexts, ["heard 1", "heard 2", "mod fragile: second one hurts (index.ts:6)"])
+        XCTAssertEqual(status(host, "fragile")?.state, .error)
+        XCTAssertEqual(host.commands(for: nil), [], "a mod that is off has no commands")
+    }
+
+    func testTheTimeLimitCutsOffARunawayCallback() async throws {
+        try harness.writeMod("spinner", permissions: ["events"], index: """
+        export function register($: LinkC): void {
+          $.events.on("session.started", () => { while (true) {} })
+        }
+        """)
+        try harness.writeMod("bystander", permissions: ["events"], index: """
+        export function register($: LinkC): void { $.events.on("session.started", () => $.toast("still here")) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let started = Date()
+        host.deliver(event(.sessionStarted, project: nil))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+
+        XCTAssertEqual(status(host, "spinner")?.state, .error)
+        XCTAssertEqual(status(host, "spinner")?.lastError, "mod spinner: ran longer than 250 ms and was stopped (index.ts)")
+        XCTAssertEqual(status(host, "bystander")?.state, .on)
+        XCTAssertEqual(harness.toastTexts.filter { $0.contains("spinner") }.count, 1)
+        XCTAssertTrue(harness.toastTexts.contains("still here"), "the next mod still got the event: \(harness.toastTexts)")
+    }
+
+    func testARunawayRegisterIsCutOffToo() async throws {
+        try harness.writeMod("endless", index: "export function register($: LinkC): void { for (;;) {} }")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "endless")?.state, .error)
+        XCTAssertEqual(status(host, "endless")?.lastError, "mod endless: ran longer than 250 ms and was stopped (index.ts)")
+    }
+
+    // MARK: - Events
+
+    func testAUserModHearsEveryProjectAndARepoModOnlyItsOwn() async throws {
+        let listen = """
+        export function register($: LinkC): void {
+          $.events.on("session.started", (s: { project: string; id: string }) => $.toast(NAME + " " + s.id + " " + s.project.split("/").pop()))
+        }
+        """
+        try harness.writeMod("everywhere", permissions: ["events"], index: listen.replacingOccurrences(of: "NAME", with: #""user""#))
+        try harness.writeMod("only-a", in: harness.repoMods(harness.projectA), permissions: ["events"],
+                             index: listen.replacingOccurrences(of: "NAME", with: #""repoA""#))
+        try harness.writeMod("only-b", in: harness.repoMods(harness.projectB), permissions: ["events"],
+                             index: listen.replacingOccurrences(of: "NAME", with: #""repoB""#))
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA, harness.projectB])
+
+        host.deliver(event(.sessionStarted, project: harness.projectA, ["id": .string("1"), "project": .string(harness.projectA)]))
+        XCTAssertEqual(harness.toastTexts, ["user 1 roblox-automation", "repoA 1 roblox-automation"])
+
+        host.deliver(event(.sessionStarted, project: harness.projectB, ["id": .string("2"), "project": .string(harness.projectB)]))
+        XCTAssertEqual(harness.toastTexts.suffix(2), ["user 2 other-repo", "repoB 2 other-repo"])
+
+        host.deliver(event(.sessionStarted, project: nil, ["id": .string("3"), "project": .string("/")]))
+        XCTAssertEqual(harness.toastTexts.suffix(1), ["user 3 "], "an event with no project is only a user mod's")
+        XCTAssertEqual(harness.toasts.count, 5)
+    }
+
+    func testEventPayloadsArePlainFreshSnapshots() async throws {
+        try harness.writeMod("snap", permissions: ["events"], index: """
+        export function register($: LinkC): void {
+          $.events.on("limit.hit", (e: any) => { e.agent = "tampered"; $.toast(JSON.stringify(e)) })
+          $.events.on("limit.hit", (e: any) => { $.toast(e.agent + " " + e.window + " " + e.resetsAt) })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.deliver(ModEvents.limit(.limitHit, agent: .claude, pool: nil, project: harness.projectA, resetsAt: Date(timeIntervalSince1970: 1_800_000_000)))
+        XCTAssertEqual(harness.toastTexts, [
+            #"{"agent":"tampered","resetsAt":"2027-01-15T08:00:00Z","window":null}"#,
+            "claude null 2027-01-15T08:00:00Z",
+        ])
+    }
+
+    func testTheReservedTaskEventsCanBeListenedFor() async throws {
+        try harness.writeMod("tasks", permissions: ["events"], index: """
+        export function register($: LinkC): void { $.events.on("task.done", () => {}); $.events.on("task.delegated", () => {}) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "tasks")?.state, .on)
+    }
+
+    func testTheExampleUserModRunsEndToEnd() async throws {
+        try harness.writeMod("session-toasts", manifest: ModFixtures.sessionToasts.manifest, index: ModFixtures.sessionToasts.index)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "session-toasts")?.state, .on)
+        XCTAssertEqual(status(host, "session-toasts")?.permissions, [.events])
+        XCTAssertEqual(status(host, "session-toasts")?.description, "Toasts when a session waits for you")
+
+        let session = Session(id: "S9", cwd: harness.projectA, title: "Port the lobby", state: .waitingPermission, agentKind: .codex)
+        host.deliver(try XCTUnwrap(ModEvents.session(session, change: .state(from: .working))))
+        host.deliver(try XCTUnwrap(ModEvents.session(session, change: .created)))   // nobody listens for this one
+
+        XCTAssertEqual(harness.toastTexts, ["codex is waiting: Port the lobby"])
+        XCTAssertEqual(harness.toasts.first?.tone, .attention)
+        XCTAssertEqual(harness.toasts.first?.mod, "session-toasts")
+    }
+
+    // MARK: - Commands
+
+    func testCommandsListRunAndMatchTheirShortcut() async throws {
+        try harness.writeMod("cmds", permissions: ["commands"], index: """
+        export function register($: LinkC): void {
+          $.command.add({ id: "hello", title: "Say hello", shortcut: "opt+shift+p", run: () => $.toast("hello!") })
+          $.command.add({ id: "quiet", title: "Do nothing", run() {} })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let commands = host.commands(for: nil)
+        XCTAssertEqual(commands.map(\.title), ["Do nothing", "Say hello"])
+        let hello = try XCTUnwrap(commands.first { $0.id == "hello" })
+        XCTAssertEqual(hello.mod, ModID(scope: .user, name: "cmds"))
+        XCTAssertEqual(hello.shortcut?.label, "⌥⇧P")
+
+        host.run(hello)
+        XCTAssertEqual(harness.toastTexts, ["hello!"])
+
+        XCTAssertEqual(host.command(forKeyCode: 35, modifiers: [.option, .shift], project: nil), hello)
+        XCTAssertNil(host.command(forKeyCode: 35, modifiers: [.option], project: nil))
+    }
+
+    func testARepoModsCommandsBelongToItsProject() async throws {
+        try harness.writeMod("repo-cmd", in: harness.repoMods(harness.projectA), permissions: ["commands"], index: """
+        export function register($: LinkC): void { $.command.add({ id: "x", title: "X", shortcut: "ctrl+opt+x", run() {} }) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(host.commands(for: harness.projectA).map(\.id), ["x"])
+        XCTAssertEqual(host.commands(for: harness.projectB), [])
+        XCTAssertEqual(host.commands(for: nil), [])
+        XCTAssertNotNil(host.command(forKeyCode: 7, modifiers: [.control, .option], project: harness.projectA))
+        XCTAssertNil(host.command(forKeyCode: 7, modifiers: [.control, .option], project: harness.projectB))
+    }
+
+    func testAShortcutThatClashesIsRefusedWhenTheModLoads() async throws {
+        try harness.writeMod("a-first", permissions: ["commands"], index: """
+        export function register($: LinkC): void { $.command.add({ id: "one", title: "One", shortcut: "opt+shift+p", run() {} }) }
+        """)
+        try harness.writeMod("b-second", permissions: ["commands"], index: """
+        export function register($: LinkC): void {
+          $.command.add({ id: "two", title: "Two", shortcut: "Opt+Shift+P", run() {} })
+        }
+        """)
+        try harness.writeMod("c-builtin", permissions: ["commands"], index: """
+        export function register($: LinkC): void {
+          $.command.add({ id: "three", title: "Three", shortcut: "cmd+k", run() {} })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "a-first")?.state, .on)
+        XCTAssertEqual(status(host, "b-second")?.lastError,
+                       #"mod b-second: shortcut "Opt+Shift+P" is already used by mod a-first (index.ts:2)"#)
+        XCTAssertEqual(status(host, "c-builtin")?.lastError, #"mod c-builtin: shortcut "cmd+k" is already used by linkC (index.ts:2)"#)
+        XCTAssertEqual(host.commands(for: nil).map(\.id), ["one"], "the refused mods registered nothing")
+    }
+
+    func testBadCommandsAreRefused() async throws {
+        let calls = [
+            ("no-title", #"{ id: "x", run() {} }"#, "$.command.add needs a title"),
+            ("no-run", #"{ id: "x", title: "X" }"#, "$.command.add needs a run function"),
+            ("bad-shortcut", #"{ id: "x", title: "X", shortcut: "p", run() {} }"#, #"shortcut "p" needs ⌘, ⌃ or ⌥ as well"#),
+            ("not-object", #""x""#, "$.command.add needs an object"),
+        ]
+        for (name, argument, _) in calls {
+            try harness.writeMod(name, permissions: ["commands"], index: "export function register($: LinkC): void {\n  $.command.add(\(argument) as any)\n}")
+        }
+        try harness.writeMod("twice", permissions: ["commands"], index: """
+        export function register($: LinkC): void {
+          $.command.add({ id: "x", title: "X", run() {} })
+          $.command.add({ id: "x", title: "Y", run() {} })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        for (name, _, expected) in calls {
+            XCTAssertEqual(status(host, name)?.lastError, "mod \(name): \(expected) (index.ts:2)")
+        }
+        XCTAssertEqual(status(host, "twice")?.lastError, #"mod twice: command "x" is already added (index.ts:3)"#)
+    }
+
+    func testARunawayCommandTurnsItsModOff() async throws {
+        try harness.writeMod("hang", permissions: ["commands"], index: """
+        export function register($: LinkC): void { $.command.add({ id: "x", title: "X", run() { while (true) {} } }) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.run(try XCTUnwrap(host.commands(for: nil).first))
+        XCTAssertEqual(status(host, "hang")?.state, .error)
+        XCTAssertEqual(host.commands(for: nil), [])
+    }
+
+    // MARK: - Store
+
+    func testAStoreRoundTripIsSavedPerMod() async throws {
+        let counter = """
+        export function register($: LinkC): void {
+          const seen: number = $.store.get("seen") ?? 0
+          $.store.set("seen", seen + 1)
+          $.store.set("shape", { list: [1, 2], name: "x" })
+          $.toast("seen " + (seen + 1) + " " + JSON.stringify($.store.get("shape")))
+        }
+        """
+        try harness.writeMod("counter-a", index: counter)
+        try harness.writeMod("counter-b", index: counter)
+        var host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.toastTexts, [#"seen 1 {"list":[1,2],"name":"x"}"#, #"seen 1 {"list":[1,2],"name":"x"}"#])
+
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.toastTexts.suffix(2), [#"seen 2 {"list":[1,2],"name":"x"}"#, #"seen 2 {"list":[1,2],"name":"x"}"#])
+    }
+
+    func testAStoreWriteFailureTurnsTheModOff() async throws {
+        try FileManager.default.createDirectory(at: harness.root, withIntermediateDirectories: true)
+        try Data("a file where the store folder should be".utf8).write(to: harness.storeDirectory)
+        try harness.writeMod("unsaved", index: #"export function register($: LinkC): void { $.store.set("k", 1) }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "unsaved")?.state, .error)
+        XCTAssertTrue(status(host, "unsaved")?.lastError?.contains("$.store: could not save") == true, status(host, "unsaved")?.lastError ?? "")
+    }
+
+    // MARK: - Hot reload
+
+    func testHotReloadCallsUnregisterDropsEverythingAndRegistersAgain() async throws {
+        // `unregister` gets no `$`: the mod keeps the one `register` was handed.
+        func source(_ version: String) -> String {
+            """
+            let api: LinkC
+            export function register($: LinkC): void {
+              api = $
+              $.toast("register \(version)")
+              $.events.on("session.started", () => $.toast("event \(version)"))
+              $.command.add({ id: "cmd-\(version)", title: "Command \(version)", shortcut: "opt+shift+p", run() {} })
+            }
+            export function unregister(): void { api.toast("unregister \(version)") }
+            """
+        }
+        let folder = try harness.writeMod("live", permissions: ["events", "commands"], index: source("v1"))
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.deliver(event(.sessionStarted, project: nil))
+        XCTAssertEqual(harness.toastTexts, ["register v1", "event v1"])
+        XCTAssertEqual(host.commands(for: nil).map(\.id), ["cmd-v1"])
+
+        try Data(source("v2").utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.watchers.fire()
+        await harness.settleReload(host)
+
+        XCTAssertEqual(status(host, "live")?.state, .on)
+        XCTAssertEqual(harness.toastTexts.suffix(2), ["unregister v1", "register v2"], "the old mod is told first, then the new one registers")
+        // v2 reuses v1's shortcut: it could only register because v1's commands were dropped first.
+        XCTAssertEqual(host.commands(for: nil).map(\.id), ["cmd-v2"], "v1's command was dropped")
+        host.deliver(event(.sessionStarted, project: nil))
+        XCTAssertEqual(harness.toastTexts.last, "event v2")
+        XCTAssertEqual(harness.toastTexts.filter { $0 == "event v1" }.count, 1, "v1's listener was dropped")
+    }
+
+    func testReloadCallsTheOldModsUnregister() async throws {
+        let folder = try harness.writeMod("bye", index: """
+        export function register($: LinkC): void { $.toast("hi") }
+        export function unregister(): void { throw new Error("goodbye from unregister") }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        try Data("export function register($: LinkC): void { $.toast('hi again') }  ".utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.watchers.fire()
+        await harness.settleReload(host)
+
+        XCTAssertEqual(harness.toastTexts, ["hi", "mod bye: goodbye from unregister (index.ts:2)", "hi again"],
+                       "an unregister that throws is reported, and the reload goes on")
+        XCTAssertEqual(status(host, "bye")?.state, .on)
+        XCTAssertEqual(status(host, "bye")?.lastError, "mod bye: goodbye from unregister (index.ts:2)")
+    }
+
+    func testAnUnchangedModIsNotReloaded() async throws {
+        try harness.writeMod("steady", index: #"export function register($: LinkC): void { $.toast("registered") }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        harness.watchers.fire()
+        await harness.settleReload(host)
+        await host.rescan()
+        XCTAssertEqual(harness.toastTexts, ["registered"])
+    }
+
+    func testEditingAFileThatWasBrokenBringsTheModBack() async throws {
+        let folder = try harness.writeMod("mend", index: "export function register($: LinkC): void { throw new Error('nope') }")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "mend")?.state, .error)
+        try Data("export function register($: LinkC): void { $.toast('fixed') }\n".utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.watchers.fire()
+        await harness.settleReload(host)
+        XCTAssertEqual(status(host, "mend")?.state, .on)
+        XCTAssertNil(status(host, "mend")?.lastError)
+        XCTAssertEqual(harness.toastTexts.last, "fixed")
+    }
+
+    func testAnImportedFileChangingReloadsTheMod() async throws {
+        let folder = try harness.writeMod("deps", index: """
+        import { word } from "./word"
+        export function register($: LinkC): void { $.toast(word) }
+        """, files: ["word.ts": #"export const word = "one""#])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        try Data(#"export const word = "three""#.utf8).write(to: folder.appendingPathComponent("word.ts"))
+        harness.watchers.fire()
+        await harness.settleReload(host)
+        XCTAssertEqual(harness.toastTexts, ["one", "three"])
+    }
+
+    func testANewAndARemovedModFolderAreSeenOnTheNextChange() async throws {
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(host.mods, [])
+        let folder = try harness.writeMod("arrives", index: #"export function register($: LinkC): void { $.toast("arrived") }"#)
+        harness.watchers.fire()
+        await harness.settleReload(host)
+        XCTAssertEqual(status(host, "arrives")?.state, .on)
+
+        try FileManager.default.removeItem(at: folder)
+        harness.watchers.fire()
+        await harness.settleReload(host)
+        XCTAssertEqual(host.mods, [])
+    }
+
+    func testChangesWithinTheDelayCollapseIntoOneReload() async throws {
+        let folder = try harness.writeMod("burst", index: #"export function register($: LinkC): void { $.toast("v1") }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        try Data(#"export function register($: LinkC): void { $.toast("v22") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.watchers.fire()
+        for _ in 0..<10_000 where harness.clock.pendingSleeps.isEmpty { await Task.yield() }
+        harness.clock.advance(by: .milliseconds(200))
+        harness.watchers.fire()   // another write 200 ms later: the 300 ms starts over
+        for _ in 0..<10_000 where harness.clock.pendingSleeps.isEmpty { await Task.yield() }
+        harness.clock.advance(by: .milliseconds(200))
+        XCTAssertEqual(harness.toastTexts, ["v1"], "300 ms after the last write has not passed yet")
+        await harness.settleReload(host)
+        XCTAssertEqual(harness.toastTexts, ["v1", "v22"])
+    }
+
+    func testEachFolderThatCanBeWatchedIsWatched() async throws {
+        try harness.writeMod("repo-mod", in: harness.repoMods(harness.projectA), index: "export function register($) {}")
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA, harness.projectB])
+        let watched = Set(harness.watchers.started.map(\.root.path))
+        XCTAssertEqual(watched, [harness.userMods.path, harness.repoMods(harness.projectA).path], "projectB has no .linkc/mods")
+    }
+
+    func testAFolderThatCannotBeWatchedIsReported() async throws {
+        harness.watchers.failing = [harness.userMods.path]
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.toastTexts, ["mods: hot reload is off for \(harness.userMods.path): no watching \(harness.userMods.path)"])
+    }
+
+    // MARK: - Turning mods on and off
+
+    func testTurningAModOffUnregistersItAndOnLoadsItAgain() async throws {
+        try harness.writeMod("toggle", permissions: ["events"], index: """
+        let api: LinkC
+        export function register($: LinkC): void {
+          api = $
+          $.toast("on")
+          $.events.on("session.started", () => $.toast("heard"))
+        }
+        export function unregister(): void { api.toast("unregistered") }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let id = ModID(scope: .user, name: "toggle")
+
+        await host.setEnabled(id, false)
+        XCTAssertEqual(status(host, "toggle")?.state, .off)
+        XCTAssertEqual(harness.toastTexts, ["on", "unregistered"])
+        host.deliver(event(.sessionStarted, project: nil))
+        XCTAssertEqual(harness.toastTexts.count, 2, "an off mod hears nothing")
+
+        // The choice is kept across launches.
+        let relaunched = try harness.makeHost()
+        await relaunched.start(projects: [])
+        XCTAssertEqual(status(relaunched, "toggle")?.state, .off)
+        XCTAssertEqual(harness.toastTexts.count, 2)
+
+        await relaunched.setEnabled(id, true)
+        XCTAssertEqual(status(relaunched, "toggle")?.state, .on)
+        relaunched.deliver(event(.sessionStarted, project: nil))
+        XCTAssertEqual(harness.toastTexts.suffix(2), ["on", "heard"])
+    }
+
+    func testTurningAFailedModOnTriesItAgain() async throws {
+        let folder = try harness.writeMod("retry", index: "export function register($: LinkC): void { throw new Error('first') }")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "retry")?.state, .error)
+        try Data("export function register($: LinkC): void { $.toast('second try') }  ".utf8).write(to: folder.appendingPathComponent("index.ts"))
+        await host.setEnabled(ModID(scope: .user, name: "retry"), true)
+        XCTAssertEqual(status(host, "retry")?.state, .on)
+        XCTAssertEqual(harness.toastTexts.last, "second try")
+    }
+
+    // MARK: - Trust
+
+    private func repoModID(_ project: String, _ name: String = "progress") -> ModID { ModID(scope: .repo(project: project), name: name) }
+
+    func testARepoModAsksOnceAndRunsOnceTrusted() async throws {
+        try harness.writeMod("progress", in: harness.repoMods(harness.projectA), permissions: ["events", "fs:read", "data"],
+                             index: #"export function register($: LinkC): void { $.toast("progress is on") }"#)
+        var host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+        XCTAssertEqual(harness.asked.first?.title, #"Trust mod "progress" from roblox-automation?"#)
+        XCTAssertEqual(harness.asked.first?.detail, "It can: watch agent activity, read files in this repo, receive agent data.")
+        XCTAssertEqual(host.mods.first?.state, .on)
+        XCTAssertEqual(harness.toastTexts, ["progress is on"])
+
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1, "the answer was kept")
+        XCTAssertEqual(host.mods.first?.state, .on)
+    }
+
+    func testAUserModIsTrustedByBeingInstalled() async throws {
+        try harness.writeMod("mine", index: "export function register($) {}")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.asked.count, 0)
+        XCTAssertEqual(host.mods.first?.state, .on)
+    }
+
+    func testADeclinedModDoesNotRunAndIsNotAskedAgain() async throws {
+        let folder = try harness.writeMod("progress", in: harness.repoMods(harness.projectA),
+                                          index: #"export function register($: LinkC): void { $.toast("must not run") }"#)
+        harness.trustAnswer = false
+        var host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        let id = repoModID(harness.projectA)
+        XCTAssertEqual(host.mods.first?.state, .declined)
+        XCTAssertEqual(harness.toastTexts, [])
+
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1, "a decline is kept for this version")
+        XCTAssertEqual(host.mods.first?.state, .declined)
+
+        // The user changes their mind in Settings > Mods.
+        await host.trust(id)
+        XCTAssertEqual(host.mods.first?.state, .on)
+        XCTAssertEqual(harness.toastTexts, ["must not run"])
+        XCTAssertEqual(harness.asked.count, 1, "trusting from Settings is the answer: no second prompt")
+
+        // And a new version is a different mod: it asks again, decline or not.
+        try Data(#"{ "name": "progress", "version": "1.1.0", "permissions": [] }"#.utf8).write(to: folder.appendingPathComponent("mod.json"))
+        harness.trustAnswer = false
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 2)
+        XCTAssertEqual(host.mods.first?.state, .declined)
+    }
+
+    func testChangedPermissionsAskAgain() async throws {
+        let folder = try harness.writeMod("progress", in: harness.repoMods(harness.projectA), permissions: ["events"],
+                                          index: "export function register($) {}")
+        var host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+
+        try Data(#"{ "name": "progress", "version": "1.0.0", "permissions": ["events", "fs:read"] }"#.utf8)
+            .write(to: folder.appendingPathComponent("mod.json"))
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 2)
+        XCTAssertEqual(harness.asked.last?.detail, "It can: watch agent activity, read files in this repo.")
+    }
+
+    func testAModThatChangesWhileRunningAsksBeforeItRunsAgain() async throws {
+        let folder = try harness.writeMod("progress", in: harness.repoMods(harness.projectA), permissions: ["events"],
+                                          index: #"export function register($: LinkC): void { $.toast("v1") }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+
+        // A pull brings a new version that asks for more.
+        try Data(#"{ "name": "progress", "version": "2.0.0", "permissions": ["events", "sessions:send"] }"#.utf8)
+            .write(to: folder.appendingPathComponent("mod.json"))
+        try Data(#"export function register($: LinkC): void { $.toast("v2") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.trustAnswer = false
+        harness.watchers.fire()
+        await harness.settleReload(host)
+
+        XCTAssertEqual(harness.asked.count, 2)
+        XCTAssertEqual(host.mods.first?.state, .declined)
+        XCTAssertEqual(harness.toastTexts, ["v1"], "v2 never ran")
+    }
+
+    func testARepoModOfAProjectThatLeavesTheListIsUnloaded() async throws {
+        try harness.writeMod("progress", in: harness.repoMods(harness.projectA), index: #"export function register($: LinkC): void { $.toast("a") }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(host.mods.count, 1)
+        await host.setProjects([harness.projectB])
+        XCTAssertEqual(host.mods, [])
+    }
+
+    func testTheListIsUserModsFirstThenByProjectAndName() async throws {
+        try harness.writeMod("zeta", index: "export function register($) {}")
+        try harness.writeMod("alpha", index: "export function register($) {}")
+        try harness.writeMod("mid", in: harness.repoMods(harness.projectB), index: "export function register($) {}")
+        try harness.writeMod("first", in: harness.repoMods(harness.projectA), index: "export function register($) {}")
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA, harness.projectB])
+        XCTAssertEqual(host.mods.map(\.name), ["alpha", "zeta", "mid", "first"], "other-repo comes before roblox-automation")
+        XCTAssertEqual(host.mods.map(\.projectName), [nil, nil, "other-repo", "roblox-automation"])
+    }
+}

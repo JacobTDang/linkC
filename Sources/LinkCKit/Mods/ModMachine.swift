@@ -11,9 +11,6 @@ import os
 /// how the host tells a script the watchdog stopped from one that threw.
 @MainActor
 final class ModMachine {
-    /// The 250 ms of the spec.
-    static let defaultTimeLimit: TimeInterval = 0.25
-
     private typealias SetExecutionTimeLimit = @convention(c) (
         OpaquePointer?, Double, (@convention(c) (OpaquePointer?, UnsafeMutableRawPointer?) -> Bool)?, UnsafeMutableRawPointer?
     ) -> Void
@@ -31,7 +28,7 @@ final class ModMachine {
     /// How long one entry into JavaScript may take.
     let timeLimit: TimeInterval
 
-    init(timeLimit: TimeInterval = ModMachine.defaultTimeLimit) throws {
+    init(timeLimit: TimeInterval) throws {
         guard let virtualMachine = JSVirtualMachine() else {
             throw ModFailure(message: "no JavaScript virtual machine")
         }

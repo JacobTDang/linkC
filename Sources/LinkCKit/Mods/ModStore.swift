@@ -35,7 +35,9 @@ public final class ModStore {
         all[key] = value
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(all).write(to: file, options: .atomic)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+            try encoder.encode(all).write(to: file, options: .atomic)
         } catch {
             throw ModFailure(message: "$.store: could not save to \(file.path): \(error.localizedDescription)")
         }

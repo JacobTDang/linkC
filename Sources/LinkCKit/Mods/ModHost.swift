@@ -1,0 +1,447 @@
+import AppKit
+import Foundation
+import Observation
+
+/// Whether a mod is running.
+public enum ModState: Equatable, Sendable {
+    /// Loaded, registered and listening.
+    case on
+    /// Turned off by the user.
+    case off
+    /// A repo mod the user has not trusted: not run.
+    case declined
+    /// Turned itself off by failing: `ModStatus.lastError` says how.
+    case error
+}
+
+/// One mod as Settings > Mods shows it.
+public struct ModStatus: Identifiable, Equatable, Sendable {
+    public let id: ModID
+    public let state: ModState
+    /// `mod <name>: <message> (<file>:<line>)`, the last time the mod failed.
+    public let lastError: String?
+    public let version: String?
+    public let description: String?
+    public let permissions: [ModPermission]
+    public let folder: URL
+
+    public var name: String { id.name }
+    public var scope: ModScope { id.scope }
+
+    /// The project folder's name, for a repo mod.
+    public var projectName: String? {
+        scope.project.map { URL(fileURLWithPath: $0).lastPathComponent }
+    }
+}
+
+/// What the trust prompt asks: "Trust mod "progress" from roblox-automation?" and what the mod can do.
+public struct ModTrustRequest: Equatable, Sendable {
+    public let mod: ModID
+    public let manifest: ModManifest
+
+    public var projectName: String {
+        mod.scope.project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+    }
+
+    public var title: String { #"Trust mod "\#(manifest.name)" from \#(projectName)?"# }
+
+    /// "It can: add a tab, read files in this repo, receive agent data."
+    public var detail: String { manifest.capabilitySummary }
+}
+
+/// Runs linkC mods: finds the folders, checks `mod.json` and trust, runs each mod's `index.ts` in a
+/// `JSContext` of its own in one `JSVirtualMachine`, hands them events, runs their commands, reloads them
+/// when their files change, and turns off, loudly, any that fail or run too long.
+///
+/// What a mod can do is a list of capabilities (`ModCapability`) building its `$`; what a mod has
+/// registered is one table per mod (`ModRegistrations`); permissions are checked in `ModAPI.define`.
+@MainActor
+@Observable
+public final class ModHost {
+    @MainActor
+    public struct Configuration {
+        /// The 250 ms of the spec.
+        public nonisolated static let defaultTimeLimit: TimeInterval = 0.25
+
+        public var userModsDirectory: URL
+        /// Where `$.store` keeps its files.
+        public var storeDirectory: URL
+        public var trust: ModTrustStore
+        public var transformer: ModTransformer
+        public var clock: any Clock<Duration>
+        /// How long after the last change to a mod's files it reloads.
+        public var reloadDelay: Duration
+        /// How long one entry into a mod's JavaScript may take.
+        public var timeLimit: TimeInterval
+        public var builtInShortcuts: Set<ModShortcut>
+        /// Starts watching a folder tree; `onChange` may run on any thread.
+        public var watch: @MainActor (_ root: URL, _ onChange: @escaping @Sendable () -> Void) throws -> any ModFolderWatching
+        /// Asks the user about a repo mod. True: trust it.
+        public var askTrust: @MainActor (ModTrustRequest) async -> Bool
+        /// Shows a message: a mod's `$.toast`, or a failure.
+        public var toast: @MainActor (ModToast) -> Void
+
+        public init(
+            userModsDirectory: URL, storeDirectory: URL, trust: ModTrustStore, transformer: ModTransformer,
+            clock: any Clock<Duration> = ContinuousClock(), reloadDelay: Duration = .milliseconds(300),
+            timeLimit: TimeInterval = Configuration.defaultTimeLimit, builtInShortcuts: Set<ModShortcut> = ModShortcut.builtIn,
+            watch: @escaping @MainActor (URL, @escaping @Sendable () -> Void) throws -> any ModFolderWatching = {
+                try FSEventsFolderWatcher(directory: $0, onChange: $1)
+            },
+            askTrust: @escaping @MainActor (ModTrustRequest) async -> Bool,
+            toast: @escaping @MainActor (ModToast) -> Void
+        ) {
+            self.userModsDirectory = userModsDirectory
+            self.storeDirectory = storeDirectory
+            self.trust = trust
+            self.transformer = transformer
+            self.clock = clock
+            self.reloadDelay = reloadDelay
+            self.timeLimit = timeLimit
+            self.builtInShortcuts = builtInShortcuts
+            self.watch = watch
+            self.askTrust = askTrust
+            self.toast = toast
+        }
+    }
+
+    private struct Entry {
+        var candidate: ModCandidate
+        var state: ModState
+        var runtime: ModRuntime?
+        var lastError: ModFailure?
+    }
+
+    /// Every mod found, user mods first, then repo mods by project and name.
+    public private(set) var mods: [ModStatus] = []
+
+    @ObservationIgnored private let configuration: Configuration
+    @ObservationIgnored private let machine: ModMachine
+    @ObservationIgnored private let capabilities: [any ModCapability]
+    @ObservationIgnored private var entries: [ModID: Entry] = [:]
+    @ObservationIgnored private var projects: [String] = []
+    @ObservationIgnored private var watchers: [String: any ModFolderWatching] = [:]
+    @ObservationIgnored private var unwatchable: Set<String> = []
+    @ObservationIgnored private var syncing = false
+    @ObservationIgnored private var syncRequested = false
+    /// The reload waiting out its delay, or running: tests wait on it.
+    @ObservationIgnored private(set) var pendingSync: Task<Void, Never>?
+
+    /// Fails when this macOS cannot time-limit JavaScript, or Sucrase cannot start: no mod runs then, and
+    /// the app says why.
+    public init(configuration: Configuration) throws {
+        self.configuration = configuration
+        machine = try ModMachine(timeLimit: configuration.timeLimit)
+        capabilities = [ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability()]
+    }
+
+    // MARK: - Finding and loading
+
+    /// Reads every folder and starts watching them. `projects` are the project folders whose repo mods
+    /// load.
+    public func start(projects: [String]) async {
+        self.projects = Self.canonical(projects)
+        await sync()
+    }
+
+    /// The project list changed: repo mods of projects that left unload, those of new ones load.
+    public func setProjects(_ projects: [String]) async {
+        let canonical = Self.canonical(projects)
+        guard canonical != self.projects else { return }
+        self.projects = canonical
+        await sync()
+    }
+
+    /// Looks at every mod folder again: new mods load, gone ones unload, changed ones reload.
+    public func rescan() async {
+        await sync()
+    }
+
+    private static func canonical(_ paths: [String]) -> [String] {
+        var seen: Set<String> = []
+        return paths.map(ProjectPath.canonical).filter { seen.insert($0).inserted }
+    }
+
+    /// One pass: bring the loaded mods in line with the folders. Overlapping calls fold into one more pass.
+    private func sync() async {
+        if syncing {
+            syncRequested = true
+            return
+        }
+        syncing = true
+        defer { syncing = false }
+        repeat {
+            syncRequested = false
+            let found = ModLoader.discover(userMods: configuration.userModsDirectory, projects: projects)
+            let foundIDs = Set(found.map(\.id))
+            for id in entries.keys where !foundIDs.contains(id) {
+                teardown(id)
+                entries[id] = nil
+            }
+            for candidate in found.sorted(by: Self.loadsBefore) {
+                if let entry = entries[candidate.id], entry.candidate.fingerprint == candidate.fingerprint { continue }
+                await load(candidate, afterEnding: teardown(candidate.id))
+            }
+            rewatch()
+            publish()
+        } while syncRequested
+    }
+
+    /// The order mods load in: user mods, then repo mods by project, each by name, so a shortcut clash is
+    /// always settled the same way.
+    private static func loadsBefore(_ lhs: ModCandidate, _ rhs: ModCandidate) -> Bool {
+        func key(_ candidate: ModCandidate) -> (Int, String, String) {
+            (candidate.id.scope == .user ? 0 : 1, candidate.id.scope.project ?? "", candidate.id.name)
+        }
+        return key(lhs) < key(rhs)
+    }
+
+    /// `ending` is what the mod's last run said on its way out, kept as its last error.
+    private func load(_ candidate: ModCandidate, afterEnding ending: ModFailure? = nil) async {
+        let id = candidate.id
+        entries[id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: ending)
+        let manifest: ModManifest
+        switch candidate.manifest {
+        case .failure(let failure):
+            fail(id, failure)
+            return
+        case .success(let found):
+            manifest = found
+        }
+        guard !configuration.trust.isTurnedOff(id) else { return }
+
+        if let project = id.scope.project {
+            switch configuration.trust.answer(for: manifest, in: project) {
+            case .trusted?:
+                break
+            case .declined?:
+                entries[id]?.state = .declined
+                publish()
+                return
+            case nil:
+                entries[id]?.state = .declined
+                publish()
+                let trusted = await configuration.askTrust(ModTrustRequest(mod: id, manifest: manifest))
+                configuration.trust.record(trusted ? .trusted : .declined, for: manifest, in: project)
+                guard trusted else { return }
+            }
+        }
+        start(id, manifest: manifest)
+    }
+
+    /// Builds a mod's runtime and runs its `register`. A failure turns the mod off.
+    private func start(_ id: ModID, manifest: ModManifest) {
+        guard let candidate = entries[id]?.candidate else { return }
+        let runtime = ModRuntime(
+            id: id, manifest: manifest, folder: candidate.folder, machine: machine, transformer: configuration.transformer,
+            store: ModStore(file: ModStore.file(in: configuration.storeDirectory, for: id)),
+            sinks: .init(
+                toast: { [weak self] in self?.configuration.toast($0) },
+                shortcutOwner: { [weak self] in self?.owner(of: $0) }))
+        do {
+            try runtime.start(capabilities: capabilities)
+        } catch {
+            runtime.dispose()
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
+            return
+        }
+        entries[id]?.runtime = runtime
+        entries[id]?.state = .on
+        publish()
+    }
+
+    /// Who uses `shortcut`: linkC, or a mod that is on.
+    private func owner(of shortcut: ModShortcut) -> String? {
+        if configuration.builtInShortcuts.contains(shortcut) { return "linkC" }
+        for entry in entries.values {
+            if let runtime = entry.runtime, runtime.commandInfos.contains(where: { $0.shortcut == shortcut }) {
+                return "mod \(runtime.name)"
+            }
+        }
+        return nil
+    }
+
+    /// Ends a mod that is running: its `unregister` is called (a mod that failed is not called again), then
+    /// every registration and its context are dropped. An `unregister` that throws is reported and
+    /// returned, and the teardown goes on.
+    @discardableResult
+    private func teardown(_ id: ModID) -> ModFailure? {
+        guard let runtime = entries[id]?.runtime else { return nil }
+        var failure: ModFailure?
+        do {
+            try runtime.unregister()
+        } catch {
+            let found = error as? ModFailure ?? ModFailure(message: "\(error)")
+            report(found, for: id)
+            failure = found
+        }
+        runtime.dispose()
+        entries[id]?.runtime = nil
+        return failure
+    }
+
+    // MARK: - Failing loud
+
+    /// Turns a mod off with its error: kept for Settings, logged, and shown as a toast.
+    private func fail(_ id: ModID, _ failure: ModFailure) {
+        entries[id]?.runtime?.dispose()
+        entries[id]?.runtime = nil
+        entries[id]?.state = .error
+        entries[id]?.lastError = failure
+        report(failure, for: id)
+        publish()
+    }
+
+    private func report(_ failure: ModFailure, for id: ModID) {
+        let text = failure.described(mod: id.name)
+        NSLog("[linkC] %@", text)
+        configuration.toast(ModToast(mod: id.name, text: text, tone: .error))
+    }
+
+    // MARK: - Turning mods on and off
+
+    /// The user's toggle. Off calls `unregister` and drops the mod; on loads it again (a repo mod that is
+    /// declined stays so: its button is "trust").
+    public func setEnabled(_ id: ModID, _ enabled: Bool) async {
+        guard let candidate = entries[id]?.candidate else { return }
+        configuration.trust.setTurnedOff(!enabled, id)
+        let ending = teardown(id)
+        if enabled {
+            await load(candidate, afterEnding: ending)
+        } else {
+            let kept = ending ?? entries[id]?.lastError
+            entries[id]?.state = .off
+            entries[id]?.lastError = kept
+        }
+        publish()
+    }
+
+    /// The user trusts a declined repo mod, in Settings > Mods.
+    public func trust(_ id: ModID) async {
+        guard let project = id.scope.project, let candidate = entries[id]?.candidate,
+              case .success(let manifest) = candidate.manifest else { return }
+        configuration.trust.record(.trusted, for: manifest, in: project)
+        configuration.trust.setTurnedOff(false, id)
+        await load(candidate, afterEnding: teardown(id))
+        publish()
+    }
+
+    // MARK: - Events and commands
+
+    /// Hands `event` to every mod that is on and may hear it: a user mod hears all, a repo mod only its own
+    /// project's. A mod whose handler fails or runs too long is turned off, and the rest still hear it.
+    public func deliver(_ event: ModEvent) {
+        for id in orderedIDs {
+            guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { continue }
+            if let project = id.scope.project, project != event.project { continue }
+            do {
+                try runtime.dispatch(event)
+            } catch {
+                fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
+            }
+        }
+    }
+
+    /// The commands on offer in `project`: every user mod's, and the repo mods' of that project. By title.
+    public func commands(for project: String?) -> [ModCommandInfo] {
+        let canonical = project.map(ProjectPath.canonical)
+        return orderedIDs
+            .compactMap { id -> [ModCommandInfo]? in
+                guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return nil }
+                if let owner = id.scope.project, owner != canonical { return nil }
+                return runtime.commandInfos
+            }
+            .flatMap { $0 }
+            .sorted { ($0.title.lowercased(), $0.mod.id, $0.id) < ($1.title.lowercased(), $1.mod.id, $1.id) }
+    }
+
+    /// The command whose shortcut is this key press, among those on offer in `project`.
+    public func command(forKeyCode keyCode: UInt16, modifiers: NSEvent.ModifierFlags, project: String?) -> ModCommandInfo? {
+        commands(for: project).first { $0.shortcut?.matches(modifiers: modifiers, keyCode: keyCode) == true }
+    }
+
+    /// Runs a command. A command that fails or runs too long turns its mod off.
+    public func run(_ command: ModCommandInfo) {
+        guard let entry = entries[command.mod], entry.state == .on, let runtime = entry.runtime else { return }
+        do {
+            try runtime.runCommand(command.id)
+        } catch {
+            fail(command.mod, error as? ModFailure ?? ModFailure(message: "\(error)"))
+        }
+    }
+
+    private var orderedIDs: [ModID] {
+        entries.values.map(\.candidate).sorted(by: Self.loadsBefore).map(\.id)
+    }
+
+    // MARK: - Hot reload
+
+    /// Watches the user mods folder and each project's mods folder that exists. A change waits out
+    /// `reloadDelay` after the last one, then looks at every folder again.
+    private func rewatch() {
+        var wanted: [URL] = []
+        if FileManager.default.fileExists(atPath: configuration.userModsDirectory.path) { wanted.append(configuration.userModsDirectory) }
+        for project in projects {
+            let directory = ModLoader.repoModsDirectory(of: project)
+            if FileManager.default.fileExists(atPath: directory.path) { wanted.append(directory) }
+        }
+        let wantedPaths = Set(wanted.map(\.path))
+        for (path, watcher) in watchers where !wantedPaths.contains(path) {
+            watcher.stop()
+            watchers[path] = nil
+        }
+        unwatchable.formIntersection(wantedPaths)
+        for root in wanted where watchers[root.path] == nil && !unwatchable.contains(root.path) {
+            do {
+                watchers[root.path] = try configuration.watch(root) { [weak self] in
+                    Task { @MainActor in self?.filesChanged() }
+                }
+            } catch {
+                unwatchable.insert(root.path)
+                let message = "mods: hot reload is off for \(root.path): \((error as? ModFailure)?.message ?? error.localizedDescription)"
+                NSLog("[linkC] %@", message)
+                configuration.toast(ModToast(mod: nil, text: message, tone: .error))
+            }
+        }
+    }
+
+    private func filesChanged() {
+        pendingSync?.cancel()
+        let clock = configuration.clock
+        let delay = configuration.reloadDelay
+        pendingSync = Task { [weak self] in
+            do { try await clock.sleep(for: delay) } catch { return }
+            await self?.sync()
+        }
+    }
+
+    /// Ends every mod, calling `unregister`, and stops watching.
+    public func stop() {
+        pendingSync?.cancel()
+        pendingSync = nil
+        for watcher in watchers.values { watcher.stop() }
+        watchers = [:]
+        for (id, entry) in entries {
+            guard let runtime = entry.runtime else { continue }
+            do { try runtime.unregister() } catch {
+                report(error as? ModFailure ?? ModFailure(message: "\(error)"), for: id)
+            }
+            runtime.dispose()
+        }
+        entries = [:]
+        publish()
+    }
+
+    // MARK: - Published state
+
+    private func publish() {
+        mods = orderedIDs.compactMap { id -> ModStatus? in
+            guard let entry = entries[id] else { return nil }
+            let manifest = try? entry.candidate.manifest.get()
+            return ModStatus(
+                id: id, state: entry.state, lastError: entry.lastError?.described(mod: id.name),
+                version: manifest?.version, description: manifest?.description, permissions: manifest?.permissions ?? [],
+                folder: entry.candidate.folder)
+        }
+    }
+}
