@@ -17,6 +17,7 @@ let package = Package(
         .target(
             name: "LinkCKit",
             dependencies: ["SwiftTerm"],
+            resources: [.process("Mods/Resources")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .executableTarget(
