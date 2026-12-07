@@ -325,7 +325,9 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         return (tracker, quiet)
     }
 
-    private func assertNothingKept(_ world: World, _ kept: (tracker: UsageTracker, quiet: Date)) {
+    private func assertNothingKept(
+        _ world: World, _ kept: (tracker: UsageTracker, quiet: Date), userInputIsKept: Bool = false
+    ) {
         let coordinator = world.coordinator
         XCTAssertNil(coordinator.lastInjectionAt["T1"])
         XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: "T1"), [])
@@ -333,7 +335,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertNil(coordinator.limitScans["T1"])
         XCTAssertNil(coordinator.limitHolds["T1"])
         XCTAssertNil(coordinator.limitHeldModelTasks["T1"])
-        XCTAssertNil(coordinator.remoteControl.lastUserInput["T1"])
+        XCTAssertEqual(coordinator.remoteControl.lastUserInput["T1"] != nil, userInputIsKept)
         XCTAssertNil(coordinator.screenUnchangedSince("T1"))
         XCTAssertNil(coordinator.sessionStatuses.status(for: "T1"))
         XCTAssertNil(kept.tracker.sessionTitle("T1"), "the usage tracker no longer follows it")
@@ -376,7 +378,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         coordinator.reconcileAdoptedTerminals()
 
         XCTAssertEqual(coordinator.store.session(id: "T1")?.agentKind, .codex, "the session carries on, retyped")
-        assertNothingKept(world, kept)
+        assertNothingKept(world, kept, userInputIsKept: true)  // the user's last key belongs to the terminal
     }
 
     /// `cleanup` and `unadopt` share one purge: a launched session's end still clears all of it.
@@ -693,6 +695,38 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         let notice = try XCTUnwrap(world.sink.deliveries.first, "the user is told the run failed")
         XCTAssertEqual(notice.title, "linkC: Remote Control did not turn on")
         XCTAssertTrue(notice.body.contains("the agent in that terminal ended"), notice.body)
+    }
+
+    /// Remote Control keeps off a terminal the user is typing in: their keys in an adopted session's terminal count
+    /// as they do in one linkC launched.
+    func testRemoteControlWaitsForTheUserToStopTypingInAnAdoptedTerminal() async throws {
+        let requests = OpenRequestStore(directory: tempDir.appendingPathComponent("rc-requests"))
+        let world = try makeWorld(shellPath: try pasteEnabledShell(), remoteControlRequests: requests)
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .claude)
+        terminal.terminalView.feed(text: ScreenFixture.terminalInput(spinnerSeconds: nil))
+        coordinator.remoteControl.runs[id] = RemoteControlRun(name: "work", startedAt: Date(), baseline: .nothing)
+
+        terminal.onUserInput?()
+        XCTAssertNotNil(coordinator.remoteControl.lastUserInput[id], "the key was noted")
+        coordinator.handleRemoteControl()
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing is typed within moments of the user's key")
+
+        // Moments later the user has stopped: it is typed.
+        coordinator.remoteControl.lastUserInput[id] = Date().addingTimeInterval(-RemoteControl.userQuiet - 1)
+        coordinator.handleRemoteControl()
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+    }
+
+    /// A key in a plain terminal is nobody's business: nothing is kept for a terminal with no session.
+    func testAKeyInATerminalWithNoSessionIsNotKept() throws {
+        let world = try makeWorld()
+        let shell = try world.shells.launch(cwd: world.folder)
+        let terminal = try XCTUnwrap(world.coordinator.terminals.session(id: shell.id))
+
+        terminal.onUserInput?()
+
+        XCTAssertTrue(world.coordinator.remoteControl.lastUserInput.isEmpty)
     }
 
     func testAnOpeningPromptIsNotTypedAtAShellAfterItsAgentEnded() async throws {

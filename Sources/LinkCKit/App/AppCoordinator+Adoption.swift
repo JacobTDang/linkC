@@ -31,7 +31,10 @@ extension AppCoordinator {
             // A new agent has none of the last one's injections, limit holds, watches or paste readiness.
             if let folder = store.session(id: retype.id)?.cwd { takeAgentOffBoard(of: retype.id, in: folder) }
             store.updateAgentKind(id: retype.id, to: retype.agent)
+            // The user's last key is the terminal's, not the agent's.
+            let lastKey = remoteControl.lastUserInput[retype.id]
             forgetState(of: retype.id)
+            remoteControl.lastUserInput[retype.id] = lastKey
             terminals.session(id: retype.id)?.restartPasteSettle()
         }
         let dropping = Set(plan.drop)
@@ -98,6 +101,13 @@ extension AppCoordinator {
             NSLog("[linkC] terminal adoption: could not take the agent of %@ (pid %d) off the board — %@",
                   sessionId, pid, String(describing: error))
         }
+    }
+
+    /// The user pressed a key in a terminal: Remote Control keeps off an adopted session's terminal until they
+    /// stop, as it does off one linkC launched.
+    func userTyped(inTerminal id: String) {
+        guard store.session(id: id)?.adoptedTerminal == true else { return }
+        remoteControl.lastUserInput[id] = now()
     }
 
     /// A shell's exit: its adopted session, if it has one, goes before the row reads as exited.

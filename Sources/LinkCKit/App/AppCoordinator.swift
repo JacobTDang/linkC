@@ -366,7 +366,10 @@ public final class AppCoordinator {
     /// The terminals the user opened. An agent running in one of them is a session here, under the terminal's
     /// own id, while it runs (`AppCoordinator+Adoption.swift`). Setting it makes a shell's exit end its session first.
     public weak var shells: ShellCoordinator? {
-        didSet { shells?.onExit = { [weak self] id in self?.shellExited(id) } }
+        didSet {
+            shells?.onExit = { [weak self] id in self?.shellExited(id) }
+            shells?.onUserInput = { [weak self] id in self?.userTyped(inTerminal: id) }
+        }
     }
     /// Per adopted session, how many ticks in a row its running terminal has shown no agent. Cleared when the
     /// agent is seen again or the session goes.

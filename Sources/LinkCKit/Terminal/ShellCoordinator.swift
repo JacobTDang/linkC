@@ -25,6 +25,10 @@ public final class ShellCoordinator {
     /// that made a session of the agent running in it ends that session first.
     @ObservationIgnored
     public var onExit: ((String) -> Void)?
+    /// Told the id of a terminal each time the user types into it (not for what linkC types): the coordinator
+    /// that made a session of the agent running in it keeps off the terminal while they do.
+    @ObservationIgnored
+    public var onUserInput: ((String) -> Void)?
     /// Ids whose folder read failed and was logged. Cleared on the next successful read, so a
     /// failure is logged once, not every second. Bookkeeping only — nothing observes it, and it
     /// must not invalidate `ShellCoordinator`'s observers on every tick.
@@ -73,6 +77,7 @@ public final class ShellCoordinator {
             // Stamp it restorable: the shell is dead, so a later run can offer it back.
             self?.manifest?.markEnded(id: id, at: Date())
         }
+        terminal.onUserInput = { [weak self] in self?.onUserInput?(id) }
         do {
             try terminal.start(
                 executable: shell,
