@@ -29,15 +29,42 @@ public final class ModTrustStore {
 
     private var stored = Stored()
     private let defaults: UserDefaults
+    private let now: () -> Date
 
-    public init(defaults: UserDefaults = .standard) {
+    /// Why the saved answers could not be read, until `setAsideUnreadable()` is called: the data is left
+    /// where it is, nothing is written over it, and the host runs no mod, since it cannot tell which ones
+    /// the user turned off or trusted.
+    public private(set) var unreadable: String?
+
+    public init(defaults: UserDefaults = .standard, now: @escaping () -> Date = { Date() }) {
         self.defaults = defaults
+        self.now = now
         guard let data = defaults.data(forKey: Self.key) else { return }
         do {
             stored = try JSONDecoder().decode(Stored.self, from: data)
         } catch {
-            NSLog("[linkC] mod trust state is unreadable, starting fresh — %@", String(describing: error))
+            unreadable = "the saved answers about mods cannot be read (\(error.localizedDescription))"
+            NSLog("[linkC] mod trust state is unreadable, mods stay off until it is reset — %@", String(describing: error))
         }
+    }
+
+    /// Moves the unreadable data to `modTrust.corrupt-<time>`, kept for the user to look at, and starts
+    /// with no answers. Returns the new name.
+    @discardableResult
+    public func setAsideUnreadable() throws -> String {
+        guard unreadable != nil, let data = defaults.data(forKey: Self.key) else {
+            throw ModFailure(message: "the saved answers about mods are fine: there is nothing to set aside")
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        let aside = "\(Self.key).corrupt-\(formatter.string(from: now()))"
+        defaults.set(data, forKey: aside)
+        defaults.removeObject(forKey: Self.key)
+        stored = Stored()
+        unreadable = nil
+        return aside
     }
 
     /// The answer for exactly this version and permission set of `manifest` in `project`, or nil when
@@ -62,6 +89,10 @@ public final class ModTrustStore {
     }
 
     private func save() {
+        guard unreadable == nil else {
+            NSLog("[linkC] mod trust state was not saved: the old data is unreadable and is not written over")
+            return
+        }
         do {
             defaults.set(try JSONEncoder().encode(stored), forKey: Self.key)
         } catch {

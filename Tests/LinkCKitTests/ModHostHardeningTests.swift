@@ -228,4 +228,42 @@ final class ModHostHardeningTests: XCTestCase {
         XCTAssertEqual(harness.asked.count, 0, "it was never asked about: there is no manifest to ask with")
         XCTAssertEqual(harness.toastTexts, [#"mod hostile-user: missing "version" (mod.json)"#], "a user mod's own mistake is still shown")
     }
+
+    // MARK: - Trust answers that cannot be read
+
+    func testNoModRunsWhileTheSavedTrustAnswersCannotBeRead() async throws {
+        harness.defaults.set(Data("this is not json".utf8), forKey: ModTrustStore.key)
+        try harness.writeMod("eager", index: "export function register($: LinkC): void { $.toast('ran') }")
+        try harness.writeMod("shipped", in: harness.repoMods(harness.projectA), index: "export function register($: LinkC): void { $.toast('ran') }")
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+
+        XCTAssertEqual(harness.said, [], "nothing ran, not even a user mod")
+        XCTAssertEqual(harness.asked.count, 0)
+        XCTAssertEqual(host.mods.map(\.state), [.off, .off])
+        XCTAssertTrue(status(host, "eager")?.lastError?.contains("cannot be read") == true, status(host, "eager")?.lastError ?? "")
+        let problem = try XCTUnwrap(host.trustProblem)
+        XCTAssertEqual(harness.toastTexts, ["mods are off: " + problem], "said once, loudly")
+        XCTAssertEqual(harness.toasts.first?.tone, .error)
+
+        await host.setEnabled(ModID(scope: .user, name: "eager"), true)
+        XCTAssertEqual(harness.said, [], "turning it on does not get around it")
+        XCTAssertEqual(harness.defaults.data(forKey: ModTrustStore.key), Data("this is not json".utf8), "and nothing was written over the old data")
+    }
+
+    func testResettingTheTrustAnswersKeepsTheOldOnesAndLoadsTheMods() async throws {
+        let garbage = Data("this is not json".utf8)
+        harness.defaults.set(garbage, forKey: ModTrustStore.key)
+        try harness.writeMod("eager", index: "export function register($: LinkC): void { $.toast('ran') }")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.said, [])
+
+        try await host.resetTrustData()
+
+        XCTAssertNil(host.trustProblem)
+        XCTAssertEqual(status(host, "eager")?.state, .on)
+        XCTAssertEqual(harness.said, ["ran"])
+        XCTAssertNil(harness.defaults.data(forKey: ModTrustStore.key))
+    }
 }

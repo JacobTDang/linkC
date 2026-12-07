@@ -96,11 +96,39 @@ final class ModTrustStoreTests: XCTestCase {
         XCTAssertFalse(ModTrustStore(defaults: defaults).isTurnedOff(user))
     }
 
-    func testUnreadableStoredStateIsLoggedAndStartsFresh() {
-        defaults.set(Data("not json".utf8), forKey: ModTrustStore.key)
+    // MARK: - Unreadable saved state
+
+    private let garbage = Data("this is not json".utf8)
+
+    func testStateThatCannotBeReadIsReportedAndLeftWhereItIs() {
+        defaults.set(garbage, forKey: ModTrustStore.key)
         let store = ModTrustStore(defaults: defaults)
-        XCTAssertNil(store.answer(for: manifest(), in: project))
+        XCTAssertNotNil(store.unreadable)
+        XCTAssertTrue(store.unreadable?.hasPrefix("the saved answers about mods cannot be read") == true, store.unreadable ?? "")
+
+        // Nothing may write over it while it is unresolved.
+        store.record(.trusted, for: manifest(), in: project)
+        store.setTurnedOff(true, ModID(scope: .user, name: "x"))
+        XCTAssertEqual(defaults.data(forKey: ModTrustStore.key), garbage)
+    }
+
+    func testSettingItAsideKeepsTheOldDataUnderANewName() throws {
+        defaults.set(garbage, forKey: ModTrustStore.key)
+        let moment = Date(timeIntervalSince1970: 1_800_000_000)
+        let store = ModTrustStore(defaults: defaults, now: { moment })
+
+        let aside = try store.setAsideUnreadable()
+
+        XCTAssertEqual(aside, "modTrust.corrupt-20270115T080000Z")
+        XCTAssertEqual(defaults.data(forKey: aside), garbage, "kept, not deleted")
+        XCTAssertNil(defaults.data(forKey: ModTrustStore.key))
+        XCTAssertNil(store.unreadable)
         store.record(.trusted, for: manifest(), in: project)
         XCTAssertEqual(ModTrustStore(defaults: defaults).answer(for: manifest(), in: project), .trusted)
+        XCTAssertEqual(defaults.data(forKey: aside), garbage, "and left alone after")
+    }
+
+    func testThereIsNothingToSetAsideWhenTheStateIsFine() {
+        XCTAssertThrowsError(try ModTrustStore(defaults: defaults).setAsideUnreadable())
     }
 }

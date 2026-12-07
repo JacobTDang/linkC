@@ -142,6 +142,8 @@ public final class ModHost {
 
     /// Every mod found, user mods first, then repo mods by project and name.
     public private(set) var mods: [ModStatus] = []
+    /// Set while no mod can run because the saved trust answers cannot be read; `resetTrustData()` ends it.
+    public private(set) var trustProblem: String?
 
     @ObservationIgnored private let configuration: Configuration
     @ObservationIgnored private let machine: ModMachine
@@ -150,6 +152,7 @@ public final class ModHost {
     @ObservationIgnored private var projects: [String] = []
     @ObservationIgnored private var watchers: [String: any ModFolderWatching] = [:]
     @ObservationIgnored private var unwatchable: Set<String> = []
+    @ObservationIgnored private var reportedTrustProblem: String?
     @ObservationIgnored private var toastLimiter = ModToastLimiter()
     @ObservationIgnored private var syncing = false
     @ObservationIgnored private var syncRequested = false
@@ -203,6 +206,12 @@ public final class ModHost {
             syncRequested = false
             let found = ModLoader.discover(userMods: configuration.userModsDirectory, projects: projects)
             let foundIDs = Set(found.map(\.id))
+            if let problem = configuration.trust.unreadable {
+                holdAll(found, because: problem)
+                rewatch()
+                publish()
+                continue
+            }
             for id in entries.keys where !foundIDs.contains(id) {
                 teardown(id)
                 entries[id] = nil
@@ -214,6 +223,25 @@ public final class ModHost {
             rewatch()
             publish()
         } while syncRequested
+    }
+
+    /// With the trust answers unreadable nothing runs: every mod is listed off with why, and the user is
+    /// told once.
+    private func holdAll(_ found: [ModCandidate], because problem: String) {
+        let failure = ModFailure(message: "turned off: \(problem), so no mod runs until they are reset in Settings > Mods")
+        for id in Array(entries.keys) where !found.contains(where: { $0.id == id }) {
+            teardown(id)
+            entries[id] = nil
+        }
+        for candidate in found {
+            teardown(candidate.id)
+            entries[candidate.id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: failure)
+        }
+        if reportedTrustProblem != problem {
+            reportedTrustProblem = problem
+            NSLog("[linkC] mods are off: %@", problem)
+            configuration.toast(ModToast(mod: nil, text: "mods are off: \(problem)", tone: .error))
+        }
     }
 
     /// The order mods load in: user mods, then repo mods by project, each by name, so a shortcut clash is
@@ -347,7 +375,7 @@ public final class ModHost {
     /// The user's toggle. Off calls `unregister` and drops the mod; on loads it again (a repo mod that is
     /// declined stays so: its button is "trust").
     public func setEnabled(_ id: ModID, _ enabled: Bool) async {
-        guard let candidate = entries[id]?.candidate else { return }
+        guard configuration.trust.unreadable == nil, let candidate = entries[id]?.candidate else { return }
         configuration.trust.setTurnedOff(!enabled, id)
         let ending = teardown(id)
         if enabled {
@@ -362,12 +390,22 @@ public final class ModHost {
 
     /// The user trusts a declined repo mod, in Settings > Mods.
     public func trust(_ id: ModID) async {
-        guard let project = id.scope.project, let candidate = entries[id]?.candidate,
+        guard configuration.trust.unreadable == nil, let project = id.scope.project, let candidate = entries[id]?.candidate,
               case .success(let manifest) = candidate.manifest else { return }
         configuration.trust.record(.trusted, for: manifest, in: project)
         configuration.trust.setTurnedOff(false, id)
         await load(candidate, afterEnding: teardown(id))
         publish()
+    }
+
+    /// Sets the unreadable trust answers aside (kept under a new name) and loads the mods with no answers:
+    /// repo mods ask again, and every mod is on.
+    public func resetTrustData() async throws {
+        try configuration.trust.setAsideUnreadable()
+        for id in Array(entries.keys) { teardown(id) }
+        entries = [:]
+        reportedTrustProblem = nil
+        await sync()
     }
 
     // MARK: - Events and commands
@@ -479,6 +517,7 @@ public final class ModHost {
     // MARK: - Published state
 
     private func publish() {
+        trustProblem = configuration.trust.unreadable
         mods = orderedIDs.compactMap { id -> ModStatus? in
             guard let entry = entries[id] else { return nil }
             let manifest = try? entry.candidate.manifest.get()
