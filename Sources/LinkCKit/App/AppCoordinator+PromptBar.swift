@@ -4,9 +4,13 @@ extension AppCoordinator {
     /// What the prompt bar reads and opens with. Routing reads what the MCP tool's auto-route reads,
     /// from linkC's own state: the agents linkC can launch, the folder's inbox limits, the same usage
     /// readers, and the sessions open in the folder. `readLists` defaults to the cache the coordinator
-    /// reads; `listFolder` to the OpenCode and Kilo listings the MCP tool runs.
+    /// reads; `listFolder` to the OpenCode and Kilo listings the MCP tool runs. `commands` and
+    /// `runCommand` are the mod commands a `>` prompt lists and runs: the app's `ModHost` is not the
+    /// coordinator's, so it hands them in.
     public func promptBarServices(
         folder: @escaping @MainActor () -> String?,
+        commands: @escaping @MainActor (String?) -> [ModCommandInfo] = { _ in [] },
+        runCommand: @escaping @MainActor (ModCommandInfo) -> Void = { _ in },
         readLists: @escaping @Sendable () throws -> [AgentKind: AgentModelList] = {
             try ModelListCache.applicationSupport.read()
         },
@@ -22,7 +26,9 @@ extension AppCoordinator {
             inputs: { self.promptBarRouteInputs(folder: $0) },
             readLists: readLists,
             listFolder: listFolder,
-            open: { try self.openRouted($0).id })
+            open: { try self.openRouted($0).id },
+            commands: commands,
+            runCommand: runCommand)
     }
 
     /// Where the prompt bar's routing reads in `folder`. The open sessions are read now, on the main actor;

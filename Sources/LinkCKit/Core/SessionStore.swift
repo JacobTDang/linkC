@@ -70,11 +70,24 @@ public struct ApplyOutcome: Sendable, Equatable {
     }
 }
 
+/// What happened to a session in the store.
+public enum SessionChange: Equatable, Sendable {
+    case created
+    /// Its state moved: the session handed over has the new one, this is the old one.
+    case state(from: SessionState)
+    case removed
+}
+
 /// The single source of truth for the UI. Observable; all access on the main actor.
 @MainActor
 @Observable
 public final class SessionStore {
     public private(set) var sessions: [Session] = []
+
+    /// Told of every session created or removed and every real change of state, with the session as it is
+    /// after (as it was, for a removal). The one place that sees all of them: `apply` and `updateState`
+    /// are both ways a state moves.
+    @ObservationIgnored public var onChange: ((Session, SessionChange) -> Void)?
 
     public init() {}
 
@@ -89,12 +102,17 @@ public final class SessionStore {
                         model: model, modelTier: modelTier, effort: effort, isWorker: isWorker,
                         adoptedTerminal: adoptedTerminal)
         sessions.append(s)
+        onChange?(s, .created)
         return s
     }
 
     public func session(id: String) -> Session? { sessions.first { $0.id == id } }
 
-    public func remove(id: String) { sessions.removeAll { $0.id == id } }
+    public func remove(id: String) {
+        guard let removed = session(id: id) else { return }
+        sessions.removeAll { $0.id == id }
+        onChange?(removed, .removed)
+    }
 
     /// Drop an adopted session whose agent has left its terminal. Touches nothing else: a launched
     /// session is closed through its own path, so one named here is refused. Returns whether it removed one;
@@ -134,6 +152,7 @@ public final class SessionStore {
             if SessionReducer.endsTurn(from: old, to: newState) {
                 sessions[idx].turnEndedAt = now
             }
+            onChange?(sessions[idx], .state(from: old))
         }
     }
 
@@ -168,8 +187,10 @@ public final class SessionStore {
             idx = sessions.firstIndex { $0.claudeSessionId == cid }
         }
         guard let i = idx else { return ApplyOutcome(session: nil, shouldConsiderNotifying: false) }
+        let old = sessions[i].state
         let (updated, entered) = SessionReducer.apply(event, to: sessions[i])
         sessions[i] = updated
+        if updated.state != old { onChange?(updated, .state(from: old)) }
         return ApplyOutcome(session: updated, shouldConsiderNotifying: entered)
     }
 }

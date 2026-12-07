@@ -281,6 +281,23 @@ struct SettingsScreen: View {
                         .padding(.horizontal, 4)
                         .padding(.top, 2)
                     }
+
+                    SectionHeader(title: "MODS").padding(.top, 6)
+                    Text(
+                        "A mod is a small TypeScript program that adds to linkC: commands, and reactions to "
+                            + "your sessions. User mods live in linkC's mods folder; a project can ship its own "
+                            + "in `.linkc/mods`, which run only once you trust them."
+                    )
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+                    HStack {
+                        QuietLink("Manage mods…") { model.open(.mods) }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.top, 2)
                 }
                 .readingColumn()
                 .padding(.horizontal, 12)

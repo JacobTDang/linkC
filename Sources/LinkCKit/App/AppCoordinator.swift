@@ -38,6 +38,11 @@ public final class AppCoordinator {
     }
 
     public let store = SessionStore()
+    /// Told each event linkC mods can hear: the sessions' changes (`store.onChange`), the usage limits
+    /// recorded and let go, and nothing else yet. The app hands them to its `ModHost`.
+    public var onModEvent: ((ModEvent) -> Void)?
+    /// Which limits the mods were told about, so a limit is `limit.hit` once and `limit.cleared` when it lapses.
+    var modLimits = ModLimitTracker()
     public let terminals: TerminalSessionManager
     /// Previous sessions that are no longer live — the sidebar's `+ new` > Restore earlier.
     /// Observable; the panel reacts to it the same way it reacts to the live session store.
@@ -479,6 +484,10 @@ public final class AppCoordinator {
             deliver: { [hookServer] body, reading in hookServer.acceptStatusLine(body: body, reading: reading) },
             report: { [sessionStatuses] sessionId, body in sessionStatuses.accept(sessionId: sessionId, body: body) })
         (self.eventStream, self.eventContinuation) = AsyncStream.makeStream(of: HookEvent.self)
+        store.onChange = { [weak self] session, change in
+            guard let event = ModEvents.session(session, change: change) else { return }
+            self?.onModEvent?(event)
+        }
         // Everything the manifest already holds is from a previous run — surface it as restorable.
         syncRestorables()
     }
@@ -853,6 +862,7 @@ public final class AppCoordinator {
         handleOpenRequests()
         typeOpeningPrompts()
         handleRemoteControl()
+        emitClearedModLimits(at: now())
         if let sharedBrowser { Task { await sharedBrowser.trackTabs() } }
         if panelVisible { await panelSweep?() }
     }

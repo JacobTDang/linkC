@@ -1,0 +1,394 @@
+import Foundation
+import JavaScriptCore
+
+/// A message a mod shows with `$.toast`, or that linkC shows about a mod.
+public struct ModToast: Equatable, Sendable {
+    /// The mod that raised it; nil for linkC's own word about mods in general.
+    public let mod: String?
+    public let text: String
+    public let tone: ModTone
+
+    public init(mod: String?, text: String, tone: ModTone) {
+        self.mod = mod
+        self.text = text
+        self.tone = tone
+    }
+}
+
+/// How a toast reads: the tones of the spec.
+public enum ModTone: String, CaseIterable, Sendable {
+    case primary, secondary, tertiary, attention, error, success
+}
+
+/// A command a mod added with `$.command.add`.
+public struct ModCommandInfo: Identifiable, Equatable, Sendable {
+    public let mod: ModID
+    public let id: String
+    public let title: String
+    public let shortcut: ModShortcut?
+
+    public init(mod: ModID, id: String, title: String, shortcut: ModShortcut?) {
+        self.mod = mod
+        self.id = id
+        self.title = title
+        self.shortcut = shortcut
+    }
+
+    /// Unique across mods: the same command id in two mods is two commands.
+    public var key: String { "\(mod.id)#\(id)" }
+}
+
+/// Everything one mod has registered: the table a reload drops, and the table later phases add to
+/// (tabs, sections, widgets, themes).
+struct ModRegistrations {
+    struct Listener {
+        let event: ModEventName
+        let handler: JSValue
+    }
+
+    struct Command {
+        let info: ModCommandInfo
+        let run: JSValue
+    }
+
+    var listeners: [Listener] = []
+    var commands: [Command] = []
+}
+
+/// An error a `$` call raises in the mod. Becomes a JavaScript `Error` at the call.
+struct ModAPIError: Error {
+    let message: String
+}
+
+/// One mod, running: its `JSContext`, its modules, its registrations and its `$`.
+///
+/// Every way into the mod's JavaScript (loading it, `register`, a handler, a command) goes through
+/// `enter`, which starts the machine's time limit, runs the work, and turns whatever JavaScript threw into
+/// a `ModFailure` that says where.
+@MainActor
+final class ModRuntime {
+    /// What a runtime tells the host that owns it.
+    struct Sinks {
+        let toast: (ModToast) -> Void
+        /// Who has `shortcut` already: "linkC", or "mod <name>". Nil when it is free.
+        let shortcutOwner: (ModShortcut) -> String?
+    }
+
+    static let entryFile = "index.ts"
+    /// The longest message of a failure kept, shown, or logged: a mod chooses what its errors say.
+    static let messageLimit = 300
+    static let fileLimit = 120
+    static let toastLimit = 200
+    static let titleLimit = 80
+
+    let id: ModID
+    let manifest: ModManifest
+    private let folder: URL
+    private let machine: ModMachine
+    private let transformer: ModTransformer
+    private let store: ModStore
+    private let sinks: Sinks
+    private(set) var context: JSContext?
+    private(set) var registrations = ModRegistrations()
+    private var modules: [String: JSValue] = [:]
+    private var registerFunction: JSValue?
+    private var unregisterFunction: JSValue?
+    private var parse: JSValue?
+    private var stringify: JSValue?
+    private var typeOf: JSValue?
+    private var running = 0
+
+    init(id: ModID, manifest: ModManifest, folder: URL, machine: ModMachine, transformer: ModTransformer,
+         store: ModStore, sinks: Sinks) {
+        self.id = id
+        self.manifest = manifest
+        self.folder = folder.resolvingSymlinksInPath()
+        self.machine = machine
+        self.transformer = transformer
+        self.store = store
+        self.sinks = sinks
+    }
+
+    var name: String { id.name }
+
+    var commandInfos: [ModCommandInfo] { registrations.commands.map(\.info) }
+
+    /// Whether the mod has a handler for `event`.
+    func listens(to event: ModEventName) -> Bool { registrations.listeners.contains { $0.event == event } }
+
+    /// Drops the context and everything registered: nothing of the mod can run any more.
+    func dispose() {
+        registrations = ModRegistrations()
+        modules = [:]
+        registerFunction = nil
+        unregisterFunction = nil
+        parse = nil
+        stringify = nil
+        typeOf = nil
+        context = nil
+    }
+
+    // MARK: - The mod's own entries
+
+    /// Loads `index.ts` and its imports, then calls `register($)` with a `$` built from `capabilities`.
+    func start(capabilities: [any ModCapability]) throws {
+        let context = machine.makeContext()
+        self.context = context
+        parse = context.evaluateScript("JSON.parse")
+        stringify = context.evaluateScript("JSON.stringify")
+        typeOf = context.evaluateScript("(function (value) { return typeof value })")
+        installConsole(in: context)
+        try enter {
+            guard let exports = loadModule(Self.entryFile) else { return }
+            guard let register = exports.forProperty("register"), isFunction(register) else {
+                throw ModFailure(message: "\(Self.entryFile) must export a function named register", file: Self.entryFile)
+            }
+            registerFunction = register
+            if let unregister = exports.forProperty("unregister"), !unregister.isUndefined {
+                guard isFunction(unregister) else {
+                    throw ModFailure(message: "unregister must be a function", file: Self.entryFile)
+                }
+                unregisterFunction = unregister
+            }
+            let api = ModAPI(runtime: self, root: JSValue(newObjectIn: context))
+            for capability in capabilities { capability.install(into: api) }
+            _ = register.call(withArguments: [api.root])
+        }
+    }
+
+    /// Calls the mod's `unregister`, when it has one.
+    func unregister() throws {
+        guard let unregisterFunction else { return }
+        try enter { _ = unregisterFunction.call(withArguments: []) }
+    }
+
+    /// Calls every handler the mod registered for `event`, each with its own copy of the payload.
+    func dispatch(_ event: ModEvent) throws {
+        for listener in registrations.listeners where listener.event == event.name {
+            try enter {
+                guard let payload = toJS(event.payload) else { return }
+                _ = listener.handler.call(withArguments: [payload])
+            }
+        }
+    }
+
+    /// Runs the command with this id.
+    func runCommand(_ commandID: String) throws {
+        guard let command = registrations.commands.first(where: { $0.info.id == commandID }) else { return }
+        try enter { _ = command.run.call(withArguments: []) }
+    }
+
+    // MARK: - Entering JavaScript
+
+    /// Runs `work` under the time limit. What JavaScript threw, a cut-off, or a `ModFailure` from the work
+    /// comes out as a thrown `ModFailure` carrying the file and line.
+    private func enter(_ work: () throws -> Void) throws {
+        guard let context else { throw ModFailure(message: "the mod is not running") }
+        // The time limit and the context's exception belong to the run in progress: a second entry would
+        // reset both under it. Refused, loudly, and the host turns the mod off.
+        guard running == 0 else {
+            throw ModFailure(message: "linkC called the mod again while it was still running a call (re-entry is refused)")
+        }
+        machine.beginRun()
+        context.exception = nil
+        running += 1
+        defer { running -= 1 }
+        do {
+            try work()
+        } catch {
+            _ = machine.endRun()
+            context.exception = nil
+            throw error
+        }
+        let cutOff = machine.endRun()
+        if let exception = context.exception {
+            context.exception = nil
+            throw failure(from: exception, cutOff: cutOff)
+        }
+    }
+
+    /// What a thrown value says went wrong, and where. An `Error` carries its file and line; so does an
+    /// error this runtime raised for another file. A value that is not an `Error` (`throw "x"`) says
+    /// nothing of where it came from, and no place is made up for it.
+    private func failure(from exception: JSValue, cutOff: ModMachine.CutOff?) -> ModFailure {
+        if let cutOff {
+            return ModFailure(
+                message: "ran longer than \(Int((machine.timeLimit * 1000).rounded())) ms and was stopped",
+                file: cutOff.file, line: cutOff.line)
+        }
+        func text(_ property: String) -> String? {
+            guard exception.isObject, let value = exception.forProperty(property), value.isString,
+                  let string = value.toString(), !string.isEmpty else { return nil }
+            return string
+        }
+        func number(_ property: String) -> Int? {
+            guard exception.isObject, let value = exception.forProperty(property), value.isNumber else { return nil }
+            return Int(value.toInt32())
+        }
+        let message = ModText.line(text("message") ?? exception.toString() ?? "unknown error", limit: Self.messageLimit)
+        // `modFile` and `modLine` are set on errors this runtime raised for a file other than the one running.
+        let file = (text("modFile") ?? text("sourceURL")).map { ModText.line($0.removingPercentEncoding ?? $0, limit: Self.fileLimit) }
+        let line = text("modFile") != nil ? number("modLine") : number("line")
+        return ModFailure(message: message, file: file, line: file == nil ? nil : line)
+    }
+
+    // MARK: - Modules
+
+    /// Evaluates the module at `path` (relative to the mod folder) once, and returns its `exports`; nil when
+    /// the module threw, leaving the exception in the context for the outermost `enter` to report.
+    private func loadModule(_ path: String) -> JSValue? {
+        if let cached = modules[path] { return cached.forProperty("exports") }
+        guard let context else { return nil }
+        let file = folder.appendingPathComponent(path)
+        guard ModFiles.contained(file, in: folder) != nil else {
+            raise(ModFailure(message: "\(path) is outside the mod folder (it is a link to somewhere else)", file: path), in: context)
+            return nil
+        }
+        let source: String
+        let code: String
+        do {
+            source = try String(contentsOf: file, encoding: .utf8)
+            code = try transformer.transform(source, file: path)
+        } catch let failure as ModFailure {
+            raise(failure, in: context)
+            return nil
+        } catch {
+            raise(ModFailure(message: "\(path) is unreadable: \(error.localizedDescription)", file: path), in: context)
+            return nil
+        }
+        // On one line with the code's first, so no line moves.
+        let wrapped = "(function (exports, require, module) {" + code + "\n})"
+        let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+        let function = context.evaluateScript(wrapped, withSourceURL: URL(string: encoded))
+        guard context.exception == nil, let function else { return nil }
+
+        let module = JSValue(newObjectIn: context)!
+        let exports = JSValue(newObjectIn: context)!
+        module.setValue(exports, forProperty: "exports")
+        modules[path] = module
+        let directory = (path as NSString).deletingLastPathComponent
+        _ = function.call(withArguments: [exports, makeRequire(from: directory, in: context), module])
+        guard context.exception == nil else { return nil }
+        return module.forProperty("exports")
+    }
+
+    /// `require` for a module in `directory`: relative files inside the mod folder, and nothing else.
+    private func makeRequire(from directory: String, in context: JSContext) -> JSValue {
+        let block: @convention(block) @MainActor (JSValue) -> Any? = { [weak self] specifier in
+            guard let self, let context = self.context else { return nil }
+            do {
+                let path = try self.resolve(specifier.isString ? specifier.toString() ?? "" : "", from: directory)
+                return self.loadModule(path)
+            } catch let failure as ModFailure {
+                self.raise(failure, in: context)
+                return nil
+            } catch {
+                self.raise(ModFailure(message: "\(error)"), in: context)
+                return nil
+            }
+        }
+        return JSValue(object: unsafeBitCast(block, to: AnyObject.self), in: context)
+    }
+
+    /// The path, relative to the mod folder, that `specifier` names from a module in `directory`. Only a
+    /// relative `.ts` file inside the folder can be imported: a symlink out of it is out.
+    private func resolve(_ specifier: String, from directory: String) throws -> String {
+        func refuse(_ why: String) -> ModFailure { ModFailure(message: #"import "\#(specifier)" refused: \#(why)"#) }
+        guard specifier.hasPrefix("./") || specifier.hasPrefix("../") else {
+            throw refuse("a mod can import only relative files inside its own folder")
+        }
+        let base = directory.isEmpty ? folder : folder.appendingPathComponent(directory)
+        let target = base.appendingPathComponent(specifier).standardizedFileURL
+        let candidates = specifier.hasSuffix(".ts") ? [target] : [
+            target.appendingPathExtension("ts"), target.appendingPathComponent("index.ts"),
+        ]
+        guard specifier.hasSuffix(".ts") || (specifier as NSString).pathExtension.isEmpty else {
+            throw refuse("only .ts files can be imported")
+        }
+        guard target.path.hasPrefix(folder.path + "/") else { throw refuse("it is outside the mod folder") }
+        for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path) {
+            guard ModFiles.contained(candidate, in: folder) != nil else { throw refuse("it is outside the mod folder") }
+            return String(candidate.path.dropFirst(folder.path.count + 1))
+        }
+        throw ModFailure(message: #"cannot find "\#(specifier)""#)
+    }
+
+    /// `console.log` and friends write to the system log, tagged with the mod.
+    private func installConsole(in context: JSContext) {
+        let console = JSValue(newObjectIn: context)!
+        for level in ["log", "info", "warn", "error", "debug"] {
+            let block: @convention(block) @MainActor () -> Void = { [name] in
+                let parts = (JSContext.currentArguments() as? [JSValue] ?? []).map { $0.toString() ?? "" }
+                NSLog("[linkC mod %@] %@: %@", name, level, parts.joined(separator: " "))
+            }
+            console.setValue(unsafeBitCast(block, to: AnyObject.self), forProperty: level)
+        }
+        context.setObject(console, forKeyedSubscript: "console" as NSString)
+    }
+
+    // MARK: - Helpers for `$`
+
+    /// Whether `value` is a function: `typeof`, so that `{ call: {} }` is not taken for one.
+    func isFunction(_ value: JSValue) -> Bool {
+        typeOf?.call(withArguments: [value])?.toString() == "function"
+    }
+
+    /// Throws `message` into the JavaScript that is running. Errors for a file other than the running
+    /// one carry the file and line, which `failure(from:)` prefers.
+    func raise(_ failure: ModFailure, in context: JSContext) {
+        let error = JSValue(newErrorFromMessage: failure.message, in: context)
+        if let file = failure.file {
+            error?.setValue(file, forProperty: "modFile")
+            if let line = failure.line { error?.setValue(line, forProperty: "modLine") }
+        }
+        context.exception = error
+    }
+
+    /// A permission check, for the one place `$` makes them.
+    func require(_ permission: ModPermission) throws {
+        guard manifest.permissions.contains(permission) else {
+            throw ModAPIError(message: #"permission "\#(permission.rawValue)" not declared in mod.json"#)
+        }
+    }
+
+    func toast(_ toast: ModToast) { sinks.toast(toast) }
+
+    func shortcutOwner(_ shortcut: ModShortcut) -> String? {
+        if registrations.commands.contains(where: { $0.info.shortcut == shortcut }) { return "mod \(name)" }
+        return sinks.shortcutOwner(shortcut)
+    }
+
+    func add(listener: ModRegistrations.Listener) { registrations.listeners.append(listener) }
+
+    func add(command: ModRegistrations.Command) { registrations.commands.append(command) }
+
+    func storeValue(_ key: String) throws -> JSValue? {
+        try store.get(key).flatMap(toJS)
+    }
+
+    func setStoreValue(_ key: String, _ value: JSONValue) throws {
+        try store.set(key, value)
+    }
+
+    func toJS(_ json: JSONValue) -> JSValue? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let parse, let data = try? encoder.encode(json), let text = String(data: data, encoding: .utf8) else { return nil }
+        return parse.call(withArguments: [text])
+    }
+
+    /// `value` as JSON, or a `ModAPIError` saying `call` was given something that is not.
+    func json(from value: JSValue, call: String) throws -> JSONValue {
+        guard let stringify, let context else { throw ModAPIError(message: "the mod is not running") }
+        let text = stringify.call(withArguments: [value])
+        if let exception = context.exception {
+            context.exception = nil
+            throw ModAPIError(message: "\(call): the value is not JSON (\(exception.forProperty("message")?.toString() ?? "unreadable"))")
+        }
+        guard let text, text.isString, let data = text.toString()?.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+            throw ModAPIError(message: "\(call): the value is not JSON")
+        }
+        return decoded
+    }
+}

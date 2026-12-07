@@ -1,0 +1,93 @@
+import AppKit
+import LinkCKit
+import Observation
+
+/// linkC mods in the app: the host, what it is told about, and how it speaks. The rules (trust, permissions,
+/// events, failing loud) are `ModHost`'s in LinkCKit; this wires them to linkC's windows and state.
+extension AppModel {
+    /// Builds the mod host and starts it. A host that cannot start (no JavaScript time limit on this macOS,
+    /// no Sucrase in the bundle) leaves mods off and says why, in the hint bar and in Settings > Mods.
+    func startMods(coordinator: AppCoordinator, support: URL) {
+        let host: ModHost
+        do {
+            let directory = ModLoader.defaultUserModsDirectory
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            host = try ModHost(configuration: .init(
+                userModsDirectory: directory,
+                storeDirectory: support.appendingPathComponent("mod-store", isDirectory: true),
+                trust: ModTrustStore(),
+                transformer: try .bundled(),
+                askTrust: { await ModTrustPrompt.ask($0) },
+                toast: { [weak self] in self?.show($0) }))
+        } catch {
+            let message = "mods are off: \(error.localizedDescription)"
+            NSLog("[linkC] %@", message)
+            modsError = message
+            surface(error: message)
+            return
+        }
+        modHost = host
+        coordinator.onModEvent = { [weak host] in host?.post($0) }
+        modShortcutKey.start(for: self)
+        trackModProjects()
+        let projects = modProjects
+        Task { await host.start(projects: projects) }
+    }
+
+    /// The projects whose repo mods load: every project the sidebar knows.
+    private var modProjects: [String] {
+        knownProjectPaths.union(sidebarState.projectOrder).sorted()
+    }
+
+    /// Hands mods the project list and `project.selected` as they change, and arms itself again, the way
+    /// `StatusPanelController.observeModel` does.
+    private func trackModProjects() {
+        withObservationTracking {
+            _ = modProjects
+            _ = currentProject
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.modProjectsChanged()
+                self?.trackModProjects()
+            }
+        }
+    }
+
+    private func modProjectsChanged() {
+        guard let host = modHost else { return }
+        let projects = modProjects
+        Task { await host.setProjects(projects) }
+        let selected = currentProject.map(ProjectPath.canonical)
+        guard let selected, selected != announcedModProject else { return }
+        announcedModProject = selected
+        host.post(ModEvents.projectSelected(selected))
+    }
+
+    /// A mod's `$.toast`, or a mod's failure. A failure takes the error strip, and a notification when the
+    /// panel is hidden and nobody would see it; any other toast shows in the hint bar in the mod's tone.
+    private func show(_ toast: ModToast) {
+        guard toast.tone != .error else {
+            surface(error: toast.text)
+            if !panelVisible { coordinator?.postLocalNotification(title: "linkC mod", body: toast.text) }
+            return
+        }
+        modToastTone = toast.tone
+        modToast.show(toast.text)
+    }
+}
+
+/// The question a repo mod asks before it runs for the first time.
+@MainActor
+enum ModTrustPrompt {
+    static func ask(_ request: ModTrustRequest) async -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = request.title
+        alert.informativeText = "Version \(request.manifest.version). \(request.detail)\n\n"
+            + "A repo mod is code the repo ships. linkC runs it only if you trust it."
+        alert.addButton(withTitle: "Trust")
+        alert.addButton(withTitle: "Don't trust")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}

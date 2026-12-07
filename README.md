@@ -88,8 +88,9 @@ it shows the agent, model and effort the router picks for it, and why: the same 
 (Shift-Tab to the previous one), Enter opens your own session of it in the project with the task as
 its opening prompt, and Esc clears the bar; Esc on an empty bar closes it. If Enter finds the pick
 changed, as when OpenCode's or Kilo's own CLI turns its model down and another agent is free,
-nothing opens yet: the bar shows the new pick and why, and a second Enter opens it. In an app tab's
-web page, ⌘K stays with the page.
+nothing opens yet: the bar shows the new pick and why, and a second Enter opens it. Start the bar with
+`>` to list mod commands instead: type to filter, Tab moves through them and Enter runs one. In an app
+tab's web page, ⌘K stays with the page.
 
 A terminal takes its name from its current folder — `~` at home, `Sources` after `cd Sources` —
 unless it's running a command like `docker logs`, in which case it keeps that name. An unfiled
@@ -357,6 +358,36 @@ you click **Start**, and if linkC stopped unexpectedly, the next launch stops wh
 still running. A tab that fails to start shows the reason and the app's last output lines.
 **Settings > Apps** adds apps available to every project.
 
+### Mods
+
+A linkC mod is a folder with a `mod.json` and an `index.ts` that adds to linkC. This is the first phase
+of the mod system: the runtime, with commands, events and storage. The tabs, panels and themes of the
+[design](docs/superpowers/specs/2026-12-06-linkc-mods-design.md) come in later phases.
+
+- **Where they live.** User mods go in `~/Library/Application Support/linkC/mods/<name>/` and run
+  everywhere. A project can ship its own in `.linkc/mods/<name>/`: those run only for that project, and
+  only after you trust them in a prompt that lists what the mod can do. A new version, or a changed
+  permission list, asks again.
+- **What a mod can do.** `register($)` receives `$`. `$.toast` shows a message in the hint bar, `$.store`
+  keeps JSON per mod, `$.events.on` hears `session.started`, `session.working`, `session.idle`,
+  `session.waiting`, `session.ended`, `limit.hit`, `limit.cleared` and `project.selected`, and
+  `$.command.add` adds a command to the prompt bar (type `>` in it) with an optional shortcut. A
+  permission in `mod.json` gates each of them.
+- **TypeScript.** Types are stripped on load. A mod can import only relative `.ts` files inside its own
+  folder; a link in the folder that leads out of it is refused for every file, `mod.json` and `index.ts`
+  included. A mod's `version` must look like `1.2.3`.
+- **Its words.** A `$.toast` message always starts with `mod <name>:`, is cut to one line, and a mod may
+  show three in ten seconds (the rest go to the log). `$.store.set` takes at most 256 KB per key and 1 MB
+  per mod. Events reach a mod one at a time, after the change that caused them has finished.
+- **Hot reload.** Saving a file in a mod's folder reloads that mod: its `unregister` runs, everything it
+  registered is dropped, and `register` runs again.
+- **Failing loud.** A mod that throws, fails to load, or runs for more than 250 ms in one call turns off,
+  shows `mod <name>: <message> (<file>:<line>)` as a message (for a cut-off, where the script had got to),
+  logs it, and keeps the error in **Settings > Mods**, where each mod also has a switch and a declined
+  repo mod a **Trust** button. If linkC cannot read its saved answers about mods, no mod runs until you set
+  them aside there; they are kept, not overwritten. A broken `mod.json` in a repo mod you have not trusted
+  is listed and logged, but never shown as a message.
+
 ### Notifications
 
 The menu-bar icon turns coral when a session is done or needs input. linkC sends a macOS
@@ -376,6 +407,7 @@ The sidebar's **≡ menu** opens these:
 - **Tool servers** — your Docker containers and Compose projects: start, stop, restart, and open
   their logs in a terminal.
 - **Terminals** — your plain shells, running or exited, with a preview of each.
+- **Mods** — the mods linkC found, with their state, last error and permissions, and a switch for each.
 - **Settings** — launch at login, the shared browser, the keyboard shortcut, which agents are on,
   per-tier models and effort, apps, and Discord webhooks.
 
@@ -524,6 +556,7 @@ swift test                                     # run the unit and integration te
 | `Sources/LinkCKit/Git` | The Git commands for verified tasks. |
 | `Sources/LinkCKit/Hooks` | Claude Code hooks: the event decoder, the local HTTP server and the settings composer. |
 | `Sources/LinkCKit/MCP` | The MCP protocol, the `linkc-multiplier` tools and their registration. |
+| `Sources/LinkCKit/Mods` | linkC mods: the host, loader, manifest, trust store, event mapping and the vendored TypeScript transform. |
 | `Sources/LinkCKit/Notify` | The focus rule and the notification delivery. |
 | `Sources/LinkCKit/Preferences` | App preferences, the panel display choice and the sidebar state. |
 | `Sources/LinkCKit/Shell` | The shell's logic: which columns fit, key hints, the attention list, the inspector's content and the status glyphs. |
@@ -534,7 +567,7 @@ swift test                                     # run the unit and integration te
 | `Sources/linkc/Board` | The Board canvas, its tools and the project tab strip. |
 | `Sources/linkc/Shell` | The shell's views: the sidebar and tab rows, the inspector and the hint bar. |
 | `Sources/linkc/TUI` | The shared terminal-style pieces: section headers, meters, key hints and the spinner. |
-| `Sources/linkc/Screens` | The Activity, Skills, MCP servers, Tool servers, Terminals and Settings screens. |
+| `Sources/linkc/Screens` | The Activity, Skills, MCP servers, Tool servers, Mods, Terminals and Settings screens. |
 | `Sources/linkc-mcp` | The `linkc-mcp` executable. |
 | `Tests/LinkCKitTests` | The unit and integration tests. |
 | `scripts` | The app icon renderer, the agent skill sync script and the ThreadSanitizer script. |

@@ -59,6 +59,10 @@ public struct PromptBarPreviewLine: View {
             Text(message).foregroundStyle(palette.error)
         case .opening(let message), .opened(let message):
             Text(message).foregroundStyle(palette.secondary)
+        case .command(let pick):
+            Text(verbatim: "→ ").foregroundStyle(palette.quiet)
+                + Text(verbatim: pick.command.title).foregroundStyle(palette.accent).fontWeight(.semibold)
+                + Text(verbatim: String(pick.text.dropFirst(2 + pick.command.title.count))).foregroundStyle(palette.quiet)
         }
     }
 
