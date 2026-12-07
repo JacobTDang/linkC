@@ -2673,12 +2673,30 @@ public final class MCPServer: Sendable {
     private func sessionLine(_ session: KnownProject.OpenSession, isCaller: Bool = false) -> String {
         var parts = ["session \(session.id)", session.agent, session.activity.rawValue]
         if let title = session.title, !title.isEmpty {
-            parts.append("\"" + title.split(whereSeparator: \.isNewline).joined(separator: " ") + "\"")
+            parts.append("\"" + Self.listedTitle(title) + "\"")
         }
         if let state = session.state { parts.append("state \(state)") }
         if session.adopted == true { parts.append("started in a terminal") }
         if isCaller { parts.append("this is you") }
         return "  " + parts.joined(separator: ", ")
+    }
+
+    /// The longest title `linkc_list_projects` shows, in characters.
+    static let listedTitleLimit = 60
+
+    /// A session's title as it is listed. A terminal sets its own, so what it holds is not trusted: double quotes
+    /// are dropped (they close the title's own), control, format and line characters become spaces, runs of
+    /// whitespace one space, and a long title is cut with an ellipsis.
+    static func listedTitle(_ title: String) -> String {
+        let blanked = String.UnicodeScalarView(title.unicodeScalars.compactMap { scalar -> Unicode.Scalar? in
+            if ["\"", "\u{201C}", "\u{201D}"].contains(scalar) { return nil }
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: return " "
+            default: return scalar
+            }
+        })
+        let words = String(blanked).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return words.count > listedTitleLimit ? String(words.prefix(listedTitleLimit - 1)) + "…" : words
     }
 
     /// Whether `args` names a task. An empty `task_id` names none, as it does for a message to this project.
