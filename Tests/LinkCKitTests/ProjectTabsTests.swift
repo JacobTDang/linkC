@@ -97,6 +97,16 @@ final class ProjectTabsTests: XCTestCase {
             [ProjectTabs.boardID("/p/linkc")], "filed elsewhere, it is not a tab of its folder's project")
     }
 
+    /// Closing the tab of an adopted terminal closes the terminal, whose shell the user owns: its button says so.
+    func testTheCloseButtonOfAnAdoptedTabSaysItClosesTheTerminal() {
+        let adopted = Session(id: "t1", cwd: "/p/linkc", title: "t", agentKind: .codex, adoptedTerminal: true)
+        let launched = Session(id: "l1", cwd: "/p/linkc", title: "l", agentKind: .codex)
+        let tabs = ProjectTabs.tabs(project: "/p/linkc", sessions: [adopted, launched], shells: [], titles: [:])
+        XCTAssertEqual(tabs.first { $0.id == "t1" }?.closeHelp, "Close this terminal")
+        XCTAssertEqual(tabs.first { $0.id == "l1" }?.closeHelp, "Stop this session")
+        XCTAssertEqual(ProjectTab(id: "s", kind: .split, title: "Split", isWorking: false).closeHelp, "Close the split")
+    }
+
     func testAnAdoptedTerminalIsOneTabAcrossItsAdoption() {
         // The same id is a terminal tab before the agent starts and the session's tab while it runs.
         let row = shell("t1", "/p/linkc")
