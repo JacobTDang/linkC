@@ -12,6 +12,8 @@ struct DictationReadout: Equatable {
 /// yet typed. Plain values only, so a render of it needs no app model.
 struct DictationBarView: View {
     let readout: DictationReadout
+    /// The words not yet typed follow the key hint. Off while an error shares the bar with the waveform.
+    var showsTranscript = true
 
     var body: some View {
         HStack(spacing: 0) {
@@ -19,7 +21,7 @@ struct DictationBarView: View {
             Text(" " + readout.waveform).foregroundStyle(Theme.ui).fixedSize()
             Text("  ⌥Q").foregroundStyle(Theme.textPrimary).fixedSize()
             Text(" stop").foregroundStyle(Theme.textTertiary).fixedSize()
-            if !readout.transcript.isEmpty {
+            if showsTranscript, !readout.transcript.isEmpty {
                 // The gap is its own text: head truncation takes the start of a text first, and would take the gap.
                 Text("  ").fixedSize()
                 Text(readout.transcript)
@@ -27,10 +29,10 @@ struct DictationBarView: View {
                     .lineLimit(1)
                     .truncationMode(.head)
             }
-            Spacer(minLength: 0)
+            if showsTranscript { Spacer(minLength: 0) }
         }
         .font(Theme.mono())
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: showsTranscript ? .infinity : nil, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Dictating. Press Option Q to stop.")
     }

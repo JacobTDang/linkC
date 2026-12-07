@@ -3,14 +3,14 @@ import SwiftUI
 
 /// The bottom bar: what has focus, linkC's keys for it, and on the right what is working, what needs
 /// you, and the inspector's toggle. An error takes the hints' place for a few seconds, or until `×`. While
-/// dictation listens the left side is its waveform instead.
+/// dictation listens the left side is its waveform instead, and an error sits beside it rather than over it.
 struct HintBarView: View {
     let badge: FocusBadge
     let hints: [KeyHint]
     let working: Int
     let needsYou: Int
     let error: String?
-    /// Set while dictation listens: the bar's left side is the waveform, until an error takes its place.
+    /// Set while dictation listens: the bar's left side is the waveform, in place of the badge and the hints.
     let dictation: DictationReadout?
     let inspectorShown: Bool
     let onToggleInspector: () -> Void
@@ -18,27 +18,28 @@ struct HintBarView: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            if let dictation, error == nil {
-                DictationBarView(readout: dictation)
+            if let dictation {
+                // The microphone is live: the bar that says so stays, and an error sits beside it.
+                DictationBarView(readout: dictation, showsTranscript: error == nil)
             } else {
                 TUIBadge(text: badge.rawValue)
-                if let error {
-                    Text("× " + error)
-                        .foregroundStyle(Theme.error)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                    TUITextButton(label: "×", help: "Dismiss", action: onDismissError)
-                    Spacer(minLength: 8)
-                } else {
-                    GeometryReader { geometry in
-                        HStack(spacing: Theme.cellWidth * 2) {
-                            ForEach(KeyHints.fitting(hints, columns: Int(geometry.size.width / Theme.cellWidth))) {
-                                TUIKeyHintView(hint: $0)
-                            }
+            }
+            if let error {
+                Text("× " + error)
+                    .foregroundStyle(Theme.error)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                TUITextButton(label: "×", help: "Dismiss", action: onDismissError)
+                Spacer(minLength: 8)
+            } else if dictation == nil {
+                GeometryReader { geometry in
+                    HStack(spacing: Theme.cellWidth * 2) {
+                        ForEach(KeyHints.fitting(hints, columns: Int(geometry.size.width / Theme.cellWidth))) {
+                            TUIKeyHintView(hint: $0)
                         }
-                        .frame(maxHeight: .infinity, alignment: .center)
                     }
+                    .frame(maxHeight: .infinity, alignment: .center)
                 }
             }
             if working > 0 {

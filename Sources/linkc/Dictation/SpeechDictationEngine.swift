@@ -4,15 +4,20 @@ import LinkCKit
 import Speech
 
 /// The real dictation engine: the microphone through `AVAudioEngine` into an on-device `SFSpeechRecognizer`. It is
-/// only wiring. What is typed and when is `DictationController`'s, and the rules for levels and pauses are
-/// `LevelMeter`'s and `PauseDetector`'s, so the tests stand in a fake engine for this one.
+/// only wiring. What is typed and when is `DictationController`'s, the order and display of the recognizer's
+/// results is `RecognitionMux`'s, the rules for levels and pauses are `LevelMeter`'s and `PauseDetector`'s, and
+/// the tap is `AudioTap`'s, so the tests stand in a fake engine for this one.
 ///
 /// A recognizer settles its words only when its audio ends. This ends the audio at each pause in the speech
 /// and starts the next stretch on a fresh request, so each stretch comes back as a `final` while the user is
 /// still talking.
+///
+/// Every block a system framework calls back on its own thread is formed in a function that belongs to no actor
+/// (or is `@Sendable`), never inline in a main-actor method: such a block would inherit the main actor, and
+/// Swift 6 traps when it runs elsewhere.
 @MainActor
 final class SpeechDictationEngine: DictationEngine {
-    /// How long `stop()` waits for the last results before it ends anyway.
+    /// How long `stop()` waits for the last results before it gives up on them.
     private static let stopDeadline: Duration = .seconds(2)
 
     /// `kAFAssistantErrorDomain` code 1110: the recognizer heard no speech in a stretch. The normal end of one that
@@ -24,13 +29,13 @@ final class SpeechDictationEngine: DictationEngine {
         let audio = AVAudioEngine()
         let onEvent: @MainActor (DictationEvent) -> Void
         var request = SFSpeechAudioBufferRecognitionRequest()
-        var tasks: [SFSpeechRecognitionTask] = []
-        /// The tasks that have not yet delivered a final result or an error.
-        var live: Set<Int> = []
-        /// The number of the newest task. Audio goes to its request.
-        var newest = 0
+        /// The tasks still running, by number: one is dropped as soon as it has finished.
+        var tasks: [Int: SFSpeechRecognitionTask] = [:]
+        var mux = RecognitionMux()
         var pause = PauseDetector()
         var stopping = false
+        /// Whether the engine has already been restarted after the input device changed.
+        var restarted = false
         var deadline: Task<Void, Never>?
         /// Hears the microphone changing under the engine, as when AirPods connect.
         var inputChange: (any NSObjectProtocol)?
@@ -40,9 +45,6 @@ final class SpeechDictationEngine: DictationEngine {
             self.onEvent = onEvent
         }
     }
-
-    /// A microphone buffer on its way from the audio thread to the main actor.
-    private struct HeardBuffer: @unchecked Sendable { let buffer: AVAudioPCMBuffer }
 
     /// What the recognizer's error says, as plain values that can cross to the main actor.
     private struct RecognitionFailure: Sendable {
@@ -67,49 +69,45 @@ final class SpeechDictationEngine: DictationEngine {
         case .authorized: break
         case .notDetermined:
             try Self.requireUsageDescription("NSSpeechRecognitionUsageDescription")
-            let status = await withCheckedContinuation { (continuation: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
-                SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
-            }
-            guard status == .authorized else { return .denied(.speechRecognition) }
+            guard await Self.askForSpeechRecognition() == .authorized else { return .denied(.speechRecognition) }
         default: return .denied(.speechRecognition)
         }
         return .granted
     }
 
+    /// The speech prompt. The framework answers on its own queue, so the block is `@Sendable` and made outside the
+    /// main actor: formed inline here it would inherit the main actor and trap when called back.
+    private nonisolated static func askForSpeechRecognition() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in continuation.resume(returning: status) }
+        }
+    }
+
     func start(_ onEvent: @escaping @MainActor (DictationEvent) -> Void) throws {
         guard run == nil else { throw DictationError.engine("it is already listening") }
-        let locale = Locale.current
-        guard let recognizer = SFSpeechRecognizer(locale: locale) else {
-            throw DictationError.engine("speech recognition does not support \(locale.identifier)")
+        // The language the user prefers, not the region the Mac is set to.
+        guard let language = Locale.preferredLanguages.first else {
+            throw DictationError.engine("no preferred language is set in System Settings")
         }
-        guard recognizer.supportsOnDeviceRecognition else {
-            throw DictationError.onDeviceUnavailable(locale: locale.identifier)
+        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)) else {
+            throw DictationError.engine("speech recognition does not support \(language)")
         }
+        guard recognizer.supportsOnDeviceRecognition else { throw DictationError.onDeviceUnavailable(locale: language) }
         guard recognizer.isAvailable else { throw DictationError.engine("the speech recognizer is not available right now") }
 
         let run = Run(recognizer: recognizer, onEvent: onEvent)
-        let input = run.audio.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw DictationError.engine("there is no microphone input") }
-        guard format.commonFormat == .pcmFormatFloat32 else {
-            throw DictationError.engine("the microphone's audio format is not one dictation reads")
-        }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            let heard = HeardBuffer(buffer: buffer)
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.hear(heard.buffer, in: run) } }
-        }
+        try installTap(in: run)
         do {
             run.audio.prepare()
             try run.audio.start()
         } catch {
-            input.removeTap(onBus: 0)
+            run.audio.inputNode.removeTap(onBus: 0)
             throw DictationError.engine(error.localizedDescription)
         }
-        // The engine stops by itself when the input device changes and says nothing else: end the dictation loudly.
         run.inputChange = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: run.audio, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.fail(run, "the microphone changed; press \(DictationShortcut.label) to dictate again") }
+        ) { @Sendable [weak self] _ in
+            MainActor.assumeIsolated { self?.inputChanged(run) }
         }
         self.run = run
         beginTask(in: run)
@@ -118,6 +116,7 @@ final class SpeechDictationEngine: DictationEngine {
     func stop() {
         guard let run, !run.stopping else { return }
         run.stopping = true
+        run.mux.stop()
         run.audio.inputNode.removeTap(onBus: 0)
         run.audio.stop()
         run.request.endAudio()
@@ -127,11 +126,22 @@ final class SpeechDictationEngine: DictationEngine {
             } catch {
                 return // finished before the deadline
             }
-            self?.finish(run)
+            self?.deadlineReached(run)
         }
     }
 
     // MARK: - Listening
+
+    /// Taps the microphone, after checking it gives audio the recognizer can be fed.
+    private func installTap(in run: Run) throws {
+        let input = run.audio.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw DictationError.engine("there is no microphone input") }
+        guard format.commonFormat == .pcmFormatFloat32 else {
+            throw DictationError.engine("the microphone's audio format is not one dictation reads")
+        }
+        AudioTap.install(on: input, format: format) { [weak self] buffer in self?.hear(buffer, in: run) }
+    }
 
     /// Gives the next buffer to the newest request, reports its level, and cuts the audio at a pause.
     private func hear(_ buffer: AVAudioPCMBuffer, in run: Run) {
@@ -139,10 +149,13 @@ final class SpeechDictationEngine: DictationEngine {
         run.request.append(buffer)
         let rms = Self.rms(of: buffer)
         run.onEvent(.level(rms))
-        if run.pause.feed(rms: rms, at: ProcessInfo.processInfo.systemUptime) {
-            run.request.endAudio()
-            beginTask(in: run)
-        }
+        if run.pause.feed(rms: rms, at: ProcessInfo.processInfo.systemUptime) { cut(run) }
+    }
+
+    /// Ends the audio of the current request, which then settles, and starts the next one.
+    private func cut(_ run: Run) {
+        run.request.endAudio()
+        beginTask(in: run)
     }
 
     /// A new request and task, which the audio goes to from now on.
@@ -153,10 +166,15 @@ final class SpeechDictationEngine: DictationEngine {
         request.addsPunctuation = true
         request.taskHint = .dictation
         run.request = request
-        run.newest += 1
-        let number = run.newest
-        run.live.insert(number)
-        run.tasks.append(run.recognizer.recognitionTask(with: request) { [weak self] result, error in
+        let number = run.mux.begin()
+        run.tasks[number] = run.recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(for: number, in: run, of: self))
+    }
+
+    /// The recognizer's result block. It runs on the recognizer's queue, so it is made here and not inline in a
+    /// main-actor method, and hands plain values to the main actor.
+    private nonisolated static func resultHandler(for number: Int, in run: Run, of engine: SpeechDictationEngine)
+        -> @Sendable (SFSpeechRecognitionResult?, Error?) -> Void {
+        return { @Sendable [weak engine] result, error in
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal ?? false
             let failure = error.map { error -> RecognitionFailure in
@@ -164,50 +182,98 @@ final class SpeechDictationEngine: DictationEngine {
                 return RecognitionFailure(domain: nsError.domain, code: nsError.code, reason: error.localizedDescription)
             }
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.receive(text: text, isFinal: isFinal, failure: failure, task: number, in: run) }
+                MainActor.assumeIsolated {
+                    engine?.receive(text: text, isFinal: isFinal, failure: failure, task: number, in: run)
+                }
             }
-        })
+        }
     }
 
     private func receive(text: String?, isFinal: Bool, failure: RecognitionFailure?, task number: Int, in run: Run) {
         guard self.run === run else { return }
         if let failure {
-            guard (failure.domain, failure.code) == Self.noSpeech else { return fail(run, failure.reason) }
-            taskEnded(number, in: run)
+            guard (failure.domain, failure.code) == Self.noSpeech else { return giveUp(run, reason: failure.reason) }
+            NSLog("linkC: dictation: task %d heard no speech (%@ %d), which is a normal end", number, failure.domain, failure.code)
+            run.tasks[number] = nil
+            apply(run.mux.silent(task: number), in: run)
         } else if let text {
             if isFinal {
-                run.onEvent(.final(text))
-                taskEnded(number, in: run)
-            } else if number == run.newest {
-                // A stretch that was cut is settling: only its final result is of use now.
-                run.onEvent(.partial(text))
+                run.tasks[number] = nil
+                apply(run.mux.final(text, task: number), in: run)
+            } else {
+                apply(run.mux.partial(text, task: number), in: run)
             }
         }
     }
 
-    /// A task has nothing more to say. The newest one ending while listening starts another, since the user
-    /// may still be talking; while stopping, the last one ending is the end.
-    private func taskEnded(_ number: Int, in run: Run) {
-        run.live.remove(number)
-        if run.stopping {
-            if run.live.isEmpty { finish(run) }
-        } else if number == run.newest {
+    /// Sends on what the mux released, then keeps listening or ends, as the mux says.
+    private func apply(_ outputs: [RecognitionMux.Output], in run: Run) {
+        for output in outputs {
+            switch output {
+            case .partial(let text): run.onEvent(.partial(text))
+            case .final(let text): run.onEvent(.final(text))
+            }
+        }
+        if run.mux.isSettled {
+            finish(run)
+        } else if run.mux.needsTask {
+            // The user may still be talking.
             beginTask(in: run)
         }
     }
 
+    /// The input device changed (AirPods switching to the headset profile when the microphone starts, say), and
+    /// the engine stopped itself. Restart it once. The new input may have another format, and a request takes
+    /// one, so the words so far settle on the old request and the audio goes to a new one. A second change in the
+    /// same dictation, or a restart that fails, ends it loudly.
+    private func inputChanged(_ run: Run) {
+        guard self.run === run, !run.stopping else { return }
+        guard !run.restarted else {
+            return giveUp(run, reason: "the microphone changed again; press \(DictationShortcut.label) to dictate again")
+        }
+        run.restarted = true
+        NSLog("linkC: dictation: the audio input changed; restarting the engine")
+        run.audio.inputNode.removeTap(onBus: 0)
+        do {
+            try installTap(in: run)
+            run.audio.prepare()
+            try run.audio.start()
+        } catch {
+            return giveUp(run, reason: "the microphone changed and could not be restarted: \(error.localizedDescription)")
+        }
+        cut(run)
+    }
+
     // MARK: - Ending
 
+    /// Every task has released its words.
     private func finish(_ run: Run) {
         guard self.run === run else { return }
         release(run)
         run.onEvent(.ended)
     }
 
-    private func fail(_ run: Run, _ reason: String) {
+    /// The recognizer did not settle in time. With nothing unsettled that is only logged; with words
+    /// unsettled it is an error, and the words are typed as heard.
+    private func deadlineReached(_ run: Run) {
         guard self.run === run else { return }
+        NSLog("linkC: dictation: the recognizer did not settle within %@ of stopping", String(describing: Self.stopDeadline))
+        if run.mux.unsettledWords.isEmpty {
+            finish(run)
+        } else {
+            giveUp(run, reason: "the recognizer did not settle your last words in time")
+        }
+    }
+
+    /// Ends the dictation with an error. Words the recognizer had heard but not settled are not dropped: they go
+    /// out, in the order they were spoken, as they stood, and the error says so.
+    private func giveUp(_ run: Run, reason: String) {
+        guard self.run === run else { return }
+        let unsettled = run.mux.abandon()
         release(run)
-        run.onEvent(.failed(reason))
+        for words in unsettled { run.onEvent(.final(words)) }
+        let note = unsettled.isEmpty ? "" : " The last words were typed as heard, unsettled: “\(unsettled.joined(separator: " "))”."
+        run.onEvent(.failed(reason + note))
     }
 
     /// Lets go of the microphone and the recognizer. After this the run's results are ignored.
@@ -217,7 +283,8 @@ final class SpeechDictationEngine: DictationEngine {
         if let inputChange = run.inputChange { NotificationCenter.default.removeObserver(inputChange) }
         if !run.stopping { run.audio.inputNode.removeTap(onBus: 0) }
         run.audio.stop()
-        run.tasks.forEach { $0.cancel() }
+        run.tasks.values.forEach { $0.cancel() }
+        run.tasks = [:]
     }
 
     // MARK: - Helpers
