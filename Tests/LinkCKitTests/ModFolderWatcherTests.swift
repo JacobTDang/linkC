@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import LinkCKit
 
@@ -65,6 +66,24 @@ final class ModFolderWatcherTests: XCTestCase {
         try Data("{}".utf8).write(to: folder.appendingPathComponent(".linkc/mods/new/mod.json"))
         wait(for: [linkc], timeout: 10)
     }
+
+    func testNothingIsReportedOnceStopHasReturned() throws {
+        let modFolder = folder.appendingPathComponent("mod")
+        for round in 0..<10 {
+            let count = OSAllocatedUnfairLock(initialState: 0)
+            let watcher = try FSEventsFolderWatcher(directory: folder, filter: .mods(in: folder)) { count.withLock { $0 += 1 } }
+            let writing = DispatchQueue(label: "linkC.test-writer")
+            writing.async {
+                for index in 0..<40 { try? Data("\(round)".utf8).write(to: modFolder.appendingPathComponent("f\(index).ts")) }
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+            watcher.stop()
+            let atStop = count.withLock { $0 }
+            Thread.sleep(forTimeInterval: 0.15)
+            XCTAssertEqual(count.withLock { $0 }, atStop, "a callback ran after stop returned")
+            writing.sync {}
+        }
+    }
 }
 
 /// Which changed paths the host should look at: the rule the watcher and the host's fake share.
@@ -88,7 +107,11 @@ final class ModWatchFilterTests: XCTestCase {
 
     func testAProjectRootCaresOnlyAboutItsLinkcFolder() {
         XCTAssertTrue(project.isRelevant("/work/repo/.linkc"))
+        XCTAssertTrue(project.isRelevant("/work/repo/.linkc/mods"))
         XCTAssertTrue(project.isRelevant("/work/repo/.linkc/mods/new/mod.json"))
+        XCTAssertFalse(project.isRelevant("/work/repo/.linkc/inbox.json"), "linkC's own files in .linkc are written all the time")
+        XCTAssertFalse(project.isRelevant("/work/repo/.linkc/board/map.json"))
+        XCTAssertFalse(project.isRelevant("/work/repo/.linkc/modsy/x"))
         XCTAssertFalse(project.isRelevant("/work/repo/Sources/main.swift"))
         XCTAssertFalse(project.isRelevant("/work/repo/.linkcache/x"))
         XCTAssertFalse(project.isRelevant("/work/repo/.git/index"))

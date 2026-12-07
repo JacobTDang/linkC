@@ -12,7 +12,7 @@ public struct ModWatchFilter: Sendable {
     private enum Rule: Sendable {
         /// A folder of mod folders: anything in a mod, except what linkC itself or a tool writes there.
         case mods
-        /// A project folder, watched only to see its `.linkc` folder appear.
+        /// A project folder, watched only to see its `.linkc/mods` folder appear.
         case projectRoot
     }
 
@@ -24,7 +24,8 @@ public struct ModWatchFilter: Sendable {
     /// are not linkC mods' files.
     public static func mods(in folder: URL) -> ModWatchFilter { ModWatchFilter(root: folder.path, rule: .mods) }
 
-    /// A project folder that has no `.linkc/mods` yet: only the `.linkc` folder matters.
+    /// A project folder that has no `.linkc/mods` yet: only `.linkc` and what is in `.linkc/mods` matter.
+    /// The rest of `.linkc` (the inbox, the board) is written all the time.
     public static func projectRoot(_ folder: URL) -> ModWatchFilter { ModWatchFilter(root: folder.path, rule: .projectRoot) }
 
     public func isRelevant(_ path: String) -> Bool {
@@ -35,7 +36,7 @@ public struct ModWatchFilter: Sendable {
         case .mods:
             return !below.contains { $0.hasPrefix(".") || $0 == "node_modules" }
         case .projectRoot:
-            return below.first == ".linkc"
+            return below.first == ".linkc" && (below.count == 1 || below[1] == "mods")
         }
     }
 }
@@ -55,6 +56,9 @@ public final class FSEventsFolderWatcher: ModFolderWatching, @unchecked Sendable
     }
 
     private var stream: FSEventStreamRef?
+    /// The queue the stream calls back on. Ending the stream on it means no callback is running while the
+    /// stream, and the context it keeps alive, are let go.
+    private let queue = DispatchQueue(label: "linkC.mod-watcher")
 
     public init(directory: URL, filter: ModWatchFilter, onChange: @escaping @Sendable () -> Void) throws {
         let callback = Callback(filter: filter, onChange: onChange)
@@ -88,7 +92,7 @@ public final class FSEventsFolderWatcher: ModFolderWatching, @unchecked Sendable
             throw ModFailure(message: "can't watch \(directory.path)")
         }
         self.stream = stream
-        FSEventStreamSetDispatchQueue(stream, DispatchQueue(label: "linkC.mod-watcher"))
+        FSEventStreamSetDispatchQueue(stream, queue)
         guard FSEventStreamStart(stream) else {
             FSEventStreamInvalidate(stream)
             FSEventStreamRelease(stream)
@@ -97,12 +101,16 @@ public final class FSEventsFolderWatcher: ModFolderWatching, @unchecked Sendable
         }
     }
 
+    /// Ends the watch. When this returns no change will be reported any more. The watcher's own queue
+    /// only filters paths and hands off to the host, so waiting for it cannot stall.
     public func stop() {
         guard let stream else { return }
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
         self.stream = nil
+        queue.sync {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+        }
     }
 
     deinit { stop() }
