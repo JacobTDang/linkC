@@ -237,8 +237,8 @@ public final class AppCoordinator {
     /// Per session: the reroute `checkLimitsAndReroute` is holding back because the worker is busy.
     /// Cleared by `cleanup`.
     var limitHolds: [String: LimitHold] = [:]
-    /// The status-line reading, and the workspaces with a Claude session, that `clearRefutedClaudeLimits`
-    /// last cleared limits for: a reading is acted on once per set of workspaces, not once a tick.
+    /// The status-line reading, and the workspaces, that `clearRefutedClaudeLimits` last cleared limits
+    /// for: a reading is acted on once per set of workspaces, not once a tick.
     var claudeLimitSweep: (reading: Date, workspaces: Set<String>)?
     /// How long a reroute is held back for a worker that stays busy, from when the hold began. A
     /// worker whose state stays working, or whose screen keeps changing, must not keep its task
@@ -836,6 +836,8 @@ public final class AppCoordinator {
         relayWork.retain(only: watched)
         taskEvents.retain(only: watched)
         inboxWatcher?.watch(workspaces: watched)
+        // Before the sampling, so a session held in `.error` by a limit just cleared recovers in this pass.
+        clearRefutedClaudeLimits(in: watched)
         sampleAgentStates()
         refreshLiveDetails(liveSessions)
         // After the sampling, so the file holds the states it just settled.
@@ -1830,7 +1832,6 @@ public final class AppCoordinator {
     /// Periodically inspects all sessions to detect live agent kind and working/finished/idle state
     /// for non-Claude agents (AGY, Cursor, Codex, etc.) or sessions without hook events.
     public func sampleAgentStates() {
-        clearRefutedClaudeLimits()
         var activePaths: Set<String> = []
         for session in store.sessions where session.state != .ended {
             activePaths.insert(session.cwd)
