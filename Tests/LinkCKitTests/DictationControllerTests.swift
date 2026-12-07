@@ -48,12 +48,15 @@ private final class FakeDictationEngine: DictationEngine {
 @MainActor
 private final class TypedTextSink: DictationTextSink {
     private(set) var typed: [String] = []
+    private(set) var preview = ""
     var failure: Error?
 
     func insert(_ text: String) throws {
         if let failure { throw failure }
         typed.append(text)
     }
+
+    func showPreview(_ text: String) { preview = text }
 }
 
 /// ⌥Q dictation: the toggle and Esc state machine, what gets typed and when, and every way it can fail.
@@ -205,6 +208,31 @@ final class DictationControllerTests: XCTestCase {
     }
 
     // MARK: - What is typed
+
+    func testSpeechAppearsAtThePromptBeforeTheRecognizerFinishes() async {
+        await listen()
+        engine.emit(.partial("hello world"))
+        engine.emit(.partial("hello world again"))
+        XCTAssertEqual(sink.preview, "hello world again")
+        XCTAssertTrue(sink.typed.isEmpty)
+        engine.emit(.final("hello world again"))
+        XCTAssertEqual(sink.preview, "")
+        XCTAssertEqual(sink.typed, ["hello world again "])
+    }
+
+    func testPreviewClearsWhenTheEngineEndsOrFails() async {
+        await listen()
+        engine.emit(.partial("hello"))
+        engine.emit(.ended)
+        XCTAssertEqual(sink.preview, "")
+        XCTAssertEqual(sink.typed, ["hello "])
+
+        await listen()
+        engine.emit(.partial("again"))
+        engine.emit(.failed("stopped"))
+        XCTAssertEqual(sink.preview, "")
+        XCTAssertEqual(sink.typed, ["hello ", "again "])
+    }
 
     func testPartialResultsAreShownButNeverTyped() async {
         await listen()

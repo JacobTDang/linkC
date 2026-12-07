@@ -2,7 +2,7 @@ import AppKit
 import LinkCKit
 import SwiftUI
 
-/// The attention block, pinned under the column's title row: a box in the UI blue with a faint blue wash,
+/// The attention block, pinned above the column's footer: a box in the UI blue with a faint blue wash,
 /// the `attention` header with how many want you, and one `AttentionRow` each. Nothing at all while
 /// nothing does. The block, and each row in it, slides in from the right edge and back out; with Reduce
 /// Motion on it only fades. The box slides without fading, so it stays opaque over the tree moving under

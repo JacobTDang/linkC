@@ -8,7 +8,7 @@ struct DictationReadout: Equatable {
     let transcript: String
 }
 
-/// The left of the hint bar while dictation listens: `● REC`, the waveform, the key that stops it, and the words not
+/// The left of the hint bar while dictation listens: the waveform, the key that stops it, and the words not
 /// yet typed. Plain values only, so a render of it needs no app model.
 struct DictationBarView: View {
     let readout: DictationReadout
@@ -17,8 +17,7 @@ struct DictationBarView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Text("● REC").foregroundStyle(Theme.attention).fixedSize()
-            Text(" " + readout.waveform).foregroundStyle(Theme.ui).fixedSize()
+            Text(readout.waveform).foregroundStyle(Theme.ui).fixedSize()
             Text("  ⌥Q").foregroundStyle(Theme.textPrimary).fixedSize()
             Text(" stop").foregroundStyle(Theme.textTertiary).fixedSize()
             if showsTranscript, !readout.transcript.isEmpty {

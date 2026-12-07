@@ -51,6 +51,12 @@ public protocol DictationTextSink: AnyObject {
     /// Puts `text` into the prompt without submitting it. Throws `DictationError.noTarget` when nothing is
     /// focused and `DictationError.targetEnded` when what was focused has no process left.
     func insert(_ text: String) throws
+    /// Shows or clears provisional recognition at the prompt without sending it to the child.
+    func showPreview(_ text: String)
+}
+
+public extension DictationTextSink {
+    func showPreview(_ text: String) {}
 }
 
 /// Why dictation could not listen or type, in words for the hint bar.
