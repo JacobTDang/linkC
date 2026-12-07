@@ -73,15 +73,19 @@ public enum SidebarModel {
                 projectPathsList.append(path)
             }
         }
+        // Every filed terminal's project first, in launch order, so a terminal whose folder only a
+        // later terminal's filing makes a project still lists under it.
+        for shell in shells {
+            if let p = filed[shell.id].map(ProjectPath.canonical), seenPaths.insert(p).inserted {
+                projectPathsList.append(p)
+            }
+        }
         var projectTerminals: [String: [ShellRow]] = [:]
         var unfiled: [ShellRow] = []
 
         for shell in shells {
             if let p = TerminalFiling.project(forTerminal: shell.id, cwd: shell.cwd, filed: filed, projects: seenPaths) {
                 projectTerminals[p, default: []].append(shell)
-                if seenPaths.insert(p).inserted {
-                    projectPathsList.append(p)
-                }
             } else {
                 unfiled.append(shell)
             }

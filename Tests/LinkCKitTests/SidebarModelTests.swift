@@ -141,6 +141,20 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(projects.map(\.path), ["/p/e", "/p/a", "/p/c", "/p/d", "/p/b"])
     }
 
+    func testATerminalInAFolderThatOnlyALaterFiledTerminalMakesAProjectListsUnderIt() {
+        // s1 opened first in /p/game, and nothing filed it. s2, opened later, was filed under /p/game.
+        // With no session there, /p/game is a project only through s2's filing; s1 still belongs under it.
+        let s1 = ShellRow(id: "s1", cwd: "/p/game", title: "s1", state: .running)
+        let s2 = ShellRow(id: "s2", cwd: "/p/game", title: "s2", state: .running)
+
+        let out = SidebarModel.projects(
+            inputs: [], shells: [s1, s2], filed: ["s2": "/p/game"], order: [], expandOverrides: [:], selectedId: nil)
+
+        XCTAssertEqual(out.projects.map(\.path), ["/p/game"])
+        XCTAssertEqual(out.projects.first?.terminals.map(\.id), ["s1", "s2"])
+        XCTAssertTrue(out.unfiled.isEmpty)
+    }
+
     @MainActor
     func testATerminalThatChangesFolderFollowsTheFolderRuleUnlessFiled() {
         let store = ShellTerminalStore()
