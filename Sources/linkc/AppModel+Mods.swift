@@ -27,7 +27,7 @@ extension AppModel {
             return
         }
         modHost = host
-        coordinator.onModEvent = { [weak host] in host?.deliver($0) }
+        coordinator.onModEvent = { [weak host] in host?.post($0) }
         modShortcutKey.start(for: self)
         trackModProjects()
         let projects = modProjects
@@ -60,7 +60,7 @@ extension AppModel {
         let selected = currentProject.map(ProjectPath.canonical)
         guard let selected, selected != announcedModProject else { return }
         announcedModProject = selected
-        host.deliver(ModEvents.projectSelected(selected))
+        host.post(ModEvents.projectSelected(selected))
     }
 
     /// A mod's `$.toast`, or a mod's failure. A failure takes the error strip, and a notification when the

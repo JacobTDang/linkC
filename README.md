@@ -371,12 +371,20 @@ of the mod system: the runtime, with commands, events and storage. The tabs, pan
   `session.waiting`, `session.ended`, `limit.hit`, `limit.cleared` and `project.selected`, and
   `$.command.add` adds a command to the prompt bar (type `>` in it) with an optional shortcut. A
   permission in `mod.json` gates each of them.
-- **TypeScript.** Types are stripped on load. A mod can import only relative `.ts` files inside its own folder.
+- **TypeScript.** Types are stripped on load. A mod can import only relative `.ts` files inside its own
+  folder; a link in the folder that leads out of it is refused for every file, `mod.json` and `index.ts`
+  included. A mod's `version` must look like `1.2.3`.
+- **Its words.** A `$.toast` message always starts with `mod <name>:`, is cut to one line, and a mod may
+  show three in ten seconds (the rest go to the log). `$.store.set` takes at most 256 KB per key and 1 MB
+  per mod. Events reach a mod one at a time, after the change that caused them has finished.
 - **Hot reload.** Saving a file in a mod's folder reloads that mod: its `unregister` runs, everything it
   registered is dropped, and `register` runs again.
 - **Failing loud.** A mod that throws, fails to load, or runs for more than 250 ms in one call turns off,
-  shows `mod <name>: <message> (<file>:<line>)` as a message, logs it, and keeps the error in
-  **Settings > Mods**, where each mod also has a switch and a declined repo mod a **Trust** button.
+  shows `mod <name>: <message> (<file>:<line>)` as a message (for a cut-off, where the script had got to),
+  logs it, and keeps the error in **Settings > Mods**, where each mod also has a switch and a declined
+  repo mod a **Trust** button. If linkC cannot read its saved answers about mods, no mod runs until you set
+  them aside there; they are kept, not overwritten. A broken `mod.json` in a repo mod you have not trusted
+  is listed and logged, but never shown as a message.
 
 ### Notifications
 

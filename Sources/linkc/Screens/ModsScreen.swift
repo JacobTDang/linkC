@@ -26,6 +26,10 @@ struct ModsScreen: View {
             }
         }
 
+        if let problem = host.trustProblem {
+            TrustProblemBar(problem: problem, host: host)
+        }
+
         if host.mods.isEmpty {
             EmptyHint(
                 title: "No mods",
@@ -71,6 +75,40 @@ struct ModsScreen: View {
 
     private func revealMods() {
         NSWorkspace.shared.activateFileViewerSelecting([ModLoader.defaultUserModsDirectory])
+    }
+}
+
+/// Shown while no mod can run because the saved answers about mods cannot be read: why, and the one way
+/// out. The old data is kept under a new name, not deleted.
+private struct TrustProblemBar: View {
+    let problem: String
+    let host: ModHost
+
+    @State private var resetFailure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("× mods are off: " + problem)
+                .font(Theme.mono(Theme.smallSize))
+                .foregroundStyle(Theme.error)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                QuietLink("Set the old answers aside and start fresh") {
+                    Task {
+                        do { try await host.resetTrustData() } catch { resetFailure = error.localizedDescription }
+                    }
+                }
+                Spacer()
+            }
+            if let resetFailure {
+                Text("× " + resetFailure)
+                    .font(Theme.mono(Theme.smallSize))
+                    .foregroundStyle(Theme.error)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 }
 

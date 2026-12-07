@@ -49,6 +49,8 @@ final class ModHostHarness {
     let watchers = FakeWatchers()
     private(set) var toasts: [ModToast] = []
     private(set) var asked: [ModTrustRequest] = []
+    /// What the host wrote to the log.
+    private(set) var logged: [String] = []
     /// What the trust prompt answers.
     var trustAnswer = true
 
@@ -76,6 +78,7 @@ final class ModHostHarness {
             transformer: ModTransformer.bundled(),
             clock: clock,
             now: { [unowned self] in date },
+            log: { [unowned self] line in logged.append(line) },
             timeLimit: timeLimit,
             watch: { [watchers] root, filter, onChange in try watchers.make(root: root, filter: filter, onChange: onChange) },
             askTrust: { [unowned self] request in

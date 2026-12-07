@@ -325,4 +325,96 @@ final class ModHostHardeningTests: XCTestCase {
         await host.rescan()
         XCTAssertEqual(changes.value, 1)
     }
+
+    // MARK: - Events arrive later, one at a time
+
+    private func watcherMod(_ name: String, spin milliseconds: Int = 0) throws {
+        try harness.writeMod(name, permissions: ["events"], index: """
+        function wait(ms: number): void { const start = Date.now(); while (Date.now() - start < ms) {} }
+        export function register($: LinkC): void {
+          for (const name of ["session.started", "session.working", "session.waiting"] as const) {
+            $.events.on(name, () => { wait(\(milliseconds)); $.toast(name) })
+          }
+        }
+        """)
+    }
+
+    func testPostedEventsAreHeardInTheOrderTheyWerePosted() async throws {
+        try watcherMod("ordered")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.post(event(.sessionWaiting))
+        host.post(event(.sessionStarted))
+        host.post(event(.sessionWorking))
+        XCTAssertEqual(harness.said, [], "posting hands it over and returns: nothing ran yet")
+
+        await host.pendingDelivery?.value
+
+        XCTAssertEqual(harness.said, ["session.waiting", "session.started", "session.working"])
+    }
+
+    func testAHandlerCannotDelayTheCodeThatPostedTheEvent() async throws {
+        try watcherMod("slow", spin: 120)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+
+        let started = Date()
+        host.post(event(.sessionStarted))
+        host.post(event(.sessionWorking))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.05, "the 240 ms of handlers is not spent in post")
+
+        await host.pendingDelivery?.value
+        XCTAssertEqual(harness.said, ["session.started", "session.working"])
+    }
+
+    func testAnEventPostedByAHandlerWaitsItsTurnInsteadOfNesting() async throws {
+        try harness.writeMod("chain", permissions: ["events"], index: """
+        export function register($: LinkC): void {
+          $.events.on("session.started", () => $.toast("first"))
+          $.events.on("session.working", () => $.toast("second"))
+        }
+        """)
+        let second = event(.sessionWorking)
+        let host = try harness.makeHost(onToast: { host, toast in
+            if toast.text.hasSuffix("first") { host.post(second) }
+        })
+        await host.start(projects: [])
+
+        host.post(event(.sessionStarted))
+        await host.pendingDelivery?.value
+
+        XCTAssertEqual(harness.said, ["first", "second"])
+        XCTAssertEqual(status(host, "chain")?.state, .on, "no call was made inside another")
+    }
+
+    func testTheStoreCallbackOfTheCoordinatorIsNotHeldUpByAMod() async throws {
+        try watcherMod("slow", spin: 120)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let coordinator = AppCoordinator(workspaceDir: harness.root.appendingPathComponent("coordinator"))
+        defer { coordinator.shutdown() }
+        coordinator.onModEvent = { [weak host] in host?.post($0) }
+
+        let started = Date()
+        coordinator.store.create(cwd: harness.projectA, title: "t", id: "S1", agentKind: .codex)
+        coordinator.store.updateState(id: "S1", to: .working)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.05)
+
+        await host.pendingDelivery?.value
+        XCTAssertEqual(harness.said, ["session.started", "session.working"])
+    }
+
+    func testAHandlerThatTakesLongerThanFiftyMillisecondsIsLogged() async throws {
+        try watcherMod("sluggish", spin: 70)
+        try watcherMod("quick")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+
+        host.deliver(event(.sessionStarted))
+
+        let notes = harness.logged.filter { $0.contains("took") }
+        XCTAssertEqual(notes.count, 1, "\(harness.logged)")
+        XCTAssertTrue(notes[0].hasPrefix("mod sluggish: a session.started handler took "), notes[0])
+        XCTAssertTrue(notes[0].hasSuffix(" ms (a handler over 50 ms slows linkC down)"), notes[0])
+    }
 }

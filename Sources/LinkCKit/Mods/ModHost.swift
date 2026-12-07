@@ -95,6 +95,8 @@ public final class ModHost {
         public var clock: any Clock<Duration>
         /// The time now, for how often a mod may show a message.
         public var now: @MainActor () -> Date
+        /// Where the host notes what is worth a look but is not an error (a slow handler).
+        public var log: @MainActor (String) -> Void
         /// How long after the last change to a mod's files it reloads.
         public var reloadDelay: Duration
         /// How long one entry into a mod's JavaScript may take.
@@ -110,7 +112,7 @@ public final class ModHost {
         public init(
             userModsDirectory: URL, storeDirectory: URL, trust: ModTrustStore, transformer: ModTransformer,
             clock: any Clock<Duration> = ContinuousClock(), now: @escaping @MainActor () -> Date = { Date() },
-            reloadDelay: Duration = .milliseconds(300),
+            log: @escaping @MainActor (String) -> Void = { NSLog("[linkC] %@", $0) }, reloadDelay: Duration = .milliseconds(300),
             timeLimit: TimeInterval = Configuration.defaultTimeLimit, builtInShortcuts: Set<ModShortcut> = ModShortcut.builtIn,
             watch: @escaping @MainActor (URL, ModWatchFilter, @escaping @Sendable () -> Void) throws -> any ModFolderWatching = {
                 try FSEventsFolderWatcher(directory: $0, filter: $1, onChange: $2)
@@ -124,6 +126,7 @@ public final class ModHost {
             self.transformer = transformer
             self.clock = clock
             self.now = now
+            self.log = log
             self.reloadDelay = reloadDelay
             self.timeLimit = timeLimit
             self.builtInShortcuts = builtInShortcuts
@@ -152,6 +155,9 @@ public final class ModHost {
     @ObservationIgnored private var projects: [String] = []
     @ObservationIgnored private var watchers: [String: any ModFolderWatching] = [:]
     @ObservationIgnored private var unwatchable: Set<String> = []
+    @ObservationIgnored private var queue: [ModEvent] = []
+    /// The task emptying the event queue, while there is something in it: tests wait on it.
+    @ObservationIgnored private(set) var pendingDelivery: Task<Void, Never>?
     @ObservationIgnored private var reportedTrustProblem: String?
     @ObservationIgnored private var toastLimiter = ModToastLimiter()
     @ObservationIgnored private var syncing = false
@@ -410,18 +416,55 @@ public final class ModHost {
 
     // MARK: - Events and commands
 
+    /// The slowest a handler or command may be before the host says so in the log. Each runs on the main
+    /// thread, so linkC waits for it.
+    static let slowThreshold = Duration.milliseconds(50)
+
+    /// Hands `event` to the mods, after the caller's own work is done: the event waits in a queue that a
+    /// task on the main actor empties in order, one event at a time. A session changing state, or a hook
+    /// arriving, never waits for a mod's handler, and a handler cannot be called while another call into
+    /// its mod is still running.
+    public func post(_ event: ModEvent) {
+        queue.append(event)
+        guard pendingDelivery == nil else { return }
+        pendingDelivery = Task { [weak self] in await self?.drain() }
+    }
+
+    private func drain() async {
+        while !queue.isEmpty {
+            deliver(queue.removeFirst())
+            // Whatever else is waiting for the main actor goes between two events.
+            await Task.yield()
+        }
+        pendingDelivery = nil
+    }
+
     /// Hands `event` to every mod that is on and may hear it: a user mod hears all, a repo mod only its own
     /// project's. A mod whose handler fails or runs too long is turned off, and the rest still hear it.
-    public func deliver(_ event: ModEvent) {
+    func deliver(_ event: ModEvent) {
         for id in orderedIDs {
             guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { continue }
             if let project = id.scope.project, project != event.project { continue }
             do {
-                try runtime.dispatch(event)
+                try timed(id, "a \(event.name.rawValue) handler") { try runtime.dispatch(event) }
             } catch {
                 fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
             }
         }
+    }
+
+    /// Runs `body`, and notes it in the log when it took long enough to be felt.
+    private func timed(_ id: ModID, _ what: String, _ body: () throws -> Void) rethrows {
+        let clock = ContinuousClock()
+        let started = clock.now
+        defer {
+            let took = started.duration(to: clock.now)
+            if took > Self.slowThreshold {
+                let milliseconds = Int((Double(took.components.seconds) * 1000 + Double(took.components.attoseconds) / 1e15).rounded())
+                configuration.log("mod \(id.name): \(what) took \(milliseconds) ms (a handler over 50 ms slows linkC down)")
+            }
+        }
+        try body()
     }
 
     /// The commands on offer in `project`: every user mod's, and the repo mods' of that project. By title.
@@ -446,7 +489,7 @@ public final class ModHost {
     public func run(_ command: ModCommandInfo) {
         guard let entry = entries[command.mod], entry.state == .on, let runtime = entry.runtime else { return }
         do {
-            try runtime.runCommand(command.id)
+            try timed(command.mod, "the command \(command.id)") { try runtime.runCommand(command.id) }
         } catch {
             fail(command.mod, error as? ModFailure ?? ModFailure(message: "\(error)"))
         }
@@ -510,6 +553,9 @@ public final class ModHost {
     public func stop() {
         pendingSync?.cancel()
         pendingSync = nil
+        pendingDelivery?.cancel()
+        pendingDelivery = nil
+        queue = []
         for watcher in watchers.values { watcher.stop() }
         watchers = [:]
         for (id, entry) in entries {
