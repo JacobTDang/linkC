@@ -1,0 +1,102 @@
+import Foundation
+import JavaScriptCore
+
+/// Strips a mod's TypeScript with the vendored Sucrase (`Resources/sucrase.js`) and turns its
+/// `import`/`export` into CommonJS for the mod's own loader.
+///
+/// Sucrase runs in a context of its own, in a `JSVirtualMachine` of its own: no mod can reach it, and
+/// the mods' 250 ms limit, which belongs to their machine, never cuts a transform short. Sucrase keeps
+/// every line where it was, so a line in an error is a line in the mod's source.
+@MainActor
+public final class ModTransformer {
+    private let context: JSContext
+    private let transformFunction: JSValue
+
+    /// The marker the bundle's missing-file and broken-file failures start with.
+    nonisolated static let startFailure = "the TypeScript transform could not start"
+
+    public init(sucraseSource: String) throws {
+        guard let context = JSContext() else { throw ModFailure(message: "\(Self.startFailure): no JavaScript context") }
+        context.evaluateScript(sucraseSource, withSourceURL: URL(string: "sucrase.js"))
+        if let exception = context.exception {
+            throw ModFailure(message: "\(Self.startFailure): \(exception.toString() ?? "unknown error")")
+        }
+        guard let transform = context.objectForKeyedSubscript("sucrase")?.objectForKeyedSubscript("transform"),
+              transform.isObject else {
+            throw ModFailure(message: "\(Self.startFailure): the bundle does not define sucrase.transform")
+        }
+        self.context = context
+        transformFunction = transform
+    }
+
+    /// The transformer over the Sucrase this build of linkC ships.
+    public static func bundled() throws -> ModTransformer {
+        try ModTransformer(sucraseSource: ModResources.sucraseSource())
+    }
+
+    /// `source` as plain CommonJS JavaScript. `file` is the path inside the mod folder, for errors.
+    public func transform(_ source: String, file: String) throws -> String {
+        let options: [String: Any] = [
+            "transforms": ["typescript", "imports"],
+            // JavaScriptCore runs modern syntax as it is.
+            "disableESTransforms": true,
+            "filePath": file,
+        ]
+        let result = transformFunction.call(withArguments: [source, options])
+        if let exception = context.exception {
+            context.exception = nil
+            throw Self.failure(from: exception, file: file)
+        }
+        guard let code = result?.forProperty("code")?.toString(), result?.forProperty("code")?.isString == true else {
+            throw ModFailure(message: "the TypeScript transform returned no code", file: file)
+        }
+        return code
+    }
+
+    /// Sucrase's error: its message reads "Error transforming <file>: <what> (<line>:<column>)", and the
+    /// position is also in `loc`.
+    private static func failure(from exception: JSValue, file: String) -> ModFailure {
+        var message = exception.forProperty("message")?.toString() ?? exception.toString() ?? "unknown error"
+        let prefix = "Error transforming \(file): "
+        if message.hasPrefix(prefix) { message.removeFirst(prefix.count) }
+        var line: Int?
+        if let loc = exception.forProperty("loc"), loc.isObject, let found = loc.forProperty("line"), found.isNumber {
+            line = Int(found.toInt32())
+            if let open = message.range(of: " (", options: .backwards), message.hasSuffix(")") {
+                message.removeSubrange(open.lowerBound...)
+            }
+        }
+        return ModFailure(message: message, file: file, line: line)
+    }
+}
+
+/// Finds the files linkC ships beside its code.
+enum ModResources {
+    static let bundleName = "linkC_LinkCKit.bundle"
+
+    /// `sucrase.js` from the resource bundle SwiftPM builds for LinkCKit. In the app that bundle sits in
+    /// `Contents/Resources` (`build-app.sh` puts it there). It is looked for by hand because SwiftPM's
+    /// own `Bundle.module` checks only the app's root folder and the build machine's path, and
+    /// crashes when it finds neither.
+    static func sucraseSource() throws -> String {
+        var searched: [String] = []
+        var folders: [URL] = []
+        if let resources = Bundle.main.resourceURL { folders.append(resources) }
+        folders.append(Bundle.main.bundleURL)
+        #if DEBUG
+        // A test run, or `swift run`: the bundle sits beside the build products.
+        folders.append(Bundle.module.bundleURL.deletingLastPathComponent())
+        #endif
+        for folder in folders {
+            let file = folder.appendingPathComponent(bundleName).appendingPathComponent("sucrase.js")
+            searched.append(file.path)
+            guard FileManager.default.fileExists(atPath: file.path) else { continue }
+            do {
+                return try String(contentsOf: file, encoding: .utf8)
+            } catch {
+                throw ModFailure(message: "\(ModTransformer.startFailure): \(file.path) is unreadable: \(error.localizedDescription)")
+            }
+        }
+        throw ModFailure(message: "\(ModTransformer.startFailure): sucrase.js is not in the app (looked in \(searched.joined(separator: ", ")))")
+    }
+}
