@@ -1880,6 +1880,11 @@ extension AppCoordinator {
                 )
                 try inboxStore.extendLimit(agent: session.agentKind, until: expiry, pool: pool)
             }
+            // The limit as recorded, which may be one a moment ago that this match only found again.
+            if let live = try inboxStore.liveLimits(agent: session.agentKind).first(where: { $0.pool == pool }),
+               let event = modLimits.hit(agent: session.agentKind, pool: pool, project: session.cwd, resetsAt: live.cooldownExpiresAt) {
+                onModEvent?(event)
+            }
         } catch {
             NSLog("[linkC relay] checkLimitsAndReroute: record limit — %@", String(describing: error))
         }

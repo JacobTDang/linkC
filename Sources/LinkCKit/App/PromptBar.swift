@@ -57,6 +57,8 @@ public enum PromptBarLine: Equatable, Sendable {
     case opening(String)
     /// The session opened: "Opened Codex — implementation".
     case opened(String)
+    /// A `>` prompt: the mod command Enter would run.
+    case command(PromptBarCommandPick)
 
     /// The whole line, as its tooltip shows it.
     public var text: String {
@@ -64,8 +66,30 @@ public enum PromptBarLine: Equatable, Sendable {
         case .idle: return ""
         case .pick(let pick): return pick.text
         case .confirm(let pick): return "Enter again to open \(pick.choice) — \(pick.reason)"
+        case .command(let pick): return pick.text
         case .error(let message), .opening(let message), .opened(let message): return message
         }
+    }
+}
+
+/// The mod command a `>` prompt would run, and where it stands among the commands that match.
+public struct PromptBarCommandPick: Equatable, Sendable {
+    public let command: ModCommandInfo
+    /// 1-based.
+    public let position: Int
+    public let count: Int
+
+    public init(command: ModCommandInfo, position: Int, count: Int) {
+        self.command = command
+        self.position = position
+        self.count = count
+    }
+
+    /// The preview line: "→ Play a sound — session-sounds ⌥⇧P · 1/2, Tab for next".
+    public var text: String {
+        "→ \(command.title) — \(command.mod.name)"
+            + (command.shortcut.map { " \($0.label)" } ?? "")
+            + (count > 1 ? " · \(position)/\(count), Tab for next" : "")
     }
 }
 
@@ -104,6 +128,10 @@ public final class PromptBar {
         let listFolder: @Sendable (_ agent: AgentKind, _ folder: String) throws -> [String]
         /// Opens the session and returns its id.
         let open: @MainActor (PromptBarLaunch) throws -> String
+        /// The mod commands on offer in a project (nil: none on screen), for a `>` prompt.
+        var commands: @MainActor (_ project: String?) -> [ModCommandInfo] = { _ in [] }
+        /// Runs one of them.
+        var runCommand: @MainActor (ModCommandInfo) -> Void = { _ in }
     }
 
     public static let noProjectMessage = "Open a project first: the prompt bar opens its session in the project on screen."
@@ -135,6 +163,9 @@ public final class PromptBar {
     /// second Enter opens it. Any change drops it.
     @ObservationIgnored private var confirming: (pick: PromptBarPick, prompt: String, folder: String)?
 
+    /// The mod commands a `>` prompt matches, and which of them the line shows.
+    @ObservationIgnored private var commandMatches: [ModCommandInfo] = []
+    @ObservationIgnored private var commandIndex = 0
     @ObservationIgnored private let services: Services
     @ObservationIgnored private let clock: any Clock<Duration>
     @ObservationIgnored private let debounce: Duration
@@ -149,6 +180,12 @@ public final class PromptBar {
     /// router's own. Shift-Tab (`backward`) moves the other way.
     @discardableResult
     public func cycleAgent(backward: Bool = false) -> Task<Void, Never>? {
+        if commandQuery != nil {
+            guard commandMatches.count > 1 else { return nil }
+            commandIndex = (commandIndex + (backward ? commandMatches.count - 1 : 1)) % commandMatches.count
+            showCommands()
+            return Task {}
+        }
         guard !isOpening, !eligible.isEmpty else { return nil }
         let count = eligible.count
         let current = (override ?? routerChoice).flatMap(eligible.firstIndex(of:)) ?? (backward ? 0 : -1)
@@ -161,6 +198,11 @@ public final class PromptBar {
     @discardableResult
     public func projectChanged() -> Task<Void, Never>? {
         guard !isOpening else { return nil }
+        if commandQuery != nil {
+            commandIndex = 0
+            showCommands()
+            return nil
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             // What the last Enter opened or said was about the project left behind.
             reset()
@@ -187,6 +229,15 @@ public final class PromptBar {
     /// and why, and a second Enter opens it.
     @discardableResult
     public func submit() -> Task<Void, Never>? {
+        if commandQuery != nil {
+            // A `>` prompt runs the mod command on the line; it never opens a session.
+            guard case .command(let pick) = line else { return nil }
+            services.runCommand(pick.command)
+            // Emptying the text resets the rest.
+            text = ""
+            line = .opened("Ran \(pick.command.title) — \(pick.command.mod.name)")
+            return Task {}
+        }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, !isOpening else { return nil }
         guard let folder = services.folder() else {
@@ -244,7 +295,49 @@ public final class PromptBar {
 
     // MARK: - Preview
 
+    /// What follows the `>` of a command prompt, or nil when the text is a task.
+    private var commandQuery: String? {
+        let trimmed = text.drop(while: \.isWhitespace)
+        guard trimmed.first == ">" else { return nil }
+        return trimmed.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Lists the mod commands the query matches, by title or mod name, and shows the one at `commandIndex`.
+    private func showCommands() {
+        guard let query = commandQuery else { return }
+        let all = services.commands(services.folder())
+        guard !all.isEmpty else {
+            commandMatches = []
+            line = .error("No mod commands: a mod adds one with $.command.add.")
+            return
+        }
+        let needle = query.lowercased()
+        commandMatches = needle.isEmpty ? all : all.filter {
+            $0.title.lowercased().contains(needle) || $0.mod.name.lowercased().contains(needle)
+        }
+        guard !commandMatches.isEmpty else {
+            line = .error(#"No mod command matches "\#(query)"."#)
+            return
+        }
+        commandIndex = min(commandIndex, commandMatches.count - 1)
+        line = .command(PromptBarCommandPick(
+            command: commandMatches[commandIndex], position: commandIndex + 1, count: commandMatches.count))
+    }
+
     private func textChanged() {
+        if commandQuery != nil {
+            // No task to route: whatever was being previewed is dropped, and the commands show at once.
+            previewWork?.cancel()
+            previewWork = nil
+            generation += 1
+            confirming = nil
+            eligible = []
+            routerChoice = nil
+            override = nil
+            commandIndex = 0
+            showCommands()
+            return
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             override = nil
             reset()
@@ -260,6 +353,8 @@ public final class PromptBar {
         confirming = nil
         eligible = []
         routerChoice = nil
+        commandMatches = []
+        commandIndex = 0
         line = .idle
     }
 
@@ -272,7 +367,7 @@ public final class PromptBar {
         confirming = nil
         switch line {
         case .confirm, .opened: line = .idle
-        case .idle, .pick, .error, .opening: break
+        case .idle, .pick, .error, .opening, .command: break
         }
         let generation = generation
         let clock = clock
