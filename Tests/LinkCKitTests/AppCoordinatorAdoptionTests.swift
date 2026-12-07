@@ -1,0 +1,572 @@
+import XCTest
+@testable import LinkCKit
+
+/// An agent the user starts in a linkC terminal becomes a session of the coordinator, under the terminal's own
+/// id, while it runs; when it ends the session goes and the terminal stays. The terminals come from a
+/// `ShellCoordinator`, whose rows these tests fill directly when no process is needed.
+@MainActor
+final class AppCoordinatorAdoptionTests: XCTestCase {
+    private var tempDir: URL!
+    private var coordinators: [AppCoordinator] = []
+    private var terminalManagers: [TerminalSessionManager] = []
+
+    override func setUp() async throws {
+        try await super.setUp()
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("linkc-adoption-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        coordinators.forEach { $0.shutdown() }
+        for manager in terminalManagers { for session in manager.sessions { manager.terminate(session.id) } }
+        coordinators = []
+        terminalManagers = []
+        try? FileManager.default.removeItem(at: tempDir)
+        try await super.tearDown()
+    }
+
+    private final class RecordingSink: NotificationSink, @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [(id: String, title: String, body: String)] = []
+        var deliveries: [(id: String, title: String, body: String)] {
+            lock.lock(); defer { lock.unlock() }; return items
+        }
+        func deliver(id: String, title: String, body: String) {
+            lock.lock(); items.append((id, title, body)); lock.unlock()
+        }
+    }
+
+    /// One coordinator and the shell coordinator it adopts from, sharing a terminal manager.
+    private struct World {
+        let coordinator: AppCoordinator
+        let shells: ShellCoordinator
+        let sink: RecordingSink
+        /// The canonical folder the shells run in.
+        let folder: String
+        let shellManifestDir: URL
+        let settingsDir: URL
+    }
+
+    private func makeWorld(
+        watching: @escaping @MainActor @Sendable (String) -> Bool = { _ in false },
+        shellPath: String = "/bin/cat",
+        claudeSessions: URL? = nil,
+        knownProjectsFile: KnownProjectsFile? = nil
+    ) throws -> World {
+        let terminals = TerminalSessionManager()
+        terminalManagers.append(terminals)
+        let sink = RecordingSink()
+        let settingsDir = tempDir.appendingPathComponent("settings")
+        try FileManager.default.createDirectory(at: settingsDir, withIntermediateDirectories: true)
+        let folder = tempDir.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let coordinator = AppCoordinator(
+            terminals: terminals,
+            hookServer: HookServer.forTesting(),
+            notifications: NotificationManager(sink: sink, now: { Date() }),
+            claudePath: "/bin/sh",
+            settingsDir: settingsDir,
+            userSettingsURL: tempDir.appendingPathComponent("user-settings.json"),
+            manifestDir: tempDir.appendingPathComponent("manifest"),
+            modelSettings: { .seeded },
+            modelLists: TestModelLists.none,
+            deliverySettle: 0,
+            knownProjectsFile: knownProjectsFile,
+            isWatching: watching
+        )
+        coordinators.append(coordinator)
+        let shellManifestDir = tempDir.appendingPathComponent("shells")
+        let shells = ShellCoordinator(
+            terminals: terminals, manifestDir: shellManifestDir, shellPath: { shellPath },
+            claudeActivity: ClaudeActivityReader(
+                directory: claudeSessions ?? tempDir.appendingPathComponent("no-claude-sessions")))
+        coordinator.shells = shells
+        return World(coordinator: coordinator, shells: shells, sink: sink, folder: ProjectPath.canonical(folder.path),
+                     shellManifestDir: shellManifestDir, settingsDir: settingsDir)
+    }
+
+    /// A terminal row with no process behind it, as sampling would leave it with `agent` running in it.
+    @discardableResult
+    private func row(
+        _ world: World, id: String = "T1", agent: AgentKind?, activity: TerminalAgentActivity? = nil
+    ) -> ShellRow {
+        if world.shells.store.row(id: id) == nil { world.shells.store.add(id: id, cwd: world.folder, title: "work") }
+        world.shells.store.updateDetectedAgent(id: id, agent: agent, activity: activity)
+        return world.shells.store.row(id: id)!
+    }
+
+    private func activity(_ state: TerminalAgentActivity.State) -> TerminalAgentActivity {
+        TerminalAgentActivity(state: state, waitingFor: state == .waiting ? "dialog open" : nil, since: Date())
+    }
+
+    // MARK: - Adopting, retyping and dropping
+
+    func testAnAgentRunningInATerminalBecomesASessionUnderTheTerminalsId() throws {
+        let world = try makeWorld()
+        row(world, agent: .codex)
+
+        world.coordinator.reconcileAdoptedTerminals()
+
+        let session = try XCTUnwrap(world.coordinator.store.session(id: "T1"))
+        XCTAssertTrue(session.adoptedTerminal)
+        XCTAssertEqual(session.agentKind, .codex)
+        XCTAssertEqual(session.cwd, world.folder)
+        XCTAssertEqual(session.title, "work")
+        XCTAssertEqual(session.state, .starting)
+        XCTAssertNil(session.model)
+        XCTAssertNil(session.modelTier)
+        XCTAssertNil(world.coordinator.terminals.session(id: "T1"), "adopting starts no terminal")
+        XCTAssertTrue(world.coordinator.manifest.entries.isEmpty, "an adopted session is never remembered")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: world.settingsDir.appendingPathComponent("session-T1.json").path), "and gets no settings file")
+    }
+
+    /// The relay compares a session's folder with the canonical workspace, so a terminal opened through a
+    /// symlink (`/tmp`, a linked project folder) is adopted under the folder it resolves to.
+    func testTheSessionTakesTheCanonicalFolderOfItsTerminal() throws {
+        let world = try makeWorld()
+        let linked = tempDir.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(atPath: linked.path, withDestinationPath: world.folder)
+        world.shells.store.add(id: "T1", cwd: linked.path, title: "linked")
+        world.shells.store.updateDetectedAgent(id: "T1", agent: .codex)
+
+        world.coordinator.reconcileAdoptedTerminals()
+
+        XCTAssertNotEqual(linked.path, world.folder)
+        XCTAssertEqual(world.coordinator.store.session(id: "T1")?.cwd, world.folder)
+    }
+
+    func testAPlainTerminalAndATerminalRunningTheShellAreNotAdopted() throws {
+        let world = try makeWorld()
+        row(world, id: "PLAIN", agent: nil)
+        row(world, id: "SHELL", agent: .shell)
+
+        world.coordinator.reconcileAdoptedTerminals()
+
+        XCTAssertTrue(world.coordinator.store.sessions.isEmpty)
+    }
+
+    func testTheTerminalsAgentChangingRetypesItsSession() throws {
+        let world = try makeWorld()
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        row(world, agent: .agy)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        XCTAssertEqual(world.coordinator.store.session(id: "T1")?.agentKind, .agy)
+        XCTAssertEqual(world.coordinator.store.sessions.count, 1)
+    }
+
+    /// One sample that misses the agent must not end its session, and a message to the session's id in that
+    /// window must not fail as "worker ended": the session goes after two ticks in a row with no agent.
+    func testASessionGoesOnlyAfterTwoTicksWithNoAgent() throws {
+        let world = try makeWorld()
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        row(world, agent: nil)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertNotNil(world.coordinator.store.session(id: "T1"), "one miss keeps it")
+
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        row(world, agent: nil)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertNotNil(world.coordinator.store.session(id: "T1"), "the agent seen again starts the count over")
+
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertNil(world.coordinator.store.session(id: "T1"), "two misses in a row drop it")
+    }
+
+    func testATerminalThatExitedDropsItsSessionAtOnce() throws {
+        let world = try makeWorld()
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        world.shells.store.markExited(id: "T1", code: 0)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        XCTAssertNil(world.coordinator.store.session(id: "T1"))
+    }
+
+    func testATerminalThatIsGoneDropsItsSessionAtOnce() throws {
+        let world = try makeWorld()
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        world.shells.store.remove(id: "T1")
+        world.coordinator.reconcileAdoptedTerminals()
+
+        XCTAssertNil(world.coordinator.store.session(id: "T1"))
+    }
+
+    /// The shell's exit ends the session before the row reads as exited, so nothing in between sees a live
+    /// session on a dead terminal.
+    func testAShellExitingEndsItsSessionFirst() throws {
+        let world = try makeWorld()
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        var rowStateWhenTold: ShellState?
+        let ending = world.shells.onExit
+        world.shells.onExit = { id in
+            ending?(id)
+            rowStateWhenTold = world.shells.store.row(id: id)?.state
+        }
+
+        world.shells.onExit?("T1")
+
+        XCTAssertNil(world.coordinator.store.session(id: "T1"))
+        XCTAssertEqual(rowStateWhenTold, .running)
+    }
+
+    func testAShellExitingWithNoSessionChangesNothing() throws {
+        let world = try makeWorld()
+        _ = world.coordinator.store.create(cwd: world.folder, title: "launched", id: "L1", agentKind: .claude)
+
+        world.shells.onExit?("L1")
+        world.shells.onExit?("unknown")
+
+        XCTAssertNotNil(world.coordinator.store.session(id: "L1"), "a launched session is not an adopted one")
+    }
+
+    /// An adopted session under a terminal's id never reaches the terminal's own removal, or its manifest entry.
+    func testTheTerminalOutlivesItsSession() async throws {
+        let world = try makeWorld()
+        let shell = try world.shells.launch(cwd: world.folder)
+        row(world, id: shell.id, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertNotNil(world.coordinator.store.session(id: shell.id))
+
+        row(world, id: shell.id, agent: nil)
+        world.coordinator.reconcileAdoptedTerminals()
+        world.coordinator.reconcileAdoptedTerminals()
+
+        XCTAssertNil(world.coordinator.store.session(id: shell.id))
+        let terminal = try XCTUnwrap(world.coordinator.terminals.session(id: shell.id))
+        XCTAssertTrue(terminal.isRunning, "the terminal is not killed")
+        XCTAssertEqual(world.shells.store.row(id: shell.id)?.state, .running)
+        XCTAssertNil(ShellManifest(directory: world.shellManifestDir).entries.first { $0.id == shell.id }?.endedAt,
+                     "the shell's manifest entry is not stamped ended")
+        XCTAssertTrue(world.coordinator.manifest.entries.isEmpty)
+    }
+
+    /// The id comes back when the next agent starts in the same terminal, so nothing of the last one may stay.
+    func testDroppingASessionClearsWhatTheCoordinatorKeptForIt() throws {
+        let world = try makeWorld()
+        let coordinator = world.coordinator
+        row(world, agent: .claude)
+        coordinator.reconcileAdoptedTerminals()
+        coordinator.recordInjection(sessionId: "T1", text: "typed by the relay")
+        coordinator.limitSignatures["T1"] = "banner"
+        coordinator.limitScans["T1"] = LimitScan(screen: 1, agent: .claude, injected: [])
+        coordinator.limitHolds["T1"] = LimitHold(taskId: "task", since: Date())
+        coordinator.limitHeldModelTasks["T1"] = "task"
+        coordinator.remoteControl.lastUserInput["T1"] = Date()
+        coordinator.sessionStatuses.accept(sessionId: "T1", body: Data(#"{"model":{"id":"claude-opus-5-5"}}"#.utf8))
+        coordinator.store.updateState(id: "T1", to: .finished)
+        coordinator.notifications.post(session: try XCTUnwrap(coordinator.store.session(id: "T1")))
+        XCTAssertEqual(world.sink.deliveries.count, 1)
+
+        coordinator.unadopt(sessionId: "T1")
+
+        XCTAssertNil(coordinator.store.session(id: "T1"))
+        XCTAssertNil(coordinator.lastInjectionAt["T1"])
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: "T1"), [])
+        XCTAssertNil(coordinator.limitSignatures["T1"])
+        XCTAssertNil(coordinator.limitScans["T1"])
+        XCTAssertNil(coordinator.limitHolds["T1"])
+        XCTAssertNil(coordinator.limitHeldModelTasks["T1"])
+        XCTAssertNil(coordinator.remoteControl.lastUserInput["T1"])
+        XCTAssertNil(coordinator.screenUnchangedSince("T1"))
+        XCTAssertNil(coordinator.sessionStatuses.status(for: "T1"))
+        // The notification dedupe entry is gone: the same state, at once, is told again.
+        _ = coordinator.store.create(cwd: world.folder, title: "work", id: "T1", agentKind: .claude, adoptedTerminal: true)
+        coordinator.store.updateState(id: "T1", to: .finished)
+        coordinator.notifications.post(session: try XCTUnwrap(coordinator.store.session(id: "T1")))
+        XCTAssertEqual(world.sink.deliveries.count, 2)
+    }
+
+    /// `cleanup` and `unadopt` share one purge: a launched session's end still clears all of it.
+    func testEndingALaunchedSessionStillClearsWhatTheCoordinatorKeptForIt() throws {
+        let world = try makeWorld()
+        let coordinator = world.coordinator
+        _ = coordinator.store.create(cwd: world.folder, title: "launched", id: "L1", agentKind: .claude)
+        coordinator.recordInjection(sessionId: "L1", text: "typed by the relay")
+        coordinator.limitSignatures["L1"] = "banner"
+        coordinator.limitHeldModelTasks["L1"] = "task"
+        coordinator.remoteControl.lastUserInput["L1"] = Date()
+
+        coordinator.cleanup(sessionId: "L1", end: .stopped)
+
+        XCTAssertNil(coordinator.store.session(id: "L1"))
+        XCTAssertNil(coordinator.lastInjectionAt["L1"])
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: "L1"), [])
+        XCTAssertNil(coordinator.limitSignatures["L1"])
+        XCTAssertNil(coordinator.limitHeldModelTasks["L1"])
+        XCTAssertNil(coordinator.remoteControl.lastUserInput["L1"])
+    }
+
+    // MARK: - Closing, ending and shutting down
+
+    func testClosingAnAdoptedSessionClosesItsTerminal() async throws {
+        let world = try makeWorld()
+        let shell = try world.shells.launch(cwd: world.folder)
+        row(world, id: shell.id, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        world.coordinator.stopSession(shell.id)
+
+        XCTAssertNil(world.coordinator.store.session(id: shell.id))
+        XCTAssertNil(world.shells.store.row(id: shell.id), "the terminal's row is closed, as closing the terminal does")
+        XCTAssertNil(world.coordinator.terminals.session(id: shell.id))
+        XCTAssertNotNil(ShellManifest(directory: world.shellManifestDir).entries.first { $0.id == shell.id }?.endedAt,
+                        "the shell's own manifest entry is stamped, as closing the terminal does")
+        XCTAssertTrue(world.coordinator.manifest.entries.isEmpty)
+    }
+
+    /// A reported end of an adopted session is not the end of its terminal: `cleanup` drops a launched
+    /// session's terminal with it, and that must not happen here.
+    func testAnEndedReportDoesNotRemoveTheTerminalOfAnAdoptedSession() throws {
+        let world = try makeWorld()
+        let shell = try world.shells.launch(cwd: world.folder)
+        row(world, id: shell.id, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        world.coordinator.cleanup(sessionId: shell.id, end: .reportedEnded)
+
+        XCTAssertNil(world.coordinator.store.session(id: shell.id))
+        XCTAssertNotNil(world.coordinator.terminals.session(id: shell.id))
+        XCTAssertEqual(world.shells.store.row(id: shell.id)?.state, .running)
+        XCTAssertTrue(world.coordinator.manifest.entries.isEmpty)
+    }
+
+    func testAnAdoptedSessionIsNeverRecordedForARestore() throws {
+        let world = try makeWorld()
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        _ = world.coordinator.store.create(cwd: world.folder, title: "launched", id: "L1", agentKind: .claude)
+
+        world.coordinator.prepareForShutdown()
+
+        XCTAssertEqual(world.coordinator.manifest.entries.map(\.linkcId), ["L1"], "only the launched session is remembered")
+        world.coordinator.restoreActiveSessions()
+        XCTAssertNil(world.coordinator.terminals.session(id: "T1"), "nothing relaunches the adopted one")
+    }
+
+    // MARK: - What an adopted Claude reports
+
+    func testAnAdoptedClaudesStateFollowsWhatItReports() throws {
+        let world = try makeWorld()
+        row(world, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+        func state() -> SessionState? { world.coordinator.store.session(id: "T1")?.state }
+
+        row(world, agent: .claude, activity: activity(.idle))
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(state(), .ready)
+
+        row(world, agent: .claude, activity: activity(.working))
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(state(), .working)
+        XCTAssertNotNil(world.coordinator.store.session(id: "T1")?.turnStartedAt)
+
+        row(world, agent: .claude, activity: activity(.waiting))
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(state(), .waitingPermission)
+
+        row(world, agent: .claude, activity: activity(.idle))
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(state(), .finished)
+
+        row(world, agent: .claude, activity: nil)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(state(), .finished, "a Claude that reports nothing leaves the state as it was")
+    }
+
+    func testAnAdoptedClaudeWaitingOrFinishedNotifiesWhenTheUserIsNotWatching() throws {
+        let world = try makeWorld()
+        row(world, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        row(world, agent: .claude, activity: activity(.working))
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertTrue(world.sink.deliveries.isEmpty, "working is not news")
+
+        row(world, agent: .claude, activity: activity(.waiting))
+        world.coordinator.reconcileAdoptedTerminals()
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(world.sink.deliveries.map(\.body), ["work · needs permission"], "told once, on entering the state")
+
+        row(world, agent: .claude, activity: activity(.idle))
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(world.sink.deliveries.map(\.body), ["work · needs permission", "work · finished"])
+    }
+
+    func testAnAdoptedClaudeStaysQuietWhileTheUserWatchesItsTerminal() throws {
+        let world = try makeWorld(watching: { $0 == "T1" })
+        row(world, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+
+        row(world, agent: .claude, activity: activity(.waiting))
+        world.coordinator.reconcileAdoptedTerminals()
+        row(world, agent: .claude, activity: activity(.idle))
+        world.coordinator.reconcileAdoptedTerminals()
+
+        XCTAssertEqual(world.coordinator.store.session(id: "T1")?.state, .finished)
+        XCTAssertTrue(world.sink.deliveries.isEmpty)
+    }
+
+    // MARK: - Rules for sessions that are not launched
+
+    /// `linkc_switch_model` with no session id switches the first live session of the agent in the folder:
+    /// never the terminal a user is typing into, unless that one is named.
+    func testSwitchingAModelNeverFallsBackToAnAdoptedSession() throws {
+        let world = try makeWorld()
+        row(world, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+        _ = world.coordinator.terminals.makeSession(id: "T1", cwd: world.folder, title: "work", agentKind: .claude)
+
+        XCTAssertThrowsError(try world.coordinator.switchModel(in: world.folder, agent: .claude, to: "haiku")) { error in
+            guard case LinkCError.process(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(message.contains("No active session found"), message)
+        }
+        let named = try world.coordinator.switchModel(in: world.folder, agent: .claude, to: "haiku", sessionId: "T1")
+        XCTAssertTrue(named.contains("in session T1."), named)
+
+        _ = world.coordinator.store.create(cwd: world.folder, title: "launched", id: "L1", agentKind: .claude)
+        let fallback = try world.coordinator.switchModel(in: world.folder, agent: .claude, to: "haiku")
+        XCTAssertTrue(fallback.contains("in session L1."), fallback)
+    }
+
+    /// A restore is refused while another session holds the conversation, and an adopted one holds it too: a
+    /// real agent runs there. Pinned so it is a decision, not an accident.
+    func testAnAdoptedSessionBlocksARestoreOfTheSameKindInItsFolder() throws {
+        let world = try makeWorld()
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        let card = RestorableSession(linkcId: "OLD", cwd: world.folder, title: "earlier", agentKind: .codex)
+
+        XCTAssertThrowsError(try world.coordinator.restore(card)) { error in
+            XCTAssertTrue(String(describing: error).contains("already open"), "\(error)")
+        }
+    }
+
+    /// The cadence and the delivery choose a target the same way: a message nobody addressed has none among
+    /// adopted sessions, so it does not hold the fast cadence; one addressed to the id has one.
+    func testTheCadenceAndTheDeliveryAgreeAboutAnAdoptedTarget() throws {
+        let world = try makeWorld()
+        let shell = try world.shells.launch(cwd: world.folder)
+        row(world, id: shell.id, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let unaddressed = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, body: "anyone?")
+
+        world.coordinator.processPendingMessages(workspacePath: world.folder)
+        XCTAssertNil(try world.coordinator.deliveryTarget(for: unaddressed, in: world.folder, inboxStore: inbox, caller: "test"))
+        XCTAssertTrue(world.coordinator.relayWork.isEmpty, "nothing could take it, so it holds no fast cadence")
+
+        let addressed = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: shell.id, body: "you")
+        world.coordinator.processPendingMessages(workspacePath: world.folder)
+        XCTAssertEqual(try world.coordinator.deliveryTarget(for: addressed, in: world.folder, inboxStore: inbox, caller: "test")?.id,
+                       shell.id)
+        XCTAssertFalse(world.coordinator.relayWork.isEmpty, "a message to its id has a live target")
+    }
+
+    // MARK: - A real terminal, end to end
+
+    /// A Claude started by hand in a terminal, driven through the sweep: a program named `claude` (a link to
+    /// `sleep`, found by the path it was started by) runs under an interactive shell, and the test writes the status
+    /// file Claude keeps for it.
+    func testAClaudeTheUserStartsInATerminalIsASessionWhileItRuns() async throws {
+        let bin = tempDir.appendingPathComponent("bin")
+        let sessions = tempDir.appendingPathComponent("claude-sessions")
+        let start = tempDir.appendingPathComponent("start")
+        let there = tempDir.appendingPathComponent("there")
+        for folder in [bin, sessions, start, there] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let program = bin.appendingPathComponent("claude")
+        try FileManager.default.createSymbolicLink(atPath: program.path, withDestinationPath: "/bin/sleep")
+        let file = KnownProjectsFile(url: tempDir.appendingPathComponent("projects.json"))
+        let world = try makeWorld(shellPath: "/bin/sh", claudeSessions: sessions, knownProjectsFile: file)
+        let coordinator = world.coordinator
+        let shell = try world.shells.launch(cwd: start.path)
+        let terminal = try XCTUnwrap(world.coordinator.terminals.session(id: shell.id))
+        let folder = ProjectPath.canonical(there.path)
+
+        // Paste is turned on as an agent's terminal turns it on, then Claude starts in another folder.
+        coordinator.terminals.sendInput(
+            sessionId: shell.id, text: "printf '\\033[?2004h'; cd '\(there.path)'; '\(program.path)' 600")
+        var claudePid: pid_t?
+        for _ in 0..<TestWait.polls where claudePid == nil {
+            claudePid = ProcessSnooper.childPids(of: terminal.processId).first { ProcessSnooper.detectAgent(ofProcess: $0) == .claude }
+            if claudePid == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        let pid = try XCTUnwrap(claudePid, "the program never started")
+        func report(_ status: String) throws {
+            let body: [String: Any] = ["pid": Int(pid), "status": status, "statusUpdatedAt": 1_790_000_000_000]
+            try JSONSerialization.data(withJSONObject: body).write(to: sessions.appendingPathComponent("\(pid).json"))
+        }
+        try report("idle")
+
+        await coordinator.runSweepTickForTests()
+
+        // The session stands under the terminal's id, in the folder the shell had moved to, with nothing started or written.
+        let session = try XCTUnwrap(coordinator.store.session(id: shell.id))
+        XCTAssertTrue(session.adoptedTerminal)
+        XCTAssertEqual(session.agentKind, .claude)
+        XCTAssertEqual(session.cwd, folder)
+        XCTAssertEqual(session.state, .ready)
+        XCTAssertTrue(coordinator.manifest.entries.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: world.settingsDir.appendingPathComponent("session-\(shell.id).json").path))
+        // ...and in projects.json, in the same pass, where the MCP servers read it.
+        let listed = try XCTUnwrap(file.read().first { $0.path == folder }?.sessions.first { $0.id == shell.id })
+        XCTAssertEqual(listed.agent, "claude")
+        XCTAssertEqual(listed.adopted, true)
+
+        // Its state follows the status file.
+        let expectations: [(String, SessionState)] = [("busy", .working), ("waiting", .waitingPermission), ("idle", .finished)]
+        for (status, expected) in expectations {
+            try report(status)
+            await coordinator.runSweepTickForTests()
+            XCTAssertEqual(coordinator.store.session(id: shell.id)?.state, expected, status)
+        }
+        coordinator.prepareForShutdown()
+        XCTAssertTrue(coordinator.manifest.entries.isEmpty, "a quit never records it")
+
+        // A message addressed to its id is typed into the terminal; one nobody addressed is not.
+        let inbox = InboxStore(workspaceRoot: folder)
+        let unaddressed = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "nobody-addressed-this")
+        _ = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, toSessionId: shell.id, body: "addressed-to-the-terminal")
+        await coordinator.runSweepTickForTests()
+        var reached = false
+        for _ in 0..<100 where !reached {
+            reached = terminal.recentOutput(lines: 40).contains("addressed-to-the-terminal")
+            if !reached { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertTrue(reached, "the message never reached the terminal: \(terminal.recentOutput(lines: 10))")
+        XCTAssertFalse(terminal.recentOutput(lines: 40).contains("nobody-addressed-this"))
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [unaddressed.id])
+
+        // The agent ends: the session goes after two quiet ticks, and the terminal carries on.
+        kill(pid, SIGKILL)
+        var ticks = 0
+        while coordinator.store.session(id: shell.id) != nil, ticks < 200 {
+            await coordinator.runSweepTickForTests()
+            ticks += 1
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(coordinator.store.session(id: shell.id), "the session outlived its agent")
+        XCTAssertTrue(terminal.isRunning)
+        XCTAssertNotNil(coordinator.terminals.session(id: shell.id))
+        XCTAssertEqual(world.shells.store.row(id: shell.id)?.state, .running)
+        XCTAssertNil(ShellManifest(directory: world.shellManifestDir).entries.first { $0.id == shell.id }?.endedAt)
+        XCTAssertTrue(coordinator.manifest.entries.isEmpty)
+        XCTAssertNil(coordinator.screenUnchangedSince(shell.id), "what the sweep kept for the session is gone")
+        await coordinator.runSweepTickForTests()
+        XCTAssertNil(try file.read().first { $0.path == folder }?.sessions.first { $0.id == shell.id }, "and so is its listing")
+    }
+}
