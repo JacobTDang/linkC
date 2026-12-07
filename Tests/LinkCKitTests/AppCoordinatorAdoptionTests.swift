@@ -340,7 +340,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         let coordinator = world.coordinator
         coordinator.recordInjection(sessionId: "T1", text: "typed by the relay")
         coordinator.limitSignatures["T1"] = "banner"
-        coordinator.limitScans["T1"] = LimitScan(screen: 1, agent: .claude, injected: [])
+        coordinator.limitScans["T1"] = LimitScan(screen: 1, agent: .claude, injected: [], windowSpent: false)
         coordinator.limitHolds["T1"] = LimitHold(taskId: "task", since: Date())
         coordinator.limitHeldModelTasks["T1"] = "task"
         coordinator.remoteControl.lastUserInput["T1"] = Date()
