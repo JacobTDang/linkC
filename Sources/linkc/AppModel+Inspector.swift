@@ -5,7 +5,7 @@ extension AppModel {
     /// The panel's inspector follows the selected session while its terminal shows in the panel; with the
     /// Board, a split, an app, a screen, a shell or nothing selected, it shows every agent.
     var panelInspectorSessionId: String? {
-        guard activeScreen == nil, boardProject == nil, splitProject == nil, appTab == nil,
+        guard activeScreen == nil, boardProject == nil, splitProject == nil, appTab == nil, modTab == nil,
               let id = selectedId, sessions.contains(where: { $0.id == id }) else { return nil }
         return id
     }

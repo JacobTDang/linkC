@@ -5,6 +5,9 @@ import SwiftUI
 /// and the open tasks. Drawn from an `InspectorContent` alone.
 struct InspectorView: View {
     let content: InspectorContent
+    /// What mods draw below the built-in sections.
+    var modSections: [ModSurface] = []
+    var onModClick: (ModActionID, ModSurface) -> Void = { _, _ in }
     let onOpen: (String) -> Void
 
     var body: some View {
@@ -46,6 +49,11 @@ struct InspectorView: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                     }
+                }
+                ForEach(modSections) { section in
+                    TUISectionHeader(title: section.title, qualifier: section.mod.name)
+                    ModElementView(elements: section.elements) { onModClick($0, section) }
+                        .padding(.horizontal, 6)
                 }
             }
             .font(Theme.mono())
@@ -157,9 +165,14 @@ struct InspectorHost: View {
     var body: some View {
         let _ = model.sidebarSignal.signal
         let followedState = model.sessions.first { $0.id == sessionId }?.state
+        let project = model.sessions.first { $0.id == sessionId }.map { model.projectPath(of: $0) } ?? model.currentProject
         let interval = InspectorContent.refreshInterval(followedState: followedState, visible: model.panelVisible || inWindow)
         TimelineView(.periodic(from: .now, by: interval)) { context in
-            InspectorView(content: model.inspectorContent(for: sessionId, now: context.date)) { id in
+            InspectorView(
+                content: model.inspectorContent(for: sessionId, now: context.date),
+                modSections: model.modHost?.surfaces(.inspector, project: project) ?? [],
+                onModClick: { model.modHost?.perform($0, in: $1) }
+            ) { id in
                 model.openInspectorRow(id, beside: sessionId, inWindow: inWindow)
                 afterOpen?()
             }
