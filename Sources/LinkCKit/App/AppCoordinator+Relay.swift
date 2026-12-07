@@ -1224,9 +1224,10 @@ extension AppCoordinator {
     /// chosen while it lives in this workspace (`fromSessionId` comes from the caller's own
     /// `LINKC_SESSION`, so a delegator in another project must not pull this workspace's notice into
     /// that project's terminal). Otherwise, or once it is gone, the first live session of the target
-    /// kind. Delivery and the sweep cadence both route through here so they cannot disagree about
-    /// where a message is going. Throws only the relay lock timeout; any other lookup failure is
-    /// logged and treated as "no delegator".
+    /// kind that linkC launched: a terminal the user started an agent in (`Session.adoptedTerminal`) is
+    /// reached by its id or as a delegator, never as the first of its kind. Delivery and the sweep
+    /// cadence both route through here so they cannot disagree about where a message is going. Throws
+    /// only the relay lock timeout; any other lookup failure is logged and treated as "no delegator".
     func deliveryTarget(for message: PendingMessage, in workspace: String, inboxStore: InboxStore, caller: String) throws -> Session? {
         if let addressee = message.toSessionId {
             return store.sessions.first { $0.id == addressee && $0.state != .ended && $0.cwd == workspace }
@@ -1259,7 +1260,9 @@ extension AppCoordinator {
                 }
             }
         }
-        return store.sessions.first { $0.cwd == workspace && $0.agentKind == message.toAgent && $0.state != .ended }
+        return store.sessions.first {
+            $0.cwd == workspace && $0.agentKind == message.toAgent && $0.state != .ended && !$0.adoptedTerminal
+        }
     }
 
     /// Types `texts`, one for each of `messages`, into `session` as one injection.
