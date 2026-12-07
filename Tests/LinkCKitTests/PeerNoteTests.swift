@@ -422,7 +422,7 @@ final class PeerNoteTests: XCTestCase {
         let tools = try XCTUnwrap(result["tools"] as? [[String: Any]])
         let send = try XCTUnwrap(tools.first { $0["name"] as? String == "linkc_send_message" })
         XCTAssertEqual(send["description"] as? String,
-                       "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task. Put the note in `message`, the background the reader cannot see in `context`, and what you need back in `output_format`.")
+                       "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task. To reach one open session, pass its id as `session`; that is the only way to reach a terminal its user started an agent in. Put the note in `message`, the background the reader cannot see in `context`, and what you need back in `output_format`.")
         let schema = try XCTUnwrap(send["inputSchema"] as? [String: Any])
         let properties = try XCTUnwrap(schema["properties"] as? [String: Any])
         XCTAssertEqual((properties["message"] as? [String: Any])?["description"] as? String,
