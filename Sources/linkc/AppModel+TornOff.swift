@@ -48,7 +48,7 @@ extension AppModel {
 
     /// Every live terminal: the sessions and the shell terminals.
     var liveTerminalIDs: Set<String> {
-        Set(sessions.map(\.id)).union(shellRows.map(\.id))
+        Set(sessions.map(\.id)).union(visibleShellRows.map(\.id))
     }
 
     /// Whether `project`'s split has a grid to show: two or more live members.

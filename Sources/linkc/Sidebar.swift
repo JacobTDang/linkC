@@ -357,8 +357,10 @@ private struct ProjectGroupView: View {
                 Menu {
                     Button("Blackboard & handoff") { onInspect() }
                     Divider()
+                    // A terminal the user started an agent in is theirs: closing it takes its shell too, so it is
+                    // closed from its own row or tab.
                     Button("Stop all sessions") {
-                        for session in project.sessions { model.stop(session.id) }
+                        for session in project.sessions where !session.adopted { model.stop(session.id) }
                     }
                 } label: {
                     Text(" … ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
@@ -391,12 +393,16 @@ private struct SessionTreeRow: View {
         TreeRow(status: TUIGlyph.session(state: row.state, tone: row.status.tone, limited: row.status.isRateLimited),
                 title: row.title,
                 isSelected: model.treeRowIsSelected(row.id),
-                help: "\(row.agentKind.displayName) — \(row.title)",
+                help: row.adopted
+                    ? "\(row.agentKind.displayName) — started in a terminal"
+                    : "\(row.agentKind.displayName) — \(row.title)",
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
                 SessionStatusLabel(status: row.status)
                 if hovering {
-                    TUITextButton(label: "×", help: "Stop this session") { model.stop(row.id) }
+                    TUITextButton(label: "×", help: row.adopted ? "Close this terminal" : "Stop this session") {
+                        model.stop(row.id)
+                    }
                 }
             }
         }

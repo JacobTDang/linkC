@@ -15,7 +15,7 @@ struct TerminalsScreen: View {
                 }
             }
 
-            if model.shellRows.isEmpty && model.restorableShells.isEmpty {
+            if model.visibleShellRows.isEmpty && model.restorableShells.isEmpty {
                 EmptyHint(
                     title: "No terminals yet",
                     message: "A plain shell in any folder — run your dev servers beside your sessions.",
@@ -25,7 +25,7 @@ struct TerminalsScreen: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     TimelineView(.periodic(from: .now, by: 1.0)) { _ in
                         VStack(spacing: 6) {
-                            ForEach(model.shellRows) { row in
+                            ForEach(model.visibleShellRows) { row in
                                 TerminalCard(
                                     row: row,
                                     preview: model.recentOutput(row.id, lines: 3),
