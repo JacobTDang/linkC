@@ -5,7 +5,8 @@ import Observation
 /// sibling of `AppCoordinator`, not part of it: shells need none of the claude plumbing
 /// (hooks, settings composition, manifest, notifications, usage). The two share exactly one
 /// thing — the `TerminalSessionManager` — so both kinds of terminal live under the panel's
-/// single selection cursor and render through the same hero.
+/// single selection cursor and render through the same hero. (An agent the user starts in one of these
+/// terminals is adopted by `AppCoordinator` as a session under the terminal's own id.)
 @MainActor
 @Observable
 public final class ShellCoordinator {
@@ -20,6 +21,10 @@ public final class ShellCoordinator {
     /// Shells remembered from a previous run — restorable rows, not live ones. Kept in
     /// sync with the manifest so the UI can observe one source.
     public private(set) var restorables: [RestorableShell] = []
+    /// Told the id of a shell whose process has exited, just before its row reads as exited: the coordinator
+    /// that made a session of the agent running in it ends that session first.
+    @ObservationIgnored
+    public var onExit: ((String) -> Void)?
     /// Ids whose folder read failed and was logged. Cleared on the next successful read, so a
     /// failure is logged once, not every second. Bookkeeping only — nothing observes it, and it
     /// must not invalidate `ShellCoordinator`'s observers on every tick.
@@ -60,6 +65,8 @@ public final class ShellCoordinator {
 
         let terminal = terminals.makeSession(id: id, cwd: cwd, title: title, agentKind: agent)
         terminal.onTerminated = { [weak self] rawStatus in
+            // The session an agent in this shell was adopted as ends before the row reads as exited.
+            self?.onExit?(id)
             // Keeps the row (and the terminal's scrollback): a dead dev server stays
             // visible and inspectable until the user dismisses it.
             self?.store.markExited(id: id, code: Self.decodeWaitStatus(rawStatus))
@@ -70,7 +77,9 @@ public final class ShellCoordinator {
             try terminal.start(
                 executable: shell,
                 args: command.map { ["-l", "-c", $0] } ?? [],
-                env: [:],
+                // The shell's id is the session an agent started in it is adopted as, so the agent and its
+                // `linkc-mcp` child resolve to that session (`MCPServer.callerSessionId`).
+                env: ["LINKC_SESSION": id],
                 execName: command == nil ? ShellResolver.loginArgv0(for: shell) : nil
             )
         } catch {

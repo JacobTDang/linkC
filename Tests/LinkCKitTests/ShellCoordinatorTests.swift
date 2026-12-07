@@ -369,4 +369,62 @@ final class ShellPersistenceTests: XCTestCase {
         XCTAssertEqual(sampled.agentActivity?.waitingFor, "dialog open")
         XCTAssertEqual(TUIGlyph.terminal(sampled), .needsYou)
     }
+
+    /// An agent typed into a terminal, and its `linkc-mcp` child, name the session they belong to by
+    /// `LINKC_SESSION`: every shell carries its own id there, so the agent resolves to the session adopted
+    /// from the terminal.
+    func testAShellStartsWithItsOwnIdAsLinkCSession() async throws {
+        let terminals = TerminalSessionManager()
+        defer { for session in terminals.sessions { terminals.terminate(session.id) } }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-env-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let coordinator = ShellCoordinator(terminals: terminals, shellPath: { "/bin/sh" })
+
+        let row = try coordinator.launch(cwd: "/tmp", command: "printf %s \"$LINKC_SESSION\" > '\(file.path)'")
+        for _ in 0..<TestWait.polls where !FileManager.default.fileExists(atPath: file.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), row.id)
+    }
+
+    func testARestoredShellStartsWithItsOwnIdAsLinkCSession() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let terminals = TerminalSessionManager()
+        defer { for session in terminals.sessions { terminals.terminate(session.id) } }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-env-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        ShellManifest(directory: dir).upsert(RestorableShell(
+            id: "remembered-id", cwd: "/tmp", title: "tmp", command: "printf %s \"$LINKC_SESSION\" > '\(file.path)'",
+            wasActiveOnQuit: true))
+        let coordinator = ShellCoordinator(terminals: terminals, manifestDir: dir, shellPath: { "/bin/sh" })
+
+        coordinator.restoreActiveShells()
+        for _ in 0..<TestWait.polls where !FileManager.default.fileExists(atPath: file.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(coordinator.store.rows.map(\.id), ["remembered-id"])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "remembered-id", "a restored shell keeps its id")
+    }
+
+    /// The coordinator that adopts a terminal's agent hears of the shell's exit before the row reads as
+    /// exited, so the session goes first.
+    func testTheExitHookRunsBeforeTheRowIsMarkedExited() async throws {
+        let terminals = TerminalSessionManager()
+        defer { for session in terminals.sessions { terminals.terminate(session.id) } }
+        let coordinator = ShellCoordinator(terminals: terminals, shellPath: { "/usr/bin/true" })
+        var heard: [(id: String, state: ShellState?)] = []
+        coordinator.onExit = { id in heard.append((id, coordinator.store.row(id: id)?.state)) }
+
+        let row = try coordinator.launch(cwd: "/tmp")
+        for _ in 0..<TestWait.polls where coordinator.store.row(id: row.id)?.state == .running {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertEqual(coordinator.store.row(id: row.id)?.state, .exited(0))
+        XCTAssertEqual(heard.map(\.id), [row.id])
+        XCTAssertEqual(heard.first?.state, .running, "the hook ran while the row still read as running")
+    }
 }
