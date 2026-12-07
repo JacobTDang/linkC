@@ -93,6 +93,18 @@ extension AppCoordinator {
         return true
     }
 
+    /// Whether the user is at an adopted session's terminal: they pressed a key there within
+    /// `RemoteControl.userQuiet`, or text they typed sits unsent in the agent's prompt (the dim example an empty
+    /// prompt shows is the agent's own). What the relay would type then lands in their draft, so it stays queued.
+    /// Only an adopted session is asked: its terminal is the user's own.
+    func userIsAtTerminal(of session: Session) -> Bool {
+        guard session.adoptedTerminal, let terminal = terminals.session(id: session.id) else { return false }
+        if let lastKey = remoteControl.lastUserInput[session.id], now().timeIntervalSince(lastKey) < RemoteControl.userQuiet {
+            return true
+        }
+        return RemoteControlScreen.input(in: terminal.screenSnapshot().rows, plainRows: terminal.plainRows) == .text
+    }
+
     /// The process of the agent running in an adopted session's terminal, the one it is listed by on the
     /// blackboard; nil when none of its kind runs there now. The process found last time is kept while it is
     /// still that agent, so the tree is walked only when the agent changed.

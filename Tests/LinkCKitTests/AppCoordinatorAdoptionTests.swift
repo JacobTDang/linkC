@@ -711,6 +711,70 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertEqual(try inbox.fetchPending().count, 0)
     }
 
+    /// An adopted terminal is the user's own: a message is not typed into it within moments of their last key, as
+    /// Remote Control is not, and it stays queued until they stop.
+    func testARelayedMessageWaitsForTheUserToStopTypingInAnAdoptedTerminal() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let message = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: id, body: "when you can")
+        terminal.onUserInput?()
+        XCTAssertNotNil(coordinator.remoteControl.lastUserInput[id], "the key was noted")
+
+        coordinator.processPendingMessages(workspacePath: world.folder)
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing is typed within moments of the user's key")
+        XCTAssertEqual(try inbox.fetchPending().map(\.id), [message.id], "the message stays queued")
+
+        coordinator.remoteControl.lastUserInput[id] = Date().addingTimeInterval(-RemoteControl.userQuiet - 1)
+        coordinator.processPendingMessages(workspacePath: world.folder)
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+        XCTAssertEqual(try inbox.fetchPending().count, 0)
+    }
+
+    func testATaskWaitsForTheUserToStopTypingInAnAdoptedTerminal() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let task = try inbox.createTask(from: .claude, to: .codex, targetSessionId: id, prompt: "carry on", files: [])
+        terminal.onUserInput?()
+
+        coordinator.processPendingMessages(workspacePath: world.folder)
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing is typed within moments of the user's key")
+        XCTAssertNil(try inbox.task(id: task.id)?.assigneeSessionId, "the task was not marked delivered")
+
+        coordinator.remoteControl.lastUserInput[id] = Date().addingTimeInterval(-RemoteControl.userQuiet - 1)
+        coordinator.processPendingMessages(workspacePath: world.folder)
+        XCTAssertEqual(try inbox.task(id: task.id)?.assigneeSessionId, id)
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+    }
+
+    /// Text the user has typed in the agent's prompt is not run over, however long ago their last key was: what is
+    /// typed would be appended to it and sent with it.
+    func testNothingIsTypedAfterADraftInAnAdoptedAgentsPrompt() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .claude)
+        terminal.terminalView.feed(text: try CodexScreenFixture.terminalInput("claude-remote-control-draft"))
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let message = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, toSessionId: id, body: "when you can")
+        let task = try inbox.createTask(from: .codex, to: .claude, targetSessionId: id, prompt: "carry on", files: [])
+
+        coordinator.processPendingMessages(workspacePath: world.folder)
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing is typed after the draft")
+        XCTAssertEqual(try inbox.fetchPending().filter { $0.id == message.id }.count, 1, "the message stays queued")
+        XCTAssertNil(try inbox.task(id: task.id)?.assigneeSessionId, "and the task is not delivered")
+
+        // The draft is sent: the prompt is empty and both go in.
+        terminal.terminalView.feed(text: ScreenFixture.terminalInput(spinnerSeconds: nil))
+        coordinator.processPendingMessages(workspacePath: world.folder)
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+    }
+
     /// Ctrl-Z stops the agent and gives the terminal back to the shell, though the agent's process stays in the
     /// tree: what is typed then is pasted at the shell and run as a command.
     func testNothingIsTypedAtAShellWhoseAgentIsStopped() async throws {

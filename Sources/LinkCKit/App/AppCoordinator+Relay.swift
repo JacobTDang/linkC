@@ -579,6 +579,8 @@ extension AppCoordinator {
             if let session = store.session(id: assignee), !agentRunsInTerminal(session, purpose: "task \(task.shortId)") {
                 continue
             }
+            // And while the user is at an adopted terminal: the brief would land in their draft.
+            if let session = store.session(id: assignee), userIsAtTerminal(of: session) { continue }
             do {
                 try inboxStore.markTaskDelivered(taskId: task.id, sessionId: assignee, timeout: Self.relayLockTimeout)
             } catch {
@@ -1030,6 +1032,8 @@ extension AppCoordinator {
             // A terminal the user started the agent in may have gone back to its shell since the last sample:
             // the messages stay queued for as long as nothing runs there.
             guard agentRunsInTerminal(group.session, purpose: "a message") else { continue }
+            // The user is at an adopted terminal: the text would land in their draft, so it waits.
+            guard !userIsAtTerminal(of: group.session) else { continue }
             var batch: [PendingMessage] = []
             var texts: [String] = []  // what is typed for each message of `batch`: its prompt, or its one-line form
             var heldAhead = false
