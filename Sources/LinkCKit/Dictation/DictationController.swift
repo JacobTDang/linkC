@@ -29,19 +29,20 @@ public final class DictationController {
     @ObservationIgnored private let engine: any DictationEngine
     @ObservationIgnored private let sink: any DictationTextSink
     @ObservationIgnored private let surface: @MainActor (String) -> Void
-    @ObservationIgnored private let hasKeyWindow: @MainActor () -> Bool
+    @ObservationIgnored private let hasKeyWindow: @MainActor () async -> Bool
     @ObservationIgnored private let clock: @MainActor () -> TimeInterval
     @ObservationIgnored private var meter = LevelMeter()
     /// Bumped by every start and every cancel, so a permission answer that arrives late knows it is stale.
     @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var starting: Task<Void, Never>?
 
-    /// `surface` shows a message in the hint bar. `hasKeyWindow` says whether linkC has a key window: once permission
-    /// comes back and it has none, the system's prompt took the keyboard and nothing can stop a microphone that
-    /// starts now, so dictation does not start. `clock` is steady seconds, for the waveform's pace.
+    /// `surface` shows a message in the hint bar. `hasKeyWindow` says whether linkC has a key window, waiting a moment
+    /// for one that is on its way back: once permission comes back and it has none, the system's prompt took the
+    /// keyboard and nothing can stop a microphone that starts now, so dictation does not start. `clock` is
+    /// steady seconds, for the waveform's pace.
     public init(engine: any DictationEngine, sink: any DictationTextSink,
                 surface: @escaping @MainActor (String) -> Void,
-                hasKeyWindow: @escaping @MainActor () -> Bool,
+                hasKeyWindow: @escaping @MainActor () async -> Bool,
                 clock: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.engine = engine
         self.sink = sink
@@ -101,7 +102,9 @@ public final class DictationController {
                 surface(DictationError.permissionDenied(permission).message())
                 return
             }
-            guard hasKeyWindow() else {
+            let keyed = await hasKeyWindow()
+            guard attempt == mine, state == .requesting else { return }
+            guard keyed else {
                 state = .idle
                 surface("Dictation didn't start: linkC lost focus to the permission prompt. Press \(DictationShortcut.label) again.")
                 return
@@ -139,36 +142,56 @@ public final class DictationController {
             let alone = state == .listening
             finish()
             if alone { surface(DictationError.engine("the speech engine stopped on its own").message()) }
-        case .failed(let reason):
-            // The failure first: if the words heard so far cannot be typed either, that message is the one
-            // that stays, since it carries them.
-            surface(DictationError.engine(reason).message())
-            finish()
+        case .failed(let reason, let unsettled):
+            // The words the engine had heard are typed as they stood, and the failure, which comes last and so
+            // stays, names them and says whether they went in.
+            let words = (unsettled.isEmpty ? [transcript] : unsettled)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let typed = finish(typing: words)
+            surface(Self.failureMessage(reason, unsettled: words, typed: typed))
         }
     }
 
-    /// The end of a dictation: whatever was still being revised is typed, and everything blanks.
-    private func finish() {
-        let rest = transcript
+    /// The end of a dictation: `words`, by default whatever was still being revised, are typed in order, and
+    /// everything blanks. Returns whether all of them went in.
+    @discardableResult
+    private func finish(typing words: [String]? = nil) -> Bool {
+        let rest = words ?? [transcript]
         transcript = ""
         meter.reset()
         waveform = meter.text
         state = .idle
-        type(rest)
+        var allTyped = true
+        for text in rest where !type(text) { allTyped = false }
+        return allTyped
     }
 
     /// Types `text` as the next segment, ending in one space so the next words, or the next dictation into the
-    /// same prompt, never join it.
-    private func type(_ text: String) {
+    /// same prompt, never join it. Returns false, after surfacing why, when it could not be typed; nothing to
+    /// type counts as typed.
+    @discardableResult
+    private func type(_ text: String) -> Bool {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { return }
+        guard !words.isEmpty else { return true }
         do {
             try sink.insert(words + " ")
+            return true
         } catch let error as DictationError {
             surface(error.message(heard: words))
         } catch {
             surface(DictationError.engine(error.localizedDescription).message(heard: words))
         }
+        return false
+    }
+
+    /// An engine failure, with the words it had not settled when there are any, and whether they were typed.
+    private static func failureMessage(_ reason: String, unsettled words: [String], typed: Bool) -> String {
+        let failure = DictationError.engine(reason).message()
+        guard !words.isEmpty else { return failure }
+        let heard = "“" + words.joined(separator: " ") + "”"
+        let stop = failure.hasSuffix(".") ? "" : "."
+        return failure + stop + (typed ? " The last words were typed as heard, unsettled: \(heard)." : " Unsettled words: \(heard).")
     }
 
     private static func message(for error: any Error) -> String {

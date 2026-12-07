@@ -97,13 +97,8 @@ final class SpeechDictationEngine: DictationEngine {
 
         let run = Run(recognizer: recognizer, onEvent: onEvent)
         try installTap(in: run)
-        do {
-            run.audio.prepare()
-            try run.audio.start()
-        } catch {
-            run.audio.inputNode.removeTap(onBus: 0)
-            throw DictationError.engine(error.localizedDescription)
-        }
+        // Everything is in place before the engine starts: a change of input right as the microphone opens
+        // (AirPods switching to the headset profile) is exactly when it fires.
         run.inputChange = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: run.audio, queue: .main
         ) { @Sendable [weak self] _ in
@@ -111,6 +106,13 @@ final class SpeechDictationEngine: DictationEngine {
         }
         self.run = run
         beginTask(in: run)
+        do {
+            run.audio.prepare()
+            try run.audio.start()
+        } catch {
+            release(run)
+            throw DictationError.engine(error.localizedDescription)
+        }
     }
 
     func stop() {
@@ -192,6 +194,10 @@ final class SpeechDictationEngine: DictationEngine {
     private func receive(text: String?, isFinal: Bool, failure: RecognitionFailure?, task number: Int, in run: Run) {
         guard self.run === run else { return }
         if let failure {
+            guard run.tasks[number] != nil else {
+                NSLog("linkC: dictation: ignoring an error from task %d, which had already finished: %@ %d", number, failure.domain, failure.code)
+                return
+            }
             guard (failure.domain, failure.code) == Self.noSpeech else { return giveUp(run, reason: failure.reason) }
             NSLog("linkC: dictation: task %d heard no speech (%@ %d), which is a normal end", number, failure.domain, failure.code)
             run.tasks[number] = nil
@@ -266,14 +272,12 @@ final class SpeechDictationEngine: DictationEngine {
     }
 
     /// Ends the dictation with an error. Words the recognizer had heard but not settled are not dropped: they go
-    /// out, in the order they were spoken, as they stood, and the error says so.
+    /// with the failure, in the order they were spoken, and the controller types them and says what happened.
     private func giveUp(_ run: Run, reason: String) {
         guard self.run === run else { return }
         let unsettled = run.mux.abandon()
         release(run)
-        for words in unsettled { run.onEvent(.final(words)) }
-        let note = unsettled.isEmpty ? "" : " The last words were typed as heard, unsettled: “\(unsettled.joined(separator: " "))”."
-        run.onEvent(.failed(reason + note))
+        run.onEvent(.failed(reason, unsettled: unsettled))
     }
 
     /// Lets go of the microphone and the recognizer. After this the run's results are ignored.

@@ -24,8 +24,9 @@ public enum DictationEvent: Equatable, Sendable {
     case final(String)
     /// The engine stopped, as `stop()` asked: any final result has been sent first.
     case ended
-    /// The engine gave up and has released the microphone.
-    case failed(String)
+    /// The engine gave up and has released the microphone. `unsettled` is what it had heard and not settled, in the
+    /// order it was spoken, so the words are not lost with it.
+    case failed(String, unsettled: [String] = [])
 }
 
 /// Where the words come from: a microphone and a recognizer. `SpeechDictationEngine` is the real one; tests use

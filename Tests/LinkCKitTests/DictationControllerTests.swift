@@ -65,6 +65,9 @@ final class DictationControllerTests: XCTestCase {
     private var now: TimeInterval = 0
     /// Whether linkC has a key window when permission comes back.
     private var linkCIsKey = true
+    /// Holds the key window check until `answerKeyCheck(_:)`, as a window that has not yet become key does.
+    private var holdsKeyCheck = false
+    private var heldKeyCheck: CheckedContinuation<Bool, Never>?
     private var controller: DictationController!
 
     override func setUp() async throws {
@@ -73,8 +76,22 @@ final class DictationControllerTests: XCTestCase {
         errors = []
         now = 0
         linkCIsKey = true
+        holdsKeyCheck = false
+        heldKeyCheck = nil
         controller = DictationController(engine: engine, sink: sink, surface: { [unowned self] in errors.append($0) },
-                                         hasKeyWindow: { [unowned self] in linkCIsKey }, clock: { [unowned self] in now })
+                                         hasKeyWindow: { [unowned self] in await keyWindow() }, clock: { [unowned self] in now })
+    }
+
+    private func keyWindow() async -> Bool {
+        guard holdsKeyCheck else { return linkCIsKey }
+        return await withCheckedContinuation { heldKeyCheck = $0 }
+    }
+
+    /// Waits until the controller is asking whether linkC has a key window, then answers.
+    private func answerKeyCheck(_ answer: Bool) async {
+        while heldKeyCheck == nil { await Task.yield() }
+        heldKeyCheck?.resume(returning: answer)
+        heldKeyCheck = nil
     }
 
     /// ⌥Q until the controller is listening.
@@ -330,6 +347,42 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(errors, [])
     }
 
+    func testItWaitsForTheKeyWindowCheckAndListensWhenAWindowTurnsUpInTime() async {
+        holdsKeyCheck = true
+        controller.toggle()
+        while heldKeyCheck == nil { await Task.yield() }
+        XCTAssertEqual(controller.state, .requesting, "still deciding: nothing is listening yet")
+        XCTAssertEqual(engine.startCount, 0)
+        await answerKeyCheck(true)
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .listening)
+        XCTAssertEqual(engine.startCount, 1)
+        XCTAssertEqual(errors, [])
+    }
+
+    func testItGivesUpWhenNoWindowTurnsUpInTime() async {
+        holdsKeyCheck = true
+        controller.toggle()
+        await answerKeyCheck(false)
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(engine.startCount, 0)
+        XCTAssertEqual(errors, ["Dictation didn't start: linkC lost focus to the permission prompt. Press ⌥Q again."])
+    }
+
+    func testTogglingWhileItWaitsForTheKeyWindowCancelsTheStart() async {
+        holdsKeyCheck = true
+        controller.toggle()
+        while heldKeyCheck == nil { await Task.yield() }
+        controller.toggle()
+        XCTAssertEqual(controller.state, .idle)
+        await answerKeyCheck(true)
+        await controller.waitForStart()
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(engine.startCount, 0, "a start that was cancelled while it waited must not start the microphone")
+        XCTAssertEqual(errors, [])
+    }
+
     func testADeniedPermissionIsReportedAsDeniedEvenWithoutAKeyWindow() async {
         linkCIsKey = false
         engine.authorization = .denied(.microphone)
@@ -440,14 +493,54 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(engine.stopCount, 0, "a failed engine has already torn itself down")
     }
 
-    func testWordsLostOnTopOfAnEngineFailureAreTheLastErrorShown() async {
+    func testWordsThatCouldNotBeTypedOnTopOfAnEngineFailureAreInTheLastErrorShownAndNotCalledTyped() async {
         sink.failure = DictationError.noTarget
         await listen()
         engine.emit(.partial("do not lose me"))
         engine.emit(.failed("recognizer died"))
         XCTAssertEqual(errors.count, 2)
-        XCTAssertTrue((errors.first ?? "").contains("recognizer died"), (errors.first ?? ""))
-        XCTAssertTrue((errors.last ?? "").contains("do not lose me"), (errors.last ?? ""))
+        XCTAssertTrue((errors.first ?? "").contains("do not lose me"), (errors.first ?? ""))
+        XCTAssertEqual(errors.last, "Dictation failed: recognizer died. Unsettled words: “do not lose me”.")
+        XCTAssertFalse((errors.last ?? "").contains("typed"), (errors.last ?? ""))
+    }
+
+    func testUnsettledWordsAreTypedInOrderAndTheFailureSaysSo() async {
+        await listen()
+        engine.emit(.failed("the recognizer did not settle your last words in time", unsettled: ["one", "two so far"]))
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(sink.typed, ["one ", "two so far "])
+        XCTAssertEqual(errors, ["Dictation failed: the recognizer did not settle your last words in time. "
+                                + "The last words were typed as heard, unsettled: “one two so far”."])
+    }
+
+    func testUnsettledWordsThatCouldNotBeTypedAreInTheFailureAndNotCalledTyped() async {
+        sink.failure = DictationError.targetEnded
+        await listen()
+        engine.emit(.failed("recognizer died", unsettled: ["one", "two"]))
+        XCTAssertEqual(sink.typed, [])
+        XCTAssertEqual(errors.count, 3, "each segment says it was not typed, then the failure")
+        XCTAssertTrue((errors.first ?? "").contains("one"), (errors.first ?? ""))
+        XCTAssertEqual(errors.last, "Dictation failed: recognizer died. Unsettled words: “one two”.")
+    }
+
+    func testUnsettledWordsReplaceTheShownPartialSoNothingIsTypedTwice() async {
+        await listen()
+        engine.emit(.partial("two so far"))
+        engine.emit(.failed("recognizer died", unsettled: ["one", "two so far"]))
+        XCTAssertEqual(sink.typed, ["one ", "two so far "])
+    }
+
+    func testAReasonThatEndsInAFullStopIsNotGivenASecond() async {
+        await listen()
+        engine.emit(.failed("The operation couldn't be completed.", unsettled: ["hello"]))
+        XCTAssertEqual(errors, ["Dictation failed: The operation couldn't be completed. "
+                                + "The last words were typed as heard, unsettled: “hello”."])
+    }
+
+    func testAFailureWithNoWordsSaysOnlyWhatFailed() async {
+        await listen()
+        engine.emit(.failed("recognizer died"))
+        XCTAssertEqual(errors, ["Dictation failed: recognizer died"])
     }
 
     func testAnEngineThatEndsOnItsOwnIsSurfacedAndStillFlushes() async {
