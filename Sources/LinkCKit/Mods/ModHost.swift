@@ -146,6 +146,9 @@ public final class ModHost {
 
     /// Every mod found, user mods first, then repo mods by project and name.
     public private(set) var mods: [ModStatus] = []
+    /// What the mods that are on have drawn, in the order of `mods` and then of registration. Changes only
+    /// when a mod draws something different.
+    public private(set) var surfaces: [ModSurface] = []
     /// Set while no mod can run because the saved trust answers cannot be read; `resetTrustData()` ends it.
     public private(set) var trustProblem: String?
 
@@ -156,6 +159,11 @@ public final class ModHost {
     @ObservationIgnored private var projects: [String] = []
     @ObservationIgnored private var watchers: [String: any ModFolderWatching] = [:]
     @ObservationIgnored private var unwatchable: Set<String> = []
+    /// What each mod's surfaces last drew, for the mods that are on.
+    @ObservationIgnored private var drawn: [ModID: [ModSurface]] = [:]
+    @ObservationIgnored private var renderQueue: Set<ModID> = []
+    /// The task drawing the mods that asked to be drawn again, while there is one: tests wait on it.
+    @ObservationIgnored private(set) var pendingRender: Task<Void, Never>?
     @ObservationIgnored private var queues: [ModID: [ModEvent]] = [:]
     /// Mods whose queue overflowed and has not emptied since: one note in the log each.
     @ObservationIgnored private var overflowing: Set<ModID> = []
@@ -173,7 +181,9 @@ public final class ModHost {
     public init(configuration: Configuration) throws {
         self.configuration = configuration
         machine = try ModMachine(timeLimit: configuration.timeLimit)
-        capabilities = [ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability()]
+        capabilities = [
+            ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(), FSCapability(),
+        ]
     }
 
     // MARK: - Finding and loading
@@ -306,7 +316,14 @@ public final class ModHost {
             store: ModStore(file: ModStore.file(in: configuration.storeDirectory, for: id)),
             sinks: .init(
                 toast: { [weak self] in self?.relay($0, from: id) },
-                shortcutOwner: { [weak self] in self?.owner(of: $0) }))
+                shortcutOwner: { [weak self] in self?.owner(of: $0) },
+                refresh: { [weak self] in self?.requestRender(id) },
+                watch: { [weak self] folder, token in
+                    guard let self else { throw ModFailure(message: "linkC is shutting down") }
+                    return try self.configuration.watch(folder, .inside(folder)) { [weak self] in
+                        Task { @MainActor in self?.watched(id, token) }
+                    }
+                }))
         do {
             try runtime.start(capabilities: capabilities)
         } catch {
@@ -316,6 +333,7 @@ public final class ModHost {
         }
         entries[id]?.runtime = runtime
         entries[id]?.state = .on
+        render(id)
         publish()
     }
 
@@ -346,6 +364,7 @@ public final class ModHost {
         }
         runtime.dispose()
         entries[id]?.runtime = nil
+        drawn[id] = nil
         return failure
     }
 
@@ -356,6 +375,7 @@ public final class ModHost {
     private func fail(_ id: ModID, _ failure: ModFailure, toast: Bool = true) {
         entries[id]?.runtime?.dispose()
         entries[id]?.runtime = nil
+        drawn[id] = nil
         entries[id]?.state = .error
         entries[id]?.lastError = failure
         report(failure, for: id, toast: toast)
@@ -557,6 +577,70 @@ public final class ModHost {
         entries.values.map(\.candidate).sorted(by: Self.loadsBefore).map(\.id)
     }
 
+    // MARK: - Surfaces
+
+    /// What the mods draw in `kind` while `project` is selected: a user mod's always, a repo mod's only for
+    /// its own project.
+    public func surfaces(_ kind: ModSurface.Kind, project: String?) -> [ModSurface] {
+        surfaces.filter { $0.kind == kind && $0.shows(in: project) }
+    }
+
+    /// A mod asked to be drawn again. Drawing waits until the call it asked in has ended, and a mod that
+    /// asks twice is drawn once.
+    private func requestRender(_ id: ModID) {
+        renderQueue.insert(id)
+        guard pendingRender == nil else { return }
+        pendingRender = Task { [weak self] in
+            while let self, let next = self.renderQueue.popFirst() {
+                self.render(next)
+                await Task.yield()
+            }
+            self?.pendingRender = nil
+        }
+    }
+
+    /// Runs the mod's renders and publishes what they drew. A render that fails turns the mod off.
+    private func render(_ id: ModID) {
+        renderQueue.remove(id)
+        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime, runtime.hasSurfaces else { return }
+        do {
+            var result: [ModSurface] = []
+            try timed(id, "a render") { result = try runtime.renderSurfaces() }
+            drawn[id] = result
+            publishSurfaces()
+        } catch {
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
+        }
+    }
+
+    /// Runs what a click on an element of `surface` asked for. A click on an element that has been drawn over
+    /// since is noted in the log. A click that fails or runs too long turns the mod off.
+    public func perform(_ action: ModActionID, in surface: ModSurface) {
+        guard let entry = entries[surface.mod], entry.state == .on, let runtime = entry.runtime else { return }
+        do {
+            var found = true
+            try timed(surface.mod, "a click") { found = try runtime.perform(action) }
+            if !found { configuration.log("mod \(surface.mod.name): a click on an element that has been drawn over was ignored") }
+        } catch {
+            fail(surface.mod, error as? ModFailure ?? ModFailure(message: "\(error)"))
+        }
+    }
+
+    /// A folder a mod watches changed: its handler runs. One that fails or runs too long turns the mod off.
+    private func watched(_ id: ModID, _ token: Int) {
+        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return }
+        do {
+            try timed(id, "a $.fs.watch handler") { try runtime.runWatch(token) }
+        } catch {
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
+        }
+    }
+
+    private func publishSurfaces() {
+        let list = orderedIDs.flatMap { id -> [ModSurface] in entries[id]?.state == .on ? drawn[id] ?? [] : [] }
+        if list != surfaces { surfaces = list }
+    }
+
     // MARK: - Hot reload
 
     /// Watches the user mods folder and each project's mods folder. A project that has no `.linkc/mods` yet
@@ -615,6 +699,10 @@ public final class ModHost {
         pendingDelivery = nil
         queues = [:]
         overflowing = []
+        pendingRender?.cancel()
+        pendingRender = nil
+        renderQueue = []
+        drawn = [:]
         for watcher in watchers.values { watcher.stop() }
         watchers = [:]
         for (id, entry) in entries {
@@ -631,6 +719,7 @@ public final class ModHost {
     // MARK: - Published state
 
     private func publish() {
+        publishSurfaces()
         if trustProblem != configuration.trust.unreadable { trustProblem = configuration.trust.unreadable }
         let list = orderedIDs.compactMap { id -> ModStatus? in
             guard let entry = entries[id] else { return nil }

@@ -51,8 +51,25 @@ struct ModRegistrations {
         let run: JSValue
     }
 
+    /// A tab, section or widget the mod added: what it draws is `render`.
+    struct Surface {
+        let kind: ModSurface.Kind
+        let id: String
+        let title: String
+        let render: JSValue
+    }
+
+    /// A folder the mod watches with `$.fs.watch`.
+    struct Watch {
+        let token: Int
+        let handle: any ModFolderWatching
+        let handler: JSValue
+    }
+
     var listeners: [Listener] = []
     var commands: [Command] = []
+    var watches: [Watch] = []
+    var surfaces: [Surface] = []
 }
 
 /// An error a `$` call raises in the mod. Becomes a JavaScript `Error` at the call.
@@ -72,6 +89,10 @@ final class ModRuntime {
         let toast: (ModToast) -> Void
         /// Who has `shortcut` already: "linkC", or "mod <name>". Nil when it is free.
         let shortcutOwner: (ModShortcut) -> String?
+        /// The mod asked to be drawn again (`$.ui.refresh()`, a store write).
+        let refresh: () -> Void
+        /// Starts watching `folder` for the watch with this token.
+        let watch: (URL, Int) throws -> any ModFolderWatching
     }
 
     static let entryFile = "index.ts"
@@ -80,6 +101,7 @@ final class ModRuntime {
     static let fileLimit = 120
     static let toastLimit = 200
     static let titleLimit = 80
+    static let surfaceLimit = 16
 
     let id: ModID
     let manifest: ModManifest
@@ -96,7 +118,17 @@ final class ModRuntime {
     private var parse: JSValue?
     private var stringify: JSValue?
     private var typeOf: JSValue?
+    private var flatten: JSValue?
+    private var assign: JSValue?
     private var running = 0
+    /// True while a render runs: a render is pure, so it may not ask to be drawn again.
+    private(set) var rendering = false
+    /// The functions the drawn elements hold, by `ModActionID`. The ids never repeat, so a click on an
+    /// element that has since been drawn over finds nothing instead of the wrong function.
+    private var actions: [Int: JSValue] = [:]
+    private var actionsBySurface: [String: [Int]] = [:]
+    private var nextAction = 0
+    private var nextWatch = 0
 
     init(id: ModID, manifest: ModManifest, folder: URL, machine: ModMachine, transformer: ModTransformer,
          store: ModStore, sinks: Sinks) {
@@ -113,11 +145,14 @@ final class ModRuntime {
 
     var commandInfos: [ModCommandInfo] { registrations.commands.map(\.info) }
 
+    var hasSurfaces: Bool { !registrations.surfaces.isEmpty }
+
     /// Whether the mod has a handler for `event`.
     func listens(to event: ModEventName) -> Bool { registrations.listeners.contains { $0.event == event } }
 
     /// Drops the context and everything registered: nothing of the mod can run any more.
     func dispose() {
+        for watch in registrations.watches { watch.handle.stop() }
         registrations = ModRegistrations()
         modules = [:]
         registerFunction = nil
@@ -125,6 +160,10 @@ final class ModRuntime {
         parse = nil
         stringify = nil
         typeOf = nil
+        flatten = nil
+        assign = nil
+        actions = [:]
+        actionsBySurface = [:]
         context = nil
     }
 
@@ -137,6 +176,18 @@ final class ModRuntime {
         parse = context.evaluateScript("JSON.parse")
         stringify = context.evaluateScript("JSON.stringify")
         typeOf = context.evaluateScript("(function (value) { return typeof value })")
+        flatten = context.evaluateScript(Self.flattenSource)
+        assign = context.evaluateScript("""
+        (function () {
+          var keys = Object.keys;
+          return function (type, fields) {
+            var out = {}, names = keys(fields);
+            for (var i = 0; i < names.length; i++) out[names[i]] = fields[names[i]];
+            out.type = type;
+            return out;
+          };
+        })()
+        """)
         installConsole(in: context)
         try enter {
             guard let exports = loadModule(Self.entryFile) else { return }
@@ -178,6 +229,255 @@ final class ModRuntime {
         try enter { _ = command.run.call(withArguments: []) }
     }
 
+    // MARK: - Files
+
+    static let readLimit = 2 * 1024 * 1024
+    /// The biggest image file a mod may show.
+    static let imageLimit = 8 * 1024 * 1024
+    static let listLimit = 5000
+    static let watchLimit = 8
+
+    /// Where `$.fs` may go: the project for a repo mod, the mod folder for a user mod.
+    private var fsScope: (root: URL, outside: String) {
+        switch id.scope {
+        case .user: return (folder, "the mod folder: a user mod sees only its own folder")
+        case .repo(let project): return (URL(fileURLWithPath: project), "this repo: a repo mod sees only its own project")
+        }
+    }
+
+    private func fsPath(_ path: String, call: String) throws -> (url: URL, isFolder: Bool?) {
+        guard !path.isEmpty else { throw ModAPIError(message: "\(call) needs a path") }
+        let scope = fsScope
+        guard let url = ModFiles.resolve(path, in: scope.root) else {
+            throw ModAPIError(message: #"\#(call): "\#(path)" is outside \#(scope.outside)"#)
+        }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) else { return (url, nil) }
+        return (url, isFolder.boolValue)
+    }
+
+    func readFile(_ path: String) throws -> String {
+        let (url, isFolder) = try fsPath(path, call: "$.fs.read")
+        guard let isFolder else { throw ModAPIError(message: #"$.fs.read: no such file "\#(path)""#) }
+        guard !isFolder else { throw ModAPIError(message: #"$.fs.read: "\#(path)" is a folder, not a file"#) }
+        let data: Data
+        do {
+            data = try ModFiles.readRegularFile(url, in: fsScope.root, limit: Self.readLimit)
+        } catch let error as ModFiles.ReadError {
+            switch error {
+            case .missing: throw ModAPIError(message: #"$.fs.read: no such file "\#(path)""#)
+            case .outside: throw ModAPIError(message: #"$.fs.read: "\#(path)" is outside \#(fsScope.outside)"#)
+            case .notRegular: throw ModAPIError(message: #"$.fs.read: "\#(path)" is not a regular file"#)
+            case .tooLarge(let size):
+                throw ModAPIError(message: #"$.fs.read: "\#(path)" is \#((size + 1023) / 1024) KB, over the \#(Self.readLimit / 1024) KB limit"#)
+            case .unreadable(let why): throw ModAPIError(message: #"$.fs.read: "\#(path)" could not be read: \#(why)"#)
+            }
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw ModAPIError(message: #"$.fs.read: "\#(path)" is not UTF-8 text"#)
+        }
+        return text
+    }
+
+    /// The entries of a folder, by name: `{ name, isDirectory, size }`.
+    func listFolder(_ path: String) throws -> JSValue {
+        let (url, isFolder) = try fsPath(path, call: "$.fs.list")
+        guard let isFolder else { throw ModAPIError(message: #"$.fs.list: no such folder "\#(path)""#) }
+        guard isFolder else { throw ModAPIError(message: #"$.fs.list: "\#(path)" is a file, not a folder"#) }
+        guard let context else { throw ModAPIError(message: "the mod is not running") }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey]
+        let listing: (urls: [URL], over: Bool)
+        do { listing = try ModFiles.entries(of: url, limit: Self.listLimit) } catch {
+            throw ModAPIError(message: #"$.fs.list: "\#(path)" could not be read: \#(error)"#)
+        }
+        guard !listing.over else {
+            throw ModAPIError(message: #"$.fs.list: "\#(path)" has more than \#(Self.listLimit) entries"#)
+        }
+        let entries = listing.urls
+        let list = JSValue(newArrayIn: context)!
+        for (index, entry) in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).enumerated() {
+            let values = try? entry.resourceValues(forKeys: Set(keys))
+            let object = JSValue(newObjectIn: context)!
+            object.setValue(entry.lastPathComponent, forProperty: "name")
+            object.setValue(values?.isDirectory ?? false, forProperty: "isDirectory")
+            object.setValue(values?.fileSize ?? 0, forProperty: "size")
+            list.setValue(object, at: index)
+        }
+        return list
+    }
+
+    func watchFolder(_ path: String, handler: JSValue) throws {
+        let (url, isFolder) = try fsPath(path, call: "$.fs.watch")
+        guard let isFolder else { throw ModAPIError(message: #"$.fs.watch: no such folder "\#(path)""#) }
+        guard isFolder else { throw ModAPIError(message: #"$.fs.watch: "\#(path)" is a file: it watches folders"#) }
+        guard registrations.watches.count < Self.watchLimit else {
+            throw ModAPIError(message: "a mod may watch at most \(Self.watchLimit) folders")
+        }
+        let token = nextWatch
+        nextWatch += 1
+        registrations.watches.append(.init(token: token, handle: try sinks.watch(url, token), handler: handler))
+    }
+
+    /// A folder the mod watches changed.
+    func runWatch(_ token: Int) throws {
+        guard let watch = registrations.watches.first(where: { $0.token == token }) else { return }
+        try enter { _ = watch.handler.call(withArguments: []) }
+    }
+
+    // MARK: - Drawing
+
+    /// Turns a render's result into plain data: each function in it is set aside (the tree holds `{"$fn": n}`
+    /// in its place) and the tree is read as JSON. Written to keep `Array.isArray` and `Object.keys` as they
+    /// were when the mod started, and to stop at a tree nested deeper than any element may be.
+    private static let flattenSource = """
+    (function () {
+      var isArray = Array.isArray, keys = Object.keys, limit = 40, maxValues = 20000, maxString = 100000, maxText = 1000000;
+      return function (value) {
+        var fns = [], values = 0, text = 0;
+        function tooLarge(what) { throw new Error('the tree is too large: ' + what); }
+        function walk(v, depth) {
+          if (++values > maxValues) tooLarge('more than ' + maxValues + ' values');
+          if (typeof v === 'function') { fns.push(v); return { '$fn': fns.length - 1 }; }
+          if (typeof v === 'string') {
+            if (v.length > maxString) tooLarge('a string of more than ' + maxString + ' characters');
+            text += v.length;
+            if (text > maxText) tooLarge('more than ' + maxText + ' characters of text');
+            return v;
+          }
+          if (v === null || typeof v !== 'object') return v;
+          if (depth > limit) throw new Error('the tree is nested too deeply');
+          var out;
+          if (isArray(v)) {
+            if (v.length > maxValues) tooLarge('more than ' + maxValues + ' values');
+            out = []; for (var i = 0; i < v.length; i++) out.push(walk(v[i], depth + 1)); return out;
+          }
+          out = {}; var names = keys(v);
+          if (names.length > maxValues) tooLarge('more than ' + maxValues + ' values');
+          for (var j = 0; j < names.length; j++) out[names[j]] = walk(v[names[j]], depth + 1);
+          return out;
+        }
+        return { tree: walk(value, 0), fns: fns };
+      };
+    })()
+    """
+
+    /// What a render returned, as JSON, and the functions in it.
+    private func flattened(_ value: JSValue) throws -> (json: JSONValue?, functions: [JSValue]) {
+        guard let flatten, let context, let result = flatten.call(withArguments: [value]) else {
+            throw ModFailure(message: "the mod is not running")
+        }
+        if let exception = context.exception {
+            context.exception = nil
+            throw ModFailure(message: ModText.line(exception.forProperty("message")?.toString() ?? "unreadable", limit: Self.messageLimit))
+        }
+        let tree = result.forProperty("tree") ?? JSValue(undefinedIn: context)!
+        guard !tree.isUndefined else { return (nil, []) }
+        let fns = result.forProperty("fns")
+        let count = Int(fns?.forProperty("length")?.toInt32() ?? 0)
+        return (try json(from: tree, call: "a render"), (0..<count).compactMap { fns?.atIndex($0) })
+    }
+
+    /// A copy of `fields` with the element's `type`: what `$.ui.<type>` returns.
+    func makeElement(_ type: String, from fields: JSValue) -> JSValue? {
+        assign?.call(withArguments: [type, fields])
+    }
+
+    /// Whether `value` is a good element: what the `$.ui.*` builders check, so a mistake is reported at
+    /// the line that made it.
+    func validate(element value: JSValue) throws {
+        let (json, functions) = try flattened(value)
+        guard let json else { throw ModAPIError(message: "an element is an object made with $.ui.*") }
+        do {
+            _ = try ModElement.decodeOne(json, functionCount: functions.count)
+        } catch let error as ModElementError {
+            throw ModAPIError(message: error.description)
+        }
+    }
+
+    /// Runs every render the mod registered and returns what they drew. Each is its own entry into the mod's
+    /// JavaScript, with its own time limit. A render that throws, runs long or returns something that is not
+    /// a tree of elements is a `ModFailure`, and the mod draws nothing.
+    func renderSurfaces() throws -> [ModSurface] {
+        var drawn: [ModSurface] = []
+        // One budget for the whole pass: each render has its own time limit, and without this a mod with many
+        // surfaces could hold linkC for the sum of them.
+        let clock = ContinuousClock()
+        let started = clock.now
+        for surface in registrations.surfaces {
+            let key = "\(surface.kind.rawValue)#\(surface.id)"
+            var elements: [ModElement] = []
+            try enter {
+                rendering = true
+                defer { rendering = false }
+                guard let value = surface.render.call(withArguments: []), context?.exception == nil else { return }
+                let what = #"\#(surface.kind.rawValue) "\#(surface.id)""#
+                let flat: (json: JSONValue?, functions: [JSValue])
+                do { flat = try flattened(value) } catch let failure as ModFailure {
+                    throw ModFailure(message: "\(what): \(failure.message)")
+                }
+                let (json, functions) = flat
+                guard let json else {
+                    throw ModFailure(message: "\(what): a render returned nothing: it must return an array of elements")
+                }
+                do {
+                    elements = try ModElement.decodeRender(
+                        json, functionCount: functions.count, firstAction: nextAction, inline: surface.kind == .bar)
+                } catch let error as ModElementError {
+                    throw ModFailure(message: "\(what): \(error.description)")
+                }
+                elements = try elements.map { try resolvingImages($0, in: what) }
+                for id in actionsBySurface[key] ?? [] { actions[id] = nil }
+                actionsBySurface[key] = functions.indices.map { nextAction + $0 }
+                for (index, function) in functions.enumerated() { actions[nextAction + index] = function }
+                nextAction += functions.count
+            }
+            drawn.append(ModSurface(mod: id, kind: surface.kind, surfaceID: surface.id, title: surface.title, elements: elements))
+            let took = started.duration(to: clock.now)
+            if took > .seconds(machine.timeLimit) {
+                throw ModFailure(message: "its renders took \(Int((took / .milliseconds(1)).rounded())) ms together, "
+                    + "over the \(Int((machine.timeLimit * 1000).rounded())) ms for one pass")
+            }
+        }
+        return drawn
+    }
+
+    /// `element` with each image's path made the file it names. An image outside what `$.fs` may reach fails
+    /// the render: a mod does not get to show files it cannot read.
+    private func resolvingImages(_ element: ModElement, in what: String) throws -> ModElement {
+        switch element {
+        case .image(let path, let maxHeight, _):
+            let scope = fsScope
+            let outside = ModFailure(message: #"\#(what): Image "\#(path)" is outside \#(scope.outside)"#)
+            guard let url = ModFiles.resolve(path, in: scope.root) else { throw outside }
+            let name = (path as NSString).lastPathComponent
+            let source: ModImageSource
+            do {
+                source = .bytes(try ModFiles.readRegularFile(url, in: scope.root, limit: Self.imageLimit))
+            } catch ModFiles.ReadError.outside {
+                throw outside
+            } catch ModFiles.ReadError.missing {
+                source = .problem("no image at \(name)")
+            } catch ModFiles.ReadError.notRegular {
+                source = .problem("\(name) is not a regular file")
+            } catch ModFiles.ReadError.tooLarge(let size) {
+                source = .problem("\(name) is \((size + 1_048_575) / 1_048_576) MB, over the \(Self.imageLimit / 1_048_576) MB limit")
+            } catch ModFiles.ReadError.unreadable(let why) {
+                source = .problem("\(name) could not be read: \(why)")
+            }
+            return .image(path: url.path, maxHeight: maxHeight, source: source)
+        case .row(let children): return .row(try children.map { try resolvingImages($0, in: what) })
+        case .column(let children): return .column(try children.map { try resolvingImages($0, in: what) })
+        default: return element
+        }
+    }
+
+    /// Runs what a click on an element asked for. False when the element has been drawn over since.
+    func perform(_ action: ModActionID) throws -> Bool {
+        guard let function = actions[action.raw] else { return false }
+        try enter { _ = function.call(withArguments: []) }
+        return true
+    }
+
     // MARK: - Entering JavaScript
 
     /// Runs `work` under the time limit. What JavaScript threw, a cut-off, or a `ModFailure` from the work
@@ -204,6 +504,11 @@ final class ModRuntime {
         if let exception = context.exception {
             context.exception = nil
             throw failure(from: exception, cutOff: cutOff)
+        }
+        // The watchdog's word stands even when the mod caught what it saw: a call that ran over is over.
+        if let cutOff {
+            throw ModFailure(
+                message: "ran longer than \(Int((machine.timeLimit * 1000).rounded())) ms and was stopped", file: cutOff.file, line: cutOff.line)
         }
     }
 
@@ -362,12 +667,33 @@ final class ModRuntime {
 
     func add(command: ModRegistrations.Command) { registrations.commands.append(command) }
 
+    /// Registers a surface. At most `surfaceLimit` of one kind, and each id once per kind.
+    func add(surface: ModRegistrations.Surface) throws {
+        let same = registrations.surfaces.filter { $0.kind == surface.kind }
+        guard !same.contains(where: { $0.id == surface.id }) else {
+            throw ModAPIError(message: #"\#(surface.kind.rawValue) "\#(surface.id)" is already added"#)
+        }
+        guard same.count < Self.surfaceLimit else {
+            throw ModAPIError(message: "a mod may add at most \(Self.surfaceLimit) of one kind of surface")
+        }
+        registrations.surfaces.append(surface)
+        sinks.refresh()
+    }
+
+    /// `$.ui.refresh()`, or a store write: draw the mod again, soon. Not from inside a render.
+    func requestRefresh(call: String) throws {
+        guard !rendering else { throw ModAPIError(message: "a render must be pure: \(call) is not allowed inside it") }
+        sinks.refresh()
+    }
+
     func storeValue(_ key: String) throws -> JSValue? {
         try store.get(key).flatMap(toJS)
     }
 
     func setStoreValue(_ key: String, _ value: JSONValue) throws {
+        guard !rendering else { throw ModAPIError(message: "a render must be pure: $.store.set is not allowed inside it") }
         try store.set(key, value)
+        sinks.refresh()
     }
 
     func toJS(_ json: JSONValue) -> JSValue? {

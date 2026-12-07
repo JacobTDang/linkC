@@ -137,6 +137,27 @@ final class ProjectTabsTests: XCTestCase {
         XCTAssertFalse(tabs[3].isWorking, "closing an app tab needs no confirmation")
     }
 
+    func testModTabsComeAfterTheApps() {
+        let tabs = ProjectTabs.tabs(
+            project: "/p/circuit", sessions: [session("a1", "/p/circuit")], shells: [], titles: [:],
+            openApps: [OpenApp(folder: "/p/circuit", name: "Circuit MCP")],
+            modTabs: [(id: ProjectTabs.modTabID(surfaceID: "user/progress#tab#overview"), title: "Progress")])
+        XCTAssertEqual(tabs.map(\.id), [
+            ProjectTabs.boardID("/p/circuit"), "a1", "app:/p/circuit#/p/circuit", "mod:user/progress#tab#overview",
+        ])
+        XCTAssertEqual(tabs.last?.kind, .mod)
+        XCTAssertEqual(tabs.last?.title, "Progress")
+        XCTAssertFalse(tabs.last?.isWorking ?? true)
+        XCTAssertEqual(ProjectTabs.terminalIDs(tabs), ["a1"], "a mod tab is not a terminal a split may hold")
+        XCTAssertEqual(ProjectTabs.tab(forDigit: 4, in: tabs)?.title, "Progress", "⌘4 picks it like any other tab")
+    }
+
+    func testAModTabIDRoundTrips() {
+        let id = ProjectTabs.modTabID(surfaceID: "repo:/p/a/progress#tab#overview")
+        XCTAssertEqual(ProjectTabs.modSurfaceID(fromTab: id), "repo:/p/a/progress#tab#overview")
+        XCTAssertNil(ProjectTabs.modSurfaceID(fromTab: "app:/p/a#/p/a"))
+    }
+
     func testAnAppTabIDNamesItsProjectAndFolder() {
         XCTAssertEqual(ProjectTabs.appTabID(project: "/p/x/", folder: "/tools/notes/."), "app:/p/x#/tools/notes")
     }

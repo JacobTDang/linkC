@@ -14,6 +14,8 @@ public struct ModWatchFilter: Sendable {
         case mods
         /// A project folder, watched only to see its `.linkc/mods` folder appear.
         case projectRoot
+        /// A folder a mod watches with `$.fs.watch`: everything in it, except what a tool churns.
+        case inside
     }
 
     private let root: String
@@ -28,6 +30,9 @@ public struct ModWatchFilter: Sendable {
     /// The rest of `.linkc` (the inbox, the board) is written all the time.
     public static func projectRoot(_ folder: URL) -> ModWatchFilter { ModWatchFilter(root: folder.path, rule: .projectRoot) }
 
+    /// A folder a mod asked to watch. `.git` and `node_modules` below it are not the mod's business.
+    public static func inside(_ folder: URL) -> ModWatchFilter { ModWatchFilter(root: folder.path, rule: .inside) }
+
     public func isRelevant(_ path: String) -> Bool {
         let resolved = path.hasPrefix("/private/") && !root.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
         guard resolved == root || resolved.hasPrefix(root + "/") else { return false }
@@ -37,6 +42,8 @@ public struct ModWatchFilter: Sendable {
             return !below.contains { $0.hasPrefix(".") || $0 == "node_modules" }
         case .projectRoot:
             return below.first == ".linkc" && (below.count == 1 || below[1] == "mods")
+        case .inside:
+            return !below.contains { $0 == ".git" || $0 == "node_modules" }
         }
     }
 }

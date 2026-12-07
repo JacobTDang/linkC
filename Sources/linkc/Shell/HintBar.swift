@@ -14,6 +14,9 @@ struct HintBarView: View {
     let dictation: DictationReadout?
     /// A mod's `$.toast`, shown where the hints are while it lasts; an error or live dictation takes precedence.
     var toast: (text: String, tone: Color)?
+    /// What mods draw in the bar: one line each, right of the hints and left of the counts.
+    var modWidgets: [ModSurface] = []
+    var onModClick: (ModActionID, ModSurface) -> Void = { _, _ in }
     let inspectorShown: Bool
     let onToggleInspector: () -> Void
     let onDismissError: () -> Void
@@ -50,6 +53,11 @@ struct HintBarView: View {
                     }
                     .frame(maxHeight: .infinity, alignment: .center)
                 }
+            }
+            ForEach(modWidgets) { widget in
+                ModElementView(elements: widget.elements, inline: true) { onModClick($0, widget) }
+                    .frame(maxWidth: Theme.cellWidth * 40, alignment: .trailing)
+                    .fixedSize()
             }
             if working > 0 {
                 HStack(spacing: 0) {
@@ -93,21 +101,10 @@ struct HintBarHost: View {
                 $0.state == .listening ? DictationReadout(waveform: $0.waveform, transcript: $0.transcript) : nil
             },
             toast: model.modToast.text.map { ($0, model.modToastTone.color) },
+            modWidgets: model.modHost?.surfaces(.bar, project: model.currentProject) ?? [],
+            onModClick: { model.modHost?.perform($0, in: $1) },
             inspectorShown: columns.inspector != .hidden,
             onToggleInspector: { model.toggleInspector(columns) },
             onDismissError: { model.dismissError() })
-    }
-}
-
-private extension ModTone {
-    var color: Color {
-        switch self {
-        case .primary: return Theme.textPrimary
-        case .secondary: return Theme.textSecondary
-        case .tertiary: return Theme.textTertiary
-        case .attention: return Theme.attention
-        case .error: return Theme.error
-        case .success: return Theme.statusRunning
-        }
     }
 }

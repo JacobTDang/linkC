@@ -169,6 +169,9 @@ struct Sidebar: View {
                     if !sections.unfiled.isEmpty {
                         UnfiledTerminalsView(unfiled: sections.unfiled, model: model)
                     }
+                    if model.currentProject == nil {
+                        ModSidebarBlocks(model: model, project: nil)
+                    }
                 }
                 .padding(.horizontal, 6)
                 .padding(.bottom, 8)
@@ -381,6 +384,10 @@ private struct ProjectGroupView: View {
             if project.isExpanded {
                 ForEach(project.sessions) { SessionTreeRow(row: $0, model: model) }
                 ForEach(project.terminals) { TerminalTreeRow(row: $0, model: model) }
+                // What mods draw sits under the selected project's rows.
+                if model.currentProject.map(ProjectPath.canonical) == ProjectPath.canonical(project.path) {
+                    ModSidebarBlocks(model: model, project: project.path)
+                }
             }
         }
     }

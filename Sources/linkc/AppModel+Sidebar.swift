@@ -28,7 +28,7 @@ extension AppModel {
     /// Whether the tree highlights the row for terminal `id`: it is the selection, and the Board or an app
     /// tab is not covering it. The session rows and the terminal rows share this one answer.
     func treeRowIsSelected(_ id: String) -> Bool {
-        id == selectedId && boardProject == nil && appTab == nil
+        id == selectedId && boardProject == nil && appTab == nil && modTab == nil
     }
 
     /// Every live session's row title, keyed by session id.

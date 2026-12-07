@@ -776,6 +776,20 @@ final class AppModel {
     /// The app tab showing, or nil. Written only by `showApp` and `clearAppTab` below, and by
     /// `showBoard`/`showSelection` — never by a view.
     private(set) var appTab: AppTabRef?
+    /// Which mod tab is showing, and in which project; nil when none is. Written only by `showModTab`, and
+    /// cleared by every other `show…` like `appTab`. Whether the tab still exists is `modTab`'s answer.
+    private(set) var modTabRef: ModTabRef?
+
+    struct ModTabRef: Equatable {
+        let surfaceID: String
+        let project: String
+    }
+
+    /// The mod tab showing: what its mod drew last. Nil when none is selected, or its mod is off or gone.
+    var modTab: ModSurface? {
+        guard let ref = modTabRef else { return nil }
+        return modHost?.surfaces.first { $0.kind == .tab && $0.id == ref.surfaceID && $0.shows(in: ref.project) }
+    }
     /// Each open app tab's live process, keyed by the tab id — created and torn down by
     /// `AppModel+Apps.swift`.
     var appProcesses: [String: LinkCAppProcess] = [:]
@@ -789,6 +803,7 @@ final class AppModel {
         if let boardProject { return boardProject }
         if let splitProject { return splitProject }
         if let appTab { return appTab.project }
+        if let ref = modTabRef, modTab != nil { return ref.project }
         guard let id = selectedId else { return nil }
         if let session = sessions.first(where: { $0.id == id }) { return projectPath(of: session) }
         if let shell = shellRows.first(where: { $0.id == id }) {
@@ -825,6 +840,7 @@ final class AppModel {
         return ProjectTabs.tabs(
             project: canonicalProject, sessions: sessions, shells: visibleShellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
             openApps: sidebarState.openApps(in: canonicalProject),
+            modTabs: (modHost?.surfaces(.tab, project: canonicalProject) ?? []).map { (ProjectTabs.modTabID(surfaceID: $0.id), $0.title) },
             split: sidebarState.split(for: canonicalProject),
             subagents: { usage.runningSubagents($0.id) })
     }
@@ -834,6 +850,7 @@ final class AppModel {
         if let boardProject { return ProjectTabs.boardID(boardProject) }
         if let splitProject { return ProjectTabs.splitID(canonical: splitProject) }
         if let appTab { return appTab.id }
+        if let modTab { return ProjectTabs.modTabID(surfaceID: modTab.id) }
         return selectedId
     }
 
@@ -859,6 +876,7 @@ final class AppModel {
         boardProject = ProjectTabs.standardized(path)
         splitProject = nil
         appTab = nil
+        modTabRef = nil
         activeScreen = nil
     }
 
@@ -866,6 +884,16 @@ final class AppModel {
     /// Never starts it — starting only ever happens from a menu pick or a Start/Retry button.
     func showApp(_ ref: AppTabRef) {
         appTab = ref
+        boardProject = nil
+        splitProject = nil
+        modTabRef = nil
+        activeScreen = nil
+    }
+
+    /// Shows a tab a mod added, in `project`.
+    func showModTab(surfaceID: String, in project: String) {
+        modTabRef = ModTabRef(surfaceID: surfaceID, project: ProjectTabs.standardized(project))
+        appTab = nil
         boardProject = nil
         splitProject = nil
         activeScreen = nil
@@ -896,6 +924,7 @@ final class AppModel {
         if splitProject != showing { splitProject = showing }
         boardProject = nil
         appTab = nil
+        modTabRef = nil
         activeScreen = nil
         // What was opened lives in a window: the panel shows its note, and the window comes forward.
         if let opened, opened == selectedId, let window = host(of: opened) {
@@ -967,6 +996,7 @@ final class AppModel {
         focus(target)
         boardProject = nil
         appTab = nil
+        modTabRef = nil
         activeScreen = nil
     }
 
@@ -1141,6 +1171,9 @@ final class AppModel {
         case .app:
             guard let ref = openAppRef(forTab: tab.id) else { return }
             showApp(ref)
+        case .mod:
+            guard let surfaceID = ProjectTabs.modSurfaceID(fromTab: tab.id), let project = currentProject else { return }
+            showModTab(surfaceID: surfaceID, in: project)
         }
     }
 
@@ -1156,6 +1189,7 @@ final class AppModel {
         case .agent: stop(tab.id)
         case .terminal: stopShell(tab.id)
         case .app: closeApp(tab)
+        case .mod: return
         }
         repairSplitSelection()
         if let project, currentProject != project { showBoard(project) }
@@ -1396,6 +1430,9 @@ final class AppModel {
             coordinator?.terminals.deselect()
         } else if appTab != nil {
             appTab = nil
+            coordinator?.terminals.deselect()
+        } else if modTabRef != nil {
+            modTabRef = nil
             coordinator?.terminals.deselect()
         } else if splitProject != nil {
             splitProject = nil
