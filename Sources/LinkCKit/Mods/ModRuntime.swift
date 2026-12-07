@@ -59,8 +59,16 @@ struct ModRegistrations {
         let render: JSValue
     }
 
+    /// A folder the mod watches with `$.fs.watch`.
+    struct Watch {
+        let token: Int
+        let handle: any ModFolderWatching
+        let handler: JSValue
+    }
+
     var listeners: [Listener] = []
     var commands: [Command] = []
+    var watches: [Watch] = []
     var surfaces: [Surface] = []
 }
 
@@ -83,6 +91,8 @@ final class ModRuntime {
         let shortcutOwner: (ModShortcut) -> String?
         /// The mod asked to be drawn again (`$.ui.refresh()`, a store write).
         let refresh: () -> Void
+        /// Starts watching `folder` for the watch with this token.
+        let watch: (URL, Int) throws -> any ModFolderWatching
     }
 
     static let entryFile = "index.ts"
@@ -118,6 +128,7 @@ final class ModRuntime {
     private var actions: [Int: JSValue] = [:]
     private var actionsBySurface: [String: [Int]] = [:]
     private var nextAction = 0
+    private var nextWatch = 0
 
     init(id: ModID, manifest: ModManifest, folder: URL, machine: ModMachine, transformer: ModTransformer,
          store: ModStore, sinks: Sinks) {
@@ -141,6 +152,7 @@ final class ModRuntime {
 
     /// Drops the context and everything registered: nothing of the mod can run any more.
     func dispose() {
+        for watch in registrations.watches { watch.handle.stop() }
         registrations = ModRegistrations()
         modules = [:]
         registerFunction = nil
@@ -215,6 +227,93 @@ final class ModRuntime {
     func runCommand(_ commandID: String) throws {
         guard let command = registrations.commands.first(where: { $0.info.id == commandID }) else { return }
         try enter { _ = command.run.call(withArguments: []) }
+    }
+
+    // MARK: - Files
+
+    static let readLimit = 2 * 1024 * 1024
+    static let listLimit = 5000
+    static let watchLimit = 8
+
+    /// Where `$.fs` may go: the project for a repo mod, the mod folder for a user mod.
+    private var fsScope: (root: URL, outside: String) {
+        switch id.scope {
+        case .user: return (folder, "the mod folder: a user mod sees only its own folder")
+        case .repo(let project): return (URL(fileURLWithPath: project), "this repo: a repo mod sees only its own project")
+        }
+    }
+
+    private func fsPath(_ path: String, call: String) throws -> (url: URL, isFolder: Bool?) {
+        guard !path.isEmpty else { throw ModAPIError(message: "\(call) needs a path") }
+        let scope = fsScope
+        guard let url = ModFiles.resolve(path, in: scope.root) else {
+            throw ModAPIError(message: #"\#(call): "\#(path)" is outside \#(scope.outside)"#)
+        }
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isFolder) else { return (url, nil) }
+        return (url, isFolder.boolValue)
+    }
+
+    func readFile(_ path: String) throws -> String {
+        let (url, isFolder) = try fsPath(path, call: "$.fs.read")
+        guard let isFolder else { throw ModAPIError(message: #"$.fs.read: no such file "\#(path)""#) }
+        guard !isFolder else { throw ModAPIError(message: #"$.fs.read: "\#(path)" is a folder, not a file"#) }
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        guard size <= Self.readLimit else {
+            throw ModAPIError(message: #"$.fs.read: "\#(path)" is \#((size + 1023) / 1024) KB, over the \#(Self.readLimit / 1024) KB limit"#)
+        }
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch {
+            throw ModAPIError(message: #"$.fs.read: "\#(path)" could not be read: \#(error.localizedDescription)"#)
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw ModAPIError(message: #"$.fs.read: "\#(path)" is not UTF-8 text"#)
+        }
+        return text
+    }
+
+    /// The entries of a folder, by name: `{ name, isDirectory, size }`.
+    func listFolder(_ path: String) throws -> JSValue {
+        let (url, isFolder) = try fsPath(path, call: "$.fs.list")
+        guard let isFolder else { throw ModAPIError(message: #"$.fs.list: no such folder "\#(path)""#) }
+        guard isFolder else { throw ModAPIError(message: #"$.fs.list: "\#(path)" is a file, not a folder"#) }
+        guard let context else { throw ModAPIError(message: "the mod is not running") }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey]
+        let entries: [URL]
+        do { entries = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys) } catch {
+            throw ModAPIError(message: #"$.fs.list: "\#(path)" could not be read: \#(error.localizedDescription)"#)
+        }
+        guard entries.count <= Self.listLimit else {
+            throw ModAPIError(message: #"$.fs.list: "\#(path)" has \#(entries.count) entries, over the limit of \#(Self.listLimit)"#)
+        }
+        let list = JSValue(newArrayIn: context)!
+        for (index, entry) in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).enumerated() {
+            let values = try? entry.resourceValues(forKeys: Set(keys))
+            let object = JSValue(newObjectIn: context)!
+            object.setValue(entry.lastPathComponent, forProperty: "name")
+            object.setValue(values?.isDirectory ?? false, forProperty: "isDirectory")
+            object.setValue(values?.fileSize ?? 0, forProperty: "size")
+            list.setValue(object, at: index)
+        }
+        return list
+    }
+
+    func watchFolder(_ path: String, handler: JSValue) throws {
+        let (url, isFolder) = try fsPath(path, call: "$.fs.watch")
+        guard let isFolder else { throw ModAPIError(message: #"$.fs.watch: no such folder "\#(path)""#) }
+        guard isFolder else { throw ModAPIError(message: #"$.fs.watch: "\#(path)" is a file: it watches folders"#) }
+        guard registrations.watches.count < Self.watchLimit else {
+            throw ModAPIError(message: "a mod may watch at most \(Self.watchLimit) folders")
+        }
+        let token = nextWatch
+        nextWatch += 1
+        registrations.watches.append(.init(token: token, handle: try sinks.watch(url, token), handler: handler))
+    }
+
+    /// A folder the mod watches changed.
+    func runWatch(_ token: Int) throws {
+        guard let watch = registrations.watches.first(where: { $0.token == token }) else { return }
+        try enter { _ = watch.handler.call(withArguments: []) }
     }
 
     // MARK: - Drawing
@@ -298,6 +397,7 @@ final class ModRuntime {
                 } catch let error as ModElementError {
                     throw ModFailure(message: "\(what): \(error.description)")
                 }
+                elements = try elements.map { try resolvingImages($0, in: what) }
                 for id in actionsBySurface[key] ?? [] { actions[id] = nil }
                 actionsBySurface[key] = functions.indices.map { nextAction + $0 }
                 for (index, function) in functions.enumerated() { actions[nextAction + index] = function }
@@ -306,6 +406,22 @@ final class ModRuntime {
             drawn.append(ModSurface(mod: id, kind: surface.kind, surfaceID: surface.id, title: surface.title, elements: elements))
         }
         return drawn
+    }
+
+    /// `element` with each image's path made the file it names. An image outside what `$.fs` may reach fails
+    /// the render: a mod does not get to show files it cannot read.
+    private func resolvingImages(_ element: ModElement, in what: String) throws -> ModElement {
+        switch element {
+        case .image(let path, let maxHeight):
+            let scope = fsScope
+            guard let url = ModFiles.resolve(path, in: scope.root) else {
+                throw ModFailure(message: #"\#(what): Image "\#(path)" is outside \#(scope.outside)"#)
+            }
+            return .image(path: url.path, maxHeight: maxHeight)
+        case .row(let children): return .row(try children.map { try resolvingImages($0, in: what) })
+        case .column(let children): return .column(try children.map { try resolvingImages($0, in: what) })
+        default: return element
+        }
     }
 
     /// Runs what a click on an element asked for. False when the element has been drawn over since.

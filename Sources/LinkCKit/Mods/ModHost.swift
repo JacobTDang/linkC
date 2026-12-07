@@ -182,7 +182,7 @@ public final class ModHost {
         self.configuration = configuration
         machine = try ModMachine(timeLimit: configuration.timeLimit)
         capabilities = [
-            ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(),
+            ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(), FSCapability(),
         ]
     }
 
@@ -317,7 +317,13 @@ public final class ModHost {
             sinks: .init(
                 toast: { [weak self] in self?.relay($0, from: id) },
                 shortcutOwner: { [weak self] in self?.owner(of: $0) },
-                refresh: { [weak self] in self?.requestRender(id) }))
+                refresh: { [weak self] in self?.requestRender(id) },
+                watch: { [weak self] folder, token in
+                    guard let self else { throw ModFailure(message: "linkC is shutting down") }
+                    return try self.configuration.watch(folder, .inside(folder)) { [weak self] in
+                        Task { @MainActor in self?.watched(id, token) }
+                    }
+                }))
         do {
             try runtime.start(capabilities: capabilities)
         } catch {
@@ -617,6 +623,16 @@ public final class ModHost {
             if !found { configuration.log("mod \(surface.mod.name): a click on an element that has been drawn over was ignored") }
         } catch {
             fail(surface.mod, error as? ModFailure ?? ModFailure(message: "\(error)"))
+        }
+    }
+
+    /// A folder a mod watches changed: its handler runs. One that fails or runs too long turns the mod off.
+    private func watched(_ id: ModID, _ token: Int) {
+        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return }
+        do {
+            try timed(id, "a $.fs.watch handler") { try runtime.runWatch(token) }
+        } catch {
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
         }
     }
 

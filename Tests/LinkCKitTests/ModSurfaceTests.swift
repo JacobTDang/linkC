@@ -245,6 +245,28 @@ final class ModSurfaceTests: XCTestCase {
         XCTAssertEqual(host.surfaces.count, 0, "a mod that is off draws nothing")
     }
 
+    // MARK: - Images
+
+    func testAnImageIsResolvedInsideTheProjectAndRefusedOutsideIt() async throws {
+        try Data("png".utf8).write(to: URL(fileURLWithPath: harness.projectA + "/sheet.png"))
+        try harness.writeMod("pictures", in: harness.repoMods(harness.projectA), permissions: ["tab"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("x", "T", () => [$.ui.Column({ children: [$.ui.Image({ path: "sheet.png", maxHeight: 6 })] })])
+        }
+        """)
+        try harness.writeMod("snoop", in: harness.repoMods(harness.projectA), permissions: ["tab"], index: """
+        export function register($: LinkC): void { $.tab.add("x", "T", () => [$.ui.Image({ path: "../other-repo/secret.png" })]) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        guard case .column(let children)? = surface(host, .tab, project: harness.projectA)?.elements.first,
+              case .image(let path, let height) = children[0] else { return XCTFail("no image: \(host.surfaces)") }
+        XCTAssertTrue(path.hasSuffix("/roblox-automation/sheet.png"), path)
+        XCTAssertEqual(height, 6)
+        XCTAssertEqual(status(host, "snoop")?.lastError,
+                       #"mod snoop: tab "x": Image "../other-repo/secret.png" is outside this repo: a repo mod sees only its own project"#)
+    }
+
     // MARK: - Clicks
 
     func testAButtonAndAListRowRunTheirOnClick() async throws {

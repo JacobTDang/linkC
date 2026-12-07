@@ -48,3 +48,23 @@ struct UICapability: ModCapability {
         }
     }
 }
+
+/// `$.fs.read(path)`, `$.fs.list(path)` and `$.fs.watch(path, fn)`; need `fs:read`. A repo mod sees its own
+/// project, a user mod its own folder.
+struct FSCapability: ModCapability {
+    func install(into api: ModAPI) {
+        let fs = api.namespace("fs")
+        api.define("read", on: fs, needs: .fsRead) { arguments in
+            try arguments.runtime.readFile(try arguments.string(0, call: "$.fs.read", wants: "a path"))
+        }
+        api.define("list", on: fs, needs: .fsRead) { arguments in
+            try arguments.runtime.listFolder(try arguments.string(0, call: "$.fs.list", wants: "a path"))
+        }
+        api.define("watch", on: fs, needs: .fsRead) { arguments in
+            let path = try arguments.string(0, call: "$.fs.watch", wants: "a path")
+            let handler = try arguments.function(1, call: "$.fs.watch", wants: "a function")
+            try arguments.runtime.watchFolder(path, handler: handler)
+            return nil
+        }
+    }
+}

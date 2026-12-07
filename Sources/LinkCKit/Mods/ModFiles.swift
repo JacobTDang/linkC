@@ -13,4 +13,13 @@ enum ModFiles {
         let real = file.resolvingSymlinksInPath().standardizedFileURL
         return real.path.hasPrefix(base + "/") ? real : nil
     }
+
+    /// `path` (relative to `root`, or absolute) with every link followed, when it is `root` or inside it; nil
+    /// when `..`, an absolute path or a link leads out. What `$.fs` and the element paths are held to.
+    static func resolve(_ path: String, in root: URL) -> URL? {
+        let base = root.resolvingSymlinksInPath().standardizedFileURL
+        let candidate = path.hasPrefix("/") ? URL(fileURLWithPath: path) : base.appendingPathComponent(path)
+        let real = candidate.standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL
+        return real.path == base.path || real.path.hasPrefix(base.path + "/") ? real : nil
+    }
 }

@@ -95,6 +95,12 @@ final class ModHostHarness {
         return made
     }
 
+    /// Forgets what was said, for a test that runs several mods one after another.
+    func cleanSurfaces() {
+        toasts = []
+        try? FileManager.default.removeItem(at: repoMods(projectA))
+    }
+
     var toastTexts: [String] { toasts.map(\.text) }
 
     /// What mods themselves said with `$.toast`, without the "mod <name>: " the strip puts in front.
