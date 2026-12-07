@@ -37,7 +37,7 @@ final class ModElementTests: XCTestCase {
             .text("hello", tone: .attention, bold: true),
             .meter(label: "step", value: 0.4, detail: "2/5"),
             .list([ModListItem(glyph: "●", title: "one", detail: "x", action: ModActionID(raw: 11)), ModListItem(title: "two")]),
-            .image(path: "/tmp/a.png", maxHeight: 8),
+            .image(path: "/tmp/a.png", maxHeight: 8, source: .unloaded),
             .markdown("# hi"),
             .row([.text("a", tone: .primary, bold: false), .divider]),
             .column([.button(title: "go", action: ModActionID(raw: 10))]),

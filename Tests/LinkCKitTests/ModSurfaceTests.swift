@@ -260,7 +260,7 @@ final class ModSurfaceTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [harness.projectA])
         guard case .column(let children)? = surface(host, .tab, project: harness.projectA)?.elements.first,
-              case .image(let path, let height) = children[0] else { return XCTFail("no image: \(host.surfaces)") }
+              case .image(let path, let height, _) = children[0] else { return XCTFail("no image: \(host.surfaces)") }
         XCTAssertTrue(path.hasSuffix("/roblox-automation/sheet.png"), path)
         XCTAssertEqual(height, 6)
         XCTAssertEqual(status(host, "snoop")?.lastError,

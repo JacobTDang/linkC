@@ -10,6 +10,16 @@ public struct ModActionID: Hashable, Sendable {
     }
 }
 
+/// Where an `Image` element's picture comes from, once the host has looked at the file.
+public enum ModImageSource: Equatable, Sendable {
+    /// Not looked at yet: what the decoder makes.
+    case unloaded
+    /// The file's bytes, read through the same checks as `$.fs.read`.
+    case bytes(Data)
+    /// Why there is no picture; shown in its place.
+    case problem(String)
+}
+
 /// One row of a `List` element.
 public struct ModListItem: Equatable, Sendable {
     public let glyph: String?
@@ -33,7 +43,7 @@ public indirect enum ModElement: Equatable, Sendable {
     case meter(label: String, value: Double, detail: String?)
     case list([ModListItem])
     /// `path` is where the file is: the host has already checked it is inside what the mod may show.
-    case image(path: String, maxHeight: Int?)
+    case image(path: String, maxHeight: Int?, source: ModImageSource)
     case markdown(String)
     case row([ModElement])
     case column([ModElement])
@@ -160,7 +170,7 @@ public indirect enum ModElement: Equatable, Sendable {
                 return .list(rows)
             case .image:
                 let maxHeight = try fields.rows("maxHeight")
-                return .image(path: try fields.string("path", limit: 1024), maxHeight: maxHeight)
+                return .image(path: try fields.string("path", limit: 1024), maxHeight: maxHeight, source: .unloaded)
             case .markdown:
                 return .markdown(ModText.block(try fields.string("text", limit: ModElement.markdownLimit), limit: ModElement.markdownLimit))
             case .row, .column:

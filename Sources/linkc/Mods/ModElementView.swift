@@ -51,8 +51,8 @@ private struct ModNode: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.offset) { ModListRow(item: $0.element, onClick: onClick) }
             }
-        case .image(let path, let maxHeight):
-            ModImage(path: path, maxRows: maxHeight)
+        case .image(let path, let maxHeight, let source):
+            ModImage(path: path, maxRows: maxHeight, source: source)
         case .markdown(let text):
             ModMarkdown(text: text)
         case .row(let children):
@@ -114,15 +114,24 @@ private struct ModListRow: View {
     }
 }
 
-/// An image file, at most `maxRows` text rows tall. A file that is not there says so, in place.
+/// An image, at most `maxRows` text rows tall. The host read the file; the picture is decoded here, off the
+/// main thread and no bigger than a thumbnail. Where there is no picture, the reason is shown in its place.
 private struct ModImage: View {
     static let rowHeight: CGFloat = 16
 
+    /// A decoded picture, handed back from the decoding task.
+    private struct Decoded: @unchecked Sendable {
+        let result: Result<CGImage, ModImageDecoder.Failure>
+    }
+
     let path: String
     let maxRows: Int?
+    let source: ModImageSource
 
+    @State private var problem: String?
     @State private var image: NSImage?
-    @State private var missing = false
+
+    private var name: String { (path as NSString).lastPathComponent }
 
     var body: some View {
         Group {
@@ -131,15 +140,36 @@ private struct ModImage: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(maxHeight: maxRows.map { CGFloat($0) * Self.rowHeight })
-                    .accessibilityLabel((path as NSString).lastPathComponent)
-            } else if missing {
-                Text("× no image at " + (path as NSString).lastPathComponent)
+                    .accessibilityLabel(name)
+            } else if let problem {
+                Text("× " + problem)
                     .font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.error)
             }
         }
-        .task(id: path) {
-            image = NSImage(contentsOfFile: path)
-            missing = image == nil
+        .task(id: source) {
+            switch source {
+            case .unloaded:
+                image = nil
+                problem = "\(name) has not been read"
+            case .problem(let why):
+                image = nil
+                problem = why
+            case .bytes(let data):
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    Decoded(result: Result { try ModImageDecoder.thumbnail(from: data) }.mapError { $0 as? ModImageDecoder.Failure ?? .unreadable })
+                }.value
+                switch decoded.result {
+                case .success(let cgImage):
+                    image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                    problem = nil
+                case .failure(.tooManyPixels(let width, let height)):
+                    image = nil
+                    problem = "\(name) is \(width)×\(height) pixels, over the limit"
+                case .failure(.unreadable):
+                    image = nil
+                    problem = "\(name) is not an image linkC can read"
+                }
+            }
         }
     }
 }

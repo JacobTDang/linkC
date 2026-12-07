@@ -232,6 +232,8 @@ final class ModRuntime {
     // MARK: - Files
 
     static let readLimit = 2 * 1024 * 1024
+    /// The biggest image file a mod may show.
+    static let imageLimit = 8 * 1024 * 1024
     static let listLimit = 5000
     static let watchLimit = 8
 
@@ -258,13 +260,18 @@ final class ModRuntime {
         let (url, isFolder) = try fsPath(path, call: "$.fs.read")
         guard let isFolder else { throw ModAPIError(message: #"$.fs.read: no such file "\#(path)""#) }
         guard !isFolder else { throw ModAPIError(message: #"$.fs.read: "\#(path)" is a folder, not a file"#) }
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-        guard size <= Self.readLimit else {
-            throw ModAPIError(message: #"$.fs.read: "\#(path)" is \#((size + 1023) / 1024) KB, over the \#(Self.readLimit / 1024) KB limit"#)
-        }
         let data: Data
-        do { data = try Data(contentsOf: url) } catch {
-            throw ModAPIError(message: #"$.fs.read: "\#(path)" could not be read: \#(error.localizedDescription)"#)
+        do {
+            data = try ModFiles.readRegularFile(url, in: fsScope.root, limit: Self.readLimit)
+        } catch let error as ModFiles.ReadError {
+            switch error {
+            case .missing: throw ModAPIError(message: #"$.fs.read: no such file "\#(path)""#)
+            case .outside: throw ModAPIError(message: #"$.fs.read: "\#(path)" is outside \#(fsScope.outside)"#)
+            case .notRegular: throw ModAPIError(message: #"$.fs.read: "\#(path)" is not a regular file"#)
+            case .tooLarge(let size):
+                throw ModAPIError(message: #"$.fs.read: "\#(path)" is \#((size + 1023) / 1024) KB, over the \#(Self.readLimit / 1024) KB limit"#)
+            case .unreadable(let why): throw ModAPIError(message: #"$.fs.read: "\#(path)" could not be read: \#(why)"#)
+            }
         }
         guard let text = String(data: data, encoding: .utf8) else {
             throw ModAPIError(message: #"$.fs.read: "\#(path)" is not UTF-8 text"#)
@@ -279,13 +286,14 @@ final class ModRuntime {
         guard isFolder else { throw ModAPIError(message: #"$.fs.list: "\#(path)" is a file, not a folder"#) }
         guard let context else { throw ModAPIError(message: "the mod is not running") }
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey]
-        let entries: [URL]
-        do { entries = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys) } catch {
-            throw ModAPIError(message: #"$.fs.list: "\#(path)" could not be read: \#(error.localizedDescription)"#)
+        let listing: (urls: [URL], over: Bool)
+        do { listing = try ModFiles.entries(of: url, limit: Self.listLimit) } catch {
+            throw ModAPIError(message: #"$.fs.list: "\#(path)" could not be read: \#(error)"#)
         }
-        guard entries.count <= Self.listLimit else {
-            throw ModAPIError(message: #"$.fs.list: "\#(path)" has \#(entries.count) entries, over the limit of \#(Self.listLimit)"#)
+        guard !listing.over else {
+            throw ModAPIError(message: #"$.fs.list: "\#(path)" has more than \#(Self.listLimit) entries"#)
         }
+        let entries = listing.urls
         let list = JSValue(newArrayIn: context)!
         for (index, entry) in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).enumerated() {
             let values = try? entry.resourceValues(forKeys: Set(keys))
@@ -323,16 +331,28 @@ final class ModRuntime {
     /// were when the mod started, and to stop at a tree nested deeper than any element may be.
     private static let flattenSource = """
     (function () {
-      var isArray = Array.isArray, keys = Object.keys, limit = 40;
+      var isArray = Array.isArray, keys = Object.keys, limit = 40, maxValues = 20000, maxString = 100000, maxText = 1000000;
       return function (value) {
-        var fns = [];
+        var fns = [], values = 0, text = 0;
+        function tooLarge(what) { throw new Error('the tree is too large: ' + what); }
         function walk(v, depth) {
+          if (++values > maxValues) tooLarge('more than ' + maxValues + ' values');
           if (typeof v === 'function') { fns.push(v); return { '$fn': fns.length - 1 }; }
+          if (typeof v === 'string') {
+            if (v.length > maxString) tooLarge('a string of more than ' + maxString + ' characters');
+            text += v.length;
+            if (text > maxText) tooLarge('more than ' + maxText + ' characters of text');
+            return v;
+          }
           if (v === null || typeof v !== 'object') return v;
           if (depth > limit) throw new Error('the tree is nested too deeply');
           var out;
-          if (isArray(v)) { out = []; for (var i = 0; i < v.length; i++) out.push(walk(v[i], depth + 1)); return out; }
+          if (isArray(v)) {
+            if (v.length > maxValues) tooLarge('more than ' + maxValues + ' values');
+            out = []; for (var i = 0; i < v.length; i++) out.push(walk(v[i], depth + 1)); return out;
+          }
           out = {}; var names = keys(v);
+          if (names.length > maxValues) tooLarge('more than ' + maxValues + ' values');
           for (var j = 0; j < names.length; j++) out[names[j]] = walk(v[names[j]], depth + 1);
           return out;
         }
@@ -379,6 +399,10 @@ final class ModRuntime {
     /// a tree of elements is a `ModFailure`, and the mod draws nothing.
     func renderSurfaces() throws -> [ModSurface] {
         var drawn: [ModSurface] = []
+        // One budget for the whole pass: each render has its own time limit, and without this a mod with many
+        // surfaces could hold linkC for the sum of them.
+        let clock = ContinuousClock()
+        let started = clock.now
         for surface in registrations.surfaces {
             let key = "\(surface.kind.rawValue)#\(surface.id)"
             var elements: [ModElement] = []
@@ -387,7 +411,11 @@ final class ModRuntime {
                 defer { rendering = false }
                 guard let value = surface.render.call(withArguments: []), context?.exception == nil else { return }
                 let what = #"\#(surface.kind.rawValue) "\#(surface.id)""#
-                let (json, functions) = try flattened(value)
+                let flat: (json: JSONValue?, functions: [JSValue])
+                do { flat = try flattened(value) } catch let failure as ModFailure {
+                    throw ModFailure(message: "\(what): \(failure.message)")
+                }
+                let (json, functions) = flat
                 guard let json else {
                     throw ModFailure(message: "\(what): a render returned nothing: it must return an array of elements")
                 }
@@ -404,6 +432,11 @@ final class ModRuntime {
                 nextAction += functions.count
             }
             drawn.append(ModSurface(mod: id, kind: surface.kind, surfaceID: surface.id, title: surface.title, elements: elements))
+            let took = started.duration(to: clock.now)
+            if took > .seconds(machine.timeLimit) {
+                throw ModFailure(message: "its renders took \(Int((took / .milliseconds(1)).rounded())) ms together, "
+                    + "over the \(Int((machine.timeLimit * 1000).rounded())) ms for one pass")
+            }
         }
         return drawn
     }
@@ -412,12 +445,26 @@ final class ModRuntime {
     /// the render: a mod does not get to show files it cannot read.
     private func resolvingImages(_ element: ModElement, in what: String) throws -> ModElement {
         switch element {
-        case .image(let path, let maxHeight):
+        case .image(let path, let maxHeight, _):
             let scope = fsScope
-            guard let url = ModFiles.resolve(path, in: scope.root) else {
-                throw ModFailure(message: #"\#(what): Image "\#(path)" is outside \#(scope.outside)"#)
+            let outside = ModFailure(message: #"\#(what): Image "\#(path)" is outside \#(scope.outside)"#)
+            guard let url = ModFiles.resolve(path, in: scope.root) else { throw outside }
+            let name = (path as NSString).lastPathComponent
+            let source: ModImageSource
+            do {
+                source = .bytes(try ModFiles.readRegularFile(url, in: scope.root, limit: Self.imageLimit))
+            } catch ModFiles.ReadError.outside {
+                throw outside
+            } catch ModFiles.ReadError.missing {
+                source = .problem("no image at \(name)")
+            } catch ModFiles.ReadError.notRegular {
+                source = .problem("\(name) is not a regular file")
+            } catch ModFiles.ReadError.tooLarge(let size) {
+                source = .problem("\(name) is \((size + 1_048_575) / 1_048_576) MB, over the \(Self.imageLimit / 1_048_576) MB limit")
+            } catch ModFiles.ReadError.unreadable(let why) {
+                source = .problem("\(name) could not be read: \(why)")
             }
-            return .image(path: url.path, maxHeight: maxHeight)
+            return .image(path: url.path, maxHeight: maxHeight, source: source)
         case .row(let children): return .row(try children.map { try resolvingImages($0, in: what) })
         case .column(let children): return .column(try children.map { try resolvingImages($0, in: what) })
         default: return element
@@ -457,6 +504,11 @@ final class ModRuntime {
         if let exception = context.exception {
             context.exception = nil
             throw failure(from: exception, cutOff: cutOff)
+        }
+        // The watchdog's word stands even when the mod caught what it saw: a call that ran over is over.
+        if let cutOff {
+            throw ModFailure(
+                message: "ran longer than \(Int((machine.timeLimit * 1000).rounded())) ms and was stopped", file: cutOff.file, line: cutOff.line)
         }
     }
 
