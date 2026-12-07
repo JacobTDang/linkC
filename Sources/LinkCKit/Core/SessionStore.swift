@@ -78,13 +78,16 @@ public final class SessionStore {
 
     public init() {}
 
-    /// Register a linkC session before its tab is launched.
+    /// Register a linkC session before its tab is launched, or, with `adoptedTerminal`, for a terminal the
+    /// user started an agent in: `id` is then that terminal's.
     @discardableResult
     public func create(cwd: String, title: String, id: String = UUID().uuidString, agentKind: AgentKind = .claude,
                        model: String? = nil, modelTier: ModelTier? = nil, effort: ReasoningEffort? = nil,
-                       claudeSessionId: String? = nil, isWorker: Bool = false) -> Session {
+                       claudeSessionId: String? = nil, isWorker: Bool = false,
+                       adoptedTerminal: Bool = false) -> Session {
         let s = Session(id: id, cwd: cwd, title: title, claudeSessionId: claudeSessionId, agentKind: agentKind,
-                        model: model, modelTier: modelTier, effort: effort, isWorker: isWorker)
+                        model: model, modelTier: modelTier, effort: effort, isWorker: isWorker,
+                        adoptedTerminal: adoptedTerminal)
         sessions.append(s)
         return s
     }
@@ -92,6 +95,15 @@ public final class SessionStore {
     public func session(id: String) -> Session? { sessions.first { $0.id == id } }
 
     public func remove(id: String) { sessions.removeAll { $0.id == id } }
+
+    /// Drop an adopted session whose agent has left its terminal. Touches nothing else: a launched
+    /// session is closed through its own path, so one named here is refused. Returns whether it removed one.
+    @discardableResult
+    public func removeAdopted(id: String) -> Bool {
+        guard let idx = sessions.firstIndex(where: { $0.id == id && $0.adoptedTerminal }) else { return false }
+        sessions.remove(at: idx)
+        return true
+    }
 
     /// The user typed into this worker: from now on it is theirs, and never closed for them.
     public func adopt(id: String) {
