@@ -16,3 +16,19 @@ enum ModText {
         return String(joined.prefix(limit - 1)) + "…"
     }
 }
+
+extension ModText {
+    /// `text` that may span lines: line breaks stay, every other control character becomes a space, format
+    /// characters are removed (as in `line`), and past `limit` characters the text ends in "…".
+    static func block(_ text: String, limit: Int) -> String {
+        let cleaned = text.unicodeScalars.compactMap { scalar -> Character? in
+            if scalar.properties.generalCategory == .format { return nil }
+            if scalar == "\n" || scalar == "\t" { return Character(scalar) }
+            if scalar == "\r" { return nil }
+            return scalar.properties.generalCategory == .control ? " " : Character(scalar)
+        }
+        let result = String(cleaned)
+        guard result.count > limit else { return result }
+        return String(result.prefix(limit - 1)) + "…"
+    }
+}
