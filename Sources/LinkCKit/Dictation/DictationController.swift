@@ -31,8 +31,6 @@ public final class DictationController {
     @ObservationIgnored private let surface: @MainActor (String) -> Void
     @ObservationIgnored private let clock: @MainActor () -> TimeInterval
     @ObservationIgnored private var meter = LevelMeter()
-    /// Whether this dictation has typed anything yet: later segments are separated from it by a space.
-    @ObservationIgnored private var typedAny = false
     /// Bumped by every start and every cancel, so a permission answer that arrives late knows it is stale.
     @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var starting: Task<Void, Never>?
@@ -99,7 +97,6 @@ public final class DictationController {
                 return
             }
             transcript = ""
-            typedAny = false
             meter.reset()
             waveform = meter.text
             // Listening before the engine starts, so an event it sends from inside `start` is not dropped.
@@ -150,13 +147,13 @@ public final class DictationController {
         type(rest)
     }
 
-    /// Types `text` as the next segment, after a space if anything was typed before it.
+    /// Types `text` as the next segment, ending in one space so the next words, or the next dictation into the
+    /// same prompt, never join it.
     private func type(_ text: String) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
         do {
-            try sink.insert((typedAny ? " " : "") + words)
-            typedAny = true
+            try sink.insert(words + " ")
         } catch let error as DictationError {
             surface(error.message(heard: words))
         } catch {

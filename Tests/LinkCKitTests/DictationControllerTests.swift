@@ -195,10 +195,10 @@ final class DictationControllerTests: XCTestCase {
         await listen()
         engine.emit(.partial("hello wor"))
         engine.emit(.final("hello world"))
-        XCTAssertEqual(sink.typed, ["hello world"])
+        XCTAssertEqual(sink.typed, ["hello world "])
         XCTAssertEqual(controller.transcript, "")
         stopAndEnd()
-        XCTAssertEqual(sink.typed, ["hello world"], "nothing is left to flush, so stopping types nothing more")
+        XCTAssertEqual(sink.typed, ["hello world "], "nothing is left to flush, so stopping types nothing more")
     }
 
     func testStoppingFlushesTheWordsThatNeverSettled() async {
@@ -207,7 +207,7 @@ final class DictationControllerTests: XCTestCase {
         controller.toggle()
         XCTAssertEqual(sink.typed, [], "the engine may still settle them: wait for it")
         engine.emit(.ended)
-        XCTAssertEqual(sink.typed, ["and then"])
+        XCTAssertEqual(sink.typed, ["and then "])
         XCTAssertEqual(controller.transcript, "")
     }
 
@@ -217,23 +217,23 @@ final class DictationControllerTests: XCTestCase {
         controller.toggle()
         engine.emit(.final("hello there"))
         engine.emit(.ended)
-        XCTAssertEqual(sink.typed, ["hello there"])
+        XCTAssertEqual(sink.typed, ["hello there "])
     }
 
-    func testSegmentsAreSeparatedByOneSpace() async {
+    func testEverySegmentEndsWithOneSpaceAndNoneStartsWithOne() async {
         await listen()
         engine.emit(.final("one"))
         engine.emit(.final("two"))
         engine.emit(.partial("three"))
         stopAndEnd()
-        XCTAssertEqual(sink.typed, ["one", " two", " three"])
+        XCTAssertEqual(sink.typed, ["one ", "two ", "three "])
     }
 
     func testWhitespaceAroundASegmentIsTrimmedSoSegmentsNeverDoubleSpace() async {
         await listen()
         engine.emit(.final("  one \n"))
         engine.emit(.final(" two"))
-        XCTAssertEqual(sink.typed, ["one", " two"])
+        XCTAssertEqual(sink.typed, ["one ", "two "])
     }
 
     func testAnEmptyFinalTypesNothingAndTheNextSegmentStillStartsClean() async {
@@ -241,16 +241,16 @@ final class DictationControllerTests: XCTestCase {
         engine.emit(.final(""))
         engine.emit(.final("   "))
         engine.emit(.final("first"))
-        XCTAssertEqual(sink.typed, ["first"])
+        XCTAssertEqual(sink.typed, ["first "])
     }
 
-    func testANewDictationStartsWithoutALeadingSpace() async {
+    func testASecondDictationIntoTheSamePromptNeverJoinsTheWords() async {
         await listen()
         engine.emit(.final("one"))
         stopAndEnd()
         await listen()
         engine.emit(.final("again"))
-        XCTAssertEqual(sink.typed, ["one", "again"])
+        XCTAssertEqual(sink.typed, ["one ", "again "])
     }
 
     func testResultsAfterTheEngineEndedAreIgnored() async {
@@ -364,13 +364,13 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertTrue((errors.first ?? "").contains("ended"), (errors.first ?? ""))
     }
 
-    func testASegmentThatFailedToTypeDoesNotCostTheNextOneALeadingSpace() async {
+    func testASegmentThatFailedToTypeLeavesNoTraceInTheNextOne() async {
         await listen()
         sink.failure = DictationError.noTarget
         engine.emit(.final("lost"))
         sink.failure = nil
         engine.emit(.final("kept"))
-        XCTAssertEqual(sink.typed, ["kept"])
+        XCTAssertEqual(sink.typed, ["kept "])
     }
 
     func testAnUnexpectedSinkFailureIsSurfacedWithTheWords() async {
@@ -388,7 +388,7 @@ final class DictationControllerTests: XCTestCase {
         engine.emit(.partial("half a sentence"))
         engine.emit(.failed("the microphone went away"))
         XCTAssertEqual(controller.state, .idle)
-        XCTAssertEqual(sink.typed, ["half a sentence"])
+        XCTAssertEqual(sink.typed, ["half a sentence "])
         XCTAssertEqual(errors.count, 1)
         XCTAssertTrue((errors.first ?? "").contains("the microphone went away"), (errors.first ?? ""))
         XCTAssertEqual(engine.stopCount, 0, "a failed engine has already torn itself down")
@@ -409,7 +409,7 @@ final class DictationControllerTests: XCTestCase {
         engine.emit(.partial("so far"))
         engine.emit(.ended)
         XCTAssertEqual(controller.state, .idle)
-        XCTAssertEqual(sink.typed, ["so far"])
+        XCTAssertEqual(sink.typed, ["so far "])
         XCTAssertEqual(errors.count, 1)
         XCTAssertTrue((errors.first ?? "").contains("stopped"), (errors.first ?? ""))
     }

@@ -512,8 +512,8 @@ extension TerminalSessionTests {
         XCTAssertEqual(TerminalSession.pastePlan(for: "hello world", negotiatedPaste: false), [.text("hello world")])
     }
 
-    func testAPasteOnlyPlanKeepsALeadingSpace() {
-        XCTAssertEqual(TerminalSession.pastePlan(for: " two", negotiatedPaste: true), [.pasteStart, .text(" two"), .pasteEnd])
+    func testAPasteOnlyPlanKeepsATrailingSpace() {
+        XCTAssertEqual(TerminalSession.pastePlan(for: "two ", negotiatedPaste: true), [.pasteStart, .text("two "), .pasteEnd])
     }
 
     func testAPasteOnlyPlanSendsNoReturnWhateverItIsGiven() {

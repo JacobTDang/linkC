@@ -20,10 +20,12 @@ struct DictationBarView: View {
             Text("  ⌥Q").foregroundStyle(Theme.textPrimary).fixedSize()
             Text(" stop").foregroundStyle(Theme.textTertiary).fixedSize()
             if !readout.transcript.isEmpty {
-                Text("  " + readout.transcript)
+                // The gap is its own text: head truncation takes the start of a text first, and would take the gap.
+                Text("  ").fixedSize()
+                Text(readout.transcript)
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
-                    .truncationMode(.tail)
+                    .truncationMode(.head)
             }
             Spacer(minLength: 0)
         }
