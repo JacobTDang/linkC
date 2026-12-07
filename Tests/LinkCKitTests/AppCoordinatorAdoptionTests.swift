@@ -297,12 +297,10 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertTrue(world.coordinator.manifest.entries.isEmpty)
     }
 
-    /// The id comes back when the next agent starts in the same terminal, so nothing of the last one may stay.
-    func testDroppingASessionClearsWhatTheCoordinatorKeptForIt() throws {
-        let world = try makeWorld()
+    /// Gives the adopted session `T1` everything the coordinator keeps for a session, and returns what the
+    /// test needs to see it go.
+    private func keepStateForAdoptedSession(_ world: World) throws -> (tracker: UsageTracker, quiet: Date) {
         let coordinator = world.coordinator
-        row(world, agent: .claude)
-        coordinator.reconcileAdoptedTerminals()
         coordinator.recordInjection(sessionId: "T1", text: "typed by the relay")
         coordinator.limitSignatures["T1"] = "banner"
         coordinator.limitScans["T1"] = LimitScan(screen: 1, agent: .claude, injected: [])
@@ -313,10 +311,22 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         coordinator.store.updateState(id: "T1", to: .finished)
         coordinator.notifications.post(session: try XCTUnwrap(coordinator.store.session(id: "T1")))
         XCTAssertEqual(world.sink.deliveries.count, 1)
+        // The transcript the usage tracker follows, the status file linkC watches, and a quiet stretch begun.
+        let transcript = tempDir.appendingPathComponent("transcript.jsonl")
+        try "{\"type\":\"ai-title\",\"aiTitle\":\"Named\"}\n".write(to: transcript, atomically: true, encoding: .utf8)
+        let tracker = UsageTracker()
+        coordinator.usageTracker = tracker
+        tracker.bind(sessionId: "T1", transcriptPath: transcript.path)
+        tracker.refreshSession("T1")
+        XCTAssertEqual(tracker.sessionTitle("T1"), "Named", "the tracker follows the session")
+        try coordinator.statusLines.watch(sessionId: "T1")
+        let quiet = Date()
+        XCTAssertFalse(coordinator.turnEndDebounce.poll(sessionId: "T1", isWorking: false, now: quiet))
+        return (tracker, quiet)
+    }
 
-        coordinator.unadopt(sessionId: "T1")
-
-        XCTAssertNil(coordinator.store.session(id: "T1"))
+    private func assertNothingKept(_ world: World, _ kept: (tracker: UsageTracker, quiet: Date)) {
+        let coordinator = world.coordinator
         XCTAssertNil(coordinator.lastInjectionAt["T1"])
         XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: "T1"), [])
         XCTAssertNil(coordinator.limitSignatures["T1"])
@@ -326,11 +336,47 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertNil(coordinator.remoteControl.lastUserInput["T1"])
         XCTAssertNil(coordinator.screenUnchangedSince("T1"))
         XCTAssertNil(coordinator.sessionStatuses.status(for: "T1"))
+        XCTAssertNil(kept.tracker.sessionTitle("T1"), "the usage tracker no longer follows it")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: coordinator.statusLines.fileURL(sessionId: "T1").path),
+                       "its status file is no longer watched")
+        // A quiet stretch that had begun is forgotten: polling past the quiet period only begins another.
+        XCTAssertFalse(coordinator.turnEndDebounce.poll(
+            sessionId: "T1", isWorking: false, now: kept.quiet.addingTimeInterval(coordinator.turnEndQuietPeriod + 1)))
+    }
+
+    /// The id comes back when the next agent starts in the same terminal, so nothing of the last one may stay.
+    func testDroppingASessionClearsWhatTheCoordinatorKeptForIt() throws {
+        let world = try makeWorld()
+        let coordinator = world.coordinator
+        row(world, agent: .claude)
+        coordinator.reconcileAdoptedTerminals()
+        let kept = try keepStateForAdoptedSession(world)
+
+        coordinator.unadopt(sessionId: "T1")
+
+        XCTAssertNil(coordinator.store.session(id: "T1"))
+        assertNothingKept(world, kept)
         // The notification dedupe entry is gone: the same state, at once, is told again.
         _ = coordinator.store.create(cwd: world.folder, title: "work", id: "T1", agentKind: .claude, adoptedTerminal: true)
         coordinator.store.updateState(id: "T1", to: .finished)
         coordinator.notifications.post(session: try XCTUnwrap(coordinator.store.session(id: "T1")))
         XCTAssertEqual(world.sink.deliveries.count, 2)
+    }
+
+    /// An agent swapped for another inside the two-tick window carries the old one's injections, limit holds
+    /// and watches into the new one's session unless the swap clears them.
+    func testAnAgentSwappedForAnotherStartsFromANewSession() throws {
+        let world = try makeWorld()
+        let coordinator = world.coordinator
+        row(world, agent: .claude)
+        coordinator.reconcileAdoptedTerminals()
+        let kept = try keepStateForAdoptedSession(world)
+
+        row(world, agent: .codex)
+        coordinator.reconcileAdoptedTerminals()
+
+        XCTAssertEqual(coordinator.store.session(id: "T1")?.agentKind, .codex, "the session carries on, retyped")
+        assertNothingKept(world, kept)
     }
 
     /// `cleanup` and `unadopt` share one purge: a launched session's end still clears all of it.
@@ -537,6 +583,30 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertEqual(try world.coordinator.deliveryTarget(for: addressed, in: world.folder, inboxStore: inbox, caller: "test")?.id,
                        shell.id)
         XCTAssertFalse(world.coordinator.relayWork.isEmpty, "a message to its id has a live target")
+    }
+
+    /// A shell turned paste on long before the agent started in it, so the settle margin that protects an
+    /// agent still starting up has to count from the agent, not from the shell.
+    func testAnAgentAdoptedOrSwappedGetsAFreshPasteSettle() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let shell = try world.shells.launch(cwd: world.folder)
+        let terminal = try XCTUnwrap(world.coordinator.terminals.session(id: shell.id))
+        var negotiated = false
+        for _ in 0..<TestWait.polls where !negotiated {
+            negotiated = terminal.acceptsPaste
+            if !negotiated { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertNotNil(terminal.pasteReadySince, "the shell turned paste on before any agent ran")
+
+        row(world, id: shell.id, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertNil(terminal.pasteReadySince, "the settle counts again from the adoption")
+
+        XCTAssertTrue(terminal.acceptsPaste)
+        XCTAssertNotNil(terminal.pasteReadySince)
+        row(world, id: shell.id, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertNil(terminal.pasteReadySince, "and again from the swap")
     }
 
     // MARK: - Typing into a terminal whose agent ended

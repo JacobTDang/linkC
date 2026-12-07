@@ -27,7 +27,12 @@ extension AppCoordinator {
         let rows = shells.store.rows
         let plan = TerminalAdoption.reconcile(shells: rows, sessions: store.sessions)
         for adoption in plan.adopt { adopt(adoption) }
-        for retype in plan.retype { store.updateAgentKind(id: retype.id, to: retype.agent) }
+        for retype in plan.retype {
+            // A new agent has none of the last one's injections, limit holds, watches or paste readiness.
+            store.updateAgentKind(id: retype.id, to: retype.agent)
+            forgetState(of: retype.id)
+            terminals.session(id: retype.id)?.restartPasteSettle()
+        }
         let dropping = Set(plan.drop)
         for id in adoptionMisses.keys where !dropping.contains(id) { adoptionMisses.removeValue(forKey: id) }
         for id in plan.drop {
@@ -85,6 +90,7 @@ extension AppCoordinator {
     private func adopt(_ adoption: TerminalAdoption.Adoption) {
         store.create(cwd: adoption.cwd, title: adoption.title, id: adoption.id,
                      agentKind: adoption.agent, adoptedTerminal: true)
+        terminals.session(id: adoption.id)?.restartPasteSettle()
         NSLog("[linkC] terminal adoption: %@ runs %@; adopted as a session", adoption.id, adoption.agent.displayName)
     }
 

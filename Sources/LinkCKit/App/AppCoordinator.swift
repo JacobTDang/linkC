@@ -270,7 +270,7 @@ public final class AppCoordinator {
     /// Minimum interval between injections into the same terminal. Tests can override it.
     public static let injectionGap: TimeInterval = 2
     let injectionGap: TimeInterval
-    private var turnEndDebounce: TurnEndDebounce
+    var turnEndDebounce: TurnEndDebounce
     /// How long a working session's activity line must stay away before its turn reads as ended.
     var turnEndQuietPeriod: TimeInterval { turnEndDebounce.quietPeriod }
     var lastInjectionAt: [String: Date] = [:]
@@ -294,7 +294,7 @@ public final class AppCoordinator {
     private let eventContinuation: AsyncStream<HookEvent>.Continuation
     /// Hears each Claude session's status line through a file it writes, and hands the rate limits
     /// to the hook server's status-line path. See `SettingsComposer.statusLineCommand`.
-    private let statusLines: StatusLineFeed
+    let statusLines: StatusLineFeed
     /// What each Claude session's status line last said about the session itself, such as its model.
     let sessionStatuses: ClaudeSessionStatuses
     private var consumerTask: Task<Void, Never>?
