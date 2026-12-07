@@ -53,6 +53,12 @@ The original session keeps running. Sessions and terminals that end are listed u
 ⌥E hides and shows the left column, as its **«** and the tab row's **»** do, while linkC's panel is key
 and a project's tab row is showing; a text field or an app tab's web page keeps the key.
 
+⌥Q dictates into the session or terminal that is showing: press it to start listening and again (or Esc)
+to stop. The hint bar shows a live waveform and the words not yet typed. Speech is recognized on this
+Mac and never sent off it. Each stretch is typed into the prompt as it settles, at a pause or when you
+stop, and Return is never pressed. The first ⌥Q asks for Microphone and Speech Recognition access; if
+either is off, the hint bar says where to turn it on (System Settings › Privacy & Security).
+
 ![A Claude Code session in its terminal, next to the project sidebar](docs/images/session.png)
 
 The inspector sits beside the terminal. With a session selected it shows that session's status,

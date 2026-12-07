@@ -503,6 +503,38 @@ extension TerminalSessionTests {
         }
     }
 
+    func testAPasteOnlyPlanPastesTheTextAndNeverSubmits() {
+        XCTAssertEqual(TerminalSession.pastePlan(for: "hello world", negotiatedPaste: true),
+                       [.pasteStart, .text("hello world"), .pasteEnd])
+    }
+
+    func testAPasteOnlyPlanWithoutBracketedPasteTypesTheTextAsIs() {
+        XCTAssertEqual(TerminalSession.pastePlan(for: "hello world", negotiatedPaste: false), [.text("hello world")])
+    }
+
+    func testAPasteOnlyPlanKeepsATrailingSpace() {
+        XCTAssertEqual(TerminalSession.pastePlan(for: "two ", negotiatedPaste: true), [.pasteStart, .text("two "), .pasteEnd])
+    }
+
+    func testAPasteOnlyPlanSendsNoReturnWhateverItIsGiven() {
+        for text in ["hi", "a\nb", "a\r\nb", "a\rb", "trailing\n", "\n", "  "] {
+            for paste in [true, false] {
+                let plan = TerminalSession.pastePlan(for: text, negotiatedPaste: paste)
+                XCTAssertFalse(plan.contains(.submit), "\(text.debugDescription) \(paste)")
+                XCTAssertFalse(plan.contains { if case .wait = $0 { true } else { false } }, "no settle: nothing is submitted after it")
+                for case .text(let typed) in plan {
+                    XCTAssertFalse(typed.contains("\r") || typed.contains("\n"), "\(text.debugDescription) \(paste) sent \(typed.debugDescription)")
+                }
+            }
+        }
+    }
+
+    func testAPasteOnlyPlanTurnsLineBreaksIntoSpacesAndOfNothingIsNothing() {
+        XCTAssertEqual(TerminalSession.pastePlan(for: "a\nb", negotiatedPaste: true), [.pasteStart, .text("a b"), .pasteEnd])
+        XCTAssertEqual(TerminalSession.pastePlan(for: "", negotiatedPaste: true), [])
+        XCTAssertEqual(TerminalSession.pastePlan(for: "", negotiatedPaste: false), [])
+    }
+
 
     func testOneLineInputEchoesExactlyOneReturnAfterTheSettle() async throws {
         let session = TerminalSession(id: "return-once", cwd: FileManager.default.currentDirectoryPath, title: "cat")

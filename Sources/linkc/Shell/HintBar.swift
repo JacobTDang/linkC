@@ -2,20 +2,28 @@ import LinkCKit
 import SwiftUI
 
 /// The bottom bar: what has focus, linkC's keys for it, and on the right what is working, what needs
-/// you, and the inspector's toggle. An error takes the hints' place for a few seconds, or until `×`.
+/// you, and the inspector's toggle. An error takes the hints' place for a few seconds, or until `×`. While
+/// dictation listens the left side is its waveform instead, and an error sits beside it rather than over it.
 struct HintBarView: View {
     let badge: FocusBadge
     let hints: [KeyHint]
     let working: Int
     let needsYou: Int
     let error: String?
+    /// Set while dictation listens: the bar's left side is the waveform, in place of the badge and the hints.
+    let dictation: DictationReadout?
     let inspectorShown: Bool
     let onToggleInspector: () -> Void
     let onDismissError: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            TUIBadge(text: badge.rawValue)
+            if let dictation {
+                // The microphone is live: the bar that says so stays, and an error sits beside it.
+                DictationBarView(readout: dictation, showsTranscript: error == nil)
+            } else {
+                TUIBadge(text: badge.rawValue)
+            }
             if let error {
                 Text("× " + error)
                     .foregroundStyle(Theme.error)
@@ -24,7 +32,7 @@ struct HintBarView: View {
                     .textSelection(.enabled)
                 TUITextButton(label: "×", help: "Dismiss", action: onDismissError)
                 Spacer(minLength: 8)
-            } else {
+            } else if dictation == nil {
                 GeometryReader { geometry in
                     HStack(spacing: Theme.cellWidth * 2) {
                         ForEach(KeyHints.fitting(hints, columns: Int(geometry.size.width / Theme.cellWidth))) {
@@ -72,6 +80,9 @@ struct HintBarHost: View {
             working: model.workingCount,
             needsYou: model.needsYouCount,
             error: model.lastError,
+            dictation: model.dictation.flatMap {
+                $0.state == .listening ? DictationReadout(waveform: $0.waveform, transcript: $0.transcript) : nil
+            },
             inspectorShown: columns.inspector != .hidden,
             onToggleInspector: { model.toggleInspector(columns) },
             onDismissError: { model.dismissError() })
