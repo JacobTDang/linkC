@@ -44,8 +44,8 @@ final class ModHostHarness {
     let projectB: String
     let defaults = InMemoryUserDefaults()
     let clock = ManualClock()
-    /// What the host takes for the time now.
-    private(set) var date = Date(timeIntervalSince1970: 1_800_000_000)
+    /// What the host takes for the monotonic time now, in seconds.
+    private(set) var uptime: TimeInterval = 5_000
     let watchers = FakeWatchers()
     private(set) var toasts: [ModToast] = []
     private(set) var asked: [ModTrustRequest] = []
@@ -79,7 +79,7 @@ final class ModHostHarness {
             trust: ModTrustStore(defaults: defaults),
             transformer: ModTransformer.bundled(),
             clock: clock,
-            now: { [unowned self] in date },
+            uptime: { [unowned self] in uptime },
             log: { [unowned self] line in logged.append(line) },
             timeLimit: timeLimit,
             watch: { [watchers] root, filter, onChange in try watchers.make(root: root, filter: filter, onChange: onChange) },
@@ -104,7 +104,7 @@ final class ModHostHarness {
         }
     }
 
-    func advanceDate(by seconds: TimeInterval) { date.addTimeInterval(seconds) }
+    func advanceUptime(by seconds: TimeInterval) { uptime += seconds }
 
     /// `<project>/.linkc/mods`.
     func repoMods(_ project: String) -> URL {

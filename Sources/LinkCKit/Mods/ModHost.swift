@@ -93,8 +93,9 @@ public final class ModHost {
         public var trust: ModTrustStore
         public var transformer: ModTransformer
         public var clock: any Clock<Duration>
-        /// The time now, for how often a mod may show a message.
-        public var now: @MainActor () -> Date
+        /// Seconds on a monotonic clock, for how often a mod may show a message. Never the wall clock: that
+        /// can be set back.
+        public var uptime: @MainActor () -> TimeInterval
         /// Where the host notes what is worth a look but is not an error (a slow handler).
         public var log: @MainActor (String) -> Void
         /// How long after the last change to a mod's files it reloads.
@@ -111,7 +112,7 @@ public final class ModHost {
 
         public init(
             userModsDirectory: URL, storeDirectory: URL, trust: ModTrustStore, transformer: ModTransformer,
-            clock: any Clock<Duration> = ContinuousClock(), now: @escaping @MainActor () -> Date = { Date() },
+            clock: any Clock<Duration> = ContinuousClock(), uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
             log: @escaping @MainActor (String) -> Void = { NSLog("[linkC] %@", $0) }, reloadDelay: Duration = .milliseconds(300),
             timeLimit: TimeInterval = Configuration.defaultTimeLimit, builtInShortcuts: Set<ModShortcut> = ModShortcut.builtIn,
             watch: @escaping @MainActor (URL, ModWatchFilter, @escaping @Sendable () -> Void) throws -> any ModFolderWatching = {
@@ -125,7 +126,7 @@ public final class ModHost {
             self.trust = trust
             self.transformer = transformer
             self.clock = clock
-            self.now = now
+            self.uptime = uptime
             self.log = log
             self.reloadDelay = reloadDelay
             self.timeLimit = timeLimit
@@ -155,7 +156,9 @@ public final class ModHost {
     @ObservationIgnored private var projects: [String] = []
     @ObservationIgnored private var watchers: [String: any ModFolderWatching] = [:]
     @ObservationIgnored private var unwatchable: Set<String> = []
-    @ObservationIgnored private var queue: [ModEvent] = []
+    @ObservationIgnored private var queues: [ModID: [ModEvent]] = [:]
+    /// Mods whose queue overflowed and has not emptied since: one note in the log each.
+    @ObservationIgnored private var overflowing: Set<ModID> = []
     /// The task emptying the event queue, while there is something in it: tests wait on it.
     @ObservationIgnored private(set) var pendingDelivery: Task<Void, Never>?
     @ObservationIgnored private var reportedTrustProblem: String?
@@ -369,7 +372,7 @@ public final class ModHost {
 
     /// A message a mod raised itself, if it has not raised too many lately. The ones held back are logged.
     private func relay(_ toast: ModToast, from id: ModID) {
-        guard toastLimiter.allows(id.id, at: configuration.now()) else {
+        guard toastLimiter.allows(id.id, at: configuration.uptime()) else {
             NSLog("[linkC] mod %@: message held back (more than 3 in 10 seconds): %@", id.name, toast.text)
             return
         }
@@ -381,7 +384,7 @@ public final class ModHost {
     /// The user's toggle. Off calls `unregister` and drops the mod; on loads it again (a repo mod that is
     /// declined stays so: its button is "trust").
     public func setEnabled(_ id: ModID, _ enabled: Bool) async {
-        guard configuration.trust.unreadable == nil, let candidate = entries[id]?.candidate else { return }
+        guard let candidate = entries[id]?.candidate, requireWorkingControls(for: "turn \(id.name) \(enabled ? "on" : "off")") else { return }
         configuration.trust.setTurnedOff(!enabled, id)
         let ending = teardown(id)
         if enabled {
@@ -394,10 +397,24 @@ public final class ModHost {
         publish()
     }
 
+    /// Whether Settings > Mods' switches and Trust buttons can do anything: not while the saved answers
+    /// they would be recorded in cannot be read.
+    public var controlsWork: Bool { trustProblem == nil }
+
+    /// True when the controls work. Otherwise says so, loudly, and returns false: a switch that does nothing
+    /// and says nothing is worse than no switch.
+    private func requireWorkingControls(for attempt: String) -> Bool {
+        guard let problem = configuration.trust.unreadable else { return true }
+        let text = "that did nothing: mods are off: \(problem)"
+        NSLog("[linkC] could not %@: %@", attempt, text)
+        configuration.toast(ModToast(mod: nil, text: text, tone: .error))
+        return false
+    }
+
     /// The user trusts a declined repo mod, in Settings > Mods.
     public func trust(_ id: ModID) async {
-        guard configuration.trust.unreadable == nil, let project = id.scope.project, let candidate = entries[id]?.candidate,
-              case .success(let manifest) = candidate.manifest else { return }
+        guard let project = id.scope.project, let candidate = entries[id]?.candidate,
+              case .success(let manifest) = candidate.manifest, requireWorkingControls(for: "trust \(id.name)") else { return }
         configuration.trust.record(.trusted, for: manifest, in: project)
         configuration.trust.setTurnedOff(false, id)
         await load(candidate, afterEnding: teardown(id))
@@ -420,36 +437,77 @@ public final class ModHost {
     /// thread, so linkC waits for it.
     static let slowThreshold = Duration.milliseconds(50)
 
-    /// Hands `event` to the mods, after the caller's own work is done: the event waits in a queue that a
-    /// task on the main actor empties in order, one event at a time. A session changing state, or a hook
-    /// arriving, never waits for a mod's handler, and a handler cannot be called while another call into
-    /// its mod is still running.
+    /// The most events one mod may have waiting. A mod that is slow, or a flood of events, costs the oldest
+    /// ones, not memory.
+    static let eventQueueLimit = 256
+
+    /// Hands `event` to the mods, after the caller's own work is done: it waits in a queue of each mod that
+    /// may hear it and has a handler for it, and a task on the main actor empties them, one event at a time
+    /// per mod. A session changing state, or a hook arriving, never waits for a mod's handler, and a handler
+    /// cannot be called while another call into its mod is still running.
     public func post(_ event: ModEvent) {
-        queue.append(event)
-        guard pendingDelivery == nil else { return }
+        for id in orderedIDs where hears(id, event) {
+            var waiting = queues[id] ?? []
+            if waiting.count >= Self.eventQueueLimit {
+                waiting.removeFirst()
+                // One note for a burst, not one for each event dropped.
+                if overflowing.insert(id).inserted {
+                    configuration.log("mod \(id.name): more than \(Self.eventQueueLimit) events were waiting; the oldest are dropped")
+                }
+            }
+            waiting.append(event)
+            queues[id] = waiting
+        }
+        guard pendingDelivery == nil, !queues.isEmpty else { return }
         pendingDelivery = Task { [weak self] in await self?.drain() }
     }
 
+    /// Whether `id` is on, may hear `event` (a repo mod only its own project's) and has a handler for it.
+    private func hears(_ id: ModID, _ event: ModEvent) -> Bool {
+        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return false }
+        if let project = id.scope.project, project != event.project { return false }
+        return runtime.listens(to: event.name)
+    }
+
+    /// Each round gives every mod with something waiting its oldest event, so a slow mod's backlog does not
+    /// hold the others up.
     private func drain() async {
-        while !queue.isEmpty {
-            deliver(queue.removeFirst())
-            // Whatever else is waiting for the main actor goes between two events.
-            await Task.yield()
+        while !queues.isEmpty {
+            for id in orderedIDs {
+                guard var waiting = queues[id], !waiting.isEmpty else { continue }
+                let event = waiting.removeFirst()
+                if waiting.isEmpty {
+                    queues[id] = nil
+                    overflowing.remove(id)
+                } else {
+                    queues[id] = waiting
+                }
+                deliver(event, to: id)
+                // Whatever else is waiting for the main actor goes between two handlers.
+                await Task.yield()
+            }
+            // A mod that was removed or turned off while events waited for it has nothing left to run.
+            for id in Array(queues.keys) where entries[id]?.state != .on {
+                queues[id] = nil
+                overflowing.remove(id)
+            }
         }
         pendingDelivery = nil
     }
 
-    /// Hands `event` to every mod that is on and may hear it: a user mod hears all, a repo mod only its own
+    /// Hands `event` to every mod that may hear it, now: a user mod hears all, a repo mod only its own
     /// project's. A mod whose handler fails or runs too long is turned off, and the rest still hear it.
     func deliver(_ event: ModEvent) {
-        for id in orderedIDs {
-            guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { continue }
-            if let project = id.scope.project, project != event.project { continue }
-            do {
-                try timed(id, "a \(event.name.rawValue) handler") { try runtime.dispatch(event) }
-            } catch {
-                fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
-            }
+        for id in orderedIDs { deliver(event, to: id) }
+    }
+
+    private func deliver(_ event: ModEvent, to id: ModID) {
+        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return }
+        if let project = id.scope.project, project != event.project { return }
+        do {
+            try timed(id, "a \(event.name.rawValue) handler") { try runtime.dispatch(event) }
+        } catch {
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
         }
     }
 
@@ -555,7 +613,8 @@ public final class ModHost {
         pendingSync = nil
         pendingDelivery?.cancel()
         pendingDelivery = nil
-        queue = []
+        queues = [:]
+        overflowing = []
         for watcher in watchers.values { watcher.stop() }
         watchers = [:]
         for (id, entry) in entries {

@@ -77,6 +77,7 @@ final class ModRuntime {
     static let entryFile = "index.ts"
     /// The longest message of a failure kept, shown, or logged: a mod chooses what its errors say.
     static let messageLimit = 300
+    static let fileLimit = 120
     static let toastLimit = 200
     static let titleLimit = 80
 
@@ -111,6 +112,9 @@ final class ModRuntime {
     var name: String { id.name }
 
     var commandInfos: [ModCommandInfo] { registrations.commands.map(\.info) }
+
+    /// Whether the mod has a handler for `event`.
+    func listens(to event: ModEventName) -> Bool { registrations.listeners.contains { $0.event == event } }
 
     /// Drops the context and everything registered: nothing of the mod can run any more.
     func dispose() {
@@ -223,7 +227,7 @@ final class ModRuntime {
         }
         let message = ModText.line(text("message") ?? exception.toString() ?? "unknown error", limit: Self.messageLimit)
         // `modFile` and `modLine` are set on errors this runtime raised for a file other than the one running.
-        let file = (text("modFile") ?? text("sourceURL")).map { $0.removingPercentEncoding ?? $0 }
+        let file = (text("modFile") ?? text("sourceURL")).map { ModText.line($0.removingPercentEncoding ?? $0, limit: Self.fileLimit) }
         let line = text("modFile") != nil ? number("modLine") : number("line")
         return ModFailure(message: message, file: file, line: file == nil ? nil : line)
     }

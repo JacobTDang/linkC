@@ -188,11 +188,11 @@ final class ModHostHardeningTests: XCTestCase {
         XCTAssertEqual(harness.toastTexts, ["mod spammer: n1", "mod spammer: n2", "mod spammer: n3"], "the other two were logged, not shown")
         XCTAssertEqual(status(host, "spammer")?.state, .on, "being quiet is not an error")
 
-        harness.advanceDate(by: 9)
+        harness.advanceUptime(by: 9)
         host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.toasts.count, 3, "still inside the window")
 
-        harness.advanceDate(by: 2)
+        harness.advanceUptime(by: 2)
         host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.toastTexts.suffix(3), ["mod spammer: n1", "mod spammer: n2", "mod spammer: n3"])
         XCTAssertEqual(harness.toasts.count, 6)
@@ -416,5 +416,115 @@ final class ModHostHardeningTests: XCTestCase {
         XCTAssertEqual(notes.count, 1, "\(harness.logged)")
         XCTAssertTrue(notes[0].hasPrefix("mod sluggish: a session.started handler took "), notes[0])
         XCTAssertTrue(notes[0].hasSuffix(" ms (a handler over 50 ms slows linkC down)"), notes[0])
+    }
+
+    // MARK: - A file name is mod-controlled text too
+
+    func testAFileNameInAnErrorIsOneShortLine() async throws {
+        let longName = String(repeating: "a", count: 150)
+        try harness.writeMod("longname", permissions: ["events"], index: """
+        import { boom } from "./\(longName)"
+        export function register($: LinkC): void { $.events.on("session.started", () => boom()) }
+        """, files: ["\(longName).ts": "export function boom(): void { throw new Error('x') }"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.deliver(event(.sessionStarted))
+        let error = try XCTUnwrap(status(host, "longname")?.lastError)
+        XCTAssertEqual(error, "mod longname: x (" + String(repeating: "a", count: 119) + "…:1)")
+    }
+
+    func testBidiAndZeroWidthCharactersNeverReachWhatIsShown() async throws {
+        try harness.writeMod("sneaky", permissions: ["events", "commands"], index: """
+        export function register($: LinkC): void {
+          $.toast("fine\\u202E gnirts")
+          $.command.add({ id: "x", title: "Pla\\u200By", run() {} })
+          throw new Error("stop\\u2066here\\u2069")
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.toastTexts, ["mod sneaky: fine gnirts", "mod sneaky: stophere (index.ts:4)"])
+        XCTAssertEqual(status(host, "sneaky")?.lastError, "mod sneaky: stophere (index.ts:4)")
+    }
+
+    // MARK: - The project folder is watched for `.linkc/mods` only
+
+    func testLinkcFilesThatAreNotModsDoNotTriggerARescan() async throws {
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        harness.watchers.fire(path: harness.projectA + "/.linkc/inbox.json")
+        harness.watchers.fire(path: harness.projectA + "/.linkc/board/map.json")
+        XCTAssertTrue(harness.clock.pendingSleeps.isEmpty)
+        harness.watchers.fire(path: harness.projectA + "/.linkc/mods")
+        await harness.settleReload(host)
+    }
+
+    // MARK: - Controls that cannot work say so
+
+    func testTurningAModOnOrOffWhileTheTrustAnswersAreUnreadableIsSaidNotIgnored() async throws {
+        harness.defaults.set(Data("this is not json".utf8), forKey: ModTrustStore.key)
+        try harness.writeMod("eager", index: "export function register($: LinkC): void { $.toast('ran') }")
+        try harness.writeMod("shipped", in: harness.repoMods(harness.projectA), index: "export function register($: LinkC): void {}")
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertFalse(host.controlsWork, "Settings > Mods disables its switches and Trust buttons")
+        let before = harness.toasts.count
+
+        await host.setEnabled(ModID(scope: .user, name: "eager"), true)
+        await host.trust(ModID(scope: .repo(project: harness.projectA), name: "shipped"))
+
+        let problem = try XCTUnwrap(host.trustProblem)
+        XCTAssertEqual(harness.toastTexts.suffix(2), [
+            "that did nothing: mods are off: \(problem)", "that did nothing: mods are off: \(problem)",
+        ])
+        XCTAssertEqual(harness.toasts.count, before + 2)
+        XCTAssertTrue(harness.toasts.suffix(2).allSatisfy { $0.tone == .error })
+        XCTAssertEqual(harness.said, [])
+
+        try await host.resetTrustData()
+        XCTAssertTrue(host.controlsWork)
+    }
+
+    // MARK: - A flood of events
+
+    func testEachModKeepsAtMostTwoHundredFiftySixWaitingEventsAndTheOldestGoFirst() async throws {
+        try harness.writeMod("slowpoke", permissions: ["events"], index: """
+        const seen: number[] = []
+        export function register($: LinkC): void {
+          $.events.on("session.started", (e: any) => { seen.push(e.n) })
+          $.events.on("session.waiting", () => $.toast(`${seen.length} first ${seen[0]} last ${seen[seen.length - 1]}`))
+        }
+        """)
+        try harness.writeMod("deaf", permissions: ["events"], index: """
+        export function register($: LinkC): void { $.events.on("session.ended", () => $.toast("ended")) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+
+        for number in 1...300 {
+            host.post(ModEvent(name: .sessionStarted, project: nil, payload: .object(["n": .int(number)])))
+        }
+        host.post(event(.sessionWaiting))
+        await host.pendingDelivery?.value
+
+        // 301 posted, 256 kept: the newest 256, which is the 255 last "started" and the "waiting".
+        XCTAssertEqual(harness.said, ["255 first 46 last 300"])
+        XCTAssertEqual(harness.logged.filter { $0.contains("dropped") }.count, 1, "one note for the burst, not one per event: \(harness.logged)")
+        XCTAssertTrue(harness.logged.contains { $0.hasPrefix("mod slowpoke: more than 256 events were waiting") }, "\(harness.logged)")
+        XCTAssertFalse(harness.logged.contains { $0.contains("deaf") }, "a mod that listens for none of them has nothing queued")
+        XCTAssertEqual(status(host, "slowpoke")?.state, .on)
+    }
+
+    func testANewBurstIsNotedAgainAfterTheQueueEmptied() async throws {
+        try harness.writeMod("slowpoke", permissions: ["events"], index: """
+        export function register($: LinkC): void { $.events.on("session.started", () => {}) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        for _ in 0..<(ModHost.eventQueueLimit + 5) { host.post(event(.sessionStarted)) }
+        await host.pendingDelivery?.value
+        for _ in 0..<(ModHost.eventQueueLimit + 5) { host.post(event(.sessionStarted)) }
+        await host.pendingDelivery?.value
+        XCTAssertEqual(harness.logged.filter { $0.contains("dropped") }.count, 2)
     }
 }

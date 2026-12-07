@@ -155,6 +155,7 @@ private struct ModRow: View {
                 .fixedSize()
                 if status.canTrust {
                     QuietLink("Trust", size: 11) { Task { await host.trust(status.id) } }
+                        .disabled(!host.controlsWork)
                 }
                 if status.canToggle {
                     Toggle("", isOn: Binding(
@@ -163,6 +164,7 @@ private struct ModRow: View {
                         .toggleStyle(.switch)
                         .controlSize(.mini)
                         .labelsHidden()
+                        .disabled(!host.controlsWork)
                 }
             }
             if let description = status.description {
