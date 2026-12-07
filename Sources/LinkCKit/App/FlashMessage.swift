@@ -26,8 +26,9 @@ public final class FlashMessage {
     }
 
     /// Show `message` for `duration`, replacing whatever was showing. nil, empty, or blank clears
-    /// at once.
-    public func show(_ message: String?) {
+    /// at once. With `expires` false the message stays until it is cleared (`show(nil)`) or a newer
+    /// message replaces it.
+    public func show(_ message: String?, expires: Bool = true) {
         generation += 1
         let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty else {
@@ -35,6 +36,7 @@ public final class FlashMessage {
             return
         }
         text = trimmed
+        guard expires else { return }
         let shown = generation
         let sleep = self.sleep
         let duration = self.duration
