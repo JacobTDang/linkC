@@ -1,0 +1,35 @@
+import SwiftUI
+
+/// What the hint bar shows while dictation listens: the waveform and the words not yet typed.
+struct DictationReadout: Equatable {
+    /// `LevelMeter.width` block characters, newest last.
+    let waveform: String
+    /// The words still being revised.
+    let transcript: String
+}
+
+/// The left of the hint bar while dictation listens: `● REC`, the waveform, the key that stops it, and the words not
+/// yet typed. Plain values only, so a render of it needs no app model.
+struct DictationBarView: View {
+    let readout: DictationReadout
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text("● REC").foregroundStyle(Theme.attention).fixedSize()
+            Text(" " + readout.waveform).foregroundStyle(Theme.ui).fixedSize()
+            Text("  ⌥Q").foregroundStyle(Theme.textPrimary).fixedSize()
+            Text(" stop").foregroundStyle(Theme.textTertiary).fixedSize()
+            if !readout.transcript.isEmpty {
+                Text("  " + readout.transcript)
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+        }
+        .font(Theme.mono())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Dictating. Press Option Q to stop.")
+    }
+}

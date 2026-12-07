@@ -2,36 +2,43 @@ import LinkCKit
 import SwiftUI
 
 /// The bottom bar: what has focus, linkC's keys for it, and on the right what is working, what needs
-/// you, and the inspector's toggle. An error takes the hints' place for a few seconds, or until `×`.
+/// you, and the inspector's toggle. An error takes the hints' place for a few seconds, or until `×`. While
+/// dictation listens the left side is its waveform instead.
 struct HintBarView: View {
     let badge: FocusBadge
     let hints: [KeyHint]
     let working: Int
     let needsYou: Int
     let error: String?
+    /// Set while dictation listens: the bar's left side is the waveform, until an error takes its place.
+    let dictation: DictationReadout?
     let inspectorShown: Bool
     let onToggleInspector: () -> Void
     let onDismissError: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            TUIBadge(text: badge.rawValue)
-            if let error {
-                Text("× " + error)
-                    .foregroundStyle(Theme.error)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                TUITextButton(label: "×", help: "Dismiss", action: onDismissError)
-                Spacer(minLength: 8)
+            if let dictation, error == nil {
+                DictationBarView(readout: dictation)
             } else {
-                GeometryReader { geometry in
-                    HStack(spacing: Theme.cellWidth * 2) {
-                        ForEach(KeyHints.fitting(hints, columns: Int(geometry.size.width / Theme.cellWidth))) {
-                            TUIKeyHintView(hint: $0)
+                TUIBadge(text: badge.rawValue)
+                if let error {
+                    Text("× " + error)
+                        .foregroundStyle(Theme.error)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    TUITextButton(label: "×", help: "Dismiss", action: onDismissError)
+                    Spacer(minLength: 8)
+                } else {
+                    GeometryReader { geometry in
+                        HStack(spacing: Theme.cellWidth * 2) {
+                            ForEach(KeyHints.fitting(hints, columns: Int(geometry.size.width / Theme.cellWidth))) {
+                                TUIKeyHintView(hint: $0)
+                            }
                         }
+                        .frame(maxHeight: .infinity, alignment: .center)
                     }
-                    .frame(maxHeight: .infinity, alignment: .center)
                 }
             }
             if working > 0 {
@@ -72,6 +79,9 @@ struct HintBarHost: View {
             working: model.workingCount,
             needsYou: model.needsYouCount,
             error: model.lastError,
+            dictation: model.dictation.flatMap {
+                $0.state == .listening ? DictationReadout(waveform: $0.waveform, transcript: $0.transcript) : nil
+            },
             inspectorShown: columns.inspector != .hidden,
             onToggleInspector: { model.toggleInspector(columns) },
             onDismissError: { model.dismissError() })

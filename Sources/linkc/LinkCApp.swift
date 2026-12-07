@@ -219,6 +219,10 @@ final class AppModel {
     private(set) var promptBarFocusRequests = 0
     /// The ⌘K prompt block shows at the bottom of the center while open.
     var promptBarOpen = false
+    /// ⌥Q dictation into the focused terminal. Nil until start-up has built it (`startDictation()`).
+    var dictation: DictationController?
+    /// The local key monitor for ⌥Q and Esc, installed by `startDictation()`.
+    let dictationKey = DictationKey()
     /// The inspector shows as an overlay over the center, when it does not fit beside it.
     var inspectorOverlayOpen = false
     /// `▐`: flips the saved preference where the inspector fits beside the center, else the overlay.
@@ -439,6 +443,7 @@ final class AppModel {
             }
             self.toolServers = ToolServerService()
             self.recents = RecentFoldersStore(directory: linkCSupport)
+            startDictation()
             // Ship each bundled mod into Application Support before the rest of start continues;
             // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)

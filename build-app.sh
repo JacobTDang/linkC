@@ -58,6 +58,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>linkC listens while you dictate into a session with ⌥Q.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>linkC turns your speech into text on this Mac when you dictate into a session with ⌥Q.</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

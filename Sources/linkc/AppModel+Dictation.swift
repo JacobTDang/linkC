@@ -1,0 +1,23 @@
+import LinkCKit
+
+/// ⌥Q dictation. The controller is built at start-up, once there are terminals to type into.
+extension AppModel {
+    /// The terminal dictated words go to: the one in the key torn-off window, else the selected one while it is
+    /// what the panel shows, with no screen, Board, app tab or subagent reader over it. nil when nothing
+    /// is showing a terminal.
+    var dictationTargetId: String? {
+        if let id = keyWindowSessionId { return id }
+        guard boardProject == nil, appTab == nil, readingAgent == nil else { return nil }
+        return onScreenSessionId
+    }
+
+    /// Builds the dictation controller and starts listening for its keys.
+    func startDictation() {
+        let controller = DictationController(
+            engine: SpeechDictationEngine(),
+            sink: TerminalDictationSink(model: self),
+            surface: { [weak self] message in self?.surface(error: message) })
+        dictation = controller
+        dictationKey.start(for: controller)
+    }
+}
