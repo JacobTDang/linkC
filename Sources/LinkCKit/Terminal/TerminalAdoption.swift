@@ -67,6 +67,13 @@ public enum TerminalAdoption {
         return plan
     }
 
+    /// The terminals the UI lists as terminals: all but those an adopted session stands for. That row and tab are the
+    /// session's, so listing the terminal too would show one terminal twice.
+    public static func visible(shells: [ShellRow], sessions: [Session]) -> [ShellRow] {
+        let adopted = Set(sessions.filter(\.adoptedTerminal).map(\.id))
+        return shells.filter { !adopted.contains($0.id) }
+    }
+
     /// The agent a terminal runs, if one does: not the shell itself, and none once the terminal has exited.
     private static func agent(of row: ShellRow) -> AgentKind? {
         guard let agent = row.runningAgent, agent != .shell else { return nil }

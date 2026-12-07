@@ -255,4 +255,56 @@ final class SidebarModelTests: XCTestCase {
         XCTAssertEqual(dot(.finished, subagents: 2), .working)
         XCTAssertEqual(dot(.finished, subagents: 0), .attention)
     }
+
+    // MARK: - adopted terminals
+
+    private func adoptedInput(_ id: String, cwd: String, agent: AgentKind = .codex) -> SidebarModel.Input {
+        SidebarModel.Input(
+            session: Session(id: id, cwd: cwd, title: "adopted-\(id)", agentKind: agent, adoptedTerminal: true),
+            title: "title-\(id)",
+            status: SessionRowStatus(text: "text-\(id)", tone: .quiet))
+    }
+
+    func testAnAdoptedTerminalIsOneRowNotTwo() {
+        let row = ShellRow(id: "t1", cwd: "/p/linkc", title: "t1", state: .running, detectedAgent: .codex)
+        let adopted = adoptedInput("t1", cwd: "/p/linkc")
+        let out = SidebarModel.projects(
+            inputs: [adopted], shells: TerminalAdoption.visible(shells: [row], sessions: [adopted.session]),
+            order: [], expandOverrides: [:], selectedId: nil)
+        XCTAssertEqual(out.projects.map(\.sessions.count), [1])
+        XCTAssertEqual(out.projects[0].terminals.map(\.id), [])
+        XCTAssertEqual(out.projects[0].rowCount, 1)
+        XCTAssertTrue(out.unfiled.isEmpty)
+        XCTAssertTrue(out.projects[0].sessions[0].adopted)
+    }
+
+    func testALaunchedSessionsRowIsNotAdopted() {
+        XCTAssertFalse(build([input("1", cwd: "/p/a")])[0].sessions[0].adopted)
+    }
+
+    func testAnAdoptedSessionIsListedUnderTheProjectItsTerminalWasFiledUnder() {
+        let out = SidebarModel.projects(
+            inputs: [input("s1", cwd: "/p/june"), adoptedInput("t1", cwd: "/p/linkc")],
+            filed: ["t1": "/p/june"], order: [], expandOverrides: [:], selectedId: "t1")
+        XCTAssertEqual(out.projects.map(\.path), ["/p/june"], "its folder's project has nothing else, so it makes no row")
+        XCTAssertEqual(out.projects[0].sessions.map(\.id), ["s1", "t1"])
+        XCTAssertTrue(out.projects[0].isExpanded, "the project holding the selected row is open")
+    }
+
+    func testAnAdoptedSessionWithNoFilingIsListedUnderItsFolder() {
+        let out = SidebarModel.projects(
+            inputs: [adoptedInput("t1", cwd: "/p/linkc")], filed: ["other": "/p/june"],
+            order: [], expandOverrides: [:], selectedId: nil)
+        XCTAssertEqual(out.projects.map(\.path), ["/p/linkc"])
+    }
+
+    func testAFiledAdoptedSessionLeavesItsFoldersProjectToItsOtherSessions() {
+        let out = SidebarModel.projects(
+            inputs: [input("s1", cwd: "/p/linkc"), adoptedInput("t1", cwd: "/p/linkc")],
+            filed: ["t1": "/p/june"], order: [], expandOverrides: [:], selectedId: nil)
+        XCTAssertEqual(out.projects.map(\.path), ["/p/linkc", "/p/june"])
+        XCTAssertEqual(out.projects[0].sessions.map(\.id), ["s1"])
+        XCTAssertEqual(out.projects[1].sessions.map(\.id), ["t1"])
+        XCTAssertEqual(out.projects[1].name, "june")
+    }
 }

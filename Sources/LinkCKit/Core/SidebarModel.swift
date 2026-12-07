@@ -13,13 +13,19 @@ public struct SidebarSessionRow: Identifiable, Equatable, Sendable {
     public let title: String
     public let status: SessionRowStatus
     public let state: SessionState
+    /// The row stands for a terminal the user started the agent in: closing it closes that terminal.
+    public let adopted: Bool
 
-    public init(id: String, agentKind: AgentKind, title: String, status: SessionRowStatus, state: SessionState = .ready) {
+    public init(
+        id: String, agentKind: AgentKind, title: String, status: SessionRowStatus, state: SessionState = .ready,
+        adopted: Bool = false
+    ) {
         self.id = id
         self.agentKind = agentKind
         self.title = title
         self.status = status
         self.state = state
+        self.adopted = adopted
     }
 }
 
@@ -67,8 +73,10 @@ public enum SidebarModel {
         var projectPathsList: [String] = []
         var seenPaths: Set<String> = []
 
+        // An adopted session is listed under the project its terminal was filed under, else under its folder.
+        let pathOf: (Input) -> String = { TerminalFiling.project(forSession: $0.session, filed: filed) }
         for input in inputs {
-            let path = input.session.cwd
+            let path = pathOf(input)
             if seenPaths.insert(path).inserted {
                 projectPathsList.append(path)
             }
@@ -91,20 +99,20 @@ public enum SidebarModel {
             }
         }
 
-        let groups = ProjectGroup.group(sessions: inputs.map(\.session))
-        let groupMap = Dictionary(uniqueKeysWithValues: groups.map { ($0.workspacePath, $0) })
-
         let sorted = projectPathsList.enumerated().sorted { a, b in
             (rank[a.element] ?? order.count + a.offset)
                 < (rank[b.element] ?? order.count + b.offset)
         }.map(\.element)
 
         let projectsList = sorted.map { path -> SidebarProject in
-            let group = groupMap[path]
-            let rows = inputs.filter { $0.session.cwd == path }
+            let rows = inputs.filter { pathOf($0) == path }
             let terms = projectTerminals[path] ?? []
             let holdsSelection = rows.contains { $0.session.id == selectedId } || terms.contains { $0.id == selectedId }
-            let name = group?.title ?? URL(fileURLWithPath: path).lastPathComponent
+            // A terminal's title is the shell's, so only a session linkC launched can name its project.
+            let launched = rows.map(\.session).filter { !$0.adoptedTerminal }
+            let name = launched.isEmpty
+                ? URL(fileURLWithPath: path).lastPathComponent
+                : ProjectGroup(workspacePath: path, sessions: launched).title
 
             return SidebarProject(
                 path: path,
@@ -114,7 +122,7 @@ public enum SidebarModel {
                 sessions: rows.map {
                     SidebarSessionRow(
                         id: $0.session.id, agentKind: $0.session.agentKind, title: $0.title, status: $0.status,
-                        state: $0.session.state)
+                        state: $0.session.state, adopted: $0.session.adoptedTerminal)
                 },
                 terminals: terms
             )

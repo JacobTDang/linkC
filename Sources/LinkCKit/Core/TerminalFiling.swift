@@ -11,4 +11,11 @@ public enum TerminalFiling {
         let canonicalCwd = ProjectPath.canonical(cwd)
         return projects.map { ProjectPath.canonical($0) }.first { $0 == canonicalCwd }
     }
+
+    /// The project a session's row and tab sit under: its folder. An adopted session stands for a terminal, so
+    /// it keeps the project that terminal was filed under, as the terminal's own row did.
+    public static func project(forSession session: Session, filed: [String: String]) -> String {
+        guard session.adoptedTerminal, let explicit = filed[session.id] else { return session.cwd }
+        return ProjectPath.canonical(explicit)
+    }
 }

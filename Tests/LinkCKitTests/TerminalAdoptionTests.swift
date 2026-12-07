@@ -110,6 +110,33 @@ final class TerminalAdoptionTests: XCTestCase {
         XCTAssertEqual(plan.retype, [TerminalAdoption.Retype(id: "R", agent: .agy)])
         XCTAssertEqual(plan.drop, ["D", "GONE"])
     }
+
+    // MARK: - one row per terminal
+
+    func testAnAdoptedTerminalIsNotListedAsATerminal() {
+        let shells = [shell("T1", agent: .claude), shell("T2", agent: nil), shell("T3", agent: .codex)]
+        let visible = TerminalAdoption.visible(shells: shells, sessions: [adopted("T1", .claude), adopted("T3", .codex)])
+        XCTAssertEqual(visible.map(\.id), ["T2"])
+    }
+
+    func testTheTerminalsThatAreNotAdoptedKeepTheirOrder() {
+        let shells = [shell("T3", agent: nil), shell("T1", agent: .claude), shell("T2", agent: nil), shell("T0", agent: nil)]
+        XCTAssertEqual(TerminalAdoption.visible(shells: shells, sessions: [adopted("T1", .claude)]).map(\.id), ["T3", "T2", "T0"])
+    }
+
+    func testATerminalIsListedAgainOnceItsSessionGoes() {
+        let shells = [shell("T1", agent: nil)]
+        XCTAssertEqual(TerminalAdoption.visible(shells: shells, sessions: []).map(\.id), ["T1"])
+    }
+
+    func testASessionThatIsNotAdoptedDoesNotHideATerminal() {
+        // Only an adopted session is its terminal's row; a launched session of that id (which cannot happen) is not.
+        XCTAssertEqual(TerminalAdoption.visible(shells: [shell("X", agent: .claude)], sessions: [launched("X")]).map(\.id), ["X"])
+    }
+
+    func testAnAdoptedSessionOfAnotherIdHidesNothing() {
+        XCTAssertEqual(TerminalAdoption.visible(shells: [shell("T1", agent: nil)], sessions: [adopted("T9", .codex)]).map(\.id), ["T1"])
+    }
 }
 
 /// What an adopted Claude's session reads as, from the status Claude keeps in `~/.claude/sessions`.

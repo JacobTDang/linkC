@@ -86,6 +86,31 @@ final class ProjectTabsTests: XCTestCase {
         XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID("/p/linkc")])
     }
 
+    func testAnAdoptedSessionKeepsTheProjectItsTerminalWasFiledUnder() {
+        let adopted = Session(id: "t1", cwd: "/p/linkc", title: "t", agentKind: .codex, adoptedTerminal: true)
+        let filed = ["t1": "/p/june"]
+        XCTAssertEqual(
+            ProjectTabs.tabs(project: "/p/june", sessions: [adopted], shells: [], filed: filed, titles: [:]).map(\.id),
+            [ProjectTabs.boardID("/p/june"), "t1"])
+        XCTAssertEqual(
+            ProjectTabs.tabs(project: "/p/linkc", sessions: [adopted], shells: [], filed: filed, titles: [:]).map(\.id),
+            [ProjectTabs.boardID("/p/linkc")], "filed elsewhere, it is not a tab of its folder's project")
+    }
+
+    func testAnAdoptedTerminalIsOneTabAcrossItsAdoption() {
+        // The same id is a terminal tab before the agent starts and the session's tab while it runs.
+        let row = shell("t1", "/p/linkc")
+        let before = ProjectTabs.tabs(project: "/p/linkc", sessions: [], shells: [row], titles: [:])
+        XCTAssertEqual(before.map(\.id), [ProjectTabs.boardID("/p/linkc"), "t1"])
+        XCTAssertEqual(before.last?.kind, .terminal)
+
+        let adopted = Session(id: "t1", cwd: "/p/linkc", title: "t", agentKind: .codex, adoptedTerminal: true)
+        let during = ProjectTabs.tabs(
+            project: "/p/linkc", sessions: [adopted], shells: TerminalAdoption.visible(shells: [row], sessions: [adopted]), titles: [:])
+        XCTAssertEqual(during.map(\.id), [ProjectTabs.boardID("/p/linkc"), "t1"])
+        XCTAssertEqual(during.last?.kind, .agent(.codex))
+    }
+
     func testAppTabsComeLastInOpenOrder() {
         let tabs = ProjectTabs.tabs(
             project: "/p/circuit",

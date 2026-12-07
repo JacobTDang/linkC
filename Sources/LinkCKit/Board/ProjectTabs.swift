@@ -52,14 +52,15 @@ public enum ProjectTabs {
     /// session titles, which win over the stored ones. `subagents` is how many a session runs now.
     ///
     /// - Precondition: Each `Session.cwd` is canonicalized upon creation (`Session.init`), so comparing
-    ///   `session.cwd == folder` avoids per-session path normalization syscalls on every tab evaluation.
+    ///   it with `folder` avoids per-session path normalization syscalls on every tab evaluation. An adopted
+    ///   session whose terminal was filed under another project is that project's tab.
     public static func tabs(
         project path: String, sessions: [Session], shells: [ShellRow], filed: [String: String] = [:], titles: [String: String],
         openApps: [OpenApp] = [], split: ProjectSplit? = nil, subagents: (Session) -> Int = { _ in 0 }
     ) -> [ProjectTab] {
         let folder = standardized(path)
         var tabs = [ProjectTab(id: boardID(canonical: folder), kind: .board, title: "Board", isWorking: false)]
-        for session in sessions where session.cwd == folder {
+        for session in sessions where TerminalFiling.project(forSession: session, filed: filed) == folder {
             tabs.append(ProjectTab(
                 id: session.id, kind: .agent(session.agentKind),
                 title: titles[session.id] ?? session.title,
