@@ -97,8 +97,8 @@ public final class SessionStore {
     public func remove(id: String) { sessions.removeAll { $0.id == id } }
 
     /// Drop an adopted session whose agent has left its terminal. Touches nothing else: a launched
-    /// session is closed through its own path, so one named here is refused. Returns whether it removed one.
-    @discardableResult
+    /// session is closed through its own path, so one named here is refused. Returns whether it removed one;
+    /// a caller that gets false says so loudly.
     public func removeAdopted(id: String) -> Bool {
         guard let idx = sessions.firstIndex(where: { $0.id == id && $0.adoptedTerminal }) else { return false }
         sessions.remove(at: idx)

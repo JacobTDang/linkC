@@ -118,10 +118,14 @@ final class AdoptedClaudeStateTests: XCTestCase {
         TerminalAgentActivity(state: state, waitingFor: state == .waiting ? "dialog open" : nil, since: Date())
     }
 
-    func testBusyIsWorkingFromAnyState() {
-        for current in SessionState.allCases {
+    func testBusyIsWorkingFromAnyStateButEnded() {
+        for current in SessionState.allCases where current != .ended {
             XCTAssertEqual(AdoptedClaudeState.state(for: activity(.working), current: current), .working, "\(current)")
         }
+    }
+
+    func testBusyDoesNotRaiseAnEndedSession() {
+        XCTAssertEqual(AdoptedClaudeState.state(for: activity(.working), current: .ended), .ended)
     }
 
     func testWaitingIsAPermissionWaitFromAnyState() {

@@ -77,14 +77,16 @@ public enum TerminalAdoption {
 /// What an adopted Claude's session reads as. A Claude the user started by hand carries no linkC hooks,
 /// so its state comes from the status it keeps itself (`ClaudeActivityReader`).
 public enum AdoptedClaudeState {
-    /// The state for `activity`, given the `current` one. Busy is working and a dialog or prompt waiting
+    /// The state for `activity`, given the `current` one. Busy is working, and a dialog or prompt waiting
     /// on the user is a permission wait. Idle ends a turn that was running (`finished`) and otherwise
     /// leaves a state that already reads as idle; a session that has not run a turn yet is `ready`. With
-    /// no activity, Claude reports nothing, and the state stays.
+    /// no activity, Claude reports nothing, and the state stays. An ended session stays ended when busy.
     public static func state(for activity: TerminalAgentActivity?, current: SessionState) -> SessionState {
         guard let activity else { return current }
         switch activity.state {
-        case .working: return .working
+        case .working:
+            // A busy reading from `.error` means the agent recovered.
+            return current == .ended ? current : .working
         case .waiting: return .waitingPermission
         case .idle:
             switch current {
