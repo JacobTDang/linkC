@@ -410,6 +410,8 @@ final class AppModel {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             let linkCSupport = support.appendingPathComponent("linkC", isDirectory: true)
             self.shells = ShellCoordinator(terminals: terminals, manifestDir: linkCSupport)
+            // An agent started in one of these terminals becomes a session of the coordinator while it runs.
+            coordinator.shells = self.shells
             // A crash or force quit of a previous launch can leave app groups running with
             // nothing left to stop them — catch those before anything else starts.
             appGroupLedger.stopLeftovers()
