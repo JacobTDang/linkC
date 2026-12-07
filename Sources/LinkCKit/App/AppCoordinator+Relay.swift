@@ -386,7 +386,7 @@ extension AppCoordinator {
 
     /// One line in the log for a task linkC ended on its own, with the reason the task now carries,
     /// so what happened to it can be told from the log as well as from the inbox.
-    private func logTaskEnded(_ task: TaskRecord, as outcome: String, reason: String) {
+    func logTaskEnded(_ task: TaskRecord, as outcome: String, reason: String) {
         NSLog("[linkC relay] task %@ %@ — %@", task.shortId, outcome, reason)
     }
 
@@ -575,6 +575,12 @@ extension AppCoordinator {
                 continue
             }
 
+            // The task stays queued while nothing runs in an adopted terminal: a shell would run its brief.
+            if let session = store.session(id: assignee), !agentRunsInTerminal(session, purpose: "task \(task.shortId)") {
+                continue
+            }
+            // And while the user is at an adopted terminal: the brief would land in their draft.
+            if let session = store.session(id: assignee), userIsAtTerminal(of: session) { continue }
             do {
                 try inboxStore.markTaskDelivered(taskId: task.id, sessionId: assignee, timeout: Self.relayLockTimeout)
             } catch {
@@ -1023,6 +1029,11 @@ extension AppCoordinator {
         // once, and that message starts the next pass's batch.
         for sessionId in sessionOrder {
             guard let group = groups[sessionId] else { continue }
+            // A terminal the user started the agent in may have gone back to its shell since the last sample:
+            // the messages stay queued for as long as nothing runs there.
+            guard agentRunsInTerminal(group.session, purpose: "a message") else { continue }
+            // The user is at an adopted terminal: the text would land in their draft, so it waits.
+            guard !userIsAtTerminal(of: group.session) else { continue }
             var batch: [PendingMessage] = []
             var texts: [String] = []  // what is typed for each message of `batch`: its prompt, or its one-line form
             var heldAhead = false
@@ -1031,11 +1042,13 @@ extension AppCoordinator {
                 if heldAhead && !isCommand { continue }
                 let standalone = isCommand || message.kind == .task
                 if standalone && !batch.isEmpty { break }
-                // Recheck before marking, since a prior group's store work can take time.
+                // Recheck before marking, since a prior group's store work can take time. The shell of an adopted
+                // terminal outlives its agent, so its agent is looked at too (it says why in the log).
                 guard terminals.session(id: sessionId)?.isRunning == true else {
                     NSLog("[linkC relay] dispatchMessages: session %@ child exited — leaving queued", sessionId)
                     break
                 }
+                guard agentRunsInTerminal(group.session, purpose: "a message") else { break }
                 var text = message.prompt
                 var flattened = false
                 if (texts + [text]).joined(separator: "\n").contains("\n"), !pasteSettled(sessionId: sessionId) {
@@ -1224,9 +1237,10 @@ extension AppCoordinator {
     /// chosen while it lives in this workspace (`fromSessionId` comes from the caller's own
     /// `LINKC_SESSION`, so a delegator in another project must not pull this workspace's notice into
     /// that project's terminal). Otherwise, or once it is gone, the first live session of the target
-    /// kind. Delivery and the sweep cadence both route through here so they cannot disagree about
-    /// where a message is going. Throws only the relay lock timeout; any other lookup failure is
-    /// logged and treated as "no delegator".
+    /// kind that linkC launched: a terminal the user started an agent in (`Session.adoptedTerminal`) is
+    /// reached by its id or as a delegator, never as the first of its kind. Delivery and the sweep
+    /// cadence both route through here so they cannot disagree about where a message is going. Throws
+    /// only the relay lock timeout; any other lookup failure is logged and treated as "no delegator".
     func deliveryTarget(for message: PendingMessage, in workspace: String, inboxStore: InboxStore, caller: String) throws -> Session? {
         if let addressee = message.toSessionId {
             return store.sessions.first { $0.id == addressee && $0.state != .ended && $0.cwd == workspace }
@@ -1240,7 +1254,8 @@ extension AppCoordinator {
                 NSLog("[linkC relay] %@: message %@ delegator lookup — %@", caller, message.id, String(describing: error))
                 record = nil
             }
-            if let delegatorId = record?.fromSessionId,
+            let delegatorEnded = orphanedDelegations[workspace]?.contains(taskId) == true
+            if !delegatorEnded, let delegatorId = record?.fromSessionId,
                let delegator = store.sessions.first(where: { $0.id == delegatorId && $0.state != .ended && $0.cwd == workspace }) {
                 return delegator
             }
@@ -1253,13 +1268,15 @@ extension AppCoordinator {
                     NSLog("[linkC relay] %@: message %@ sent-task lookup — %@", caller, message.id, String(describing: error))
                     pointer = nil
                 }
-                if let sessionId = pointer?.fromSessionId,
+                if !delegatorEnded, let sessionId = pointer?.fromSessionId,
                    let session = store.sessions.first(where: { $0.id == sessionId && $0.state != .ended && $0.cwd == workspace }) {
                     return session
                 }
             }
         }
-        return store.sessions.first { $0.cwd == workspace && $0.agentKind == message.toAgent && $0.state != .ended }
+        return store.sessions.first {
+            $0.cwd == workspace && $0.agentKind == message.toAgent && $0.state != .ended && !$0.adoptedTerminal
+        }
     }
 
     /// Types `texts`, one for each of `messages`, into `session` as one injection.

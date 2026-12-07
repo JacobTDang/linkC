@@ -460,6 +460,34 @@ final class MCPServerCrossProjectChatTests: XCTestCase {
         XCTAssertTrue(try awayInbox.fetchPending().isEmpty)
     }
 
+    /// A terminal the user started an agent in is never picked for a message addressed to a kind: when it is the
+    /// only open session of that kind, the sender is told to address it by its id.
+    func testOnlyAnAdoptedSessionOfTheKindIsRefusedAndNamed() throws {
+        try writeProjects(awaySessions: [.init(id: "away-terminal", agent: "codex", activity: .idle, adopted: true)])
+        let result = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": "ping"
+        ])
+        XCTAssertTrue(result.isError)
+        XCTAssertEqual(
+            result.text,
+            "Every Codex session open in away is a terminal its user started, and linkC never picks one for a message to Codex. "
+                + "Pass its id as `session`: away-terminal."
+        )
+        XCTAssertTrue(try awayInbox.fetchPending().isEmpty)
+    }
+
+    func testAnAdoptedSessionBesideALaunchedOneDoesNotRefuse() throws {
+        try writeProjects(awaySessions: [
+            .init(id: "away-terminal", agent: "codex", activity: .idle, adopted: true),
+            .init(id: "away-launched", agent: "codex", activity: .idle),
+        ])
+        let result = try call(homeServer(), "linkc_send_message", [
+            "project": "away", "to": "codex", "message": "ping"
+        ])
+        XCTAssertFalse(result.isError, result.text)
+        XCTAssertEqual(try awayInbox.fetchPending().count, 1)
+    }
+
     // MARK: - reply_to
 
     func testReplyToSendsHomeToTheOriginalSession() throws {

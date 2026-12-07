@@ -365,6 +365,35 @@ final class AppCoordinatorTickerTests: XCTestCase {
         XCTAssertEqual(try target(aboutTask), "F1", "an ended delegator falls back to a live session of the kind")
     }
 
+    /// A terminal the user started an agent in is a session the relay can message, but not one it picks
+    /// for a message nobody addressed to it: only the session id, or being the delegator of the task the
+    /// message is about, reaches it.
+    func testAnAdoptedSessionIsReachedOnlyByItsIdOrAsADelegator() throws {
+        let coordinator = try makeCoordinator()
+        defer { coordinator.shutdown() }
+        let workspace = ProjectPath.canonical(tempDir.path)
+        _ = coordinator.store.create(cwd: workspace, title: "terminal", id: "A1", agentKind: .claude,
+                                     adoptedTerminal: true)
+        let inbox = InboxStore(workspaceRoot: workspace)
+        var data = try inbox.load()
+        data.tasks.append(TaskRecord(id: "T1", fromAgent: .claude, fromSessionId: "A1", toAgent: .codex,
+                                     prompt: "work", state: .done))
+        try inbox.saveRaw(data)
+        let aboutNoTask = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "hi")
+        let aboutItsTask = try inbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: "T1", body: "done")
+        let addressed = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, toSessionId: "A1", body: "you")
+
+        func target(_ message: PendingMessage) throws -> String? {
+            try coordinator.deliveryTarget(for: message, in: workspace, inboxStore: inbox, caller: "test")?.id
+        }
+        XCTAssertNil(try target(aboutNoTask), "a message nobody addressed does not fall to an adopted session")
+        XCTAssertEqual(try target(aboutItsTask), "A1", "the report of a task it delegated comes back to it")
+        XCTAssertEqual(try target(addressed), "A1", "a message addressed to its id is delivered")
+
+        _ = coordinator.store.create(cwd: workspace, title: "launched", id: "L1", agentKind: .claude)
+        XCTAssertEqual(try target(aboutNoTask), "L1", "a launched session of the kind is the fallback, not the adopted one")
+    }
+
     func testAQueuedCompletionWithDelegatorInErrorLeavesTheCadenceAtFiveEvenIfPeerIsReady() async throws {
         let (coordinator, delegator) = try await startCoordinatorWithLiveSession()
         defer { coordinator.shutdown() }

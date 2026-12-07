@@ -31,6 +31,31 @@ final class WorkerClaimsTests: XCTestCase {
         XCTAssertEqual(claims["T1"], .deliver(to: "A"))
     }
 
+    func testAnIdleTerminalAdoptedFromTheUserIsNeverClaimedSoAWorkerStarts() {
+        let adopted = Session(id: "A", cwd: folder, title: "A", state: .ready, agentKind: .codex, adoptedTerminal: true)
+        let claims = plan([task("T1")], [adopted])
+        XCTAssertEqual(claims["T1"], .spawn)
+    }
+
+    func testAnAdoptedTerminalDoesNotKeepAReusableWorkerFromTheTask() {
+        let adopted = Session(id: "A", cwd: folder, title: "A", state: .ready, agentKind: .codex, adoptedTerminal: true)
+        let claims = plan([task("T1")], [adopted, session("W", .ready)])
+        XCTAssertEqual(claims["T1"], .deliver(to: "W"))
+    }
+
+    /// The one task an adopted terminal carries is the one pinned to its own id.
+    func testATaskPinnedToAnAdoptedTerminalIsDeliveredToIt() {
+        let adopted = Session(id: "A", cwd: folder, title: "A", state: .ready, agentKind: .codex, adoptedTerminal: true)
+        let claims = plan([task("T1", pinnedTo: "A")], [adopted])
+        XCTAssertEqual(claims["T1"], .deliver(to: "A"))
+    }
+
+    func testATaskPinnedToAnotherSessionIsNotCarriedByAnAdoptedTerminal() {
+        let adopted = Session(id: "A", cwd: folder, title: "A", state: .ready, agentKind: .codex, adoptedTerminal: true)
+        let claims = plan([task("T1", pinnedTo: "W")], [adopted])
+        XCTAssertEqual(claims["T1"], .awaitPinned)
+    }
+
     func testAWorkerBusyWithItsTaskMeansANewOneStarts() {
         let claims = plan([task("T1")], [session("A", .working)], holding: ["A"])
         XCTAssertEqual(claims["T1"], .spawn)

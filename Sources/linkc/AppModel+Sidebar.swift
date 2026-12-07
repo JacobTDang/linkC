@@ -90,7 +90,7 @@ extension AppModel {
         }
         return SidebarModel.projects(
             inputs: inputs,
-            shells: shellRows,
+            shells: visibleShellRows,
             filed: sidebarState.terminalProjects,
             order: sidebarState.projectOrder,
             expandOverrides: sidebarState.expandOverrides,
@@ -102,8 +102,8 @@ extension AppModel {
     /// live filed terminal — exactly the paths `sidebarSections` would show as project rows.
     /// Lets a terminal's project be resolved (`TerminalFiling.project`) without building the model.
     var knownProjectPaths: Set<String> {
-        Set(sessions.map(\.cwd))
-            .union(shellRows.compactMap { sidebarState.terminalProjects[$0.id] })
+        Set(sessions.map(projectPath(of:)))
+            .union(visibleShellRows.compactMap { sidebarState.terminalProjects[$0.id] })
     }
 
     /// What the sessions' rows say, counted: how many work, wait on the user, or are coral.
@@ -113,7 +113,7 @@ extension AppModel {
 
     /// Agents started in terminals, by the glyph they draw.
     private var terminalAgentGlyphs: [TUIStatus] {
-        shellRows.filter { $0.runningAgent != nil }.map(TUIGlyph.terminal)
+        visibleShellRows.filter { $0.runningAgent != nil }.map(TUIGlyph.terminal)
     }
 
     /// Sessions, and agents started in terminals, that want the user — drives the menu-bar tint.
@@ -147,10 +147,10 @@ extension AppModel {
         pruneTornOff()
         // Filed paths are canonical already: `SidebarState` canonicalizes them as it files them.
         let filedPaths = Set(sidebarState.terminalProjects.values).sorted()
-        sidebarState.noteProjects(ProjectGroup.group(sessions: sessions).map(\.workspacePath) + filedPaths)
+        sidebarState.noteProjects(sessions.map(projectPath(of:)) + filedPaths)
         let selectedProject: String?
         if let session = sessions.first(where: { $0.id == selectedId }) {
-            selectedProject = session.cwd
+            selectedProject = projectPath(of: session)
         } else if let shell = shellRows.first(where: { $0.id == selectedId }) {
             selectedProject = TerminalFiling.project(
                 forTerminal: shell.id, cwd: shell.cwd, filed: sidebarState.terminalProjects, projects: knownProjectPaths)
@@ -165,10 +165,10 @@ extension AppModel {
         // A project is coral while any of its sessions, or an agent in a terminal filed under it, is: the same
         // test its row's dot uses.
         let projects = knownProjectPaths
-        let coralTerminals = shellRows.filter { SidebarModel.dot(terminal: $0) == .attention }.compactMap {
+        let coralTerminals = visibleShellRows.filter { SidebarModel.dot(terminal: $0) == .attention }.compactMap {
             TerminalFiling.project(forTerminal: $0.id, cwd: $0.cwd, filed: sidebarState.terminalProjects, projects: projects)
         }
-        sidebarState.noteCoral(Set(sessions.filter { rowStatus($0, now: now).isCoral }.map(\.cwd) + coralTerminals))
+        sidebarState.noteCoral(Set(sessions.filter { rowStatus($0, now: now).isCoral }.map(projectPath(of:)) + coralTerminals))
     }
 
     /// A split holds its project's live terminals: a member that ended or was stopped drops out, so the
@@ -251,7 +251,7 @@ extension AppModel {
     func attentionItems(now: Date = Date()) -> [AttentionItem] {
         let titles = sessionTitles
         let projects = knownProjectPaths
-        let terminals = shellRows.compactMap { row in
+        let terminals = visibleShellRows.compactMap { row in
             // The project it is filed under, wherever its shell has `cd`'d to, as the tree files it.
             let project = TerminalFiling.project(
                 forTerminal: row.id, cwd: row.cwd, filed: sidebarState.terminalProjects, projects: projects
@@ -263,7 +263,7 @@ extension AppModel {
             return AttentionList.Input(
                 id: session.id,
                 title: titles[session.id] ?? session.agentKind.shortName,
-                project: URL(fileURLWithPath: session.cwd).lastPathComponent,
+                project: URL(fileURLWithPath: projectPath(of: session)).lastPathComponent,
                 state: session.state,
                 tone: rowStatus(session, now: now).tone,
                 limitRetry: limit.map { "retry \(AgeFormat.compact(from: now, to: $0.cooldownExpiresAt))" },

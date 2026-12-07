@@ -112,9 +112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if model.updateInProgress { return .terminateNow }
         // Running dev terminals count too — quitting kills them, and they come back as
         // relaunchable rows (a fresh shell, no scrollback), which the copy says plainly.
-        // Exited terminals have nothing to kill.
+        // Exited terminals have nothing to kill. A terminal an agent runs in is one of them, and
+        // counts once: as that terminal, since it is not offered back as a session.
         guard let warning = QuitWarningBuilder.build(
-            sessionCount: model.sessions.count,
+            sessionCount: model.sessions.count { !$0.adoptedTerminal },
             runningTerminalCount: model.shellRows.count { $0.state == .running }
         ) else { return .terminateNow }
         let alert = NSAlert()
@@ -410,6 +411,8 @@ final class AppModel {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             let linkCSupport = support.appendingPathComponent("linkC", isDirectory: true)
             self.shells = ShellCoordinator(terminals: terminals, manifestDir: linkCSupport)
+            // An agent started in one of these terminals becomes a session of the coordinator while it runs.
+            coordinator.shells = self.shells
             // A crash or force quit of a previous launch can leave app groups running with
             // nothing left to stop them — catch those before anything else starts.
             appGroupLedger.stopLeftovers()
@@ -565,6 +568,16 @@ final class AppModel {
 
     var shellRows: [ShellRow] { shells?.store.rows ?? [] }
 
+    /// The terminals every list, tab strip, split and count shows as a terminal: all but those an agent
+    /// started in them turned into a session, whose row and tab are the session's.
+    var visibleShellRows: [ShellRow] { TerminalAdoption.visible(shells: shellRows, sessions: sessions) }
+
+    /// The project `session`'s row and tab sit under: its folder, or for a terminal the user started an agent in,
+    /// the project that terminal was filed under.
+    func projectPath(of session: Session) -> String {
+        TerminalFiling.project(forSession: session, filed: sidebarState.terminalProjects)
+    }
+
     var swarms: [ProjectSwarm] { coordinator?.swarms ?? [] }
 
     func swarm(for cwd: String) -> ProjectSwarm? {
@@ -623,7 +636,7 @@ final class AppModel {
         shells?.sampleAgents()
         var shellAgents: [String: [AgentKind]] = [:]
         let projects = knownProjectPaths
-        for row in shellRows {
+        for row in visibleShellRows {
             if let agent = row.runningAgent {
                 // The same resolution `currentProject` uses: a filed terminal counts toward the
                 // project it is filed under, wherever its shell has `cd`'d to.
@@ -761,7 +774,7 @@ final class AppModel {
         if let splitProject { return splitProject }
         if let appTab { return appTab.project }
         guard let id = selectedId else { return nil }
-        if let session = sessions.first(where: { $0.id == id }) { return session.cwd }
+        if let session = sessions.first(where: { $0.id == id }) { return projectPath(of: session) }
         if let shell = shellRows.first(where: { $0.id == id }) {
             return TerminalFiling.project(
                 forTerminal: shell.id, cwd: shell.cwd, filed: sidebarState.terminalProjects, projects: knownProjectPaths
@@ -794,7 +807,7 @@ final class AppModel {
         guard let project = currentProject else { return [] }
         let canonicalProject = ProjectTabs.standardized(project)
         return ProjectTabs.tabs(
-            project: canonicalProject, sessions: sessions, shells: shellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
+            project: canonicalProject, sessions: sessions, shells: visibleShellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
             openApps: sidebarState.openApps(in: canonicalProject),
             split: sidebarState.split(for: canonicalProject),
             subagents: { usage.runningSubagents($0.id) })
@@ -877,7 +890,7 @@ final class AppModel {
     /// The terminals that may sit in `project`'s split: its sessions and the shell terminals filed
     /// under it — exactly what its tab strip lists.
     func splittableIDs(in project: String) -> Set<String> {
-        let tabs = ProjectTabs.tabs(project: project, sessions: sessions, shells: shellRows,
+        let tabs = ProjectTabs.tabs(project: project, sessions: sessions, shells: visibleShellRows,
                                     filed: sidebarState.terminalProjects, titles: [:])
         return Set(ProjectTabs.terminalIDs(tabs))
     }

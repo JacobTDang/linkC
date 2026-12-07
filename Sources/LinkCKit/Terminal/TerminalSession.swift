@@ -97,6 +97,12 @@ public final class TerminalSession {
         agentProbe.atOrUnder(childPid) != nil
     }
 
+    /// Whether an agent of `kind` running beneath this terminal's shell is its foreground job: what is typed goes to
+    /// the agent and not to the shell. False for an agent stopped with Ctrl-Z or sent to the background.
+    func agentHoldsTerminal(kind: AgentKind) -> Bool {
+        childPid > 0 && agentProbe.agentHoldsTerminal(childPid, kind)
+    }
+
     /// The system probes agent detection uses; a test substitutes counting fakes.
     var agentProbe = AgentProbe.live
     private var foregroundAgent = ForegroundAgentSampler()
@@ -244,12 +250,18 @@ public final class TerminalSession {
     }
 
     /// The instant `acceptsPaste` was first observed to be true. Recorded lazily on first true
-    /// read (main-actor only, like everything else here) — monotonic, and never cleared once
-    /// set, including if the child later exits. `dispatchTasks` reads this, not the flag alone,
+    /// read (main-actor only, like everything else here) — monotonic, and cleared only by
+    /// `restartPasteSettle`, never by the child exiting. `dispatchTasks` reads this, not the flag alone,
     /// to require a settle margin before treating a session as a delivery candidate: the flag
     /// negotiates well before the CLI can actually consume input (see `AppCoordinator.
     /// defaultDeliverySettle` for the measurement).
     public private(set) var pasteReadySince: Date?
+
+    /// Counts the settle margin again from the next read that finds paste on. For a terminal an agent was
+    /// started in: the shell had paste on long before, and says nothing about whether the agent is ready.
+    func restartPasteSettle() {
+        pasteReadySince = nil
+    }
 
     /// True once the child has turned on bracketed paste — the first moment a multi-line frame
     /// can be delivered as one unit rather than as a run of submitted lines.

@@ -128,6 +128,11 @@ public struct Session: Sendable, Identifiable, Equatable {
     /// has been idle since its tasks ended (`WorkerReaper.completionGrace`) or with no task for
     /// `WorkerReaper.idleGrace`; typing into it makes it the user's.
     public var isWorker: Bool
+    /// A session linkC did not launch: the user started the agent in a terminal, and the session stands
+    /// for that terminal while the agent runs. Its id is the terminal's, and it pins no model, tier or
+    /// effort. The relay addresses it only by its id, never picks it for a task (`canCarry`), and linkC
+    /// never records or relaunches it.
+    public var adoptedTerminal: Bool
 
     public init(
         id: String,
@@ -142,7 +147,8 @@ public struct Session: Sendable, Identifiable, Equatable {
         model: String? = nil,
         modelTier: ModelTier? = nil,
         effort: ReasoningEffort? = nil,
-        isWorker: Bool = false
+        isWorker: Bool = false,
+        adoptedTerminal: Bool = false
     ) {
         self.id = id
         self.cwd = ProjectPath.canonical(cwd)
@@ -157,6 +163,7 @@ public struct Session: Sendable, Identifiable, Equatable {
         self.modelTier = modelTier
         self.effort = effort
         self.isWorker = isWorker
+        self.adoptedTerminal = adoptedTerminal
     }
 }
 
@@ -165,9 +172,11 @@ extension Session {
     /// when the task names one, the same model when the task names one, the same effort when the
     /// task names one, and, for a task pinned to a session, only that session. A task written before tiers has none and keeps the rule
     /// that any session of its kind will do. Never the session that delegated it, whose terminal
-    /// is mid-turn. Whether the session is idle and in the right workspace is the caller's to check.
+    /// is mid-turn. An adopted terminal takes only a task pinned to it: no one chose it for the work.
+    /// Whether the session is idle and in the right workspace is the caller's to check.
     func canCarry(_ task: TaskRecord) -> Bool {
         agentKind == task.toAgent && id != task.fromSessionId
+            && (!adoptedTerminal || task.targetSessionId == id)
             && (task.tier == nil || modelTier == task.tier)
             && (task.model == nil || model == task.model)
             && (task.effort == nil || effort == task.effort)

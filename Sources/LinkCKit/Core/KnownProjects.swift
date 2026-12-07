@@ -59,11 +59,15 @@ public struct KnownProject: Codable, Equatable, Sendable {
         /// them; absent when none runs. Shown at rest too, as `subagents` is: a session whose own turn
         /// ended can still be running them.
         public let subagentSteps: [Subagent]?
+        /// True for a terminal the user started an agent in: a session linkC never picks for a message or a task
+        /// addressed to its agent kind, only to its id. Absent for a launched session, and in a file an older app wrote.
+        public let adopted: Bool?
 
         public init(id: String, agent: String, activity: Activity, title: String? = nil, state: String? = nil,
                     since: String? = nil, model: String? = nil, worker: Bool? = nil, action: String? = nil,
                     subagents: Int? = nil, cacheExpiresAt: String? = nil, cacheEstimate: Bool? = nil,
-                    contextPercent: Int? = nil, step: String? = nil, subagentSteps: [Subagent]? = nil) {
+                    contextPercent: Int? = nil, step: String? = nil, subagentSteps: [Subagent]? = nil,
+                    adopted: Bool? = nil) {
             self.id = id
             self.agent = agent
             self.activity = activity
@@ -79,6 +83,7 @@ public struct KnownProject: Codable, Equatable, Sendable {
             self.contextPercent = contextPercent
             self.step = step
             self.subagentSteps = subagentSteps
+            self.adopted = adopted
         }
 
         public var agentKind: AgentKind? { AgentKind(rawValue: agent) }

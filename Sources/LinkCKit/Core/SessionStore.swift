@@ -78,13 +78,16 @@ public final class SessionStore {
 
     public init() {}
 
-    /// Register a linkC session before its tab is launched.
+    /// Register a linkC session before its tab is launched, or, with `adoptedTerminal`, for a terminal the
+    /// user started an agent in: `id` is then that terminal's.
     @discardableResult
     public func create(cwd: String, title: String, id: String = UUID().uuidString, agentKind: AgentKind = .claude,
                        model: String? = nil, modelTier: ModelTier? = nil, effort: ReasoningEffort? = nil,
-                       claudeSessionId: String? = nil, isWorker: Bool = false) -> Session {
+                       claudeSessionId: String? = nil, isWorker: Bool = false,
+                       adoptedTerminal: Bool = false) -> Session {
         let s = Session(id: id, cwd: cwd, title: title, claudeSessionId: claudeSessionId, agentKind: agentKind,
-                        model: model, modelTier: modelTier, effort: effort, isWorker: isWorker)
+                        model: model, modelTier: modelTier, effort: effort, isWorker: isWorker,
+                        adoptedTerminal: adoptedTerminal)
         sessions.append(s)
         return s
     }
@@ -92,6 +95,24 @@ public final class SessionStore {
     public func session(id: String) -> Session? { sessions.first { $0.id == id } }
 
     public func remove(id: String) { sessions.removeAll { $0.id == id } }
+
+    /// Drop an adopted session whose agent has left its terminal. Touches nothing else: a launched
+    /// session is closed through its own path, so one named here is refused. Returns whether it removed one;
+    /// a caller that gets false says so loudly.
+    public func removeAdopted(id: String) -> Bool {
+        guard let idx = sessions.firstIndex(where: { $0.id == id && $0.adoptedTerminal }) else { return false }
+        sessions.remove(at: idx)
+        return true
+    }
+
+    /// The agent in an adopted session's terminal was swapped for another: the session carries on under the same id,
+    /// title and folder, as a session adopted for the first time would start, with none of the last agent's state,
+    /// model or conversation.
+    public func retypeAdopted(id: String, to agentKind: AgentKind) {
+        guard let idx = sessions.firstIndex(where: { $0.id == id && $0.adoptedTerminal }) else { return }
+        let old = sessions[idx]
+        sessions[idx] = Session(id: old.id, cwd: old.cwd, title: old.title, agentKind: agentKind, adoptedTerminal: true)
+    }
 
     /// The user typed into this worker: from now on it is theirs, and never closed for them.
     public func adopt(id: String) {

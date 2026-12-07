@@ -597,7 +597,7 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_list_projects",
-                "description": "List the other projects linkC knows, one line each: name, path, and each open session's agent and whether it is idle or busy. Pass a name or path as `project` to linkc_ask, linkc_delegate_task, linkc_send_message, linkc_get_board or linkc_get_project_context.",
+                "description": "List the other projects linkC knows, one line each: name, path, and each open session's agent and whether it is idle or busy. Under each, one line per session: its id, agent, title and state, and whether the user started it in a terminal; this project's own sessions follow. Pass a name or path as `project` to linkc_ask, linkc_delegate_task, linkc_send_message, linkc_get_board or linkc_get_project_context, or a session's id as `session` to linkc_send_message.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [:]
@@ -721,18 +721,19 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_send_message",
-                "description": "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task. Put the note in `message`, the background the reader cannot see in `context`, and what you need back in `output_format`.",
+                "description": "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task. To reach one open session, pass its id as `session`; that is the only way to reach a terminal its user started an agent in. Put the note in `message`, the background the reader cannot see in `context`, and what you need back in `output_format`.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)). Optional with reply_to (taken from the original message)."],
+                        "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)). Optional with reply_to (taken from the original message) and with session (taken from that session)."],
                         "message": ["type": "string", "description": "The note, stated plainly. Put background in context, not here. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
                         "context": ["type": "string", "description": "Optional. Background the reader cannot see: files, what you tried, constraints and why. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
                         "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
                         "from": ["type": "string", "description": "Sender agent kind (optional, defaults to claude)"],
                         "task_id": ["type": "string", "description": "Optional. The message goes to the worker holding this task, not the first session of the agent. Refused while the task has no worker yet."],
                         "project": ["type": "string", "description": "Optional. Another project's folder name or path; the message is delivered there."],
-                        "reply_to": ["type": "string", "description": "Optional. Id of a cross-project message in this inbox to reply to."]
+                        "reply_to": ["type": "string", "description": "Optional. Id of a cross-project message in this inbox to reply to."],
+                        "session": ["type": "string", "description": "Optional. The id of one open session, from linkc_list_projects. The message goes to exactly that session, whether linkC started it or the user started the agent in a terminal, in its own project. Refused for an unknown or ended id, and not combined with task_id or reply_to; project, when given, must be the session's own."]
                     ],
                     "required": ["message"]
                 ]
@@ -1055,11 +1056,15 @@ public final class MCPServer: Sendable {
                 } else {
                     replyTo = nil
                 }
+                if Self.sessionGiven(args) {
+                    do {
+                        return try sessionSendResult(id: id, caller: caller, args: args, messageText: messageText, note: note)
+                    } catch {
+                        return errorResult(id: id, error)
+                    }
+                }
                 if replyTo != nil || args["project"] != nil {
-                    // An empty task_id names no task, as it does for a message to this project.
-                    let taskIdGiven = args["task_id"] != nil
-                        && (args["task_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) != ""
-                    if taskIdGiven {
+                    if Self.taskIdGiven(args) {
                         return toolResultResponse(id: id, text: "task_id cannot be combined with project or reply_to.", isError: true)
                     }
                     if pastedMessageLength > PendingMessage.crossProjectMessageLimit {
@@ -2313,7 +2318,8 @@ public final class MCPServer: Sendable {
     }
 
     /// The agents with a session open in `folder`, from the app's project list, leaving out the
-    /// caller's own session: it is mid-turn and cannot take the task. No list means linkC is not
+    /// caller's own session: it is mid-turn and cannot take the task, and a terminal the user started an
+    /// agent in, which is never handed one. No list means linkC is not
     /// running, so nothing is open; a list that cannot be read is returned as the problem.
     private func agentsOpen(in folder: String) -> (agents: Set<AgentKind>, problem: String?) {
         let projects: [KnownProject]
@@ -2327,7 +2333,7 @@ public final class MCPServer: Sendable {
         let norm = ProjectPath.canonical(folder)
         let own = callerSessionId()
         let sessions = projects.first { $0.path == norm }?.sessions ?? []
-        return (Set(sessions.filter { $0.id != own }.compactMap(\.agentKind)), nil)
+        return (Set(sessions.filter { $0.id != own && $0.adopted != true }.compactMap(\.agentKind)), nil)
     }
 
     /// Shared body after `to` (and optional auto-route) has been resolved.
@@ -2638,24 +2644,158 @@ public final class MCPServer: Sendable {
     /// `linkc_list_projects`: one line per known project other than the caller's (spec §4.1).
     private func listProjectsResult(id: Any?) throws -> Data? {
         let own = ProjectPath.canonical(workspaceRoot)
-        let others = try knownProjects.read().filter { $0.path != own }
-        guard !others.isEmpty else {
+        let projects = try knownProjects.read()
+        let others = projects.filter { $0.path != own }
+        let ownSessions = projects.first { $0.path == own }?.sessions ?? []
+        guard !others.isEmpty || !ownSessions.isEmpty else {
             return toolResultResponse(id: id, text: "No other project is known to linkC.")
         }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let lines = others.map { project -> String in
-            let path = project.path == home || project.path.hasPrefix(home + "/")
-                ? "~" + project.path.dropFirst(home.count)
-                : project.path
-            let sessions: String
-            if project.sessions.isEmpty {
-                sessions = "no sessions"
-            } else {
-                sessions = project.sessions.map { "\($0.agent) \($0.activity.rawValue)" }.joined(separator: ", ")
-            }
-            return "\(project.name)  \(path)  \(sessions)"
+        func shortPath(_ path: String) -> String {
+            path == home || path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+        }
+        var lines = others.isEmpty ? ["No other project is known to linkC."] : others.flatMap { project -> [String] in
+            let sessions = project.sessions.isEmpty
+                ? "no sessions"
+                : project.sessions.map { "\($0.agent) \($0.activity.rawValue)" }.joined(separator: ", ")
+            return ["\(project.name)  \(shortPath(project.path))  \(sessions)"] + project.sessions.map { sessionLine($0) }
+        }
+        // The sessions of the caller's own project, so one of them can be addressed by its id too.
+        if !ownSessions.isEmpty {
+            lines.append("This project  \(URL(fileURLWithPath: own).lastPathComponent)  \(shortPath(own))")
+            lines += ownSessions.map { sessionLine($0, isCaller: $0.id == callerSessionId()) }
         }
         return toolResultResponse(id: id, text: lines.joined(separator: "\n"))
+    }
+
+    /// One open session on a line under its project: the id to address it by, its agent, whether it is idle or busy,
+    /// its title and state where the file has them, and where it came from. A title is one line, whatever it says.
+    private func sessionLine(_ session: KnownProject.OpenSession, isCaller: Bool = false) -> String {
+        var parts = ["session \(session.id)", session.agent, session.activity.rawValue]
+        if let title = session.title, !title.isEmpty {
+            parts.append("\"" + Self.listedTitle(title) + "\"")
+        }
+        if let state = session.state { parts.append("state \(state)") }
+        if session.adopted == true { parts.append("started in a terminal") }
+        if isCaller { parts.append("this is you") }
+        return "  " + parts.joined(separator: ", ")
+    }
+
+    /// The longest title `linkc_list_projects` shows, in characters.
+    static let listedTitleLimit = 60
+
+    /// A session's title as it is listed. A terminal sets its own, so what it holds is not trusted: double quotes
+    /// are dropped (they close the title's own), control, format and line characters become spaces, runs of
+    /// whitespace one space, and a long title is cut with an ellipsis.
+    static func listedTitle(_ title: String) -> String {
+        let blanked = String.UnicodeScalarView(title.unicodeScalars.compactMap { scalar -> Unicode.Scalar? in
+            if ["\"", "\u{201C}", "\u{201D}"].contains(scalar) { return nil }
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: return " "
+            default: return scalar
+            }
+        })
+        let words = String(blanked).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return words.count > listedTitleLimit ? String(words.prefix(listedTitleLimit - 1)) + "…" : words
+    }
+
+    /// Whether `args` names a task. An empty `task_id` names none, as it does for a message to this project.
+    private static func taskIdGiven(_ args: [String: Any]) -> Bool {
+        args["task_id"] != nil && (args["task_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) != ""
+    }
+
+    /// Whether `args` addresses a session. A blank or null `session` names none, as an empty `task_id` names no task.
+    private static func sessionGiven(_ args: [String: Any]) -> Bool {
+        switch args["session"] {
+        case nil, is NSNull: return false
+        case let text as String: return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        default: return true
+        }
+    }
+
+    /// `linkc_send_message(session:)`: the message goes to exactly the one open session with that id, in the project
+    /// `projects.json` lists it under, as `toSessionId` (the relay's addressing). It is the way to a terminal the user
+    /// started an agent in, which no message to an agent kind reaches. Refused: an id
+    /// that is not open (the file holds no ended session, so an id that has ended reads as unknown unless the file
+    /// still says it ended), the caller's own session, `task_id` and `reply_to` (each already says where the message
+    /// goes), a `to` or `project` that disagrees with the session's own, and a message past the cross-project size.
+    private func sessionSendResult(
+        id: Any?, caller: MCPCaller, args: [String: Any], messageText: String, note: NoteFields
+    ) throws -> Data? {
+        guard let raw = args["session"] as? String else {
+            return toolResultResponse(id: id, text: "session must be a session id, as linkc_list_projects shows it", isError: true)
+        }
+        let sessionId = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.taskIdGiven(args) {
+            return toolResultResponse(
+                id: id, text: "session cannot be combined with task_id: a task's worker is addressed by task_id alone.", isError: true)
+        }
+        if args["reply_to"] != nil {
+            return toolResultResponse(
+                id: id, text: "session cannot be combined with reply_to: a reply goes to the session that wrote the message.",
+                isError: true)
+        }
+        let located = try knownProjects.read().lazy.compactMap { project in
+            project.sessions.first { $0.id == sessionId }.map { (project: project, session: $0) }
+        }.first
+        guard let (project, session) = located else {
+            return toolResultResponse(
+                id: id, text: "No session \(sessionId) is open. It may have ended; the open ones are listed by linkc_list_projects.",
+                isError: true)
+        }
+        if session.state == SessionState.ended.rawValue {
+            return toolResultResponse(id: id, text: "Session \(sessionId) has ended.", isError: true)
+        }
+        if sessionId == callerSessionId() {
+            return toolResultResponse(
+                id: id, text: "Session \(sessionId) is the one calling: a message to it would only reach itself.", isError: true)
+        }
+        guard let toAgent = session.agentKind else {
+            return toolResultResponse(
+                id: id, text: "Session \(sessionId) runs \(session.agent), which this linkC does not know.", isError: true)
+        }
+        if let toStr = args["to"] as? String, !toStr.isEmpty {
+            guard let named = AgentKind(rawValue: toStr.lowercased()) else {
+                return toolResultResponse(id: id, text: "Error: Unknown agent '\(toStr)'. Supported agents: \(AgentKind.peerList).", isError: true)
+            }
+            if named != toAgent {
+                return toolResultResponse(
+                    id: id,
+                    text: "Session \(sessionId) runs \(toAgent.displayName), not \(named.displayName). Leave `to` out, or pass \(toAgent.rawValue).",
+                    isError: true)
+            }
+        }
+        if let rawProject = args["project"] {
+            guard let projectArg = rawProject as? String else {
+                return toolResultResponse(id: id, text: "project must be a folder name or a full path", isError: true)
+            }
+            if !Self.project(projectArg, names: project.path) {
+                return toolResultResponse(
+                    id: id,
+                    text: "Session \(sessionId) is open in \(project.name), not \(projectArg.trimmingCharacters(in: .whitespacesAndNewlines)). Leave `project` out.",
+                    isError: true)
+            }
+        }
+        let ownRoot = ProjectPath.canonical(workspaceRoot)
+        let crossesProjects = ProjectPath.canonical(project.path) != ownRoot
+        if crossesProjects {
+            if messageText.trimmingCharacters(in: .whitespacesAndNewlines).count > PendingMessage.crossProjectMessageLimit {
+                return toolResultResponse(id: id, text: Self.messageSizeRefusal, isError: true)
+            }
+            if let refusal = note.crossProjectRefusal {
+                return toolResultResponse(id: id, text: refusal, isError: true)
+            }
+        }
+        let destination = crossesProjects ? InboxStore(workspaceRoot: project.path) : inboxStore
+        let pending = try destination.enqueue(
+            from: caller.agent, to: toAgent, kind: .peerNote, toSessionId: sessionId, body: messageText,
+            fromProject: crossesProjects ? ownRoot : nil,
+            fromSessionId: callerSessionId(),
+            context: note.context, outputFormat: note.outputFormat)
+        let place = crossesProjects ? " in \(project.name)" : ""
+        return toolResultResponse(
+            id: id,
+            text: "Message queued for the \(toAgent.displayName) session \(sessionId)\(place) (ID: \(pending.id)). linkC delivers it when that session is idle; if it has ended by then, the message fails.")
     }
 
     /// Why a message to another project is refused when its text is past `PendingMessage.crossProjectMessageLimit`.
@@ -2825,10 +2965,19 @@ public final class MCPServer: Sendable {
         return URL(fileURLWithPath: originPath).lastPathComponent.caseInsensitiveCompare(trimmed) == .orderedSame
     }
 
-    /// Refusal when `projects.json` shows no live session of `to` in `project`.
+    /// Refusal when `projects.json` shows no live session of `to` in `project` that a message to its kind can
+    /// reach. A terminal the user started the agent in does not count: linkC delivers to it only when it is
+    /// addressed by its id, so a sender whose only match is such a terminal is told that id.
     private func openSessionRefusal(to agent: AgentKind, in project: KnownProject) -> String? {
-        let open = project.sessions.contains { $0.agentKind == agent }
-        guard !open else { return nil }
+        let ofKind = project.sessions.filter { $0.agentKind == agent }
+        guard !ofKind.contains(where: { $0.adopted != true }) else { return nil }
+        if !ofKind.isEmpty {
+            return "Every \(agent.displayName) session open in \(project.name) is a terminal its user started, "
+                + "and linkC never picks one for a message to \(agent.displayName). "
+                + (ofKind.count == 1
+                    ? "Pass its id as `session`: \(ofKind[0].id)."
+                    : "Pass the id of one as `session`: \(ofKind.map(\.id).joined(separator: ", ")).")
+        }
         return "No \(agent.displayName) session is open in \(project.name). Use linkc_ask or linkc_delegate_task, which start one."
     }
 

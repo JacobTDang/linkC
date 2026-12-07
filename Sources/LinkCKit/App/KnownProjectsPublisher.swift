@@ -62,7 +62,8 @@ public enum KnownProjectsPublisher {
                         cacheEstimate: cold?.isEstimate == true ? true : nil,
                         contextPercent: detail.contextPercent,
                         step: atWork ? detail.step : nil,
-                        subagentSteps: detail.subagents.isEmpty ? nil : detail.subagents
+                        subagentSteps: detail.subagents.isEmpty ? nil : detail.subagents,
+                        adopted: session.adoptedTerminal ? true : nil
                     )
                 }
             return KnownProject(path: path, sessions: open)

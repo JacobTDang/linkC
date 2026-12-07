@@ -100,7 +100,7 @@ public final class AppCoordinator {
     /// True when the user is currently watching a given session id — panel open, linkC
     /// active, and that tab selected. Injected because it depends on UI-layer state the
     /// coordinator can't see. Invoked on the main actor.
-    private let isWatching: @MainActor @Sendable (String) -> Bool
+    let isWatching: @MainActor @Sendable (String) -> Bool
     let agentPathResolver: (@Sendable (AgentKind) -> String?)?
     /// Lists models away from the main actor. Results are reused briefly so the once-per-second
     /// relay never blocks on OpenCode, while withdrawn free models are noticed within seconds.
@@ -270,7 +270,7 @@ public final class AppCoordinator {
     /// Minimum interval between injections into the same terminal. Tests can override it.
     public static let injectionGap: TimeInterval = 2
     let injectionGap: TimeInterval
-    private var turnEndDebounce: TurnEndDebounce
+    var turnEndDebounce: TurnEndDebounce
     /// How long a working session's activity line must stay away before its turn reads as ended.
     var turnEndQuietPeriod: TimeInterval { turnEndDebounce.quietPeriod }
     var lastInjectionAt: [String: Date] = [:]
@@ -294,7 +294,7 @@ public final class AppCoordinator {
     private let eventContinuation: AsyncStream<HookEvent>.Continuation
     /// Hears each Claude session's status line through a file it writes, and hands the rate limits
     /// to the hook server's status-line path. See `SettingsComposer.statusLineCommand`.
-    private let statusLines: StatusLineFeed
+    let statusLines: StatusLineFeed
     /// What each Claude session's status line last said about the session itself, such as its model.
     let sessionStatuses: ClaudeSessionStatuses
     private var consumerTask: Task<Void, Never>?
@@ -363,6 +363,27 @@ public final class AppCoordinator {
     public var panelSweep: (@MainActor () async -> Void)?
     /// Told the id of a session the `linkc` command opened, so the app can give it a window.
     public var onCommandSessionOpened: ((String) -> Void)?
+    /// The terminals the user opened. An agent running in one of them is a session here, under the terminal's
+    /// own id, while it runs (`AppCoordinator+Adoption.swift`). Setting it makes a shell's exit end its session first.
+    public weak var shells: ShellCoordinator? {
+        didSet {
+            shells?.onExit = { [weak self] id in self?.shellExited(id) }
+            shells?.onUserInput = { [weak self] id in self?.userTyped(inTerminal: id) }
+        }
+    }
+    /// Per adopted session, how many ticks in a row its running terminal has shown no agent. Cleared when the
+    /// agent is seen again or the session goes.
+    var adoptionMisses: [String: Int] = [:]
+    /// Per workspace, the tasks delegated by an adopted agent that has since ended or been swapped. Their
+    /// delegator was named by the terminal's id, which the next agent there has too: nothing about them goes
+    /// to a session as their delegator.
+    var orphanedDelegations: [String: Set<String>] = [:]
+    /// Per adopted Claude, when it was adopted, until it reports a status or the wait for one is over.
+    var adoptedStatusWaiting: [String: Date] = [:]
+    /// Where adoption says what it found wrong. A test collects the lines.
+    var adoptionWarning: (String) -> Void = { NSLog("[linkC] terminal adoption: %@", $0) }
+    /// Per adopted session, the process of the agent in its terminal: what the blackboard lists it by.
+    var adoptedAgentPids: [String: pid_t] = [:]
 
     /// Designated initializer — all collaborators injected (used by tests).
     public init(
@@ -781,13 +802,17 @@ public final class AppCoordinator {
         )
     }
 
-    /// One pass of the sweep: keep the inbox watches and the relay's notes on the workspaces that have a
-    /// live session or a running linkC MCP server, sample the sessions and run the relay, then the app's
+    /// One pass of the sweep: adopt the agents running in the user's terminals, keep the inbox watches and the
+    /// relay's notes on the workspaces that have a live session or a running linkC MCP server, sample the
+    /// sessions and run the relay, then the app's
     /// own sampling while `panelVisible`. A folder with only an MCP server is one where an agent started
     /// outside linkC (a shell, another terminal app) can queue tasks: its relay runs here, since no
     /// session's sampling covers it. The watches come first, so a write after them wakes the next pass
     /// and one before them is read by this one.
     private func sweepTick() async {
+        // First, so a session adopted from a terminal is watched, sampled and published in this very pass, with
+        // the folder its shell is in now, whether or not the panel is on screen.
+        sampleAdoptedTerminals()
         let liveSessions = store.sessions.filter { $0.state != .ended }
         let sessionFolders = Set(liveSessions.map { ProjectPath.canonical($0.cwd) })
         let mcpFolders = mcpWorkspaces()
@@ -870,9 +895,11 @@ public final class AppCoordinator {
         }
     }
 
-    /// Snapshot all active sessions to the manifest with wasActiveOnQuit == true before shutdown.
+    /// Snapshot all active sessions to the manifest with wasActiveOnQuit == true before shutdown. A session
+    /// adopted from a terminal is not one: its terminal comes back as a plain shell, and a new agent in it is
+    /// adopted again.
     public func prepareForShutdown(selectedId: String? = nil) {
-        for s in store.sessions where s.state != .ended {
+        for s in store.sessions where s.state != .ended && !s.adoptedTerminal {
             var liveAgent = s.agentKind
             if let term = terminals.session(id: s.id), !term.isHookDriven {
                 liveAgent = term.sampleForegroundAgent(fresh: true)
@@ -1032,6 +1059,11 @@ public final class AppCoordinator {
     /// not killed — the process is already dead here), its per-session settings file, its
     /// notification dedupe entry, and its usage-tracker dictionaries. Idempotent.
     func cleanup(sessionId: String, end: SessionEnd) {
+        // An adopted session ends with its agent, never with its terminal: the terminal is the user's.
+        if store.session(id: sessionId)?.adoptedTerminal == true {
+            unadopt(sessionId: sessionId)
+            return
+        }
         let ending = store.session(id: sessionId)
         let wasWorker = ending?.isWorker ?? false
         browserStarts.removeValue(forKey: sessionId)?.cancel()
@@ -1051,19 +1083,7 @@ public final class AppCoordinator {
         let settingsFile = settingsDir.appendingPathComponent("session-\(sessionId).json")
         try? FileManager.default.removeItem(at: settingsFile)
         if let crushSessions { reportCrushCleanup { try crushSessions.remove(sessionId: sessionId) } }
-        statusLines.unwatch(sessionId: sessionId)
-        sessionStatuses.forget(sessionId: sessionId)
-        notifications.forget(sessionId)
-        screenSignatures.removeValue(forKey: sessionId)
-        turnEndDebounce.forget(sessionId: sessionId)
-        usageTracker?.unbind(sessionId: sessionId)
-        injectedText.removeValue(forKey: sessionId)
-        lastInjectionAt.removeValue(forKey: sessionId)
-        remoteControl.lastUserInput.removeValue(forKey: sessionId)
-        limitSignatures.removeValue(forKey: sessionId)
-        limitScans.removeValue(forKey: sessionId)
-        limitHolds.removeValue(forKey: sessionId)
-        limitHeldModelTasks.removeValue(forKey: sessionId)
+        forgetState(of: sessionId)
         if let ending { removeHandoffMemo(of: ending) }
         if wasWorker || end == .abandoned {
             // A worker was linkC's, not the user's: its report is in the task record. A session
@@ -1077,6 +1097,27 @@ public final class AppCoordinator {
             manifest.markEnded(linkcId: sessionId, at: Date())
         }
         syncRestorables()
+    }
+
+    /// Everything the coordinator keeps under `sessionId` apart from the session itself, its terminal, its
+    /// settings file and its manifest entry: what a status line, a notification, a screen sample, the relay,
+    /// a limit and Remote Control remember about it. Shared by `cleanup` and `unadopt`; an id is reused when
+    /// the next agent starts in an adopted terminal, so none of it may outlive the session.
+    func forgetState(of sessionId: String) {
+        statusLines.unwatch(sessionId: sessionId)
+        sessionStatuses.forget(sessionId: sessionId)
+        notifications.forget(sessionId)
+        screenSignatures.removeValue(forKey: sessionId)
+        turnEndDebounce.forget(sessionId: sessionId)
+        usageTracker?.unbind(sessionId: sessionId)
+        injectedText.removeValue(forKey: sessionId)
+        lastInjectionAt.removeValue(forKey: sessionId)
+        remoteControl.lastUserInput.removeValue(forKey: sessionId)
+        limitSignatures.removeValue(forKey: sessionId)
+        limitScans.removeValue(forKey: sessionId)
+        limitHolds.removeValue(forKey: sessionId)
+        limitHeldModelTasks.removeValue(forKey: sessionId)
+        adoptedStatusWaiting.removeValue(forKey: sessionId)
     }
 
     /// Last non-empty line of a screen snapshot's recent output.
@@ -1782,8 +1823,11 @@ public final class AppCoordinator {
             guard let term = terminals.session(id: session.id) else { continue }
 
             if session.agentKind != .shell, term.processId > 0 {
-                try? BlackboardStore(workspaceRoot: session.cwd)
-                    .heartbeat(agentKind: session.agentKind, pid: term.processId, timeout: 0.5)
+                // An adopted session's terminal process is the user's shell, which outlives its agent: the
+                // board lists the agent's own process.
+                if let pid = session.adoptedTerminal ? adoptedAgentPid(of: session, in: term) : term.processId {
+                    try? BlackboardStore(workspaceRoot: session.cwd).heartbeat(agentKind: session.agentKind, pid: pid, timeout: 0.5)
+                }
             }
 
             // One read of the screen serves every check below.
@@ -1824,8 +1868,10 @@ public final class AppCoordinator {
             // Detect dynamic agent kind changes in child process tree. Only for sessions that
             // could change: a hook-driven launch's kind is known, and walking its tree tells
             // nothing. Decided by the launch, not the current kind: an agent that runs a `claude`
-            // child reads as Claude until the child exits, and this walk is what turns it back.
-            if !term.isHookDriven {
+            // child reads as Claude until the child exits, and this walk is what turns it back. Not for an
+            // adopted session: `reconcileAdoptedTerminals` retypes it, and the cleanup a retype does (its work,
+            // Remote Control run and state) would never run if the kind changed here first.
+            if !term.isHookDriven && !session.adoptedTerminal {
                 let liveAgent = term.sampleForegroundAgent()
                 if liveAgent != session.agentKind && liveAgent != .shell {
                     store.updateAgentKind(id: session.id, to: liveAgent)
@@ -1905,7 +1951,21 @@ public final class AppCoordinator {
         }
     }
 
+    /// Closes a session. An adopted one runs in the user's terminal, so closing it closes that terminal, as
+    /// closing the terminal does; so does the id of a terminal whose agent just ended.
     public func stopSession(_ id: String) {
+        // A terminal of the shell coordinator is closed through it, whether or not its agent is still a
+        // session: the agent may have ended a tick ago.
+        let adopted = store.session(id: id)?.adoptedTerminal == true
+        if adopted { unadopt(sessionId: id) }
+        if let shells, shells.store.row(id: id) != nil {
+            shells.stop(id)
+            return
+        }
+        if adopted {
+            NSLog("[linkC] terminal adoption: session %@ was dropped but its terminal is not among the shell coordinator's, so it was not closed", id)
+            return
+        }
         terminals.terminate(id)
         cleanup(sessionId: id, end: .stopped)
     }
@@ -2067,11 +2127,16 @@ public final class AppCoordinator {
         let norm = ProjectPath.canonical(workspacePath)
         guard let session = store.sessions.first(where: {
             $0.cwd == norm && $0.agentKind == agent && $0.state != .ended && (sessionId == nil || $0.id == sessionId)
+                // The user's own terminal is switched only when named, never as the first of its kind.
+                && (sessionId != nil || !$0.adoptedTerminal)
         }) else {
             if let sessionId {
                 throw LinkCError.process("Session \(sessionId) is not a live \(agent.displayName) session in \(workspacePath).")
             }
             throw LinkCError.process("No active session found for \(agent.displayName) in \(workspacePath).")
+        }
+        guard agentRunsInTerminal(session, purpose: "the model switch") else {
+            throw LinkCError.process("The \(agent.displayName) in session \(session.id) no longer runs in its terminal, so the model was not switched.")
         }
         let cmd = AgentModelCatalog.interactiveSwitchCommand(model: modelName, for: agent)
         terminals.sendInput(sessionId: session.id, text: cmd)

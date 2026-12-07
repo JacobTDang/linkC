@@ -92,6 +92,10 @@ public enum RemoteControl {
     public static let userQuiet: TimeInterval = 10
     /// Why a run ends when its session is gone, closed by the user or ended on its own.
     public static let sessionClosed = "session closed"
+    /// Why a run ends when the agent in its terminal is no longer Claude Code.
+    public static let agentChanged = "the agent in that terminal changed"
+    /// Why a run ends when the agent in its terminal exits.
+    public static let agentExited = "the agent in that terminal exited"
 
     /// The name a session shows on the other device: its project, then its title when it has one. The name
     /// is pasted into a composer on one line, so a title that spans lines or pads itself is kept to one, and

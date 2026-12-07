@@ -79,6 +79,20 @@ final class KnownProjectsPublisherTests: XCTestCase {
         XCTAssertEqual(open.map(\.action), ["Fix glyphs step", "OpenCode default step", nil])
     }
 
+    /// A terminal an agent runs in is listed as a session, marked so a sender knows it is addressed by its id.
+    func testASessionAdoptedFromATerminalIsMarked() throws {
+        let path = "/tmp/linkc-pub-adopted-\(UUID().uuidString)"
+        let sessions = [
+            Session(id: "A-TERMINAL", cwd: path, title: "terminal", state: .ready, agentKind: .claude, adoptedTerminal: true),
+            Session(id: "B-LAUNCHED", cwd: path, title: "launched", state: .ready, agentKind: .claude),
+        ]
+
+        let open = try XCTUnwrap(KnownProjectsPublisher.projects(sidebar: [path], mcpFolders: [], sessions: sessions).first).sessions
+
+        XCTAssertEqual(open.map(\.id), ["A-TERMINAL", "B-LAUNCHED"])
+        XCTAssertEqual(open.map(\.adopted), [true, nil], "only an adopted session carries the mark")
+    }
+
     /// Reading an action reads the session's terminal: one whose state shows none is never asked.
     func testOnlyAWorkingOrPermissionWaitingSessionIsAskedForItsAction() {
         let path = "/tmp/linkc-pub-ask-\(UUID().uuidString)"

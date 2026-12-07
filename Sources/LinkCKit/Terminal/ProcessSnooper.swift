@@ -66,6 +66,11 @@ public struct ProcessSnooper: Sendable {
     }
 
     public static func detectAgent(inProcessTreeOf ppid: pid_t) -> AgentKind? {
+        detectAgentProcess(inProcessTreeOf: ppid)?.agent
+    }
+
+    /// The agent running beneath `ppid`, and its process: the first found, each child's subtree searched in turn.
+    static func detectAgentProcess(inProcessTreeOf ppid: pid_t) -> (agent: AgentKind, pid: pid_t)? {
         guard ppid > 0 else { return nil }
 
         var childPids = [pid_t](repeating: 0, count: 64)
@@ -84,11 +89,11 @@ public struct ProcessSnooper: Sendable {
             guard childPid > 0 else { continue }
 
             if let agent = detectAgent(ofProcess: childPid) {
-                return agent
+                return (agent, childPid)
             }
             // Recursively check grandchildren (e.g. wrapper script -> node -> agent)
-            if let grandChildAgent = detectAgent(inProcessTreeOf: childPid) {
-                return grandChildAgent
+            if let grandChild = detectAgentProcess(inProcessTreeOf: childPid) {
+                return grandChild
             }
         }
 
@@ -177,6 +182,29 @@ public struct ProcessSnooper: Sendable {
         let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
         guard got == size, info.e_tpgid > 0 else { return nil }
         return pid_t(info.e_tpgid)
+    }
+
+    /// Whether an agent of `kind` runs beneath the terminal process `pid` and holds the terminal: the terminal's foreground
+    /// group is the agent's own, or a group of one of its descendants (an agent may put itself or a child in a group
+    /// of its own). A shell takes the terminal back from a job it stops (Ctrl-Z) or sends to the background, yet that
+    /// job's process stays in the tree: what is typed then reaches the shell. With several agents beneath the shell,
+    /// the one that holds the terminal counts. False with no agent, or when the kernel names no foreground group.
+    static func agentHoldsTerminal(of pid: pid_t, kind: AgentKind) -> Bool {
+        guard let foreground = terminalForegroundGroup(of: pid) else { return false }
+        return agentProcesses(inProcessTreeOf: pid).contains { $0.agent == kind && processTree(of: $0.pid, isIn: foreground) }
+    }
+
+    /// Every agent beneath `ppid`, outermost first: a process that is an agent is not searched for more.
+    static func agentProcesses(inProcessTreeOf ppid: pid_t) -> [(agent: AgentKind, pid: pid_t)] {
+        childPids(of: ppid).flatMap { child -> [(agent: AgentKind, pid: pid_t)] in
+            if let agent = detectAgent(ofProcess: child) { return [(agent, child)] }
+            return agentProcesses(inProcessTreeOf: child)
+        }
+    }
+
+    /// Whether `pid`, or a process beneath it, is in process group `group`.
+    private static func processTree(of pid: pid_t, isIn group: pid_t) -> Bool {
+        getpgid(pid) == group || childPids(of: pid).contains { processTree(of: $0, isIn: group) }
     }
 
     /// The canonical, symlink-resolved form of `path` via `realpath(3)`. Nil when the path

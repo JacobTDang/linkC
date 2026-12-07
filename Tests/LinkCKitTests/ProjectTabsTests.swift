@@ -86,6 +86,41 @@ final class ProjectTabsTests: XCTestCase {
         XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID("/p/linkc")])
     }
 
+    func testAnAdoptedSessionKeepsTheProjectItsTerminalWasFiledUnder() {
+        let adopted = Session(id: "t1", cwd: "/p/linkc", title: "t", agentKind: .codex, adoptedTerminal: true)
+        let filed = ["t1": "/p/june"]
+        XCTAssertEqual(
+            ProjectTabs.tabs(project: "/p/june", sessions: [adopted], shells: [], filed: filed, titles: [:]).map(\.id),
+            [ProjectTabs.boardID("/p/june"), "t1"])
+        XCTAssertEqual(
+            ProjectTabs.tabs(project: "/p/linkc", sessions: [adopted], shells: [], filed: filed, titles: [:]).map(\.id),
+            [ProjectTabs.boardID("/p/linkc")], "filed elsewhere, it is not a tab of its folder's project")
+    }
+
+    /// Closing the tab of an adopted terminal closes the terminal, whose shell the user owns: its button says so.
+    func testTheCloseButtonOfAnAdoptedTabSaysItClosesTheTerminal() {
+        let adopted = Session(id: "t1", cwd: "/p/linkc", title: "t", agentKind: .codex, adoptedTerminal: true)
+        let launched = Session(id: "l1", cwd: "/p/linkc", title: "l", agentKind: .codex)
+        let tabs = ProjectTabs.tabs(project: "/p/linkc", sessions: [adopted, launched], shells: [], titles: [:])
+        XCTAssertEqual(tabs.first { $0.id == "t1" }?.closeHelp, "Close this terminal")
+        XCTAssertEqual(tabs.first { $0.id == "l1" }?.closeHelp, "Stop this session")
+        XCTAssertEqual(ProjectTab(id: "s", kind: .split, title: "Split", isWorking: false).closeHelp, "Close the split")
+    }
+
+    func testAnAdoptedTerminalIsOneTabAcrossItsAdoption() {
+        // The same id is a terminal tab before the agent starts and the session's tab while it runs.
+        let row = shell("t1", "/p/linkc")
+        let before = ProjectTabs.tabs(project: "/p/linkc", sessions: [], shells: [row], titles: [:])
+        XCTAssertEqual(before.map(\.id), [ProjectTabs.boardID("/p/linkc"), "t1"])
+        XCTAssertEqual(before.last?.kind, .terminal)
+
+        let adopted = Session(id: "t1", cwd: "/p/linkc", title: "t", agentKind: .codex, adoptedTerminal: true)
+        let during = ProjectTabs.tabs(
+            project: "/p/linkc", sessions: [adopted], shells: TerminalAdoption.visible(shells: [row], sessions: [adopted]), titles: [:])
+        XCTAssertEqual(during.map(\.id), [ProjectTabs.boardID("/p/linkc"), "t1"])
+        XCTAssertEqual(during.last?.kind, .agent(.codex))
+    }
+
     func testAppTabsComeLastInOpenOrder() {
         let tabs = ProjectTabs.tabs(
             project: "/p/circuit",

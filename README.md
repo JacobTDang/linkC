@@ -28,11 +28,13 @@ project's name, then the title, with no tree lines. A working session's glyph sp
 clock. A session waiting for permission, or whose finished turn you have not seen, shows a coral ◉
 and how long it has waited; a ready or finished one you have seen shows how long it has been idle.
 **starting**, **ended**, **rate limited** and **error** show a word. A running terminal shows `$`
-and its title. A terminal you start an agent in (type `claude`, `codex` or `opencode`) reads as that
-agent until it quits: the agent's name replaces `$` and the folder in the tree and its tab. A Claude
-there shows whether it works, idles or waits on you, read from the status Claude Code keeps in
-`~/.claude/sessions`, and one that waits on you lights its project and joins **attention**; another
-agent shows a green ●. A collapsed project shows how many rows it hides, or a coral ◉ and a count while
+and its title. A terminal you start an agent in (type `claude`, `codex` or `opencode`) becomes that
+agent's session while it runs. It shows as a session row and tab, with the agent's name, and not as a
+terminal as well. A Claude there shows whether it works, idles or waits on you, read from the status
+Claude Code keeps in `~/.claude/sessions`, and one that waits on you lights its project and joins
+**attention**. The linkC MCP can list that session, message it by its session id and turn on Remote
+Control in it. It is never given tasks on its own. When the agent exits, it is a terminal again.
+Closing the session's row or tab closes the terminal. A collapsed project shows how many rows it hides, or a coral ◉ and a count while
 some session in it needs you. Terminals no project owns sit under **terminals**. **attention**
 appears only while something needs you: it lists, across every project, the sessions that need you,
 then errors, then usage limits; click a row to go to that session. The inspector shows a session's model and what it is doing. At the foot of the column,
@@ -166,16 +168,16 @@ hand off work and share context with each other:
 |---|---|
 | `linkc_delegate_task` | Give a task to another agent, with an optional model tier or one of the agent's listed models, optional reasoning effort, and optional verification. Omit `to` (or pass `auto`) to let linkC pick the agent, tier and effort from the prompt and live limits. With `project`, the task goes to an agent in another project. `prompt` is the request stated as an action; optional `context` holds the background the worker cannot see and optional `output_format` what the sender needs back, each at most 8,000 characters. linkC pastes them into the worker in tagged blocks beside its own rules. |
 | `linkc_handoff` | Hand off the calling session to another agent, with an optional model tier, specific model, or explicit goal. linkC opens the new session in a window of its own, writes the memo to `.linkc/handoffs/<new session id>.md` and types an opening prompt to continue. |
-| `linkc_remote_control` | Turn on Claude Code's Remote Control in every Claude Code session linkC runs, so you can drive them from claude.ai or the Claude app on another device. Each session is named `<project> · <session title>`, as in the panel. |
+| `linkc_remote_control` | Turn on Claude Code's Remote Control in every Claude Code session linkC runs, and in a Claude you started in one of its terminals, so you can drive them from claude.ai or the Claude app on another device. Each session is named `<project> · <session title>`, as in the panel. |
 | `linkc_ask` | Ask an agent in another project a question, with the same optional `context` and `output_format`. The answer, at most 1,000 characters, comes back to the session that asked. |
-| `linkc_list_projects` | List the other projects linkC knows, with each open session's agent and whether it is idle or busy. |
+| `linkc_list_projects` | List the other projects linkC knows, with each open session's agent and whether it is idle or busy. Under each project, one line per session gives its id, title and state, and says when you started its agent in a terminal. Your own project's sessions are listed last. |
 | `linkc_start_task` | Accept a task that linkC delivered. |
 | `linkc_complete_task` | Report a task as done or failed. With `close_session`, also ask linkC to close the reporting worker. |
 | `linkc_cancel_task` | Cancel a task. |
 | `linkc_close_worker` | Close the worker that carried a task you delegated. |
 | `linkc_get_task` | Show the full record of a task. |
 | `linkc_my_tasks` | List your open tasks. |
-| `linkc_send_message` | Send a message to another agent. With `task_id`, it goes to the worker holding that task. With `project`, it goes to an open session in another project; `reply_to` answers a message that came from another project. Optional `context` holds the background the reader cannot see and optional `output_format` what the sender needs back; to another project each is at most 2,000 characters, as `message` is. linkC pastes them in tagged blocks beside the message. |
+| `linkc_send_message` | Send a message to another agent. With `session`, it goes to exactly that session, by the id `linkc_list_projects` shows: the only way to reach a terminal you started an agent in. It cannot be combined with `task_id` or `reply_to`, and `to` and `project`, when given, must be the session's own. The receiver is told the sender's id and answers with `session` too. With `task_id`, it goes to the worker holding that task. With `project`, it goes to an open session in another project; `reply_to` answers a message that came from another project. Optional `context` holds the background the reader cannot see and optional `output_format` what the sender needs back; to another project each is at most 2,000 characters, as `message` is. linkC pastes them in tagged blocks beside the message. |
 | `linkc_get_inbox` | Show the queued messages and the active agent limits. |
 | `linkc_post_note` | Post a note that all agents in the project can read. |
 | `linkc_broadcast_intent` | Tell the other agents your goal and your files. |

@@ -225,7 +225,7 @@ private struct TabChip: View {
             label: label, status: status, showsShellMark: showsShellMark,
             isTornOff: windowActions?.isTornOff == true, isSelected: isSelected, hovering: hovering,
             labelHitTests: labelHitTests, onClose: onClose,
-            closeHelp: tab.kind == .split ? "Close the split" : "Stop this session")
+            closeHelp: tab.closeHelp)
     }
 
     /// The Board and Split read as words; a session or terminal by its title.

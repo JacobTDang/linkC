@@ -182,11 +182,13 @@ extension AppCoordinator {
     }
 
     /// Whether text may be typed into `session` now: idle, paste negotiated and settled, outside the
-    /// injection gap. What an opening prompt and a task brief wait for.
-    func isReadyForTyping(_ session: Session, terminal: TerminalSession) -> Bool {
+    /// injection gap, and its agent still running in the terminal. What an opening prompt and a Remote
+    /// Control run wait for; `purpose` names what is waiting, for the log.
+    func isReadyForTyping(_ session: Session, terminal: TerminalSession, purpose: String) -> Bool {
         let settled = terminal.acceptsPaste
             && (terminal.pasteReadySince.map { now().timeIntervalSince($0) >= deliverySettle } ?? false)
         return isIdle(session.state) && injectionGapElapsed(sessionId: session.id) && settled
+            && agentRunsInTerminal(session, purpose: purpose)
     }
 
     /// Types each waiting prompt into its session once the agent is ready for it: idle, paste negotiated
@@ -202,7 +204,7 @@ extension AppCoordinator {
                 NSLog("[linkC] the linkc prompt for %@ was not typed: its session ended first", id)
                 continue
             }
-            guard isReadyForTyping(session, terminal: terminal) else {
+            guard isReadyForTyping(session, terminal: terminal, purpose: "the opening prompt") else {
                 if now().timeIntervalSince(prompt.since) > Self.pasteNegotiationTimeout {
                     openingPrompts[id] = nil
                     NSLog("[linkC] the linkc prompt for %@ was not typed: %@ was not ready for it within %.0fs",

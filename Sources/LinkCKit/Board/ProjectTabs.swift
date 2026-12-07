@@ -15,12 +15,21 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
     public let title: String
     /// At work, in its own turn or through subagents it started: closing it asks first.
     public let isWorking: Bool
+    /// A session of an agent the user started in a terminal of their own: closing it closes that terminal.
+    public let adopted: Bool
 
-    public init(id: String, kind: Kind, title: String, isWorking: Bool) {
+    public init(id: String, kind: Kind, title: String, isWorking: Bool, adopted: Bool = false) {
         self.id = id
         self.kind = kind
         self.title = title
         self.isWorking = isWorking
+        self.adopted = adopted
+    }
+
+    /// What the tab's close button says it does.
+    public var closeHelp: String {
+        if kind == .split { return "Close the split" }
+        return adopted ? "Close this terminal" : "Stop this session"
     }
 }
 
@@ -52,18 +61,20 @@ public enum ProjectTabs {
     /// session titles, which win over the stored ones. `subagents` is how many a session runs now.
     ///
     /// - Precondition: Each `Session.cwd` is canonicalized upon creation (`Session.init`), so comparing
-    ///   `session.cwd == folder` avoids per-session path normalization syscalls on every tab evaluation.
+    ///   it with `folder` avoids per-session path normalization syscalls on every tab evaluation. An adopted
+    ///   session whose terminal was filed under another project is that project's tab.
     public static func tabs(
         project path: String, sessions: [Session], shells: [ShellRow], filed: [String: String] = [:], titles: [String: String],
         openApps: [OpenApp] = [], split: ProjectSplit? = nil, subagents: (Session) -> Int = { _ in 0 }
     ) -> [ProjectTab] {
         let folder = standardized(path)
         var tabs = [ProjectTab(id: boardID(canonical: folder), kind: .board, title: "Board", isWorking: false)]
-        for session in sessions where session.cwd == folder {
+        for session in sessions where TerminalFiling.project(forSession: session, filed: filed) == folder {
             tabs.append(ProjectTab(
                 id: session.id, kind: .agent(session.agentKind),
                 title: titles[session.id] ?? session.title,
-                isWorking: SessionWork.of(state: session.state, subagents: subagents(session)).isAtWork))
+                isWorking: SessionWork.of(state: session.state, subagents: subagents(session)).isAtWork,
+                adopted: session.adoptedTerminal))
         }
         for shell in shells {
             if TerminalFiling.project(forTerminal: shell.id, cwd: shell.cwd, filed: filed, projects: [folder]) == folder {
