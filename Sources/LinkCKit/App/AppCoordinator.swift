@@ -374,6 +374,10 @@ public final class AppCoordinator {
     /// Per adopted session, how many ticks in a row its running terminal has shown no agent. Cleared when the
     /// agent is seen again or the session goes.
     var adoptionMisses: [String: Int] = [:]
+    /// Per workspace, the tasks delegated by an adopted agent that has since ended or been swapped. Their
+    /// delegator was named by the terminal's id, which the next agent there has too: nothing about them goes
+    /// to a session as their delegator.
+    var orphanedDelegations: [String: Set<String>] = [:]
     /// Per adopted session, the process of the agent in its terminal: what the blackboard lists it by.
     var adoptedAgentPids: [String: pid_t] = [:]
 

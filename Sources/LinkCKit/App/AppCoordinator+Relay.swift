@@ -386,7 +386,7 @@ extension AppCoordinator {
 
     /// One line in the log for a task linkC ended on its own, with the reason the task now carries,
     /// so what happened to it can be told from the log as well as from the inbox.
-    private func logTaskEnded(_ task: TaskRecord, as outcome: String, reason: String) {
+    func logTaskEnded(_ task: TaskRecord, as outcome: String, reason: String) {
         NSLog("[linkC relay] task %@ %@ — %@", task.shortId, outcome, reason)
     }
 
@@ -1248,7 +1248,8 @@ extension AppCoordinator {
                 NSLog("[linkC relay] %@: message %@ delegator lookup — %@", caller, message.id, String(describing: error))
                 record = nil
             }
-            if let delegatorId = record?.fromSessionId,
+            let delegatorEnded = orphanedDelegations[workspace]?.contains(taskId) == true
+            if !delegatorEnded, let delegatorId = record?.fromSessionId,
                let delegator = store.sessions.first(where: { $0.id == delegatorId && $0.state != .ended && $0.cwd == workspace }) {
                 return delegator
             }
@@ -1261,7 +1262,7 @@ extension AppCoordinator {
                     NSLog("[linkC relay] %@: message %@ sent-task lookup — %@", caller, message.id, String(describing: error))
                     pointer = nil
                 }
-                if let sessionId = pointer?.fromSessionId,
+                if !delegatorEnded, let sessionId = pointer?.fromSessionId,
                    let session = store.sessions.first(where: { $0.id == sessionId && $0.state != .ended && $0.cwd == workspace }) {
                     return session
                 }

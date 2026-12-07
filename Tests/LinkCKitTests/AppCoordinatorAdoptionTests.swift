@@ -779,6 +779,86 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertEqual(try inbox.fetchPending().count, 1)
     }
 
+    // MARK: - Work bound to the agent that ended
+
+    /// The terminal's id is the session's, and the next agent started in the terminal has it too: whatever was
+    /// addressed to the old one through the id must not reach the new one.
+    private struct BoundWork {
+        let toIt: PendingMessage
+        let aboutItsTask: PendingMessage
+        let toAnother: PendingMessage
+        let notice: PendingMessage
+        let pinned: TaskRecord
+        let held: TaskRecord
+        let delegated: TaskRecord
+    }
+
+    private func boundWork(_ inbox: InboxStore, to id: String) throws -> BoundWork {
+        let delegated = try inbox.createTask(
+            from: .codex, to: .claude, fromSessionId: id, targetSessionId: "ELSEWHERE", prompt: "delegated by it", files: [])
+        let held = try inbox.createTask(from: .claude, to: .codex, prompt: "held by it", files: [])
+        try inbox.markTaskDelivered(taskId: held.id, sessionId: id)
+        return BoundWork(
+            toIt: try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: id, body: "to it"),
+            aboutItsTask: try inbox.enqueue(from: .claude, to: .codex, kind: .completion, taskId: delegated.id, body: "done"),
+            toAnother: try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: "ELSEWHERE", body: "not to it"),
+            notice: try inbox.enqueue(from: .claude, to: .codex, kind: .notice, toSessionId: id, body: "heads up"),
+            pinned: try inbox.createTask(from: .claude, to: .codex, targetSessionId: id, prompt: "pinned to it", files: []),
+            held: held,
+            delegated: delegated)
+    }
+
+    private func assertBoundWorkFailed(_ world: World, _ inbox: InboxStore, _ work: BoundWork) throws {
+        let pending = try inbox.fetchPending()
+        XCTAssertFalse(pending.contains { $0.id == work.toIt.id }, "a message to the old agent failed")
+        XCTAssertFalse(pending.contains { $0.id == work.aboutItsTask.id }, "so did one about a task it delegated")
+        XCTAssertTrue(pending.contains { $0.id == work.toAnother.id }, "one for another session is left alone")
+        XCTAssertTrue(pending.contains { $0.id == work.notice.id }, "and so is a notice, which is never typed")
+        XCTAssertEqual(try inbox.task(id: work.pinned.id)?.state, .expired, "a task pinned to it")
+        XCTAssertEqual(try inbox.task(id: work.held.id)?.state, .failed, "a task it held")
+        XCTAssertEqual(try inbox.task(id: work.delegated.id)?.state, .queued, "a task it delegated carries on")
+        let told = world.sink.deliveries.filter { $0.title == "linkC: a message was not delivered" }
+        XCTAssertEqual(told.count, 2, "the user is told of each message")
+        XCTAssertTrue(told.allSatisfy { $0.body.contains("the agent in that terminal ended") }, "\(told)")
+    }
+
+    func testWorkAddressedToAnAgentThatEndedFailsInsteadOfReachingTheNextAgentInItsTerminal() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let work = try boundWork(inbox, to: id)
+
+        // The agent ends, and another starts in the same terminal.
+        coordinator.unadopt(sessionId: id)
+        try assertBoundWorkFailed(world, inbox, work)
+        terminal.agentProbe = processTree(showing: .claude)
+        row(world, id: id, agent: .claude)
+        coordinator.reconcileAdoptedTerminals()
+        coordinator.store.updateState(id: id, to: .ready)
+        coordinator.processPendingMessages(workspacePath: world.folder)
+
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: id), [], "nothing was typed into the new agent")
+    }
+
+    func testWorkAddressedToAnAgentSwappedForAnotherFailsInsteadOfReachingTheNewOne() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let work = try boundWork(inbox, to: id)
+
+        terminal.agentProbe = processTree(showing: .claude)
+        row(world, id: id, agent: .claude)
+        coordinator.reconcileAdoptedTerminals()
+        XCTAssertEqual(coordinator.store.session(id: id)?.agentKind, .claude)
+        try assertBoundWorkFailed(world, inbox, work)
+        coordinator.store.updateState(id: id, to: .ready)
+        coordinator.processPendingMessages(workspacePath: world.folder)
+
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: id), [], "nothing was typed into the new agent")
+    }
+
     // MARK: - The agent's own presence on the board
 
     /// Starts `kind`'s program (a link to `sleep`, found by the name it was started by) in `shell` and waits for

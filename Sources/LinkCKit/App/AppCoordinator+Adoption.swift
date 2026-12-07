@@ -29,7 +29,10 @@ extension AppCoordinator {
         for adoption in plan.adopt { adopt(adoption) }
         for retype in plan.retype {
             // A new agent has none of the last one's injections, limit holds, watches or paste readiness.
-            if let folder = store.session(id: retype.id)?.cwd { takeAgentOffBoard(of: retype.id, in: folder) }
+            if let ended = store.session(id: retype.id) {
+                takeAgentOffBoard(of: ended.id, in: ended.cwd)
+                failWorkBound(toTheAgentOf: ended)
+            }
             store.updateAgentKind(id: retype.id, to: retype.agent)
             // The user's last key is the terminal's, not the agent's.
             let lastKey = remoteControl.lastUserInput[retype.id]
@@ -103,6 +106,66 @@ extension AppCoordinator {
         }
     }
 
+    /// The session's id is its terminal's, so the next agent started there has it too: what was addressed to
+    /// the agent that ended through the id would reach that one. It fails now, as an ended worker's does: the
+    /// tasks pinned to it and the tasks it held, then the messages to it (and those about a task it
+    /// delegated, which go to their delegator by id). A task it delegated carries on, but its delegator is
+    /// gone: nothing about it goes to a session as such (`orphanedDelegations`). Notices are never typed, so
+    /// none is touched.
+    private func failWorkBound(toTheAgentOf session: Session) {
+        let inbox = InboxStore(workspaceRoot: session.cwd)
+        let timeout = Self.relayLockTimeout
+        let reason = "the agent in that terminal ended"
+        do {
+            let open = try inbox.openTasks(timeout: timeout)
+            var orphaned = orphanedDelegations[session.cwd] ?? []
+            for task in open {
+                if task.fromSessionId == session.id { orphaned.insert(task.id) }
+                switch task.state {
+                case .queued where task.targetSessionId == session.id:
+                    try inbox.expireTaskAndNotify(
+                        taskId: task.id, reason: reason, notifyBody: "expired — \(reason)", timeout: timeout)
+                    logTaskEnded(task, as: "expired", reason: reason)
+                case .delivered where task.assigneeSessionId == session.id, .started where task.assigneeSessionId == session.id:
+                    try inbox.failTaskAndNotify(
+                        taskId: task.id, reason: reason, notifyBody: "failed — \(reason)", timeout: timeout)
+                    logTaskEnded(task, as: "failed", reason: reason)
+                default:
+                    break
+                }
+            }
+            // Marked before any message is looked at, so none about these tasks can be routed to the new agent.
+            orphanedDelegations[session.cwd] = orphaned
+            let pending = try inbox.fetchPending(timeout: timeout)
+            for message in pending where message.kind != .notice {
+                guard try isBound(message, to: session.id, in: inbox) else { continue }
+                try inbox.markMessageFailed(id: message.id, timeout: timeout)
+                NSLog("[linkC relay] message %@ failed — %@ (%@ session %@)",
+                      message.id, reason, session.agentKind.displayName, session.id)
+                notifications.post(
+                    title: "linkC: a message was not delivered",
+                    body: "It was for the \(session.agentKind.displayName) in a terminal, and \(reason) before it could be delivered.",
+                    project: session.cwd)
+            }
+            // Only a task that is open or still has a message waiting can have a delegator to find.
+            let live = Set(open.map(\.id)).union(pending.compactMap(\.taskId))
+            orphanedDelegations[session.cwd] = orphaned.intersection(live)
+            if orphanedDelegations[session.cwd]?.isEmpty == true { orphanedDelegations.removeValue(forKey: session.cwd) }
+        } catch {
+            NSLog("[linkC] terminal adoption: what was addressed to the %@ in %@ could not be failed, and may reach the next agent started there — %@",
+                  session.agentKind.displayName, session.id, String(describing: error))
+        }
+    }
+
+    /// Whether `message` goes to the session `id` and no other: addressed to it, or about a task it delegated.
+    private func isBound(_ message: PendingMessage, to id: String, in inbox: InboxStore) throws -> Bool {
+        if let addressee = message.toSessionId { return addressee == id }
+        guard let taskId = message.taskId else { return false }
+        let timeout = Self.relayLockTimeout
+        if let record = try inbox.task(id: taskId, timeout: timeout) { return record.fromSessionId == id }
+        return try inbox.sentTask(matching: taskId, timeout: timeout)?.fromSessionId == id
+    }
+
     /// The user pressed a key in a terminal: Remote Control keeps off an adopted session's terminal until they
     /// stop, as it does off one linkC launched.
     func userTyped(inTerminal id: String) {
@@ -119,13 +182,16 @@ extension AppCoordinator {
     /// Ends an adopted session without touching its terminal, the manifest or any settings file: the session
     /// and everything the coordinator kept for it go, and the terminal carries on as a plain one.
     func unadopt(sessionId: String) {
-        let folder = store.session(id: sessionId)?.cwd
+        let ended = store.session(id: sessionId)
         guard store.removeAdopted(id: sessionId) else {
             NSLog("[linkC] terminal adoption: %@ is not an adopted session, so none was dropped", sessionId)
             return
         }
         adoptionMisses.removeValue(forKey: sessionId)
-        if let folder { takeAgentOffBoard(of: sessionId, in: folder) }
+        if let ended {
+            takeAgentOffBoard(of: sessionId, in: ended.cwd)
+            failWorkBound(toTheAgentOf: ended)
+        }
         forgetState(of: sessionId)
         NSLog("[linkC] terminal adoption: %@ runs no agent anymore; its session was dropped and its terminal kept", sessionId)
     }
