@@ -34,7 +34,7 @@ extension AppModel {
         return .session(facts,
                         contextFill: contextFill(session.id),
                         cache: card?.cache(at: now)?.text,
-                        limits: coordinator?.knownProjects.limits[session.agentKind.rawValue] ?? [],
+                        usage: usageRows(now: now),
                         cap: agentLimit(for: session),
                         tasks: inbox(for: session.cwd)?.tasks ?? [],
                         cards: column?.cards ?? [],

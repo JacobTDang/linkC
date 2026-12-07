@@ -104,11 +104,13 @@ public struct InspectorContent: Equatable, Sendable {
     /// How long a failed or expired task stays in the selected session's list: a day.
     static let failureWindow: TimeInterval = 86_400
 
-    /// The selected session. `contextFill` is 0–1, clamped; a non-finite fill gives no context. `limits` are
-    /// its agent's plan windows; `cap` a limit linkC watched happen; `tasks` its project's inbox tasks (the
-    /// open ones it sent or holds, plus failed or expired ones from the last day); `cards` its repo's agent cards,
+    /// The selected session. `contextFill` is 0–1, clamped; a non-finite fill gives no context. `usage` is
+    /// every agent's rows as the overview has them, and shows with the session's agent first; `cap` a limit
+    /// linkC watched happen on that agent in the session's repo, which while it holds is the agent's whole
+    /// row, as the overview shows a capped agent. `tasks` are its project's inbox tasks (the open ones it
+    /// sent or holds, plus failed or expired ones from the last day); `cards` its repo's agent cards,
     /// `repoProblem` what stopped the column from listing them.
-    public static func session(_ facts: SessionFacts, contextFill: Double?, cache: String?, limits: [KnownLimit],
+    public static func session(_ facts: SessionFacts, contextFill: Double?, cache: String?, usage: [UsageRow],
                                cap: AgentLimitStatus?, tasks: [TaskRecord], cards: [AgentCard], repoProblem: String?,
                                now: Date) -> InspectorContent {
         let status = TUIGlyph.session(state: facts.state, tone: facts.tone, limited: facts.limited)
@@ -132,27 +134,11 @@ public struct InspectorContent: Equatable, Sendable {
                                   tone: fill > 0.75 ? .working : nil, isStale: false, help: "")
         }
 
-        var usage: [InspectorMeter] = []
-        if let cap, cap.cooldownExpiresAt > now {
-            usage.append(InspectorMeter(
-                label: "", percent: nil,
-                text: UsageRows.capText(retryAt: cap.cooldownExpiresAt, now: now),
-                tone: .working, isStale: false, help: cap.reason))
-        }
-        usage += limits.map { limit in
-            let resets = limit.resets.flatMap { text -> Date? in
-                let date = AgentCard.date(text)
-                if date == nil {
-                    LogOnce.shared.say("inspector: the \(facts.agent.rawValue) \(limit.label) window's reset time \"\(text)\" is unreadable — no wait shown")
-                }
-                return date
-            }
-            // A known limit carries no reading age, so it is never stale.
-            let line = UsageRows.windowLine(label: limit.label, percent: Double(limit.percent), resetsAt: resets,
-                                            isStale: false, readAge: nil, plan: nil, now: now)
-            return InspectorMeter(label: UsageRows.windowName(limit.label), percent: line.percent, text: line.text,
-                                  tone: line.tone, isStale: line.isStale, help: line.help)
-        }
+        let capRow = cap.flatMap { $0.cooldownExpiresAt > now ? $0 : nil }
+            .map { UsageRow(agent: facts.agent, lines: [UsageRows.capLine($0, now: now)]) }
+        let agentRow = capRow ?? usage.first { $0.agent == facts.agent }
+        let others = usage.filter { $0.agent != facts.agent }
+        let meters = Self.meters(of: (agentRow.map { [$0] } ?? []) + others)
 
         let recent = now.addingTimeInterval(-Self.failureWindow)
         let own = tasks.filter { task in
@@ -180,26 +166,14 @@ public struct InspectorContent: Equatable, Sendable {
         }
 
         return InspectorContent(header: header, context: context, cache: cache,
-                                usageTitle: "usage · \(facts.agent.rawValue)", usage: usage,
+                                usageTitle: "usage", usage: meters,
                                 tasksTitle: "tasks \(own.count)", tasks: own, repo: repo,
                                 repoProblem: repoProblem)
     }
 
-    /// No session selected: every agent's usage, then the open tasks across projects. Each usage line is a
-    /// meter whose label sets the agent's name on its first line and the window beside it, in columns as wide
-    /// as the longest name and window shown.
+    /// No session selected: every agent's usage, then the open tasks across projects.
     public static func overview(usage: [UsageRow], tasks: [ProjectTask], now: Date) -> InspectorContent {
-        let nameWidth = usage.map { $0.agent.rawValue.count }.max() ?? 0
-        let windowWidth = max(2, usage.flatMap(\.lines).compactMap { $0.window?.count }.max() ?? 0)
-        let meters = usage.flatMap { row in
-            row.lines.enumerated().map { index, line in
-                let name = index == 0 ? row.agent.rawValue : ""
-                return InspectorMeter(
-                    label: name.padding(toLength: nameWidth, withPad: " ", startingAt: 0) + " "
-                        + (line.window ?? "").padding(toLength: windowWidth, withPad: " ", startingAt: 0),
-                    percent: line.percent, text: line.text, tone: line.tone, isStale: line.isStale, help: line.help)
-            }
-        }
+        let meters = Self.meters(of: usage)
         let open = tasks.filter { $0.task.state.isOpen }
             .sorted { $0.task.createdAt < $1.task.createdAt }
             .map {
@@ -209,6 +183,22 @@ public struct InspectorContent: Equatable, Sendable {
         return InspectorContent(header: nil, context: nil, cache: nil, usageTitle: "usage", usage: meters,
                                 tasksTitle: "tasks \(open.count) open", tasks: open, repo: [],
                                 repoProblem: nil)
+    }
+
+    /// Each usage line as a meter whose label sets the agent's name on its first line and the window beside
+    /// it, in columns as wide as the longest name and window shown.
+    private static func meters(of usage: [UsageRow]) -> [InspectorMeter] {
+        let nameWidth = usage.map { $0.agent.rawValue.count }.max() ?? 0
+        let windowWidth = max(2, usage.flatMap(\.lines).compactMap { $0.window?.count }.max() ?? 0)
+        return usage.flatMap { row in
+            row.lines.enumerated().map { index, line in
+                let name = index == 0 ? row.agent.rawValue : ""
+                return InspectorMeter(
+                    label: name.padding(toLength: nameWidth, withPad: " ", startingAt: 0) + " "
+                        + (line.window ?? "").padding(toLength: windowWidth, withPad: " ", startingAt: 0),
+                    percent: line.percent, text: line.text, tone: line.tone, isStale: line.isStale, help: line.help)
+            }
+        }
     }
 
     /// How often the inspector re-reads. What a session is doing comes off a terminal screen nothing

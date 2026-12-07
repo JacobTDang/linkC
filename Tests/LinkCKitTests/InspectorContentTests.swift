@@ -1,15 +1,15 @@
 import XCTest
 @testable import LinkCKit
 
-/// What the inspector shows: the selected session's status, context, usage, tasks and repo, or with no
-/// session, every agent's usage and the open tasks.
+/// What the inspector shows: the selected session's status, context, tasks and repo with every agent's
+/// usage, or with no session, every agent's usage and the open tasks.
 final class InspectorContentTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_790_000_000)
 
-    private func facts(id: String = "s1", tone: SessionRowStatus.Tone = .quiet, state: SessionState = .ready,
-                       limited: Bool = false, model: String? = "claude-opus-5-5",
+    private func facts(id: String = "s1", agent: AgentKind = .claude, tone: SessionRowStatus.Tone = .quiet,
+                       state: SessionState = .ready, limited: Bool = false, model: String? = "claude-opus-5-5",
                        activity: String? = nil) -> InspectorContent.SessionFacts {
-        InspectorContent.SessionFacts(id: id, title: "Cursor continuation", agent: .claude, model: model,
+        InspectorContent.SessionFacts(id: id, title: "Cursor continuation", agent: agent, model: model,
                                       project: "linkC", folder: "~/Projects/linkC", state: state, tone: tone,
                                       limited: limited, stateText: "idle 4m", activity: activity)
     }
@@ -23,9 +23,9 @@ final class InspectorContentTests: XCTestCase {
     }
 
     private func session(_ facts: InspectorContent.SessionFacts, contextFill: Double? = nil, cache: String? = nil,
-                         limits: [KnownLimit] = [], cap: AgentLimitStatus? = nil, tasks: [TaskRecord] = [],
+                         usage: [UsageRow] = [], cap: AgentLimitStatus? = nil, tasks: [TaskRecord] = [],
                          cards: [AgentCard] = [], repoProblem: String? = nil) -> InspectorContent {
-        InspectorContent.session(facts, contextFill: contextFill, cache: cache, limits: limits, cap: cap,
+        InspectorContent.session(facts, contextFill: contextFill, cache: cache, usage: usage, cap: cap,
                                  tasks: tasks, cards: cards, repoProblem: repoProblem, now: now)
     }
 
@@ -128,45 +128,76 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(session(facts(), cache: "◷ 3m").cache, "◷ 3m")
     }
 
-    func testUsageIsTheAgentsWindowsWithTheirResets() {
-        let content = session(facts(), limits: [
-            KnownLimit(label: "5h", percent: 38, resets: (now + 4 * 3600).formatted(.iso8601)),
-            KnownLimit(label: "7d", percent: 12, resets: nil),
-        ])
-        XCTAssertEqual(content.usageTitle, "usage · claude")
-        XCTAssertEqual(content.usage.map(\.label), ["5h", "wk"])
-        XCTAssertEqual(content.usage.map(\.percent), [38, 12])
-        XCTAssertEqual(content.usage.map(\.text), ["38% · 4h", "12%"])
+    /// The meter lines `rows` make in the overview, which the session's usage must match line for line.
+    private func overviewMeters(_ rows: [UsageRow]) -> [InspectorMeter] {
+        InspectorContent.overview(usage: rows, tasks: [], now: now).usage
     }
 
-    func testAWeeklyWindowShowsItsWaitInDays() {
-        let content = session(facts(), limits: [
-            KnownLimit(label: "7d", percent: 29, resets: (now + 4 * 86_400).formatted(.iso8601)),
-        ])
-        XCTAssertEqual(content.usage.map(\.label), ["wk"])
-        XCTAssertEqual(content.usage.map(\.text), ["29% · 4d"])
+    private func row(_ agent: AgentKind, _ lines: UsageLine...) -> UsageRow {
+        UsageRow(agent: agent, lines: lines)
     }
 
-    func testAWindowPastEightyPercentIsAmber() {
-        func tone(_ percent: Int) -> TUITone? {
-            session(facts(), limits: [KnownLimit(label: "5h", percent: percent, resets: nil)]).usage.first?.tone
-        }
-        XCTAssertNil(tone(79))
-        XCTAssertEqual(tone(80), .working)
+    func testTheUsageIsTitledUsageWhateverTheSessionsAgent() {
+        XCTAssertEqual(session(facts()).usageTitle, "usage")
+        XCTAssertEqual(session(facts(agent: .codex)).usageTitle, "usage")
     }
 
-    func testALiveCapLeadsTheUsage() {
-        let cap = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 60,
+    func testTheSessionShowsEveryAgentsUsageInTheOverviewsFormat() {
+        let rows = [
+            row(.claude, line("5h", "38% · 4h", percent: 38, help: "read 2m ago"), line("wk", "12%", percent: 12)),
+            row(.codex, line("5h", "0% · reset", percent: 0)),
+            row(.cursor, line(nil, "⊘ limit · retry 15m", tone: .working, help: "usage cap")),
+        ]
+        let content = session(facts(agent: .claude), usage: rows)
+        XCTAssertEqual(content.usage, overviewMeters(rows))
+        XCTAssertEqual(content.usage.map(\.label),
+                       ["claude 5h", "       wk", "codex  5h", "cursor   "])
+    }
+
+    func testTheSessionsAgentLeadsAndTheRestKeepTheOverviewsOrder() {
+        let rows = [
+            row(.claude, line("5h", "1%", percent: 1)),
+            row(.codex, line("5h", "2%", percent: 2)),
+            row(.cursor, line("5h", "3%", percent: 3)),
+            row(.agy, line("5h", "4%", percent: 4)),
+        ]
+        let content = session(facts(agent: .cursor), usage: rows)
+        XCTAssertEqual(content.usage.map(\.text), ["3%", "1%", "2%", "4%"])
+        XCTAssertEqual(content.usage.map(\.label), ["cursor 5h", "claude 5h", "codex  5h", "agy    5h"])
+    }
+
+    func testAnAgentWithNoRowStaysOutOfTheSessionsUsage() {
+        let rows = [row(.claude, line("5h", "1%", percent: 1))]
+        let content = session(facts(agent: .codex), usage: rows)
+        XCTAssertEqual(content.usage.map(\.label), ["claude 5h"], "codex has nothing to show, here as in the overview")
+    }
+
+    func testTheNameColumnIsAsWideAsTheLongestAgentTheSessionShows() {
+        let rows = [
+            row(.codex, line("5h", "1%", percent: 1)),
+            row(.opencode, line(nil, "⊘ limit · retry 2h", tone: .working)),
+        ]
+        XCTAssertEqual(session(facts(agent: .opencode), usage: rows).usage.map(\.label), ["opencode   ", "codex    5h"])
+    }
+
+    func testALiveCapStandsForTheSessionsAgentAndLeadsTheUsage() {
+        let cap = AgentLimitStatus(agent: .codex, reason: "usage limit", limitedAt: now - 60,
                                    cooldownExpiresAt: now + 2 * 3600)
-        let content = session(facts(), limits: [KnownLimit(label: "5h", percent: 100, resets: nil)], cap: cap)
+        let rows = [
+            row(.claude, line("5h", "1%", percent: 1)),
+            row(.codex, line("5h", "99%", percent: 99), line("wk", "40%", percent: 40)),
+        ]
+        let content = session(facts(agent: .codex), usage: rows, cap: cap)
+        XCTAssertEqual(content.usage.map(\.label), ["codex    ", "claude 5h"])
         XCTAssertEqual(content.usage.first?.text, "⊘ limit · retry 2h")
-        XCTAssertEqual(content.usage.first?.label, "", "the text already says limit")
         XCTAssertNil(content.usage.first?.percent)
-        XCTAssertEqual(content.usage.first?.help, "usage limit")
-        XCTAssertEqual(content.usage.count, 2)
+        XCTAssertEqual(content.usage.first?.tone, .working)
+        XCTAssertEqual(content.usage.first?.help,
+                       "usage limit · seen 1m ago · retry is linkC's own wait, not the provider's reset")
+        XCTAssertEqual(content.usage.last?.text, "1%", "the other agents are as the overview has them")
     }
 
-    func testACapAloneIsTheWholeUsage() {
+    func testACapAloneIsTheWholeUsageWhenTheSessionsAgentHasNoRow() {
         let cap = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 60,
                                    cooldownExpiresAt: now + 900)
         XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["⊘ limit · retry 15m"])
@@ -179,34 +210,35 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["⊘ limit · retry 3d"])
     }
 
-    func testAnExpiredCapIsNotShown() {
+    func testAnExpiredCapIsNotShownAndTheAgentsRowStands() {
         let expired = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 7200,
                                        cooldownExpiresAt: now - 60)
         XCTAssertTrue(session(facts(), cap: expired).usage.isEmpty)
+        let rows = [row(.claude, line("5h", "40%", percent: 40))]
+        XCTAssertEqual(session(facts(), usage: rows, cap: expired).usage.map(\.text), ["40%"])
     }
 
-    func testAWindowWhoseResetHasPassedReadsZeroAndReset() {
-        let content = session(facts(), limits: [
-            KnownLimit(label: "5h", percent: 61, resets: (now - 600).formatted(.iso8601)),
-            KnownLimit(label: "7d", percent: 40, resets: now.formatted(.iso8601)),
-            KnownLimit(label: "1h", percent: 20, resets: (now + 3600).formatted(.iso8601)),
-            KnownLimit(label: "mo", percent: 10, resets: nil),
-        ])
-        XCTAssertEqual(content.usage.map(\.label), ["5h", "wk", "1h", "mo"])
-        XCTAssertEqual(content.usage.map(\.percent), [0, 0, 20, 10])
-        XCTAssertEqual(content.usage.map(\.text), ["0% · reset", "0% · reset", "20% · 1h", "10%"])
-        XCTAssertEqual(content.usage.map(\.isStale), [false, false, false, false],
-                       "a known limit carries no reading age, so it is never stale")
-        XCTAssertEqual(content.usage.first?.help, "window reset 10m ago; nothing read since")
+    /// The rows come from `UsageRows.build`, so the session is checked against what it really writes.
+    func testTheSessionShowsWhatBuildWritesForEveryAgent() {
+        let claude = AgentUsage(
+            agent: .claude,
+            windows: [UsageWindow(label: "5h", usedPercent: 0, tokens: nil, resetsAt: nil),
+                      UsageWindow(label: "7d", usedPercent: 29, tokens: nil, resetsAt: now + 4 * 86_400)],
+            planType: nil, observedAt: now - 120, unavailableReason: nil)
+        let codex = AgentUsage(
+            agent: .codex,
+            windows: [UsageWindow(label: "5h", usedPercent: 12, tokens: nil, resetsAt: now + 3600)],
+            planType: nil, observedAt: now - 120, unavailableReason: nil)
+        let cursorCap = AgentLimitStatus(agent: .cursor, reason: "usage cap", limitedAt: now - 60,
+                                         cooldownExpiresAt: now + 900)
+        let usage = UsageRows.build(claude: claude, codex: codex, limits: [.cursor: cursorCap], now: now)
+
+        let content = session(facts(agent: .codex), usage: usage)
+        XCTAssertEqual(content.usage.map(\.label), ["codex  5h", "claude 5h", "       wk", "cursor   "])
+        XCTAssertEqual(content.usage.map(\.text), ["12% · 1h", "0%", "29% · 4d", "⊘ limit · retry 15m"])
     }
 
-    func testAWindowWithAnUnreadableResetShowsNoWait() {
-        let content = session(facts(), limits: [KnownLimit(label: "5h", percent: 40, resets: "next tuesday-ish")])
-        XCTAssertEqual(content.usage.map(\.text), ["40%"])
-        XCTAssertEqual(content.usage.map(\.isStale), [false])
-    }
-
-    func testNoLimitsAndNoCapIsNoUsage() {
+    func testNoUsageRowsAndNoCapIsNoUsage() {
         XCTAssertTrue(session(facts()).usage.isEmpty)
     }
 
