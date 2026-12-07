@@ -1552,7 +1552,11 @@ extension AppCoordinator {
         // and neither shows on the screen.
         let injected = recentlyInjectedTexts(sessionId: sessionId)
         let held = limitHolds[sessionId]
-        let scan = LimitScan(screen: screen.fingerprint, agent: session.agentKind, injected: injected)
+        // Claude's own status-line figures outrank its screen. A banner can reach the screen a moment
+        // before the figures say so, so what they said is part of what a scan read: the same screen is
+        // read again once the figures change.
+        let statusLine = session.agentKind == .claude ? ClaudeLimitEvidence.of(claudeUsage, now: now()) : .noEvidence
+        let scan = LimitScan(screen: screen.fingerprint, agent: session.agentKind, injected: injected, evidence: statusLine)
         guard held != nil || limitScans[sessionId] != scan else { return false }
         limitScans[sessionId] = scan
         let recentOutput = screen.recentOutput(lines: 50)
@@ -1562,7 +1566,15 @@ extension AppCoordinator {
         // unframed injection (a legacy v1 message with no `kind`) is guarded exactly like a framed
         // one — so a real banner that repeats a phrase an older brief quoted still matches (see
         // `LimitDetector.withoutInjected`).
-        guard let match = limitDetection(recentOutput, session.agentKind, injected) else {
+        var detected = limitDetection(recentOutput, session.agentKind, injected)
+        if let found = detected, statusLine == .underLimit {
+            // Not Claude's own banner: the agent quoted someone else's error, such as another CLI's
+            // tool output. A current status-line reading with no window spent says Claude is not
+            // limited, so the match is handled as no match at all.
+            LogOnce.shared.say("session \(sessionId) shows Claude's limit rule '\(found.matchedPattern)' on screen, but its current status-line reading has no window at its limit; not a limit")
+            detected = nil
+        }
+        guard let match = detected else {
             // The banner is gone, so the reroute it was held back for is no longer wanted. A turn that
             // ended in the meantime was not reported while the hold lasted. Opening the worker's tab
             // moves a finished session to ready, which is still a turn that is over.
@@ -1869,6 +1881,34 @@ extension AppCoordinator {
         }
     }
 
+    /// Takes out the Claude limits a current status-line reading refutes: one recorded from the screen
+    /// (before the reading was taken) that the reading, with no window at its limit, says is not a
+    /// limit — an agent quoting another CLI's error, say. Without this a false limit would sit for its
+    /// whole cooldown. Done once per reading and set of workspaces, not once a tick; a workspace whose
+    /// inbox could not be changed is tried again on the next tick.
+    func clearRefutedClaudeLimits() {
+        guard let observedAt = claudeUsage?.observedAt,
+              ClaudeLimitEvidence.of(claudeUsage, now: now()) == .underLimit else { return }
+        let workspaces = Set(store.sessions.filter { $0.agentKind == .claude && $0.state != .ended }.map(\.cwd))
+        guard !workspaces.isEmpty else { return }
+        if let swept = claudeLimitSweep, swept.reading == observedAt, swept.workspaces == workspaces { return }
+        var failed = false
+        for workspace in workspaces {
+            do {
+                let cleared = try InboxStore(workspaceRoot: workspace)
+                    .clearLimits(agent: .claude, recordedBefore: observedAt, timeout: Self.relayLockTimeout)
+                for limit in cleared {
+                    NSLog("[linkC relay] Claude's limit in %@ ('%@', recorded from the screen) cleared: the status line has no window at its limit",
+                          workspace, limit.reason)
+                }
+            } catch {
+                failed = true
+                NSLog("[linkC relay] clearing Claude's refuted limit in %@ — %@", workspace, String(describing: error))
+            }
+        }
+        claudeLimitSweep = failed ? nil : (observedAt, workspaces)
+    }
+
     /// Records `session`'s agent as out of quota: until the limit's own reset when there is real
     /// evidence of one, otherwise for the rule's fixed cooldown.
     fileprivate func recordLimit(of session: Session, match: LimitMatch, at tickNow: Date, inboxStore: InboxStore) {
@@ -2052,10 +2092,11 @@ private enum VerificationRun: Sendable {
 }
 
 /// Everything the limit rules' answer depends on for one session: the screen (by
-/// `ScreenSnapshot.fingerprint`), the agent whose rules apply, and what linkC has typed into the
-/// session, whose echo the rules leave out.
+/// `ScreenSnapshot.fingerprint`), the agent whose rules apply, what linkC has typed into the
+/// session, whose echo the rules leave out, and for Claude what its status line says of the match.
 struct LimitScan: Equatable {
     let screen: Int
     let agent: AgentKind
     let injected: [String]
+    let evidence: ClaudeLimitEvidence
 }

@@ -478,6 +478,25 @@ public final class InboxStore: Sendable {
         }
     }
 
+    /// Removes every live limit of `agent` recorded before `cutoff`, for a limit that better evidence
+    /// has since refuted (see `ClaudeLimitEvidence`). Returns what it removed; writes nothing when
+    /// there was none. A limit recorded after `cutoff` is newer than the evidence and stays.
+    @discardableResult
+    public func clearLimits(agent: AgentKind, recordedBefore cutoff: Date, timeout: TimeInterval = 5.0) throws -> [AgentLimitStatus] {
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            let now = Date()
+            let cleared = inbox.agentLimits.filter {
+                $0.agent == agent && $0.cooldownExpiresAt > now && $0.limitedAt < cutoff
+            }
+            guard !cleared.isEmpty else { return [] }
+            inbox.agentLimits.removeAll { limit in cleared.contains(limit) }
+            inbox.updatedAt = now
+            try saveUnlocked(inbox)
+            return cleared
+        }
+    }
+
     /// A live limit that applies to `model` for `agent`. A limit applies when its pool is nil
     /// (the whole agent) or equals the model's pool. With no model, any live limit for the agent.
     /// When several apply, the one that ends last.

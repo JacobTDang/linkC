@@ -254,6 +254,37 @@ final class InboxStoreTests: XCTestCase {
         )
     }
 
+    /// A limit a later, better reading refutes is taken out, so it does not sit for its whole
+    /// cooldown. Only the agent's own limits, and only those recorded before the reading.
+    func testClearLimitsRemovesTheAgentsLiveLimitsRecordedBeforeTheCutoff() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        try store.recordLimit(agent: .claude, reason: "usage or session limit reached", cooldown: 900)
+        try store.recordLimit(agent: .codex, reason: "Rate limit exceeded", cooldown: 900)
+
+        let cleared = try store.clearLimits(agent: .claude, recordedBefore: Date().addingTimeInterval(1))
+
+        XCTAssertEqual(cleared.map(\.reason), ["usage or session limit reached"])
+        XCTAssertNil(try store.isAgentLimited(agent: .claude))
+        XCTAssertNotNil(try store.isAgentLimited(agent: .codex), "another agent's limit is not touched")
+    }
+
+    func testClearLimitsLeavesALimitRecordedAfterTheCutoff() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        try store.recordLimit(agent: .claude, reason: "usage or session limit reached", cooldown: 900)
+
+        let cleared = try store.clearLimits(agent: .claude, recordedBefore: Date().addingTimeInterval(-60))
+
+        XCTAssertTrue(cleared.isEmpty)
+        XCTAssertNotNil(try store.isAgentLimited(agent: .claude))
+    }
+
+    func testClearLimitsWithNothingRecordedWritesNothing() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+
+        XCTAssertTrue(try store.clearLimits(agent: .claude, recordedBefore: Date()).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.inboxURL.path), "no file written for nothing to clear")
+    }
+
     /// A crash between the temp write and its rename leaves `.linkc/inbox.tmp.<uuid>` behind
     /// forever unless something sweeps it. Every successful save does, but only for a sibling
     /// old enough to actually be orphaned — a temp file mid-write by a concurrent process must
