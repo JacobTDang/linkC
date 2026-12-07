@@ -72,7 +72,7 @@ struct ModArguments {
     }
 
     func function(_ index: Int, call: String, wants description: String) throws -> JSValue {
-        guard let value = self[index], value.isObject, value.forProperty("call")?.isObject == true else {
+        guard let value = self[index], runtime.isFunction(value) else {
             throw ModAPIError(message: "\(call) needs \(description)")
         }
         return value
@@ -143,7 +143,7 @@ struct CommandCapability: ModCapability {
             }
             let id = try text("id", wants: "an id")
             let title = try text("title", wants: "a title")
-            guard let run = spec.forProperty("run"), run.isObject, run.forProperty("call")?.isObject == true else {
+            guard let run = spec.forProperty("run"), arguments.runtime.isFunction(run) else {
                 throw ModAPIError(message: "$.command.add needs a run function")
             }
             let runtime = arguments.runtime

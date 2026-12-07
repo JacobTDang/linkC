@@ -1,0 +1,134 @@
+import XCTest
+@testable import LinkCKit
+
+/// What a mod cannot get away with: where its failures are placed, who may call it when, which files it
+/// can make linkC open, and what its words may do to the screen.
+@MainActor
+final class ModHostHardeningTests: XCTestCase {
+    nonisolated(unsafe) private var harness: ModHostHarness!
+
+    override func setUp() async throws {
+        harness = try ModHostHarness()
+    }
+
+    override func tearDown() async throws {
+        harness.cleanUp()
+    }
+
+    private func status(_ host: ModHost, _ name: String) -> ModStatus? {
+        host.mods.first { $0.id == ModID(scope: .user, name: name) }
+    }
+
+    private func event(_ name: ModEventName) -> ModEvent {
+        ModEvent(name: name, project: nil, payload: .object([:]))
+    }
+
+    // MARK: - Where a failure is
+
+    func testACutOffInAnImportedFileNamesThatFile() async throws {
+        try harness.writeMod("spinner", permissions: ["events"], index: """
+        import { spin } from "./lib/spin"
+        export function register($: LinkC): void { $.events.on("session.started", () => spin()) }
+        """, files: ["lib/spin.ts": "export function spin(): void {\n  for (;;) {}\n}\n"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.deliver(event(.sessionStarted))
+        let error = try XCTUnwrap(status(host, "spinner")?.lastError)
+        XCTAssertTrue(error.hasPrefix("mod spinner: ran longer than 250 ms and was stopped (lib/spin.ts:"), error)
+        XCTAssertTrue(error.hasSuffix(")"), error)
+    }
+
+    func testAnErrorFromAnImportedFileNamesThatFileAndLine() async throws {
+        try harness.writeMod("thrower", permissions: ["events"], index: """
+        import { boom } from "./boom"
+        export function register($: LinkC): void { $.events.on("session.started", () => boom()) }
+        """, files: ["boom.ts": "export function boom(): void {\n\n  throw new Error(\"from the import\")\n}\n"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.deliver(event(.sessionStarted))
+        XCTAssertEqual(status(host, "thrower")?.lastError, "mod thrower: from the import (boom.ts:3)")
+    }
+
+    func testAThrownValueThatIsNotAnErrorIsNotGivenAMadeUpPlace() async throws {
+        try harness.writeMod("stringy", permissions: ["events"], index: """
+        export function register($: LinkC): void { $.events.on("session.started", () => { throw "just a string" }) }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.deliver(event(.sessionStarted))
+        XCTAssertEqual(status(host, "stringy")?.lastError, "mod stringy: just a string")
+    }
+
+    // MARK: - Calls into the mod are not nested
+
+    func testCallingTheModAgainWhileItRunsIsRefusedAndTurnsItOff() async throws {
+        try harness.writeMod("nested", permissions: ["commands"], index: """
+        export function register($: LinkC): void {
+          $.command.add({ id: "go", title: "Go", run() { $.toast("outer") } })
+        }
+        """)
+        let host = try harness.makeHost(onToast: { host, toast in
+            // A toast the mod raised makes linkC run the mod's command from inside the command.
+            if toast.text.hasSuffix("outer"), let command = host.commands(for: nil).first { host.run(command) }
+        })
+        await host.start(projects: [])
+        host.run(try XCTUnwrap(host.commands(for: nil).first))
+
+        let error = try XCTUnwrap(status(host, "nested")?.lastError)
+        XCTAssertEqual(status(host, "nested")?.state, .error)
+        XCTAssertTrue(error.contains("again while it was still running a call"), error)
+        XCTAssertEqual(host.commands(for: nil), [])
+    }
+
+    // MARK: - Registration needs functions
+
+    func testAnObjectWithACallPropertyIsNotAFunction() async throws {
+        let cases: [(String, String, String)] = [
+            ("fake-handler", "$.events.on(\"session.started\", { call: {} } as any)", "$.events.on needs a function"),
+            ("fake-run", "$.command.add({ id: \"x\", title: \"X\", run: { call: {} } } as any)", "$.command.add needs a run function"),
+        ]
+        for (name, call, _) in cases {
+            try harness.writeMod(name, permissions: ["events", "commands"], index: "export function register($: LinkC): void {\n  \(call)\n}")
+        }
+        try harness.writeMod("fake-register", index: "export const register = { call: {} }")
+        try harness.writeMod("fake-unregister", index: "export function register($: LinkC): void {}\nexport const unregister = { call: {} }")
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        for (name, _, expected) in cases {
+            XCTAssertEqual(status(host, name)?.lastError, "mod \(name): \(expected) (index.ts:2)")
+        }
+        XCTAssertEqual(status(host, "fake-register")?.lastError, "mod fake-register: index.ts must export a function named register (index.ts)")
+        XCTAssertEqual(status(host, "fake-unregister")?.lastError, "mod fake-unregister: unregister must be a function (index.ts)")
+    }
+
+    // MARK: - Files a link leads out of the folder
+
+    func testAnEntryFileThatIsALinkOutOfTheFolderIsRefused() async throws {
+        let outside = harness.root.appendingPathComponent("outside-index.ts")
+        try Data("export function register($: LinkC): void { $.toast('escaped') }".utf8).write(to: outside)
+        let folder = try harness.writeMod("linked-entry", index: "")
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("index.ts"))
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("index.ts"), withDestinationURL: outside)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "linked-entry")?.state, .error)
+        XCTAssertEqual(
+            status(host, "linked-entry")?.lastError,
+            "mod linked-entry: index.ts is outside the mod folder (it is a link to somewhere else) (index.ts)")
+        XCTAssertFalse(harness.toastTexts.contains("escaped"))
+    }
+
+    func testAManifestThatIsALinkOutOfTheFolderIsRefused() async throws {
+        let outside = harness.root.appendingPathComponent("outside-mod.json")
+        try Data(#"{ "name": "linked-manifest", "version": "1.0.0" }"#.utf8).write(to: outside)
+        let folder = try harness.writeMod("linked-manifest", index: "export function register($: LinkC): void { $.toast('escaped') }")
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("mod.json"))
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("mod.json"), withDestinationURL: outside)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "linked-manifest")?.state, .error)
+        XCTAssertEqual(
+            status(host, "linked-manifest")?.lastError,
+            "mod linked-manifest: mod.json is outside the mod folder (it is a link to somewhere else) (mod.json)")
+    }
+}

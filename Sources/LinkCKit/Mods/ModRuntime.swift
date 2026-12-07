@@ -75,6 +75,10 @@ final class ModRuntime {
     }
 
     static let entryFile = "index.ts"
+    /// The longest message of a failure kept, shown, or logged: a mod chooses what its errors say.
+    static let messageLimit = 300
+    static let toastLimit = 200
+    static let titleLimit = 80
 
     let id: ModID
     let manifest: ModManifest
@@ -90,6 +94,7 @@ final class ModRuntime {
     private var unregisterFunction: JSValue?
     private var parse: JSValue?
     private var stringify: JSValue?
+    private var typeOf: JSValue?
     private var running = 0
 
     init(id: ModID, manifest: ModManifest, folder: URL, machine: ModMachine, transformer: ModTransformer,
@@ -115,6 +120,7 @@ final class ModRuntime {
         unregisterFunction = nil
         parse = nil
         stringify = nil
+        typeOf = nil
         context = nil
     }
 
@@ -126,16 +132,16 @@ final class ModRuntime {
         self.context = context
         parse = context.evaluateScript("JSON.parse")
         stringify = context.evaluateScript("JSON.stringify")
+        typeOf = context.evaluateScript("(function (value) { return typeof value })")
         installConsole(in: context)
         try enter {
             guard let exports = loadModule(Self.entryFile) else { return }
-            guard let register = exports.forProperty("register"), register.isObject, !register.isUndefined,
-                  register.forProperty("call")?.isObject == true else {
+            guard let register = exports.forProperty("register"), isFunction(register) else {
                 throw ModFailure(message: "\(Self.entryFile) must export a function named register", file: Self.entryFile)
             }
             registerFunction = register
             if let unregister = exports.forProperty("unregister"), !unregister.isUndefined {
-                guard unregister.forProperty("call")?.isObject == true else {
+                guard isFunction(unregister) else {
                     throw ModFailure(message: "unregister must be a function", file: Self.entryFile)
                 }
                 unregisterFunction = unregister
@@ -174,6 +180,11 @@ final class ModRuntime {
     /// comes out as a thrown `ModFailure` carrying the file and line.
     private func enter(_ work: () throws -> Void) throws {
         guard let context else { throw ModFailure(message: "the mod is not running") }
+        // The time limit and the context's exception belong to the run in progress: a second entry would
+        // reset both under it. Refused, loudly, and the host turns the mod off.
+        guard running == 0 else {
+            throw ModFailure(message: "linkC called the mod again while it was still running a call (re-entry is refused)")
+        }
         machine.beginRun()
         context.exception = nil
         running += 1
@@ -192,10 +203,14 @@ final class ModRuntime {
         }
     }
 
-    private func failure(from exception: JSValue, cutOff: Bool) -> ModFailure {
-        if cutOff {
+    /// What a thrown value says went wrong, and where. An `Error` carries its file and line; so does an
+    /// error this runtime raised for another file. A value that is not an `Error` (`throw "x"`) says
+    /// nothing of where it came from, and no place is made up for it.
+    private func failure(from exception: JSValue, cutOff: ModMachine.CutOff?) -> ModFailure {
+        if let cutOff {
             return ModFailure(
-                message: "ran longer than \(Int((machine.timeLimit * 1000).rounded())) ms and was stopped", file: Self.entryFile)
+                message: "ran longer than \(Int((machine.timeLimit * 1000).rounded())) ms and was stopped",
+                file: cutOff.file, line: cutOff.line)
         }
         func text(_ property: String) -> String? {
             guard exception.isObject, let value = exception.forProperty(property), value.isString,
@@ -206,11 +221,11 @@ final class ModRuntime {
             guard exception.isObject, let value = exception.forProperty(property), value.isNumber else { return nil }
             return Int(value.toInt32())
         }
-        let message = text("message") ?? exception.toString() ?? "unknown error"
+        let message = ModText.line(text("message") ?? exception.toString() ?? "unknown error", limit: Self.messageLimit)
         // `modFile` and `modLine` are set on errors this runtime raised for a file other than the one running.
-        let file = (text("modFile") ?? text("sourceURL")).map { $0.removingPercentEncoding ?? $0 } ?? Self.entryFile
+        let file = (text("modFile") ?? text("sourceURL")).map { $0.removingPercentEncoding ?? $0 }
         let line = text("modFile") != nil ? number("modLine") : number("line")
-        return ModFailure(message: message, file: file, line: line)
+        return ModFailure(message: message, file: file, line: file == nil ? nil : line)
     }
 
     // MARK: - Modules
@@ -221,6 +236,10 @@ final class ModRuntime {
         if let cached = modules[path] { return cached.forProperty("exports") }
         guard let context else { return nil }
         let file = folder.appendingPathComponent(path)
+        guard ModFiles.contained(file, in: folder) != nil else {
+            raise(ModFailure(message: "\(path) is outside the mod folder (it is a link to somewhere else)", file: path), in: context)
+            return nil
+        }
         let source: String
         let code: String
         do {
@@ -284,8 +303,7 @@ final class ModRuntime {
         }
         guard target.path.hasPrefix(folder.path + "/") else { throw refuse("it is outside the mod folder") }
         for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path) {
-            let real = candidate.resolvingSymlinksInPath()
-            guard real.path.hasPrefix(folder.path + "/") else { throw refuse("it is outside the mod folder") }
+            guard ModFiles.contained(candidate, in: folder) != nil else { throw refuse("it is outside the mod folder") }
             return String(candidate.path.dropFirst(folder.path.count + 1))
         }
         throw ModFailure(message: #"cannot find "\#(specifier)""#)
@@ -305,6 +323,11 @@ final class ModRuntime {
     }
 
     // MARK: - Helpers for `$`
+
+    /// Whether `value` is a function: `typeof`, so that `{ call: {} }` is not taken for one.
+    func isFunction(_ value: JSValue) -> Bool {
+        typeOf?.call(withArguments: [value])?.toString() == "function"
+    }
 
     /// Throws `message` into the JavaScript that is running. Errors for a file other than the running
     /// one carry the file and line, which `failure(from:)` prefers.

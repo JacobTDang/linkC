@@ -45,7 +45,12 @@ public enum ModLoader {
             let name = folder.lastPathComponent
             let manifest: Result<ModManifest, ModFailure>
             do {
-                let data = try Data(contentsOf: folder.appendingPathComponent(ModManifest.fileName))
+                let file = folder.appendingPathComponent(ModManifest.fileName)
+                if FileManager.default.fileExists(atPath: file.path), ModFiles.contained(file, in: folder) == nil {
+                    throw ModFailure(
+                        message: "mod.json is outside the mod folder (it is a link to somewhere else)", file: ModManifest.fileName)
+                }
+                let data = try Data(contentsOf: file)
                 manifest = .success(try ModManifest.parse(data, folderName: name))
             } catch let failure as ModFailure {
                 manifest = .failure(failure)

@@ -54,8 +54,11 @@ final class ModHostHarness {
 
     func cleanUp() { try? FileManager.default.removeItem(at: root) }
 
-    func makeHost(timeLimit: TimeInterval = 0.25) throws -> ModHost {
-        try ModHost(configuration: .init(
+    /// `onToast` runs after a toast is recorded, with the host: for a test where showing a toast makes the
+    /// app do something to the host.
+    func makeHost(timeLimit: TimeInterval = 0.25, onToast: (@MainActor (ModHost, ModToast) -> Void)? = nil) throws -> ModHost {
+        var host: ModHost?
+        let made = try ModHost(configuration: .init(
             userModsDirectory: userMods,
             storeDirectory: storeDirectory,
             trust: ModTrustStore(defaults: defaults),
@@ -67,7 +70,12 @@ final class ModHostHarness {
                 asked.append(request)
                 return trustAnswer
             },
-            toast: { [unowned self] toast in toasts.append(toast) }))
+            toast: { [unowned self] toast in
+                toasts.append(toast)
+                if let onToast, let host { onToast(host, toast) }
+            }))
+        host = made
+        return made
     }
 
     var toastTexts: [String] { toasts.map(\.text) }

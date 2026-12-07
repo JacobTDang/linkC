@@ -269,7 +269,7 @@ final class ModHostTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
 
         XCTAssertEqual(status(host, "spinner")?.state, .error)
-        XCTAssertEqual(status(host, "spinner")?.lastError, "mod spinner: ran longer than 250 ms and was stopped (index.ts)")
+        XCTAssertEqual(status(host, "spinner")?.lastError, "mod spinner: ran longer than 250 ms and was stopped (index.ts:2)")
         XCTAssertEqual(status(host, "bystander")?.state, .on)
         XCTAssertEqual(harness.toastTexts.filter { $0.contains("spinner") }.count, 1)
         XCTAssertTrue(harness.toastTexts.contains("still here"), "the next mod still got the event: \(harness.toastTexts)")
@@ -280,7 +280,7 @@ final class ModHostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         XCTAssertEqual(status(host, "endless")?.state, .error)
-        XCTAssertEqual(status(host, "endless")?.lastError, "mod endless: ran longer than 250 ms and was stopped (index.ts)")
+        XCTAssertEqual(status(host, "endless")?.lastError, "mod endless: ran longer than 250 ms and was stopped (index.ts:1)")
     }
 
     // MARK: - Events
