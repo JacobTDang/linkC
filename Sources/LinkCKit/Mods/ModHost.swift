@@ -32,6 +32,30 @@ public struct ModStatus: Identifiable, Equatable, Sendable {
     public var projectName: String? {
         scope.project.map { URL(fileURLWithPath: $0).lastPathComponent }
     }
+
+    /// "user", or "repo roblox-automation".
+    public var scopeLabel: String { projectName.map { "repo \($0)" } ?? "user" }
+
+    /// "on", "off", "declined" or "error".
+    public var stateLabel: String {
+        switch state {
+        case .on: return "on"
+        case .off: return "off"
+        case .declined: return "declined"
+        case .error: return "error"
+        }
+    }
+
+    /// "tab, events", or "no permissions".
+    public var permissionsLabel: String {
+        permissions.isEmpty ? "no permissions" : permissions.map(\.rawValue).joined(separator: ", ")
+    }
+
+    public var isOn: Bool { state == .on }
+
+    /// A declined repo mod has a "trust" button, and no toggle: trusting it is what runs it.
+    public var canTrust: Bool { state == .declined }
+    public var canToggle: Bool { state != .declined }
 }
 
 /// What the trust prompt asks: "Trust mod "progress" from roblox-automation?" and what the mod can do.

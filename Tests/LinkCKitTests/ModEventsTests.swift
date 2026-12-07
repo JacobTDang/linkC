@@ -86,6 +86,12 @@ final class ModEventsTests: XCTestCase {
         XCTAssertEqual(event.payload, .object(["path": .string("/work/repo")]))
     }
 
+    func testProjectSelectedNamesTheProjectTheWayARepoModIsKeyed() {
+        let event = ModEvents.projectSelected("/work/repo/../repo/")
+        XCTAssertEqual(event.project, "/work/repo", "a repo mod hears only the events whose project is exactly its own")
+        XCTAssertEqual(event.payload, .object(["path": .string("/work/repo")]))
+    }
+
     // MARK: - Limits
 
     func testALimitHitsOnceAndClearsWhenItsTimeComes() throws {

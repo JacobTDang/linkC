@@ -33,6 +33,16 @@ cp "$MCP_BIN" "$APP/Contents/MacOS/linkc-mcp"
 cp "$CLI_BIN" "$APP/Contents/MacOS/linkc-cli"
 cp "$ICNS" "$APP/Contents/Resources/$NAME.icns"
 
+# SwiftPM's resource bundle for LinkCKit holds the Sucrase that turns linkC mods' TypeScript into
+# JavaScript. The app looks for it in Contents/Resources by hand (ModResources): SwiftPM's own
+# accessor crashes in an .app. Missing, no mod could run, so refuse to ship without it.
+RESOURCE_BUNDLE="$(swift build -c release --package-path "$ROOT" --show-bin-path)/linkC_LinkCKit.bundle"
+if [[ ! -d "$RESOURCE_BUNDLE" ]]; then
+  echo "ERROR: $RESOURCE_BUNDLE not found — the release build did not produce LinkCKit's resources." >&2
+  exit 1
+fi
+cp -R "$RESOURCE_BUNDLE" "$APP/Contents/Resources/"
+
 # Claude Code mods live outside the signed bundle at runtime (the engine writes into
 # `.claude-plugin/types/`), so the app copies them from Resources into Application Support
 # on launch. Every folder under mods/ ships, as a clean tree (scripts/bundle-mods.sh).

@@ -6,11 +6,11 @@ import XCTest
 final class ModHostTests: XCTestCase {
     nonisolated(unsafe) private var harness: ModHostHarness!
 
-    override func setUpWithError() throws {
+    override func setUp() async throws {
         harness = try ModHostHarness()
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         harness.cleanUp()
     }
 

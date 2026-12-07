@@ -12,6 +12,8 @@ struct HintBarView: View {
     let error: String?
     /// Set while dictation listens: the bar's left side is the waveform, in place of the badge and the hints.
     let dictation: DictationReadout?
+    /// A mod's `$.toast`, shown where the hints are while it lasts; an error or live dictation takes precedence.
+    var toast: (text: String, tone: Color)?
     let inspectorShown: Bool
     let onToggleInspector: () -> Void
     let onDismissError: () -> Void
@@ -31,6 +33,13 @@ struct HintBarView: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                 TUITextButton(label: "×", help: "Dismiss", action: onDismissError)
+                Spacer(minLength: 8)
+            } else if dictation == nil, let toast {
+                Text("◆ " + toast.text)
+                    .foregroundStyle(toast.tone)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
                 Spacer(minLength: 8)
             } else if dictation == nil {
                 GeometryReader { geometry in
@@ -83,8 +92,22 @@ struct HintBarHost: View {
             dictation: model.dictation.flatMap {
                 $0.state == .listening ? DictationReadout(waveform: $0.waveform, transcript: $0.transcript) : nil
             },
+            toast: model.modToast.text.map { ($0, model.modToastTone.color) },
             inspectorShown: columns.inspector != .hidden,
             onToggleInspector: { model.toggleInspector(columns) },
             onDismissError: { model.dismissError() })
+    }
+}
+
+private extension ModTone {
+    var color: Color {
+        switch self {
+        case .primary: return Theme.textPrimary
+        case .secondary: return Theme.textSecondary
+        case .tertiary: return Theme.textTertiary
+        case .attention: return Theme.attention
+        case .error: return Theme.error
+        case .success: return Theme.statusRunning
+        }
     }
 }

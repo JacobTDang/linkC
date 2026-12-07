@@ -238,6 +238,18 @@ final class AppModel {
 
     /// The hint bar's × on an error.
     func dismissError() { lastError = nil }
+    /// Runs linkC mods; nil when they could not start (`modsError` says why) or before `start()`.
+    /// Built and wired by `AppModel+Mods.swift`.
+    var modHost: ModHost?
+    /// Why mods did not start, for Settings > Mods.
+    var modsError: String?
+    /// A mod's `$.toast`, shown in the hint bar like an error is, in the tone the mod chose.
+    let modToast = FlashMessage()
+    var modToastTone = ModTone.primary
+    /// ⌘/⌃/⌥ shortcuts of mod commands, while a linkC window is key.
+    @ObservationIgnored let modShortcutKey = ModShortcutKey()
+    /// The project `project.selected` last announced to mods.
+    @ObservationIgnored var announcedModProject: String?
     /// The prompt field has the keyboard: the hint bar's badge reads PROMPT.
     var promptBarFocused = false
     /// ⌘K: open the prompt block and put the cursor in it. The flag is set only while a block can mount
@@ -397,7 +409,10 @@ final class AppModel {
                 self?.resolveRepoRoots()
             }
             self.coordinator = coordinator
-            let promptBar = PromptBar(services: coordinator.promptBarServices(folder: { [weak self] in self?.currentProject }))
+            let promptBar = PromptBar(services: coordinator.promptBarServices(
+                folder: { [weak self] in self?.currentProject },
+                commands: { [weak self] project in self?.modHost?.commands(for: project) ?? [] },
+                runCommand: { [weak self] command in self?.modHost?.run(command) }))
             // The bar's session is selected as it opens: show it, as the New menu's does.
             promptBar.onOpened = { [weak self] id in
                 guard let self else { return }
@@ -447,6 +462,7 @@ final class AppModel {
             // Ship each bundled mod into Application Support before the rest of start continues;
             // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)
+            startMods(coordinator: coordinator, support: linkCSupport)
             // The swap that installed this build ran with no app to tell: what it left for the
             // user (a failed install, or grants about to be lost) is posted now, and shown again
             // in the hint bar the next time the panel opens — the panel is hidden at launch.
@@ -1295,6 +1311,7 @@ final class AppModel {
 
     func shutdown() {
         discord?.shutdown()
+        modHost?.stop()
         LinkCAppProcess.stopAll(Array(appProcesses.values))
         appProcesses = [:]
         // Terminals are only sampled while the panel is visible or a torn-off window is open, so one that

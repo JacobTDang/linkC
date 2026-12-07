@@ -68,7 +68,8 @@ public enum ModEvents {
     }
 
     public static func projectSelected(_ path: String) -> ModEvent {
-        ModEvent(name: .projectSelected, project: path, payload: .object(["path": .string(path)]))
+        let project = ProjectPath.canonical(path)
+        return ModEvent(name: .projectSelected, project: project, payload: .object(["path": .string(project)]))
     }
 
     static func limit(_ name: ModEventName, agent: AgentKind, pool: String?, project: String, resetsAt: Date) -> ModEvent {
