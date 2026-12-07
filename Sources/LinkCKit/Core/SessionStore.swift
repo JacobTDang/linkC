@@ -163,6 +163,12 @@ public final class SessionStore {
         sessions[idx].modelTier = modelTier
     }
 
+    /// Record the id of the conversation a session's agent opened, for an agent that names it after the launch.
+    public func bindConversation(_ conversationId: String, toSession id: String) {
+        guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions[idx].claudeSessionId = conversationId
+    }
+
     /// Update a session's detected agent kind if it changes dynamically.
     public func updateAgentKind(id: String, to agentKind: AgentKind) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }

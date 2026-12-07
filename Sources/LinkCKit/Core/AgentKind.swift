@@ -181,9 +181,10 @@ public struct AgentDescriptor: Sendable {
                 // the environment of whatever started it. Every permission approved that the config does not deny.
                 yoloFlags: ["--standalone", "--auto"],
                 // OpenCode's own `--continue` takes the newest conversation of the whole project (every
-                // worktree of the repo). linkC passes `--session <id>` instead, for the exact
+                // worktree of the repo). linkC passes `--session <id>` instead, only to reopen the exact
                 // conversation it chose, after checking which model that conversation last ran on
-                // (AppCoordinator.openCodeConversation).
+                // (AppCoordinator.openCodeConversation). A new conversation gets no `--session`: OpenCode's
+                // free tier refuses a conversation created through one.
                 continueArgs: [],
                 resumeArgs: []
             )

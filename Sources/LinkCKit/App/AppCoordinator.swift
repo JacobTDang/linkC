@@ -115,6 +115,9 @@ public final class AppCoordinator {
     /// Asks OpenCode which conversations a folder has and which model each last ran on, before a
     /// continue or a restore reopens one. Only the production initializer asks the real `opencode`.
     let openCodeConversations: OpenCodeConversationReader
+    /// The sessions that opened a new OpenCode conversation, keyed by session id, until linkC learns the
+    /// id OpenCode named it (`learnOpenCodeConversations`).
+    var openCodeIdSearches: [String: OpenCodeIdSearch] = [:]
     private struct OpenCodeModelListing {
         enum ListingResult {
             case success([String])
@@ -839,6 +842,7 @@ public final class AppCoordinator {
         // Before the sampling, so a session held in `.error` by a limit just cleared recovers in this pass.
         clearRefutedClaudeLimits(in: watched)
         sampleAgentStates()
+        learnOpenCodeConversations()
         refreshLiveDetails(liveSessions)
         // After the sampling, so the file holds the states it just settled.
         publishKnownProjects(sidebar: sidebar, mcpFolders: mcpFolders)
@@ -1132,6 +1136,7 @@ public final class AppCoordinator {
         limitScans.removeValue(forKey: sessionId)
         limitHolds.removeValue(forKey: sessionId)
         limitHeldModelTasks.removeValue(forKey: sessionId)
+        openCodeIdSearches.removeValue(forKey: sessionId)?.lookup?.cancel()
         adoptedStatusWaiting.removeValue(forKey: sessionId)
     }
 
@@ -1387,8 +1392,9 @@ public final class AppCoordinator {
         } else {
             resolved = try launchModel(for: agent, tier: tier, mode: mode)
         }
-        // The agent's own conversation id: Claude's to resume, or the OpenCode conversation opened.
-        let conversationId = openCode?.id ?? resumeId
+        // The agent's own conversation id: Claude's to resume, or OpenCode's to reopen. A new OpenCode
+        // conversation has none until OpenCode names it (`learnOpenCodeConversations`).
+        let conversationId = agent == .opencode ? openCode?.id : resumeId
         let model = resolved.model
         let modelTier = resolved.tier
         // Effort comes from the caller (a task), else from Settings for the tier being launched.
@@ -1566,7 +1572,11 @@ public final class AppCoordinator {
                         break
                     }
                 }
+                let launchedAt = now()
                 try terminal.start(executable: executable, args: arguments(browser), env: env)
+                if let openCode, openCode.id == nil {
+                    openCodeIdSearches[session.id] = OpenCodeIdSearch(launchedAt: launchedAt)
+                }
                 if select { terminals.select(session.id) }
                 if let notice = openCode?.notice {
                     tellOpenCodeStartedFresh(title: title, folder: cwd, reason: notice)
@@ -1718,9 +1728,10 @@ public final class AppCoordinator {
     }
 
     /// Resume a previous session as a fresh live one. Uses `claude --resume <id>` or
-    /// `opencode --session <id>` when the conversation id is known, else the agent's own continue in
-    /// the folder. On success the old restorable is consumed (the new live session carries its own
-    /// fresh manifest entry). If `as: agent` is provided, overrides the session's recorded agent kind.
+    /// `opencode --session <id>` when the conversation id is known and OpenCode has it saved, else the
+    /// agent's own continue in the folder. On success the old restorable is consumed (the new live
+    /// session carries its own fresh manifest entry). If `as: agent` is provided, overrides the
+    /// session's recorded agent kind.
     @discardableResult
     public func restore(_ r: RestorableSession, as agent: AgentKind? = nil) throws -> Session {
         let targetAgent = agent ?? r.agentKind

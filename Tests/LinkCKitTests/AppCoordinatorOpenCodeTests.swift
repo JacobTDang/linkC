@@ -1,5 +1,13 @@
 import XCTest
+import os
 @testable import LinkCKit
+
+/// A wall clock a test moves by hand, so a launch and a later lookup are seconds apart without sleeping.
+private final class ControllableClock: Sendable {
+    private let box = OSAllocatedUnfairLock(initialState: Date())
+    func advance(_ seconds: TimeInterval) { box.withLock { $0 = $0.addingTimeInterval(seconds) } }
+    func now() -> Date { box.withLock { $0 } }
+}
 
 /// OpenCode sessions as linkC launches them, read back from a stand-in agent that records its
 /// argv and environment.
@@ -36,6 +44,7 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
 
     func makeCoordinator(models: AgentModelSettings = .seeded, sink: NotificationSink = RecordingSink(),
                          conversations: OpenCodeConversationReader = .unavailable,
+                         now: @escaping @MainActor @Sendable () -> Date = Date.init,
                          modelLists: @escaping @MainActor @Sendable () throws -> [AgentKind: AgentModelList] = TestModelLists.none) throws -> AppCoordinator {
         let script = "#!/bin/sh\n"
             + "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/argv-$LINKC_SESSION\"\n"
@@ -58,6 +67,7 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
             modelLists: modelLists,
             deliverySettle: 0,
             turnEndQuietPeriod: 0.0,
+            now: now,
             kiloModels: { _ in [] },
             openCodeConversations: conversations,
             isWatching: { _ in false }
@@ -99,8 +109,8 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         XCTAssertEqual(session.agentKind, .opencode)
         XCTAssertEqual(session.model, "opencode/big-pickle")
         XCTAssertNil(session.modelTier, "a tier the user never asked for must not make their session a task carrier")
-        XCTAssertEqual(launchedLines("argv", of: session, count: 4), ["--standalone", "--auto", "--session", try XCTUnwrap(session.claudeSessionId)],
-                       "no --model: OpenCode 2.2.5 refuses it")
+        XCTAssertEqual(launchedLines("argv", of: session, count: 2), ["--standalone", "--auto"],
+                       "no --model: OpenCode 2.2.5 refuses it; no --session: its free tier refuses a conversation created with one")
         XCTAssertEqual(try openCodeConfig(of: session)["model"] as? String, "opencode/big-pickle")
     }
 
@@ -161,6 +171,7 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         private let lock = NSLock()
         private var _models: [String: String] = [:]
         private var _newestFirst: [String] = []
+        private var _created: [String: Date] = [:]
         private var _failure: String?
         private var _asked: [String] = []
 
@@ -173,6 +184,11 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         var newestFirst: [String] {
             get { lock.lock(); defer { lock.unlock() }; return _newestFirst }
             set { lock.lock(); _newestFirst = newValue; lock.unlock() }
+        }
+        /// Conversation id → when OpenCode made it. One that is absent was made long before any launch.
+        var created: [String: Date] {
+            get { lock.lock(); defer { lock.unlock() }; return _created }
+            set { lock.lock(); _created = newValue; lock.unlock() }
         }
         /// When set, OpenCode cannot answer, for this reason.
         var failure: String? {
@@ -191,7 +207,11 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         var reader: OpenCodeConversationReader {
             OpenCodeConversationReader(
                 model: { id, _ in try self.answer("export \(id)") { self._models[id] } },
-                conversations: { _ in try self.answer("list") { self._newestFirst } })
+                conversations: { _ in
+                    try self.answer("list") {
+                        self._newestFirst.map { OpenCodeConversation(id: $0, created: self._created[$0] ?? .distantPast) }
+                    }
+                })
         }
     }
 
@@ -209,29 +229,34 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
                           agentKind: .opencode, wasActiveOnQuit: false, endedAt: Date())
     }
 
-    /// The conversation the session's OpenCode was started on: the id after `--session`.
+    /// The conversation the session's OpenCode was started on: the id after `--session`, or nil when
+    /// it was started with no `--session`, as a new conversation is.
     private func openedConversation(_ session: Session, file: StaticString = #filePath, line: UInt = #line) -> String? {
-        let argv = launchedLines("argv", of: session, count: 4)
-        XCTAssertEqual(Array(argv.prefix(3)), ["--standalone", "--auto", "--session"], file: file, line: line)
-        return argv.count == 4 ? argv[3] : nil
+        let argv = launchedLines("argv", of: session, count: 2)
+        XCTAssertEqual(Array(argv.prefix(2)), ["--standalone", "--auto"], file: file, line: line)
+        guard argv.count > 2 else { return nil }
+        XCTAssertEqual(Array(argv[2...].prefix(1)), ["--session"], file: file, line: line)
+        XCTAssertEqual(argv.count, 4, "--session names one conversation", file: file, line: line)
+        return argv.last
     }
 
     private func newConversationNotices(_ sink: RecordingSink) -> [String] {
         sink.deliveries.filter { $0.title == "linkC: OpenCode started a new conversation" }.map(\.body)
     }
 
-    /// linkC names each new conversation, so that a restore can reopen exactly that one.
-    func testANewOpenCodeSessionGetsItsOwnConversationId() throws {
+    /// OpenCode's free tier refuses a conversation created through `--session <id>`: a new conversation is
+    /// started with no `--session`, so OpenCode names it, and linkC knows no id until it learns it.
+    func testANewOpenCodeSessionStartsWithNoConversationId() throws {
         let coordinator = try makeCoordinator()
         defer { coordinator.shutdown() }
 
         let session = try coordinator.newSession(cwd: tempDir.path, agent: .opencode, mode: .new)
 
-        let id = try XCTUnwrap(session.claudeSessionId)
-        XCTAssertTrue(id.hasPrefix("ses_linkc"), id)
-        XCTAssertEqual(openedConversation(session), id)
+        XCTAssertNil(openedConversation(session))
+        XCTAssertNil(session.claudeSessionId)
         let entry = WorkspaceManifest(directory: tempDir.appendingPathComponent("settings")).entries.first { $0.linkcId == session.id }
-        XCTAssertEqual(entry?.claudeSessionId, id, "the manifest keeps the id for the next restore")
+        XCTAssertNotNil(entry)
+        XCTAssertNil(entry?.claudeSessionId)
     }
 
     func testARelaunchReopensTheSessionsOwnConversationOnItsFreeModel() throws {
@@ -279,17 +304,16 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         coordinator.restoreActiveSessions()
 
         let session = try XCTUnwrap(coordinator.store.session(id: "OC1"))
-        let id = try XCTUnwrap(session.claudeSessionId)
-        XCTAssertNotEqual(id, "ses_linkcpaid")
-        XCTAssertTrue(id.hasPrefix("ses_linkc"), id)
-        XCTAssertEqual(openedConversation(session), id)
+        XCTAssertNil(openedConversation(session), "a new conversation, not the paid one")
+        XCTAssertNil(session.claudeSessionId)
         XCTAssertEqual(session.model, "opencode/big-pickle")
         XCTAssertEqual(newConversationNotices(sink),
                        ["proj: its last conversation ran on anthropic/claude-opus-4, which is not free, so OpenCode started a new one."])
     }
 
-    /// A conversation that never got a message is not saved yet; OpenCode creates it under the same id.
-    func testAConversationOpenCodeHasNotSavedOpensUnderTheSameId() throws {
+    /// A conversation OpenCode has not saved never got a message, so there is nothing to reopen: `--session` with
+    /// its id would create it, which the free tier refuses. It starts as a new conversation, with no notice.
+    func testAConversationOpenCodeHasNotSavedStartsAsANewOne() throws {
         seedOpenCodeEntry(conversation: "ses_linkcempty")
         let sink = RecordingSink()
         let coordinator = try makeCoordinator(sink: sink, conversations: FakeConversations().reader)
@@ -298,7 +322,8 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         coordinator.restoreActiveSessions()
 
         let session = try XCTUnwrap(coordinator.store.session(id: "OC1"))
-        XCTAssertEqual(openedConversation(session), "ses_linkcempty")
+        XCTAssertNil(openedConversation(session))
+        XCTAssertNil(session.claudeSessionId)
         XCTAssertEqual(session.model, "opencode/big-pickle")
         XCTAssertEqual(newConversationNotices(sink), [])
     }
@@ -410,9 +435,8 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
 
         let session = try coordinator.newSession(cwd: tempDir.path, agent: .opencode, mode: .continueLast)
 
-        let id = try XCTUnwrap(session.claudeSessionId)
-        XCTAssertTrue(id.hasPrefix("ses_linkc"), id)
-        XCTAssertEqual(openedConversation(session), id)
+        XCTAssertNil(openedConversation(session))
+        XCTAssertNil(session.claudeSessionId)
         XCTAssertEqual(session.model, "opencode/big-pickle")
         XCTAssertEqual(newConversationNotices(sink),
                        ["\(tempDir.lastPathComponent): OpenCode has no earlier conversation here, so it started a new one."])
@@ -595,5 +619,211 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
 
         let session2 = try coordinator2.newSession(cwd: tempDir.path, agent: .opencode, mode: .new, tier: .standard)
         XCTAssertEqual(session2.model, "opencode/flint-40b-free")
+    }
+
+    // MARK: - Learning the id OpenCode gave a new conversation
+
+    /// A new OpenCode session, started on the clock's now. The clock then moves on, and the fake's
+    /// conversations made from here on are `clock.now()`.
+    private func newSession(_ coordinator: AppCoordinator, clock: ControllableClock,
+                            mode: LaunchMode = .new) throws -> Session {
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .opencode, mode: mode)
+        clock.advance(5)
+        return session
+    }
+
+    /// The user's first message: OpenCode is working on it.
+    private func sendFirstMessage(to session: Session, in coordinator: AppCoordinator) {
+        coordinator.store.updateState(id: session.id, to: .working)
+    }
+
+    private func learn(in coordinator: AppCoordinator) async {
+        coordinator.learnOpenCodeConversations()
+        await coordinator.settleOpenCodeLookupsForTests()
+    }
+
+    private func manifestId(of session: Session) -> String? {
+        WorkspaceManifest(directory: tempDir.appendingPathComponent("settings")).entries
+            .first { $0.linkcId == session.id }?.claudeSessionId
+    }
+
+    /// OpenCode has no conversation until the first message, so nothing is asked before it.
+    func testNothingIsAskedBeforeTheFirstMessage() async throws {
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        fake.newestFirst = ["ses_mine"]
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        let session = try newSession(coordinator, clock: clock)
+        fake.created = ["ses_mine": clock.now()]
+
+        await learn(in: coordinator)
+
+        XCTAssertEqual(fake.asked, [])
+        XCTAssertNil(coordinator.store.session(id: session.id)?.claudeSessionId)
+    }
+
+    /// The conversation OpenCode made after the launch, which no session or card holds, is the session's.
+    func testTheIdOpenCodeGaveANewConversationIsLearnedAfterItsFirstMessage() async throws {
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        let session = try newSession(coordinator, clock: clock)
+        fake.newestFirst = ["ses_mine", "ses_older"]
+        fake.created = ["ses_mine": clock.now()]
+        sendFirstMessage(to: session, in: coordinator)
+
+        await learn(in: coordinator)
+
+        XCTAssertEqual(coordinator.store.session(id: session.id)?.claudeSessionId, "ses_mine")
+        XCTAssertEqual(manifestId(of: session), "ses_mine", "the manifest keeps the id for the next restore")
+        await learn(in: coordinator)
+        XCTAssertEqual(fake.asked, ["list"], "once learned, OpenCode is not asked again")
+    }
+
+    /// The same also holds for a continue that found nothing to reopen: it opens a new conversation too.
+    func testAContinueThatOpensANewConversationLearnsItsIdToo() async throws {
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        let session = try newSession(coordinator, clock: clock, mode: .continueLast)
+        XCTAssertNil(openedConversation(session))
+        fake.newestFirst = ["ses_mine"]
+        fake.created = ["ses_mine": clock.now()]
+        sendFirstMessage(to: session, in: coordinator)
+
+        await learn(in: coordinator)
+
+        XCTAssertEqual(coordinator.store.session(id: session.id)?.claudeSessionId, "ses_mine")
+    }
+
+    func testAConversationFromBeforeTheLaunchIsNotTheNewOne() async throws {
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        let launched = clock.now()
+        let session = try newSession(coordinator, clock: clock)
+        fake.newestFirst = ["ses_before"]
+        fake.created = ["ses_before": launched.addingTimeInterval(-60)]
+        sendFirstMessage(to: session, in: coordinator)
+
+        await learn(in: coordinator)
+
+        XCTAssertEqual(fake.asked, ["list"])
+        XCTAssertNil(coordinator.store.session(id: session.id)?.claudeSessionId)
+    }
+
+    /// A conversation another session or card holds is that one's, however new it is.
+    func testAConversationAnotherSessionOrCardHoldsIsNotTheNewOne() async throws {
+        seedOpenCodeEntry(id: "CARD", conversation: "ses_card")
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        fake.models = ["ses_open": freeModel]
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        _ = try coordinator.restore(card(conversation: "ses_open"))
+        let session = try newSession(coordinator, clock: clock)
+        fake.newestFirst = ["ses_card", "ses_open", "ses_mine"]
+        fake.created = ["ses_card": clock.now(), "ses_open": clock.now(), "ses_mine": clock.now()]
+        sendFirstMessage(to: session, in: coordinator)
+
+        await learn(in: coordinator)
+
+        XCTAssertEqual(coordinator.store.session(id: session.id)?.claudeSessionId, "ses_mine")
+    }
+
+    /// Two OpenCode sessions started in one folder at once cannot be told apart: no guess, and no asking again.
+    func testTwoNewConversationsAreNotGuessedBetween() async throws {
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        let session = try newSession(coordinator, clock: clock)
+        fake.newestFirst = ["ses_b", "ses_a"]
+        fake.created = ["ses_a": clock.now(), "ses_b": clock.now()]
+        sendFirstMessage(to: session, in: coordinator)
+
+        await learn(in: coordinator)
+        clock.advance(AppCoordinator.openCodeLookupRetry)
+        await learn(in: coordinator)
+
+        XCTAssertEqual(fake.asked, ["list"])
+        XCTAssertNil(coordinator.store.session(id: session.id)?.claudeSessionId)
+        XCTAssertNil(manifestId(of: session))
+    }
+
+    /// A listing that fails is not an answer: the id stays unknown, and OpenCode is asked again a little later.
+    func testAFailedListingIsTriedAgainLater() async throws {
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        fake.failure = "database is locked"
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        let session = try newSession(coordinator, clock: clock)
+        sendFirstMessage(to: session, in: coordinator)
+
+        await learn(in: coordinator)
+        await learn(in: coordinator)
+        XCTAssertEqual(fake.asked, ["list"], "not asked again within the retry interval")
+        XCTAssertNil(coordinator.store.session(id: session.id)?.claudeSessionId)
+
+        fake.failure = nil
+        fake.newestFirst = ["ses_mine"]
+        fake.created = ["ses_mine": clock.now()]
+        clock.advance(AppCoordinator.openCodeLookupRetry)
+        await learn(in: coordinator)
+
+        XCTAssertEqual(fake.asked, ["list", "list"])
+        XCTAssertEqual(coordinator.store.session(id: session.id)?.claudeSessionId, "ses_mine")
+    }
+
+    /// A conversation that never shows up is not waited for forever.
+    func testItStopsAskingWhenNoNewConversationEverShowsUp() async throws {
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        let session = try newSession(coordinator, clock: clock)
+        sendFirstMessage(to: session, in: coordinator)
+
+        for _ in 0..<(AppCoordinator.openCodeLookupLimit + 3) {
+            await learn(in: coordinator)
+            clock.advance(AppCoordinator.openCodeLookupRetry)
+        }
+
+        XCTAssertEqual(fake.asked.count, AppCoordinator.openCodeLookupLimit)
+        XCTAssertNil(coordinator.store.session(id: session.id)?.claudeSessionId)
+    }
+
+    /// A reopened conversation already has its id.
+    func testAReopenedConversationNeedsNoLookup() async throws {
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        fake.models = ["ses_mine": freeModel]
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        let session = try coordinator.restore(card(conversation: "ses_mine"))
+        sendFirstMessage(to: session, in: coordinator)
+
+        await learn(in: coordinator)
+
+        XCTAssertEqual(fake.asked, ["export ses_mine"])
+    }
+
+    func testASessionThatEndedIsNotLookedFor() async throws {
+        let clock = ControllableClock()
+        let fake = FakeConversations()
+        let coordinator = try makeCoordinator(conversations: fake.reader, now: { clock.now() })
+        defer { coordinator.shutdown() }
+        let session = try newSession(coordinator, clock: clock)
+        sendFirstMessage(to: session, in: coordinator)
+        coordinator.cleanup(sessionId: session.id, end: .reportedEnded)
+
+        await learn(in: coordinator)
+
+        XCTAssertEqual(fake.asked, [])
     }
 }
