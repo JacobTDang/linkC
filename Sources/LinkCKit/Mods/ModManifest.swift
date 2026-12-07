@@ -42,9 +42,10 @@ public struct ModFailure: Error, Equatable, Sendable, CustomStringConvertible {
     }
 
     /// `mod progress: <message> (index.ts:12)`: the form every report of a failure takes.
+    /// The message and file are often a mod's own words, so each is made one short line first.
     public func described(mod name: String) -> String {
-        var text = "mod \(name): \(message)"
-        if let file { text += " (\(file)\(line.map { ":\($0)" } ?? ""))" }
+        var text = "mod \(name): \(ModText.line(message, limit: 300))"
+        if let file { text += " (\(ModText.line(file, limit: 120))\(line.map { ":\($0)" } ?? ""))" }
         return text
     }
 

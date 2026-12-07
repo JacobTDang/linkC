@@ -22,4 +22,16 @@ final class ModTextTests: XCTestCase {
     func testCharactersAreCountedNotBytes() {
         XCTAssertEqual(ModText.line("日本語日本語", limit: 4), "日本語…")
     }
+
+    func testInvisibleFormattingCharactersAreRemoved() {
+        // Bidi overrides and isolates, zero-width characters and the byte-order mark change how a line reads
+        // without showing: "mod x: ok\u{202E}" can make text after it run backwards.
+        let sneaky = "safe\u{202E}txet\u{2066}in\u{2069}\u{200B}vis\u{200D}ible\u{FEFF}"
+        XCTAssertEqual(ModText.line(sneaky, limit: 80), "safetxetinvisible")
+        XCTAssertEqual(ModText.line("a \u{202E} b", limit: 80), "a b", "and the spaces around one do not pile up")
+    }
+
+    func testTheLimitCountsWhatIsLeft() {
+        XCTAssertEqual(ModText.line(String(repeating: "\u{200B}x", count: 30), limit: 10), "xxxxxxxxx…")
+    }
 }
