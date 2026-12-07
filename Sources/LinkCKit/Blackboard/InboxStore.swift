@@ -948,6 +948,7 @@ public final class InboxStore: Sendable {
         mutate: (inout TaskRecord) -> Void,
         notifyBody: String
     ) throws {
+        if let error = failureInjector?(taskId) { throw error }
         try withFileLock(timeout: timeout) {
             var inbox = try loadUnlocked()
             guard let idx = inbox.tasks.firstIndex(where: { $0.id == taskId }) else {

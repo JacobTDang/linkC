@@ -122,6 +122,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
                    agentHoldsTerminal: { _ in agent != nil && holdingTheTerminal })
     }
 
+    private struct InjectedFailure: Error {}
 
     /// An idle `agent` adopted in a real terminal that has turned paste on, as a shell does, with the agent
     /// running in it.
@@ -788,6 +789,24 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         coordinator.processPendingMessages(workspacePath: world.folder)
         XCTAssertEqual(try inbox.task(id: task.id)?.assigneeSessionId, id)
         XCTAssertNotNil(coordinator.lastInjectionAt[id])
+    }
+
+    /// What the agent delegated is marked orphaned before anything is changed, so a store call that fails halfway
+    /// cannot leave its delegations to the next agent started in that terminal.
+    func testTheDelegationsOfAnEndedAgentAreOrphanedEvenWhenFailingItsWorkFailsHalfway() throws {
+        let world = try makeWorld()
+        row(world, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        let session = try XCTUnwrap(world.coordinator.store.session(id: "T1"))
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let delegated = try inbox.createTask(from: .codex, to: .claude, fromSessionId: "T1", prompt: "carry on", files: [])
+        let pinned = try inbox.createTask(from: .claude, to: .codex, targetSessionId: "T1", prompt: "for the codex", files: [])
+        let failing = InboxStore(workspaceRoot: world.folder, failureInjector: { $0 == pinned.id ? InjectedFailure() : nil })
+
+        world.coordinator.failWorkBound(toTheAgentOf: session, in: failing)
+
+        XCTAssertEqual(world.coordinator.orphanedDelegations[world.folder], [delegated.id])
+        XCTAssertEqual(try inbox.task(id: pinned.id)?.state, .queued, "the call that failed changed nothing")
     }
 
     func testRemoteControlIsNotTypedAtAShellAfterItsAgentEnded() async throws {

@@ -123,15 +123,18 @@ extension AppCoordinator {
     /// delegated, which go to their delegator by id). A task it delegated carries on, but its delegator is
     /// gone: nothing about it goes to a session as such (`orphanedDelegations`). Notices are never typed, so
     /// none is touched.
-    private func failWorkBound(toTheAgentOf session: Session) {
-        let inbox = InboxStore(workspaceRoot: session.cwd)
+    func failWorkBound(toTheAgentOf session: Session, in store: InboxStore? = nil) {
+        let inbox = store ?? InboxStore(workspaceRoot: session.cwd)
         let timeout = Self.relayLockTimeout
         let reason = "the agent in that terminal ended"
         do {
             let open = try inbox.openTasks(timeout: timeout)
+            // Marked before anything is changed: a call that fails below must not leave a task this agent delegated
+            // with a delegator that the next agent started here could take for its own.
             var orphaned = orphanedDelegations[session.cwd] ?? []
+            orphaned.formUnion(open.filter { $0.fromSessionId == session.id }.map(\.id))
+            orphanedDelegations[session.cwd] = orphaned
             for task in open {
-                if task.fromSessionId == session.id { orphaned.insert(task.id) }
                 switch task.state {
                 case .queued where task.targetSessionId == session.id:
                     try inbox.expireTaskAndNotify(
@@ -145,8 +148,6 @@ extension AppCoordinator {
                     break
                 }
             }
-            // Marked before any message is looked at, so none about these tasks can be routed to the new agent.
-            orphanedDelegations[session.cwd] = orphaned
             let pending = try inbox.fetchPending(timeout: timeout)
             for message in pending where message.kind != .notice {
                 guard try isBound(message, to: session.id, in: inbox) else { continue }
