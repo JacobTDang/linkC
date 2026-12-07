@@ -70,7 +70,9 @@ final class ModHostHarness {
     /// `onToast` runs after a toast is recorded, with the host: for a test where showing a toast makes the
     /// app do something to the host.
     func makeHost(timeLimit: TimeInterval = 0.25, onToast: (@MainActor (ModHost, ModToast) -> Void)? = nil) throws -> ModHost {
-        var host: ModHost?
+        /// The host does not exist yet when its configuration is made.
+        final class Box { var host: ModHost? }
+        let box = Box()
         let made = try ModHost(configuration: .init(
             userModsDirectory: userMods,
             storeDirectory: storeDirectory,
@@ -87,9 +89,9 @@ final class ModHostHarness {
             },
             toast: { [unowned self] toast in
                 toasts.append(toast)
-                if let onToast, let host { onToast(host, toast) }
+                if let onToast, let host = box.host { onToast(host, toast) }
             }))
-        host = made
+        box.host = made
         return made
     }
 
