@@ -1933,15 +1933,18 @@ public final class AppCoordinator {
     }
 
     /// Closes a session. An adopted one runs in the user's terminal, so closing it closes that terminal, as
-    /// closing the terminal does.
+    /// closing the terminal does; so does the id of a terminal whose agent just ended.
     public func stopSession(_ id: String) {
-        if store.session(id: id)?.adoptedTerminal == true {
-            unadopt(sessionId: id)
-            guard let shells else {
-                NSLog("[linkC] terminal adoption: session %@ was dropped but its terminal could not be closed, its terminals are gone", id)
-                return
-            }
+        // A terminal of the shell coordinator is closed through it, whether or not its agent is still a
+        // session: the agent may have ended a tick ago.
+        let adopted = store.session(id: id)?.adoptedTerminal == true
+        if adopted { unadopt(sessionId: id) }
+        if let shells, shells.store.row(id: id) != nil {
             shells.stop(id)
+            return
+        }
+        if adopted {
+            NSLog("[linkC] terminal adoption: session %@ was dropped but its terminal is not among the shell coordinator's, so it was not closed", id)
             return
         }
         terminals.terminate(id)

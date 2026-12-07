@@ -371,6 +371,26 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertTrue(world.coordinator.manifest.entries.isEmpty)
     }
 
+    /// The panel closes a terminal by its id whether or not an agent is adopted in it at that moment: the agent
+    /// may have ended a tick ago. The terminal belongs to the shell coordinator, so it is closed through it.
+    func testClosingATerminalWhoseSessionWasDroppedClosesItThroughTheShellCoordinator() async throws {
+        let world = try makeWorld()
+        let shell = try world.shells.launch(cwd: world.folder)
+        row(world, id: shell.id, agent: .codex)
+        world.coordinator.reconcileAdoptedTerminals()
+        row(world, id: shell.id, agent: nil)
+        world.coordinator.reconcileAdoptedTerminals()
+        world.coordinator.reconcileAdoptedTerminals()
+        XCTAssertNil(world.coordinator.store.session(id: shell.id), "the session is already gone")
+
+        world.coordinator.stopSession(shell.id)
+
+        XCTAssertNil(world.shells.store.row(id: shell.id), "the row is closed, as closing the terminal does")
+        XCTAssertNil(world.coordinator.terminals.session(id: shell.id))
+        XCTAssertNotNil(ShellManifest(directory: world.shellManifestDir).entries.first { $0.id == shell.id }?.endedAt,
+                        "the shell's own manifest entry is stamped")
+    }
+
     /// A reported end of an adopted session is not the end of its terminal: `cleanup` drops a launched
     /// session's terminal with it, and that must not happen here.
     func testAnEndedReportDoesNotRemoveTheTerminalOfAnAdoptedSession() throws {
