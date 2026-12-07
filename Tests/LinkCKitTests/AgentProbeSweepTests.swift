@@ -39,7 +39,8 @@ final class AgentProbeSweepTests: XCTestCase {
                 inTree: { [self] _ in lock.withLock { _treeCalls += 1; return _tree } },
                 atOrUnder: { [self] _ in lock.withLock { _bootCalls += 1; return _boot } },
                 foregroundGroup: { [self] _ in lock.withLock { _foreground } },
-                now: { [self] in lock.withLock { _now } }
+                now: { [self] in lock.withLock { _now } },
+                agentHoldsTerminal: AgentProbe.notInjected
             )
         }
     }

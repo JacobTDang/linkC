@@ -18,7 +18,8 @@ final class TerminalSessionAgentTests: XCTestCase {
             inTree: { _ in nil },
             atOrUnder: { _ in nil },
             foregroundGroup: { _ in script.reads.removeFirst() },
-            now: Date.init
+            now: Date.init,
+            agentHoldsTerminal: AgentProbe.notInjected
         )
         session.log = { script.logged.append($0) }
         return session
@@ -213,7 +214,8 @@ final class TerminalSessionAgentTests: XCTestCase {
         try session.start(executable: "/bin/cat", args: [], env: [:])
         defer { session.terminate() }
         session.agentProbe = AgentProbe(inTree: { _ in .cursor }, atOrUnder: { _ in .cursor },
-                                        foregroundGroup: { _ in 42 }, now: Date.init)
+                                        foregroundGroup: { _ in 42 }, now: Date.init,
+                                        agentHoldsTerminal: AgentProbe.notInjected)
 
         XCTAssertEqual(session.sampleForegroundAgent(fresh: true), .grok)
         XCTAssertEqual(session.agentKind, .grok)
@@ -225,7 +227,8 @@ final class TerminalSessionAgentTests: XCTestCase {
         try session.start(executable: "/bin/cat", args: [], env: [:])
         defer { session.terminate() }
         session.agentProbe = AgentProbe(inTree: { _ in .cursor }, atOrUnder: { _ in .cursor },
-                                        foregroundGroup: { _ in 42 }, now: Date.init)
+                                        foregroundGroup: { _ in 42 }, now: Date.init,
+                                        agentHoldsTerminal: AgentProbe.notInjected)
 
         XCTAssertEqual(session.sampleForegroundAgent(fresh: true), .cursor)
     }
@@ -236,7 +239,8 @@ final class TerminalSessionAgentTests: XCTestCase {
         try session.start(executable: "/bin/cat", args: [], env: [:])
         defer { session.terminate() }
         session.agentProbe = AgentProbe(inTree: { _ in .codex }, atOrUnder: { _ in .codex },
-                                        foregroundGroup: { _ in 42 }, now: Date.init)
+                                        foregroundGroup: { _ in 42 }, now: Date.init,
+                                        agentHoldsTerminal: AgentProbe.notInjected)
 
         XCTAssertEqual(session.sampleForegroundAgent(fresh: true), .codex)
     }

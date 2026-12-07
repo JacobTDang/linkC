@@ -97,10 +97,10 @@ public final class TerminalSession {
         agentProbe.atOrUnder(childPid) != nil
     }
 
-    /// Whether the agent running beneath this terminal's shell is its foreground job: what is typed goes to the agent
-    /// and not to the shell. False for an agent stopped with Ctrl-Z or sent to the background.
-    func agentHoldsTerminal() -> Bool {
-        childPid > 0 && agentProbe.agentHoldsTerminal(childPid)
+    /// Whether an agent of `kind` running beneath this terminal's shell is its foreground job: what is typed goes to
+    /// the agent and not to the shell. False for an agent stopped with Ctrl-Z or sent to the background.
+    func agentHoldsTerminal(kind: AgentKind) -> Bool {
+        childPid > 0 && agentProbe.agentHoldsTerminal(childPid, kind)
     }
 
     /// The system probes agent detection uses; a test substitutes counting fakes.

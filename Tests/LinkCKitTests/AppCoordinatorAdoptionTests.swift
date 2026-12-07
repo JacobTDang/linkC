@@ -119,7 +119,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
     /// What a terminal's process tree shows: `agent` runs in it, or nothing does.
     private func processTree(showing agent: AgentKind?, holdingTheTerminal: Bool = true) -> AgentProbe {
         AgentProbe(inTree: { _ in agent }, atOrUnder: { _ in agent }, foregroundGroup: { _ in nil }, now: Date.init,
-                   agentHoldsTerminal: { _ in agent != nil && holdingTheTerminal })
+                   agentHoldsTerminal: { _, kind in agent == kind && holdingTheTerminal })
     }
 
     private struct InjectedFailure: Error {}
@@ -853,6 +853,85 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         coordinator.processPendingMessages(workspacePath: world.folder)
         XCTAssertEqual(try inbox.task(id: task.id)?.assigneeSessionId, id)
         XCTAssertNotNil(coordinator.lastInjectionAt[id])
+    }
+
+    /// A real `/bin/sh` terminal of `world`, with `claude` linked to `target` in a folder of programs, typed `command`
+    /// (which names the link), waited on until it runs and the session is adopted. For the tests of who holds the
+    /// terminal, which only a real process tree and a real terminal can answer.
+    private func realClaude(_ world: World, running target: String, _ command: (_ link: String) -> String) async throws
+        -> (session: Session, terminal: TerminalSession, link: String)
+    {
+        let bin = tempDir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let link = bin.appendingPathComponent("claude").path
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
+        let shell = try world.shells.launch(cwd: world.folder)
+        let terminal = try XCTUnwrap(world.coordinator.terminals.session(id: shell.id))
+        world.coordinator.terminals.sendInput(sessionId: shell.id, text: command(link))
+        let started = try await eventually { !self.claudePids(in: terminal).isEmpty }
+        XCTAssertTrue(started, "the program never started")
+        row(world, id: shell.id, agent: .claude)
+        world.coordinator.reconcileAdoptedTerminals()
+        return (try XCTUnwrap(world.coordinator.store.session(id: shell.id)), terminal, link)
+    }
+
+    private func claudePids(in terminal: TerminalSession) -> [pid_t] {
+        ProcessSnooper.childPids(of: terminal.processId).filter { ProcessSnooper.detectAgent(ofProcess: $0) == .claude }
+    }
+
+    private func eventually(_ condition: () -> Bool) async throws -> Bool {
+        for _ in 0..<TestWait.polls {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    /// An agent may run its work as a child in a group of its own, which then owns the terminal: the agent holds it
+    /// through that child. Here the "agent" is a shell that runs `sleep` as a job and brings it to the foreground.
+    func testAnAgentHoldsItsTerminalThroughAChildThatOwnsTheForeground() async throws {
+        let world = try makeWorld(shellPath: "/bin/sh")
+        let (session, terminal, _) = try await realClaude(world, running: "/bin/bash") {
+            "'\($0)' -c 'set -m; sleep 600 & fg'"
+        }
+        let agent = try XCTUnwrap(claudePids(in: terminal).first)
+        let moved = try await eventually {
+            ProcessSnooper.terminalForegroundGroup(of: terminal.processId).map { $0 != getpgid(agent) } ?? false
+        }
+        XCTAssertTrue(moved, "the child never took the foreground")
+
+        XCTAssertTrue(world.coordinator.agentRunsInTerminal(session, purpose: "test"),
+                      "the foreground is a group of the agent's own child")
+    }
+
+    /// Several agents in one terminal, one stopped and one in the foreground: the one that holds it counts, whichever
+    /// the process list names first.
+    func testAnAgentThatHoldsTheTerminalCountsWhenAnotherOfItsKindIsStopped() async throws {
+        let world = try makeWorld(shellPath: "/bin/sh")
+        let (session, terminal, link) = try await realClaude(world, running: "/bin/sleep") { "'\($0)' 600" }
+        XCTAssertTrue(terminal.sendKeys(["\u{1A}"]))
+        let stopped = try await eventually { !world.coordinator.agentRunsInTerminal(session, purpose: "test") }
+        XCTAssertTrue(stopped, "the first one is stopped")
+
+        world.coordinator.terminals.sendInput(sessionId: session.id, text: "'\(link)' 601")
+        let second = try await eventually { self.claudePids(in: terminal).count == 2 }
+        XCTAssertTrue(second, "the second never started")
+        let foreground = try await eventually {
+            ProcessSnooper.terminalForegroundGroup(of: terminal.processId) == self.claudePids(in: terminal).map { getpgid($0) }.max()
+        }
+        XCTAssertTrue(foreground, "the second never took the terminal")
+        XCTAssertTrue(world.coordinator.agentRunsInTerminal(session, purpose: "test"), "the newer one holds it")
+
+        // And the other way round, so the order the process list names them in decides nothing: the first is back.
+        XCTAssertTrue(terminal.sendKeys(["\u{1A}"]))
+        let bothStopped = try await eventually { !world.coordinator.agentRunsInTerminal(session, purpose: "test") }
+        XCTAssertTrue(bothStopped, "neither holds it")
+        world.coordinator.terminals.sendInput(sessionId: session.id, text: "fg %1")
+        let firstBack = try await eventually {
+            ProcessSnooper.terminalForegroundGroup(of: terminal.processId) == self.claudePids(in: terminal).map { getpgid($0) }.min()
+        }
+        XCTAssertTrue(firstBack, "the first never came back")
+        XCTAssertTrue(world.coordinator.agentRunsInTerminal(session, purpose: "test"), "the older one holds it")
     }
 
     /// What the agent delegated is marked orphaned before anything is changed, so a store call that fails halfway
