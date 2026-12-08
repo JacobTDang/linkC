@@ -25,6 +25,9 @@ final class RefreshScheduleTests: XCTestCase {
         XCTAssertEqual(runs[.servers], 21, "every 15 s")
         XCTAssertEqual(runs[.updateCheck], 11, "every 30 s")
         XCTAssertEqual(runs[.codexUsage], 2, "every 300 s")
+        XCTAssertEqual(runs[.agyUsage], 2, "every 300 s")
+        XCTAssertEqual(runs[.dshUsage], 2, "every 300 s")
+        XCTAssertEqual(runs[.openCodeUsage], 2, "every 300 s")
     }
 
     func testATimerTickThatFiresALittleEarlyStillRunsWhatIsDue() {

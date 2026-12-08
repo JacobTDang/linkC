@@ -6,6 +6,9 @@ public enum PanelRefresh: CaseIterable, Hashable, Sendable {
     case servers
     case updateCheck
     case codexUsage
+    case agyUsage
+    case dshUsage
+    case openCodeUsage
 
     /// How long a refresh's result stays fresh.
     var interval: TimeInterval {
@@ -17,6 +20,9 @@ public enum PanelRefresh: CaseIterable, Hashable, Sendable {
         case .updateCheck: 30
         // Codex writes its snapshot every turn; five minutes is live enough to read it.
         case .codexUsage: 300
+        // agy, OpenRouter and OpenCode are asked, not read from a file: five minutes keeps a quota fresh enough
+        // for a glance without a process or a request every few seconds.
+        case .agyUsage, .dshUsage, .openCodeUsage: 300
         }
     }
 }
