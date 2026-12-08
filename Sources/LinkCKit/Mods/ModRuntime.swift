@@ -90,6 +90,8 @@ final class ModRuntime {
     /// What a runtime tells the host that owns it.
     struct Sinks {
         let toast: (ModToast) -> Void
+        /// The mod asked for a system sound by name, one of `ModSounds.names`.
+        let sound: (String) -> Void
         /// Who has `shortcut` already: "linkC", or "mod <name>". Nil when it is free.
         let shortcutOwner: (ModShortcut) -> String?
         /// The mod asked to be drawn again (`$.ui.refresh()`, a store write).
@@ -775,6 +777,8 @@ final class ModRuntime {
     }
 
     func toast(_ toast: ModToast) { sinks.toast(toast) }
+
+    func play(sound name: String) { sinks.sound(name) }
 
     func shortcutOwner(_ shortcut: ModShortcut) -> String? {
         if registrations.commands.contains(where: { $0.info.shortcut == shortcut }) { return "mod \(name)" }

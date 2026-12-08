@@ -28,7 +28,8 @@ extension AppModel {
                     try ModSessionDelivery.send(text, to: found, from: mod, inbox: InboxStore(workspaceRoot: found.cwd))
                 },
                 askTrust: { await ModTrustPrompt.ask($0) },
-                toast: { [weak self] in self?.show($0) }))
+                toast: { [weak self] in self?.show($0) },
+                playSound: { [weak self] in self?.play(sound: $0) }))
         } catch {
             let message = "mods are off: \(error.localizedDescription)"
             NSLog("[linkC] %@", message)
@@ -84,6 +85,21 @@ extension AppModel {
         }
         ThemeState.shared.apply(choice)
         for session in coordinator?.terminals.sessions ?? [] { TerminalStyle.repaint(session) }
+    }
+
+    /// A mod's `$.sound`: the macOS system sound with that name, started over if it is still playing. One that
+    /// is not on this Mac, or that will not play, is said in the log and in the error strip, not ignored.
+    private func play(sound name: String) {
+        guard let sound = NSSound(named: NSSound.Name(name)) else {
+            return soundFailed("sound \"\(name)\" is not on this Mac")
+        }
+        sound.stop()
+        guard sound.play() else { return soundFailed("sound \"\(name)\" would not play") }
+    }
+
+    private func soundFailed(_ message: String) {
+        NSLog("[linkC] mod sound: %@", message)
+        show(ModToast(mod: nil, text: "mod sound: \(message)", tone: .error))
     }
 
     /// A mod's `$.toast`, or a mod's failure. A failure takes the error strip, and a notification when the

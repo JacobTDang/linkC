@@ -152,6 +152,9 @@ public final class ModHost {
         public var askTrust: @MainActor (ModTrustRequest) async -> Bool
         /// Shows a message: a mod's `$.toast`, or a failure.
         public var toast: @MainActor (ModToast) -> Void
+        /// Plays the macOS system sound with this name (one of `ModSounds.names`): a mod's `$.sound`. A sound
+        /// that cannot be played is said, not ignored.
+        public var playSound: @MainActor (String) -> Void
 
         public init(
             userModsDirectory: URL, storeDirectory: URL, posts: ModPostLocation, trust: ModTrustStore, transformer: ModTransformer,
@@ -166,7 +169,8 @@ public final class ModHost {
                 throw ModFailure(message: "this linkC cannot send to sessions")
             },
             askTrust: @escaping @MainActor (ModTrustRequest) async -> Bool,
-            toast: @escaping @MainActor (ModToast) -> Void
+            toast: @escaping @MainActor (ModToast) -> Void,
+            playSound: @escaping @MainActor (String) -> Void
         ) {
             self.userModsDirectory = userModsDirectory
             self.storeDirectory = storeDirectory
@@ -184,6 +188,7 @@ public final class ModHost {
             self.sendToSession = sendToSession
             self.askTrust = askTrust
             self.toast = toast
+            self.playSound = playSound
         }
     }
 
@@ -229,6 +234,8 @@ public final class ModHost {
     @ObservationIgnored private var published: [PublishedMod]?
     @ObservationIgnored private var reportedPublishProblem: String?
     @ObservationIgnored private var toastLimiter = ModToastLimiter()
+    /// Sounds are held to the same rate as messages, in an allowance of their own.
+    @ObservationIgnored private var soundLimiter = ModToastLimiter()
     @ObservationIgnored private var syncing = false
     @ObservationIgnored private var syncRequested = false
     /// The reload waiting out its delay, or running: tests wait on it.
@@ -241,7 +248,7 @@ public final class ModHost {
         machine = try ModMachine(timeLimit: configuration.timeLimit)
         capabilities = [
             ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(), FSCapability(),
-            DataCapability(), SessionCapability(), ThemeCapability(),
+            DataCapability(), SessionCapability(), ThemeCapability(), SoundCapability(),
         ]
     }
 
@@ -403,12 +410,14 @@ public final class ModHost {
     private func start(_ id: ModID, manifest: ModManifest, code: ModCodeSnapshot) {
         guard let candidate = entries[id]?.candidate else { return }
         toastLimiter.forget(id.id)
+        soundLimiter.forget(id.id)
         let runtime = ModRuntime(
             id: id, manifest: manifest, folder: candidate.folder, snapshot: code, machine: machine, transformer: configuration.transformer,
             store: ModStore(file: ModStore.file(in: configuration.storeDirectory, for: id)),
             postFolder: configuration.posts.folder(for: id),
             sinks: .init(
                 toast: { [weak self] in self?.relay($0, from: id) },
+                sound: { [weak self] in self?.relay(sound: $0, from: id) },
                 shortcutOwner: { [weak self] in self?.owner(of: $0) },
                 refresh: { [weak self] in self?.requestRender(id) },
                 watch: { [weak self] folder, token in
@@ -503,6 +512,15 @@ public final class ModHost {
             return
         }
         configuration.toast(toast)
+    }
+
+    /// A sound a mod asked for, if it has not asked for too many lately. The ones held back are logged.
+    private func relay(sound name: String, from id: ModID) {
+        guard soundLimiter.allows(id.id, at: configuration.uptime()) else {
+            NSLog("[linkC] mod %@: sound held back (more than 3 in 10 seconds): %@", id.name, name)
+            return
+        }
+        configuration.playSound(name)
     }
 
     // MARK: - Turning mods on and off
