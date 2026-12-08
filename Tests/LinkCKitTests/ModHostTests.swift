@@ -888,7 +888,7 @@ final class ModHostTests: XCTestCase {
     }
 
     func testAnAnswerSavedBeforeTheCodeHashExistedIsAskedOnceMoreAsAFirstAsk() async throws {
-        try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
+        _ = try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
         let manifest = ModManifest(name: "progress", version: "1.0.0", permissions: [.events])
         let old = """
         { "answers": { "\(harness.projectA)": { "progress": {
