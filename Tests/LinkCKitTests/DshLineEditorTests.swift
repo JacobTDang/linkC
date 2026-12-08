@@ -8,6 +8,16 @@ final class DshLineEditorTests: XCTestCase {
         Array(text.utf8).flatMap { editor.feed($0) }
     }
 
+    func testTheEndOfTheInputSubmitsWhatWasCollectedEvenInsideAPaste() {
+        var editor = DshLineEditor()
+        _ = feed("\u{1b}[200~one\ntwo", into: &editor)
+        XCTAssertEqual(editor.finishAtEndOfInput(), "one\ntwo")
+        XCTAssertNil(editor.finishAtEndOfInput(), "taken once")
+        _ = feed("typed", into: &editor)
+        XCTAssertEqual(editor.finishAtEndOfInput(), "typed")
+        XCTAssertNil(editor.finishAtEndOfInput())
+    }
+
     func testTypingEchoesAndEnterSubmits() {
         var editor = DshLineEditor()
         XCTAssertEqual(feed("hi\r", into: &editor), [.echo("h"), .echo("i"), .echo("\r\n"), .submit("hi")])

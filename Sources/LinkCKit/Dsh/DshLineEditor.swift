@@ -78,6 +78,18 @@ struct DshLineEditor {
         }
     }
 
+    /// The input ended: what was collected is the line, a paste that never closed included, so a task sent
+    /// as a paste is not lost to a pipe that closed before its end marker. Nil when nothing was collected.
+    mutating func finishAtEndOfInput() -> String? {
+        let text = String(decoding: line, as: UTF8.self)
+        line = []
+        partial = []
+        escape = .none
+        inPaste = false
+        afterCarriageReturn = false
+        return text.isEmpty ? nil : text
+    }
+
     private mutating func paste(_ byte: UInt8, afterCarriageReturn wasCarriageReturn: Bool) -> [Output] {
         switch byte {
         case 0x0D:

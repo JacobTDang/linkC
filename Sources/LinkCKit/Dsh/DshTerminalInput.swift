@@ -89,12 +89,9 @@ public final class DshTerminalInput: DshInput, @unchecked Sendable {
         }
     }
 
-    /// At the end of the input a line typed with no Enter is still a line.
+    /// At the end of the input a line typed with no Enter is still a line, and so is a paste that never closed.
     private func finishAtEndOfInput() -> String? {
-        for output in editor.feed(0x0A) {
-            if case .submit(let line) = output, !line.isEmpty { return line }
-        }
-        return nil
+        editor.finishAtEndOfInput()
     }
 
     public func beginRun(onInterrupt: @escaping @Sendable () -> Void) {

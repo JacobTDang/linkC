@@ -34,6 +34,28 @@ final class DshTerminalInputTests: XCTestCase {
         XCTAssertNil(source.readLine())
     }
 
+    /// A paste whose end marker never came (the pipe closed first) is a task the user sent: it is submitted.
+    func testAPasteThatNeverClosedIsSubmittedAtTheEndOfTheInput() {
+        let source = input(sending: "\u{1b}[200~first\nsecond")
+        XCTAssertEqual(source.readLine(), "first\nsecond")
+        XCTAssertNil(source.readLine())
+    }
+
+    func testAPasteThatEndedWithNoEnterIsALineAtTheEndOfTheInput() {
+        let source = input(sending: "\u{1b}[200~whole\u{1b}[201~")
+        XCTAssertEqual(source.readLine(), "whole")
+        XCTAssertNil(source.readLine())
+    }
+
+    func testAPasteCutOffInsideItsEndMarkerKeepsWhatCameBefore() {
+        let source = input(sending: "\u{1b}[200~text\u{1b}[20")
+        XCTAssertEqual(source.readLine(), "text")
+    }
+
+    func testAnEmptyPasteAtTheEndOfTheInputIsNothing() {
+        XCTAssertNil(input(sending: "\u{1b}[200~").readLine())
+    }
+
     func testControlDOnAnEmptyLineEndsTheInput() {
         let source = input(sending: "a\r\u{4}never read\r")
         XCTAssertEqual(source.readLine(), "a")
