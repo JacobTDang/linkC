@@ -1435,6 +1435,9 @@ public final class AppCoordinator {
         if agent == .crush, let model, !CrushFreeModels.isFree(model) {
             throw LinkCError.process("\(model) is not a free Crush model")
         }
+        if agent == .dsh, let model, !DshFreeModels.isFree(model) {
+            throw LinkCError.process("\(model) is not a free DeepSeek model")
+        }
         let session = store.create(cwd: cwd, title: title, id: id ?? UUID().uuidString, agentKind: agent,
                                    model: model, modelTier: modelTier, effort: launchEffort,
                                    claudeSessionId: conversationId, isWorker: asWorker)
@@ -1741,11 +1744,11 @@ public final class AppCoordinator {
         // entry would collide with a session already live (including one restored moments ago in the
         // same Restore-all pass, or one a relaunch already brought back onto this entry's id/folder);
         // the card stays and the user can restore it individually later. Without an id, OpenCode
-        // continues the newest conversation no session has open, and Kilo and Crush open a new one,
+        // continues the newest conversation no session has open, and Kilo, Crush and dsh open a new one,
         // so they collide with nothing.
         let conversationId = RelaunchPlan.conversationToReopen(r, as: targetAgent)
         let folder = ProjectPath.canonical(r.cwd)
-        let findsItsOwn: Set<AgentKind> = [.opencode, .kilo, .crush]
+        let findsItsOwn: Set<AgentKind> = [.opencode, .kilo, .crush, .dsh]
         if store.sessions.contains(where: { live in
             if let conversationId { return live.claudeSessionId == conversationId }
             return !findsItsOwn.contains(targetAgent) && live.agentKind == targetAgent && live.cwd == folder

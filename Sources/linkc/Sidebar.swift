@@ -206,7 +206,7 @@ struct Sidebar: View {
 private struct NewMenu: View {
     let model: AppModel
 
-    private static let startable: [AgentKind] = [.claude, .agy, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .codex]
+    private static let startable: [AgentKind] = [.claude, .agy, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .dsh, .codex]
     private static let continuable: [AgentKind] = [.claude, .agy, .cursor, .grok, .freebuff, .kilo, .opencode, .codex]
     private static let resumable: [AgentKind] = [.claude, .agy, .cursor, .grok, .codex]
 

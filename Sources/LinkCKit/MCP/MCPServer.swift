@@ -1213,9 +1213,10 @@ public final class MCPServer: Sendable {
                 guard agent != .shell else {
                     return toolResultResponse(id: id, text: "Error: Cannot switch model on shell session.", isError: true)
                 }
-                guard agent != .opencode, agent != .crush else {
-                    // OpenCode and Crush have no `/model <id>` command: typed in, it goes to the model as a
-                    // prompt. Crush's session is also pinned to its free model by its own config.
+                guard agent != .opencode, agent != .crush, agent != .dsh else {
+                    // OpenCode, Crush and dsh have no `/model <id>` command: typed in, it goes to the model as a
+                    // prompt. Crush's session is also pinned to its free model by its own config, and dsh's
+                    // by the overlay its REPL writes for every run.
                     return toolResultResponse(id: id, text: "Error: \(agent.rawValue) cannot switch a running session's model — delegate at another tier instead.", isError: true)
                 }
                 guard agent != .freebuff else {
@@ -1368,7 +1369,7 @@ public final class MCPServer: Sendable {
                             text += line + "\n"
                         }
                     }
-                    if agent == .opencode || agent == .crush {
+                    if agent == .opencode || agent == .crush || agent == .dsh {
                         text += "- \(agent.rawValue) cannot switch a running session's model; delegate at another tier\n"
                     }
                     if agent == .kilo {
@@ -2441,6 +2442,13 @@ public final class MCPServer: Sendable {
                 return toolResultResponse(
                     id: id,
                     text: "Error: \(modelArg) is not free — Crush runs free models only. Free models: \(free)",
+                    isError: true)
+            }
+            if toAgent == .dsh, !DshFreeModels.isFree(modelArg) {
+                let free = choosable.filter { DshFreeModels.isFree($0.id) }.map(\.id).joined(separator: ", ")
+                return toolResultResponse(
+                    id: id,
+                    text: "Error: \(modelArg) is not free — DeepSeek runs free models only. Free models: \(free)",
                     isError: true)
             }
             // The listed spelling is what is stored and launched, whatever case it was typed in.

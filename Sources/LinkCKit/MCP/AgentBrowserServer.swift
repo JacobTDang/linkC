@@ -55,9 +55,9 @@ extension MCPRegistrar {
                 ?? jsonServer(in: folder.appendingPathComponent("antigravity-cli/mcp.json"), table: "mcpServers")
         case .claude:
             return try claudeAgentBrowserServer(cwd: cwd, home: home)
-        case .cursor, .grok, .freebuff, .shell:
+        case .cursor, .grok, .freebuff, .dsh, .shell:
             // Their MCP servers start with a fixed handful of variables, so nothing linkC puts in
-            // the terminal reaches them.
+            // the terminal reaches them. dsh's servers come from linkC's per-run overlay alone.
             return nil
         }
     }

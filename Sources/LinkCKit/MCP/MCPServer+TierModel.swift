@@ -77,6 +77,7 @@ extension TierModelRefusal {
         case .opencode: isFree = OpenCodeFreeModels.isFree
         case .kilo: isFree = KiloFreeModels.isFree
         case .crush: isFree = CrushFreeModels.isFree
+        case .dsh: isFree = DshFreeModels.isFree
         default: isFree = nil
         }
         if let isFree, !isFree(model) {

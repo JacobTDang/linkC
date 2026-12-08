@@ -157,6 +157,7 @@ public struct LimitDetector: Sendable {
         case .freebuff: return freebuffRules
         case .kilo: return kiloRules
         case .crush: return crushRules
+        case .dsh: return []
         case .shell: return []
         }
     }

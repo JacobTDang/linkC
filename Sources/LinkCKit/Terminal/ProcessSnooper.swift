@@ -29,6 +29,10 @@ public struct ProcessSnooper: Sendable {
             return .kilo
         case "crush":
             return .crush
+        case "dsh":
+            // The dsh REPL's own process is linkC's CLI, which other agents run too, so only
+            // the `dsh` binary itself names the agent.
+            return .dsh
         default:
             if trimmed.contains("/claude/versions/") {
                 return .claude

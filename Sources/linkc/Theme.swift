@@ -79,6 +79,7 @@ enum Theme {
         case .freebuff: return Color(red: 251/255, green: 240/255, blue: 223/255) // #FBF0DF
         case .kilo: return Color(red: 97/255, green: 122/255, blue: 145/255) // #617A91
         case .crush: return Color(red: 107/255, green: 80/255, blue: 255/255)  // #6B50FF
+        case .dsh: return Color(red: 77/255, green: 107/255, blue: 254/255)    // #4D6BFE
         case .shell: return Color(white: 0.55)
         }
     }

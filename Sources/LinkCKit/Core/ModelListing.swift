@@ -103,7 +103,7 @@ public enum ModelListParser {
         case .opencode: models = Self.openCode(output)
         case .kilo: models = Self.kilo(output)
         case .crush: models = Self.crush(output)
-        case .claude, .codex, .freebuff, .shell:
+        case .claude, .codex, .freebuff, .dsh, .shell:
             throw LinkCError.process("\(agent.rawValue) has no model listing command")
         }
         guard !models.isEmpty else {
@@ -123,6 +123,9 @@ public enum ModelListParser {
             return ["haiku", "sonnet", "opus"].map { ListedModel(id: $0, name: $0) }
         case .codex:
             return ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-6-astra"].map { ListedModel(id: $0, name: $0) }
+        case .dsh:
+            // dsh has no listing command: its models are the OpenRouter free ids linkC's overlay offers.
+            return [ListedModel(id: DshFreeModels.defaultModel, name: DshFreeModels.defaultModel)]
         case .agy, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .shell:
             return nil
         }
@@ -182,6 +185,26 @@ public enum CrushFreeModels {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.hasPrefix(provider) && trimmed.hasSuffix(suffix)
             && trimmed.count > provider.count + suffix.count
+    }
+}
+
+/// dsh's free-only rule: an OpenRouter model id of exactly the form `<vendor>/<model>:free`, as dsh's
+/// overlay names it (`openrouter` is the provider, so the id has no prefix of its own: Crush's
+/// `openrouter/<vendor>/<model>:free` is not one). The one rule every
+/// dsh path uses: the Settings picker, delegation, launch, and the REPL's overlay. An id with a
+/// space, a quote or a backslash is never free, whatever its suffix: it goes inside a YAML string.
+public enum DshFreeModels {
+    public static let suffix = ":free"
+    /// The model the seeded light and standard tiers run on.
+    public static let defaultModel = "nvidia/nemotron-3.5-super-vl:free"
+
+    public static func isFree(_ id: String) -> Bool {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasSuffix(suffix), trimmed.count > suffix.count else { return false }
+        guard !trimmed.contains(where: { $0.isWhitespace || $0 == "\"" || $0 == "\\" || $0.isNewline }),
+              !trimmed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
+        let parts = trimmed.dropLast(suffix.count).split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty
     }
 }
 

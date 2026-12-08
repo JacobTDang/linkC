@@ -63,6 +63,10 @@ extension AppCoordinator {
                 let free = choosable.filter { CrushFreeModels.isFree($0.id) }.map { $0.id }.joined(separator: ", ")
                 throw LinkCError.process("\(model) is not free — Crush runs free models only. Free models: \(free)")
             }
+            if agent == .dsh, !DshFreeModels.isFree(model) {
+                let free = choosable.filter { DshFreeModels.isFree($0.id) }.map { $0.id }.joined(separator: ", ")
+                throw LinkCError.process("\(model) is not free — DeepSeek runs free models only. Free models: \(free)")
+            }
             guard let listed = choosable.first(where: { $0.id.caseInsensitiveCompare(model) == .orderedSame }) else {
                 let ids = choosable.map { $0.id }.joined(separator: ", ")
                 throw LinkCError.process("\(model) is not among the models \(agent.displayName) lists. Available: \(ids)")

@@ -85,6 +85,11 @@ public struct AgentModelSettings: Codable, Sendable, Equatable {
                 "light": "openrouter/nvidia/nemotron-3.5-lightning:free",
                 "standard": "openrouter/nvidia/nemotron-3.5-super-vl:free",
                 "deep": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"
+            ],
+            // dsh's free OpenRouter model, named as dsh's overlay names it (no `openrouter/` prefix).
+            // Deep is unconfigured, so delegation refuses it loudly.
+            AgentKind.dsh.rawValue: [
+                "light": DshFreeModels.defaultModel, "standard": DshFreeModels.defaultModel, "deep": ""
             ]
         ],
         defaultTiers: [
@@ -94,7 +99,8 @@ public struct AgentModelSettings: Codable, Sendable, Equatable {
             AgentKind.grok.rawValue: ModelTier.standard.rawValue,
             AgentKind.opencode.rawValue: ModelTier.standard.rawValue,
             AgentKind.kilo.rawValue: ModelTier.standard.rawValue,
-            AgentKind.crush.rawValue: ModelTier.standard.rawValue
+            AgentKind.crush.rawValue: ModelTier.standard.rawValue,
+            AgentKind.dsh.rawValue: ModelTier.standard.rawValue
         ],
         efforts: {
             let defaults: [String: ReasoningEffort] = [

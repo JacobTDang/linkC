@@ -11,6 +11,7 @@ public enum AgentModelCatalog: Sendable {
     /// Generates CLI launch arguments for specifying the model. OpenCode 2.2.5's TUI has no model
     /// flag — it refuses one — so its model goes in its inline config (`MCPRegistrar.openCodeConfigContent`).
     /// Crush's TUI has none either: its model goes in a per-session config (`CrushSessionConfig`).
+    /// dsh's REPL takes `--model <id>` and writes the id into its per-run overlay (`DshOverlay`).
     public static func launchArguments(model: String, for agent: AgentKind) -> [String] {
         agent == .opencode || agent == .kilo || agent == .crush ? [] : ["--model", model]
     }
@@ -26,7 +27,7 @@ public enum AgentModelCatalog: Sendable {
             return ["--effort", effort.rawValue]
         case .codex:
             return ["-c", "model_reasoning_effort=\"\(effort.rawValue)\""]
-        case .crush, .opencode, .kilo, .cursor, .grok, .freebuff, .shell:
+        case .crush, .opencode, .kilo, .cursor, .grok, .freebuff, .dsh, .shell:
             return []
         }
     }
