@@ -77,9 +77,13 @@ public struct ModThemePalette: Equatable, Sendable {
         self.error = error
     }
 
-    /// Whether windows drawn on this palette's background are dark: its relative luminance is under half. The
-    /// system draws the controls and the title bar of a window to match.
-    public var isDark: Bool { background.relativeLuminance < 0.5 }
+    /// Whether windows drawn on this palette's background are dark: white text contrasts with it better than
+    /// black (WCAG), which is a relative luminance under about 0.179. The system draws the controls and the title
+    /// bar of a window to match.
+    public var isDark: Bool { background.relativeLuminance < Self.darkLuminance }
+
+    /// The relative luminance at which black and white text contrast equally: sqrt(1.05 × 0.05) − 0.05.
+    static let darkLuminance = (1.05 * 0.05).squareRoot() - 0.05
 
     /// The keys of `palette`, in the order the spec lists them.
     static let keys = [

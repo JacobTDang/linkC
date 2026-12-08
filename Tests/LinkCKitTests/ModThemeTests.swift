@@ -194,19 +194,22 @@ final class ModThemeTests: XCTestCase {
         XCTAssertTrue(palette(background: ModColor(r: 0, g: 0, b: 0)).isDark)
         XCTAssertTrue(palette(background: ModColor(r: 11, g: 11, b: 12)).isDark)
         XCTAssertTrue(palette(background: ModColor(r: 0x0f, g: 0x14, b: 0x19)).isDark)
-        XCTAssertTrue(palette(background: ModColor(r: 0x80, g: 0x80, b: 0x80)).isDark)
+        XCTAssertTrue(palette(background: ModColor(r: 0x66, g: 0x66, b: 0x66)).isDark)
     }
 
     func testALightBackgroundMakesALightTheme() {
         XCTAssertFalse(palette(background: ModColor(r: 255, g: 255, b: 255)).isDark)
         XCTAssertFalse(palette(background: ModColor(r: 0xfd, g: 0xf6, b: 0xe3)).isDark)
         XCTAssertFalse(palette(background: ModColor(r: 0xe0, g: 0xe0, b: 0xe0)).isDark)
+        // Light grays and mid gray read better with dark text, so they take light window chrome.
+        XCTAssertFalse(palette(background: ModColor(r: 0xbb, g: 0xbb, b: 0xbb)).isDark)
+        XCTAssertFalse(palette(background: ModColor(r: 0x80, g: 0x80, b: 0x80)).isDark)
     }
 
-    func testTheLineBetweenDarkAndLightIsHalfALuminance() {
-        // 187 is the last gray below 0.5 relative luminance, 188 the first at or above it.
-        XCTAssertTrue(palette(background: ModColor(r: 187, g: 187, b: 187)).isDark)
-        XCTAssertFalse(palette(background: ModColor(r: 188, g: 188, b: 188)).isDark)
+    func testTheLineBetweenDarkAndLightIsWhereBlackAndWhiteTextContrastEqually() {
+        // 117 is the last gray under the WCAG midpoint (relative luminance ~0.179), 118 the first at or above it.
+        XCTAssertTrue(palette(background: ModColor(r: 117, g: 117, b: 117)).isDark)
+        XCTAssertFalse(palette(background: ModColor(r: 118, g: 118, b: 118)).isDark)
     }
 
     func testOnlyTheBackgroundDecidesLightOrDark() {
