@@ -446,7 +446,7 @@ final class DshREPLTests: XCTestCase {
         let started = dir.appendingPathComponent("started")
         let deadline = Date().addingTimeInterval(10)
         while !FileManager.default.fileExists(atPath: started.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
-        try XCTUnwrap(file("started"), "dsh did not start")
+        _ = try XCTUnwrap(file("started"), "dsh did not start")
         return (repl, finished)
     }
 
