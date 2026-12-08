@@ -158,6 +158,9 @@ public final class ModHost {
         /// Finds the mod folders: every mod of the user's folder and of each project. Only `ModCheck` changes
         /// it, to load the one folder it was asked about.
         var discover: (_ userMods: URL, _ projects: [String]) -> [ModCandidate] = { ModLoader.discover(userMods: $0, projects: $1) }
+        /// Where a mod's failure goes in the system log. `ModCheck` prints each failure itself, and changes it so
+        /// that it is not also said in the log's own format.
+        var logFailure: (String) -> Void = { NSLog("[linkC] %@", $0) }
 
         public init(
             userModsDirectory: URL, storeDirectory: URL, posts: ModPostLocation, trust: ModTrustStore, transformer: ModTransformer,
@@ -504,7 +507,7 @@ public final class ModHost {
     /// repeat itself.
     private func report(_ failure: ModFailure, for id: ModID, toast: Bool = true) {
         let text = failure.described(mod: id.name)
-        NSLog("[linkC] %@", text)
+        configuration.logFailure(text)
         if toast { configuration.toast(ModToast(mod: id.name, text: text, tone: .error)) }
     }
 

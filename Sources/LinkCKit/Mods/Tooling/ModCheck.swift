@@ -74,6 +74,7 @@ public enum ModCheck {
             return .failed([(error as? ModFailure)?.message ?? "\(error)"])
         }
         configuration.discover = { _, _ in [candidate] }
+        configuration.logFailure = { _ in }
         let host: ModHost
         do { host = try ModHost(configuration: configuration) } catch {
             return .failed([(error as? ModFailure)?.message ?? "\(error)"])

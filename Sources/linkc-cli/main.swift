@@ -7,6 +7,11 @@ if CommandLine.arguments.dropFirst().first == "dsh" {
     exit(DshCommand.main(arguments: Array(CommandLine.arguments.dropFirst(2))))
 }
 
+// `linkc mod new` and `linkc mod check` are the tools for writing a linkC mod.
+if CommandLine.arguments.dropFirst().first == "mod" {
+    exit(await ModCommand.main(arguments: Array(CommandLine.arguments.dropFirst(2))))
+}
+
 let parsed: LinkCCommand.Parsed
 do {
     parsed = try LinkCCommand.parse(Array(CommandLine.arguments.dropFirst()))
