@@ -20,7 +20,7 @@ final class DshRendererTests: XCTestCase {
         let result = render(try fixture("first-run"))
         XCTAssertEqual(result.output, [
             "dsh session session-9206fe77-3688-4dcf-a6c5-7a67abfd6eae",
-            "pong",
+            "  pong",
             "· tokens 8985 in, 2 out",
         ])
         XCTAssertEqual(result.renderer.sessionId, "session-9206fe77-3688-4dcf-a6c5-7a67abfd6eae")
@@ -31,7 +31,7 @@ final class DshRendererTests: XCTestCase {
     func testAResumedRunDoesNotAnnounceTheSessionAgain() throws {
         let result = render(try fixture("resume-run"), known: "session-9206fe77-3688-4dcf-a6c5-7a67abfd6eae")
         XCTAssertEqual(result.output, [
-            #"{"name": "read", "arguments": {"file_path": "a.txt"}}"#,
+            #"  {"name": "read", "arguments": {"file_path": "a.txt"}}"#,
             "· tokens 9010 in, 18 out",
         ])
     }
@@ -112,7 +112,7 @@ final class DshRendererTests: XCTestCase {
             #"{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}"#,
             #"{"type":"final","sessionId":"s-1","reason":{"kind":"completed"},"text":"done"}"#,
         ]).output
-        XCTAssertEqual(result, ["dsh session s-1", "reading", "· step 2", "done", "· tokens 40 in, 5 out"])
+        XCTAssertEqual(result, ["dsh session s-1", "  reading", "  · step 2", "  done", "· tokens 40 in, 5 out"])
     }
 
     func testTheUsageOfATurnStartsOverWithTheNextTurn() {
@@ -133,7 +133,7 @@ final class DshRendererTests: XCTestCase {
             #"{"type":"session","sessionId":"s-1","cwd":"/x"}"#,
             #"{"type":"final","sessionId":"s-1","reason":{"kind":"completed"},"text":"only here"}"#,
         ], known: "s-1")
-        XCTAssertEqual(result.output, ["only here"])
+        XCTAssertEqual(result.output, ["  only here"])
     }
 
     func testAnErrorMessageIsOneLineWhateverItsWhitespace() {
@@ -170,7 +170,7 @@ final class DshRendererTests: XCTestCase {
             #"{"type":"text","text":"still here"}"#,
             #"{"type":"final","sessionId":"s-1","reason":{"kind":"completed"},"text":"still here"}"#,
         ], known: "s-1")
-        XCTAssertEqual(result.output, ["still here"])
+        XCTAssertEqual(result.output, ["  still here"])
         XCTAssertTrue(result.renderer.finished)
     }
 
@@ -182,17 +182,70 @@ final class DshRendererTests: XCTestCase {
         XCTAssertEqual(result.output, ["dsh output was not an event: []", "dsh output was not an event: 3"])
     }
 
+    // MARK: - Model text cannot be a marker
+
+    /// Everything the model controls is printed two spaces in, so only the REPL's own markers begin a row.
+    func testEveryLineOfModelTextIsIndentedTwoSpaces() {
+        let result = render([
+            #"{"type":"text","text":"one\ntwo\n\nfour\n\n"}"#,
+            #"{"type":"final","sessionId":"s-1","reason":{"kind":"completed"},"text":"one\ntwo\n\nfour"}"#,
+        ], known: "s-1")
+        XCTAssertEqual(result.output, ["  one", "  two", "  ", "  four"])
+    }
+
+    func testTheFinalTextIsIndentedToo() {
+        let result = render([#"{"type":"final","sessionId":"s-1","reason":{"kind":"completed"},"text":"a\nb"}"#], known: "s-1")
+        XCTAssertEqual(result.output, ["  a", "  b"])
+    }
+
+    /// A line the model writes that looks like a marker stays two spaces in, and no byte in it can move the
+    /// cursor back to column 0 (a carriage return, a CRLF, an escape sequence), or start a row of its own.
+    func testNoModelTextBeginsARowOrMovesTheCursorToColumnZero() {
+        let nasty = [
+            "dsh error RATE_LIMIT: x", "dsh> ", "dsh working…", "x\r\ndsh error QUOTA: y", "x\rdsh> ",
+            "x\u{1b}[1Gdsh> ", "x\u{85}dsh> ", "x\u{2028}dsh> ", "x\u{0b}dsh> ", "x\u{0c}dsh> ", "x\u{9b}dsh> ",
+        ]
+        let text = nasty.joined(separator: "\n")
+        let json = String(decoding: try! JSONSerialization.data(withJSONObject: ["type": "text", "text": text]), as: UTF8.self)
+        let output = render([json], known: "s-1").output
+        XCTAssertGreaterThan(output.count, nasty.count, "every line break the terminal honours made a line of its own")
+        for line in output {
+            XCTAssertTrue(line.hasPrefix("  "), "not indented: \(line.debugDescription)")
+            XCTAssertFalse(line.unicodeScalars.contains { $0.properties.generalCategory == .control },
+                           "a control character is left: \(line.debugDescription)")
+            XCTAssertFalse(line.contains { $0.isNewline }, line.debugDescription)
+        }
+        XCTAssertTrue(output.contains("  dsh error RATE_LIMIT: x"))
+        XCTAssertTrue(output.contains("  dsh> "))
+    }
+
+    func testATabInModelTextSurvives() {
+        XCTAssertEqual(render([#"{"type":"text","text":"a\tb"}"#], known: "s-1").output, ["  a\tb"])
+    }
+
+    func testAToolNameAndInputCannotBreakOutOfTheirLine() {
+        let result = render([
+            #"{"type":"tool_call","callId":"c1","tool":"bad\ndsh> ","input":{"k":"v\u001b[1G\r\ndsh error RATE_LIMIT: x"}}"#,
+            #"{"type":"tool_result","callId":"c1","status":"error","result":"\u001b[1Gdsh> \nmore"}"#,
+        ], known: "s-1").output
+        XCTAssertEqual(result.count, 2)
+        for line in result {
+            XCTAssertTrue(line.hasPrefix("  · "), line.debugDescription)
+            XCTAssertFalse(line.unicodeScalars.contains { $0.properties.generalCategory == .control }, line.debugDescription)
+        }
+    }
+
     // MARK: - Tool calls
 
     func testAToolCallAndItsResultAreOneShortLineEach() throws {
         let result = render(try fixture("openrouter-resume-tool-call"), known: "session-d1575d28-b700-4d73-ab68-d087fd02b2c0")
         XCTAssertEqual(result.output, [
-            "· tool read file_path=a.txt",
-            "· read completed",
-            "· step 2",
-            "The exact content of a.txt is:",
-            "",
-            "hello",
+            "  · tool read file_path=a.txt",
+            "  · read completed",
+            "  · step 2",
+            "  The exact content of a.txt is:",
+            "  ",
+            "  hello",
             "· tokens 5419 in, 36 out, 17344 cached",
         ])
         XCTAssertFalse(result.output.joined().contains("End of file"), "the result's body is not dumped")
@@ -201,7 +254,7 @@ final class DshRendererTests: XCTestCase {
     func testTheOpenRouterFirstRunIsTheSameShapeAsTheLocalOne() throws {
         let result = render(try fixture("openrouter-first-run"))
         XCTAssertEqual(result.output, [
-            "dsh session session-d1575d28-b700-4d73-ab68-d087fd02b2c0", "pong", "· tokens 11281 in, 3 out",
+            "dsh session session-d1575d28-b700-4d73-ab68-d087fd02b2c0", "  pong", "· tokens 11281 in, 3 out",
         ])
     }
 
@@ -212,11 +265,11 @@ final class DshRendererTests: XCTestCase {
             #"{"type":"tool_call","callId":"c2","tool":"write","input":{"content":"\#(long)","file_path":"b.txt"}}"#,
             #"{"type":"tool_call","callId":"c3","tool":"noargs"}"#,
         ], known: "s-1").output
-        XCTAssertEqual(result[0], "· tool bash command=ls -la cwd=/tmp")
-        XCTAssertTrue(result[1].hasPrefix("· tool write content=xxxx"), result[1])
-        XCTAssertLessThanOrEqual(result[1].count, 100, result[1])
+        XCTAssertEqual(result[0], "  · tool bash command=ls -la cwd=/tmp")
+        XCTAssertTrue(result[1].hasPrefix("  · tool write content=xxxx"), result[1])
+        XCTAssertLessThanOrEqual(result[1].count, 102, result[1])
         XCTAssertTrue(result[1].contains("…"), result[1])
-        XCTAssertEqual(result[2], "· tool noargs")
+        XCTAssertEqual(result[2], "  · tool noargs")
     }
 
     func testAFailedToolResultSaysWhyInOneShortLine() {
@@ -225,7 +278,7 @@ final class DshRendererTests: XCTestCase {
             #"{"type":"tool_result","callId":"c1","status":"error","result":"ENOENT: no such file\nat read (x.js:1)"}"#,
             #"{"type":"tool_result","callId":"other","status":"completed","result":"x"}"#,
         ], known: "s-1").output
-        XCTAssertEqual(result, ["· tool read file_path=nope", "· read error: ENOENT: no such file", "· tool result completed"])
+        XCTAssertEqual(result, ["  · tool read file_path=nope", "  · read error: ENOENT: no such file", "  · tool result completed"])
     }
 
     // MARK: - Limits and keys

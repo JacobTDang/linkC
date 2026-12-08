@@ -150,12 +150,13 @@ public struct LimitDetector: Sendable {
     /// error codes (dsh-llm, classifyPiAiError) put an HTTP 429 or "rate limit" text under RATE_LIMIT, and
     /// a spent quota under QUOTA or ACCOUNT_QUOTA; dsh already retries a rate limit five times before it
     /// fails. No reset time is given, so a limit waits the default cooldown. Every other code (AUTH,
-    /// TIMEOUT, SERVER, ...) is an error, not a limit. The marker has to begin its row: the model's own text
-    /// or a task typed at the prompt is not the REPL's error line.
+    /// TIMEOUT, SERVER, ...) is an error, not a limit. The marker has to begin its row at column 0, with no
+    /// whitespace before it: the chat prints the model's own text indented, and a task typed at the prompt
+    /// follows `dsh> `, so neither is the REPL's error line.
     private static let dshRules: [LimitRule] = ["RATE_LIMIT", "QUOTA", "ACCOUNT_QUOTA"].map { code in
         LimitRule(
             canonicalPattern: "dsh \(code)",
-            regexPattern: "^[ \\t]*dsh error \(code):",
+            regexPattern: "^dsh error \(code):",
             options: [.anchorsMatchLines])
     }
 

@@ -1,10 +1,16 @@
 import Foundation
 
-/// The fixed lines linkC's screen reader (`DshScreen`) looks for in a dsh terminal. A dsh session runs
-/// linkC's own REPL (`DshCommand`), so these are the REPL's, not dsh's: the idle prompt, a working line
-/// while a run is live, and an error line. Documented in README.md; changing one changes what the reader
-/// recognises.
+/// The fixed lines linkC's screen reader (`DshScreen`, `LimitDetector`) looks for in a dsh terminal. A dsh
+/// session runs linkC's own REPL (`DshCommand`), so these are the REPL's, not dsh's: the idle prompt, a
+/// working line while a run is live, and an error line. Documented in README.md; changing one changes what
+/// the reader recognises.
+///
+/// A marker is a row that begins at column 0. Everything dsh or its model says is printed `indent` in
+/// (`DshRenderer`) and without control characters, so it can quote a marker but never be one.
 public enum DshMarkers {
+    /// What every line of the model's text, a tool call and a step begins with.
+    public static let indent = "  "
+
     /// The idle prompt, which waits for a line (the user's, or one linkC pastes).
     public static let prompt = "dsh> "
     /// What a row begins with while a run is live. The prompt after the run ends is what ends it.
@@ -33,7 +39,14 @@ public enum DshMarkers {
         return "\(errorPrefix)\(code): \(oneLine(message))\(hint)"
     }
 
+    /// `text` on one line, with no control character left in it.
     static func oneLine(_ text: String) -> String {
-        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        text.split(whereSeparator: \.isWhitespace).map { withoutControls(String($0)) }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// `text` without its control characters, tab apart: an escape sequence or a lone carriage return in it
+    /// could otherwise move the cursor back to column 0 and write a marker over the indent.
+    static func withoutControls(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 == "\t" || $0.properties.generalCategory != .control }))
     }
 }

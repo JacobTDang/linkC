@@ -14,7 +14,7 @@ final class DshScreenTests: XCTestCase {
         dsh> say pong
         dsh working… (Ctrl-C stops the run)
         dsh session session-1
-        pong
+          pong
         · tokens 11281 in, 3 out
         dsh>\u{20}
         """
@@ -31,10 +31,10 @@ final class DshScreenTests: XCTestCase {
             dsh> say pong
             dsh working… (Ctrl-C stops the run)
             dsh session session-1
-            · tool read file_path=a.txt
+              · tool read file_path=a.txt
             """
         XCTAssertEqual(DshScreen.state(in: rows(working)), .working)
-        XCTAssertEqual(DshScreen.state(in: rows(working + "\n· read completed\n· step 2\npong")), .working)
+        XCTAssertEqual(DshScreen.state(in: rows(working + "\n  · read completed\n  · step 2\n  pong")), .working)
     }
 
     func testTextTypedAtThePromptIsStillIdle() {
@@ -72,8 +72,25 @@ final class DshScreenTests: XCTestCase {
         XCTAssertNil(DshScreen.state(in: rows("claude> hi")))
     }
 
-    func testBoxDrawingAroundTheRowsIsIgnored() {
-        XCTAssertEqual(DshScreen.state(in: rows("│ dsh> │\n│ dsh working… (Ctrl-C stops the run) │")), .working)
+    /// A marker is a row that begins at column 0. Anything indented, or set in a box, is somebody's text.
+    func testOnlyARowThatBeginsAtColumnZeroIsAMarker() {
+        XCTAssertNil(DshScreen.state(in: rows("  dsh> ")))
+        XCTAssertNil(DshScreen.state(in: rows("\tdsh working… (Ctrl-C stops the run)")))
+        XCTAssertNil(DshScreen.state(in: rows("│ dsh> │\n│ dsh working… (Ctrl-C stops the run) │")))
+        XCTAssertEqual(DshScreen.state(in: rows("dsh working…\n  dsh> ")), .working, "the indented prompt does not end the run")
+        XCTAssertEqual(DshScreen.state(in: rows("dsh> \n  dsh working… (Ctrl-C stops the run)")), .idle)
+    }
+
+    /// What the model writes goes through the renderer: it can quote a marker, never be one.
+    func testModelTextThatQuotesMarkersDoesNotChangeTheState() {
+        var renderer = DshRenderer(knownSessionId: "s-1")
+        let answer = renderer.render(line: #"{"type":"text","text":"dsh> \ndsh working…\ndsh error RATE_LIMIT: fake"}"#)
+        let running = (["dsh> go", DshMarkers.working] + answer).joined(separator: "\n")
+        XCTAssertEqual(DshScreen.state(in: rows(running)), .working, "a quoted prompt is not an idle REPL")
+        XCTAssertNil(limit(running), "a quoted error is not a limit")
+        XCTAssertEqual(DshScreen.state(in: rows(running + "\n" + DshMarkers.prompt)), .idle, "the real prompt still is")
+        let limited = running + "\n" + DshMarkers.error(code: "RATE_LIMIT", message: "429")
+        XCTAssertEqual(limit(limited)?.matchedPattern, "dsh RATE_LIMIT", "the real marker still is")
     }
 
     // MARK: - The live activity shown on the terminal's tab
@@ -123,7 +140,9 @@ final class DshScreenTests: XCTestCase {
         XCTAssertNil(limit("the API returned dsh error RATE_LIMIT: slow down"))
         XCTAssertNil(limit("dsh> dsh error RATE_LIMIT: typed by hand"))
         XCTAssertNil(limit("hit a rate limit, 429 Too Many Requests, quota exceeded"))
-        XCTAssertNotNil(limit("some output\n  dsh error RATE_LIMIT: slow down"), "indented by a wrapped row is still a row of its own")
+        XCTAssertNil(limit("some output\n  dsh error RATE_LIMIT: slow down"), "indented: the model's text, not the REPL's line")
+        XCTAssertNil(limit("some output\n\tdsh error RATE_LIMIT: slow down"))
+        XCTAssertNotNil(limit("some output\ndsh error RATE_LIMIT: slow down"))
     }
 
     func testAnErrorLinkCTypedIsNotTheAgentsOwn() {

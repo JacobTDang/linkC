@@ -51,7 +51,7 @@ dsh 0.2.2-rc.5 is installed (`npm i -g @deepseek-ai/dsh`, `/opt/homebrew/bin/dsh
   - It prints a prompt line, reads a line (bracketed paste included, so linkC's paste-and-submit delivery works), and runs `dsh --profile headless --patch <linkC overlay> --json --session-id <id> -` with the text on stdin.
   - It renders the events as plain text: the answer text, one short line per step (`· step 2`), and a usage line at the end of a turn.
   - Then it prints the prompt again. The first run has no `--session-id`; the id from its `session` event is kept for every later run.
-  - Fixed, documented markers for linkC's screen reader: the idle prompt, a working line while a run is live, and `dsh error <CODE>: <message>` on an error.
+  - Fixed, documented markers for linkC's screen reader: the idle prompt, a working line while a run is live, and `dsh error <CODE>: <message>` on an error. A marker begins at column 0 and every screen and limit rule anchors there; the renderer indents the model's text, the tool lines and the step lines by two spaces and strips control characters from them, so model output cannot fake a marker.
   - `linkc dsh --resume <session-id>` continues a session. `linkc dsh --model <id>` picks the overlay's model. `linkc dsh --prompt <text>` runs a first task right away, for delegated workers.
   - Ctrl-C while a run is live stops that run (SIGINT to the child), not the REPL. Ctrl-D at the prompt exits.
 - **State** comes from those markers (`LimitDetector`/screen rules, as for the other agents). Working while a run is live, idle at the prompt, a limit when the error is a rate limit or quota.

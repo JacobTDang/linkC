@@ -135,7 +135,7 @@ final class DshREPLTests: XCTestCase {
         XCTAssertEqual(file("stdin-2"), "and again")
 
         XCTAssertTrue(output.all.contains(
-            "dsh working… (Ctrl-C stops the run)\ndsh session \(firstSession)\npong\n· tokens 8985 in, 2 out\ndsh> "), output.all)
+            "dsh working… (Ctrl-C stops the run)\ndsh session \(firstSession)\n  pong\n· tokens 8985 in, 2 out\ndsh> "), output.all)
         XCTAssertEqual(output.all.components(separatedBy: "dsh session \(firstSession)").count, 2, "the session is announced once")
         XCTAssertTrue(output.all.contains(#"{"name": "read", "arguments": {"file_path": "a.txt"}}"#))
         XCTAssertTrue(output.all.hasPrefix("dsh · nvidia/nemotron-3.5-super-vl:free · Ctrl-D exits\ndsh> "), output.all)

@@ -349,7 +349,8 @@ and a token count. Ctrl-C stops the run that is live and returns to the prompt; 
 Pasting works, so a delegated task or the prompt bar's opening prompt arrives as one message.
 Continue and restore reopen the session with `--resume`.
 
-linkC reads the screen by the chat's fixed lines:
+linkC reads the screen by the chat's fixed lines. A marker begins at column 0; the answer, the tool
+lines and the step lines are printed two spaces in, so nothing the model writes can pass for one:
 
 | Line | Meaning |
 |---|---|
