@@ -208,7 +208,7 @@ final class AppModel {
     private(set) var codexUsage: AgentUsage?
     /// agy's, dsh's and OpenCode's usage, each asked of the agent itself (`refreshUsage`). An agent not yet
     /// asked, or turned off, has no entry.
-    private(set) var askedUsage: [AgentKind: AgentUsage] = [:]
+    private(set) var askedUsage = AskedUsage()
     /// The sidebar's non-observable inputs, published by `sampleSidebar()` only when they change.
     let sidebarSignal = SidebarSignalFeed()
     /// The repo of each known project folder, for the inspector's repo list. Filled by the
@@ -516,25 +516,27 @@ final class AppModel {
         }
     }
 
-    /// The agents `refreshUsage` is waiting on, so a slow answer is not asked for again while it is out.
-    private var askedUsageInFlight: Set<AgentKind> = []
-
     /// Ask an agent how much it has left, off the main actor, and keep the answer in `askedUsage`. An agent
-    /// that is turned off is not asked, and loses any reading it had.
+    /// that is turned off is not asked, and an answer that lands after it was turned off is dropped.
     private func refreshUsage(of agent: AgentKind, read: @escaping @Sendable () async -> AgentUsage) {
-        guard preferences.agentModels.isEnabled(agent) else {
-            askedUsage[agent] = nil
-            return
-        }
-        guard !askedUsageInFlight.contains(agent) else { return }
-        askedUsageInFlight.insert(agent)
+        guard askedUsage.startAsking(agent, isEnabled: preferences.agentModels.isEnabled(agent)) else { return }
         Task.detached(priority: .utility) { [weak self] in
             let usage = await read()
             await MainActor.run {
-                self?.askedUsage[agent] = usage
-                self?.askedUsageInFlight.remove(agent)
+                guard let self else { return }
+                self.askedUsage.answered(agent, with: usage, isEnabled: self.preferences.agentModels.isEnabled(agent))
             }
         }
+    }
+
+    /// `agent` was turned on or off in Settings. Turned off, an agent that is asked for its usage loses its reading
+    /// at once; turned on, it is asked right away rather than at the next five-minute poll.
+    func agentSwitched(_ agent: AgentKind) {
+        let isEnabled = preferences.agentModels.isEnabled(agent)
+        askedUsage.switched(agent, isEnabled: isEnabled)
+        guard isEnabled, let refresh = PanelRefresh.askingUsage(of: agent) else { return }
+        refreshSchedule.recordRun(refresh, at: Date())
+        runRefreshes([refresh])
     }
 
     /// Runs a reader that waits on a process on a dispatch thread: a wait of up to ten seconds would
