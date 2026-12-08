@@ -33,7 +33,7 @@ struct ProjectTabStrip: View {
                                 isSelected: tab.id == selected,
                                 windowActions: windowActions(for: tab),
                                 onSelect: { model.select(tab) },
-                                onClose: tab.kind == .board ? nil : { requestClose(tab) })
+                                onClose: tab.kind == .board || tab.kind == .mod ? nil : { requestClose(tab) })
                     }
                     Menu {
                         ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
@@ -109,7 +109,7 @@ struct ProjectTabStrip: View {
         case .split:
             guard let project = model.currentProject else { return nil }
             item = .split(ProjectTabs.standardized(project))
-        case .board, .app:
+        case .board, .app, .mod:
             return nil
         }
         return TabChip.WindowActions(
@@ -255,7 +255,7 @@ private struct TabChip: View {
             }
         case .split:
             item.setString(tab.id, forType: Self.splitTabType)
-        case .board, .app:
+        case .board, .app, .mod:
             preconditionFailure("Only a session, terminal or Split chip drags.")
         }
         return item
@@ -296,7 +296,8 @@ private struct TabRowHeader: View {
     let model: AppModel
 
     var body: some View {
-        if model.boardProject == nil, model.splitProject == nil, model.appTab == nil, let id = model.selectedId {
+        if model.boardProject == nil, model.splitProject == nil, model.appTab == nil, model.modTab == nil,
+           let id = model.selectedId {
             if let session = model.sessions.first(where: { $0.id == id }) {
                 let agents = model.visibleAgents(session.id)
                 SessionLineView(

@@ -361,7 +361,8 @@ still running. A tab that fails to start shows the reason and the app's last out
 ### Mods
 
 A linkC mod is a folder with a `mod.json` and an `index.ts` that adds to linkC. This is the first phase
-of the mod system: the runtime, with commands, events and storage. The tabs, panels and themes of the
+of the mod system: the runtime, with commands, events and storage, and the UI: tabs, inspector and sidebar
+sections and bottom-bar widgets, drawn from elements, and read-only file access. Agent data and themes of the
 [design](docs/superpowers/specs/2026-12-06-linkc-mods-design.md) come in later phases.
 
 - **Where they live.** User mods go in `~/Library/Application Support/linkC/mods/<name>/` and run
@@ -373,6 +374,25 @@ of the mod system: the runtime, with commands, events and storage. The tabs, pan
   `session.waiting`, `session.ended`, `limit.hit`, `limit.cleared` and `project.selected`, and
   `$.command.add` adds a command to the prompt bar (type `>` in it) with an optional shortcut. A
   permission in `mod.json` gates each of them.
+- **Surfaces.** A mod draws with `$.tab.add(id, title, render)` (a tab beside "board"; permission `tab`),
+  `$.inspector.section(id, title, render)` (below the built-in inspector sections; `inspector`),
+  `$.sidebar.section(id, title, render)` (under the selected project's rows; `sidebar`) and
+  `$.bar.widget(id, render)` (one line in the bottom bar, left of the working count; `bar`). A user mod
+  shows for every project, a repo mod only while its own project is selected. `render` is a pure
+  function that returns an array of elements; linkC calls it when the mod loads, and again after
+  `$.ui.refresh()` or a `$.store.set`. There is no polling, and a render may not call either of them.
+- **Elements.** `$.ui.Text`, `Meter`, `List`, `Image`, `Markdown`, `Row`, `Column`, `Button` and `Divider`
+  each take an object of the fields in the design (`$.ui.Meter({ label: "run", value: 0.4 })`; a `Button`
+  and a list item take `onClick`). linkC draws them in its own monospace style: there is no field for a
+  font, a frame or a size, and a field an element does not have is an error. A render that returns
+  anything else, a bad field, a meter outside 0 to 1, more than 1000 elements or a tree nested more than
+  12 deep turns the mod off. A builder reports a mistake at the line that made it; a bottom-bar widget may
+  hold only `Text`, `Meter`, `Button` and `Row` of those. An `Image` path is held to the same scope as
+  `$.fs`.
+- **Files.** `$.fs.read(path)`, `$.fs.list(path)` and `$.fs.watch(path, fn)` need `fs:read`. A repo mod
+  sees only its own project and a user mod only its own folder; a path that leaves it by `..`, an
+  absolute path or a link is an error, not an empty answer. A read is at most 2 MB of UTF-8 text.
+  `$.fs.list` returns `{ name, isDirectory, size }` for each entry, and `$.fs.watch` watches a folder.
 - **TypeScript.** Types are stripped on load. A mod can import only relative `.ts` files inside its own
   folder; a link in the folder that leads out of it is refused for every file, `mod.json` and `index.ts`
   included. A mod's `version` must look like `1.2.3`.

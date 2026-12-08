@@ -31,7 +31,7 @@ struct PanelView: View {
                             if columns.stacked {
                                 // One column at a time: a session, screen or tab replaces the tree, with «.
                                 if model.selectedId != nil || model.activeScreen != nil || model.boardProject != nil
-                                    || model.appTab != nil {
+                                    || model.appTab != nil || model.modTab != nil {
                                     RightPane(model: model, showsBack: true, showsExpandLeft: false)
                                 } else {
                                     Sidebar(model: model, isSplit: false)
@@ -119,7 +119,7 @@ private struct RightPane: View {
                     ProjectTabStrip(model: model, onBack: showsBack ? { model.goBack() } : nil,
                                     onExpandLeft: showsExpandLeft ? { model.preferences.leftColumnCollapsed = false } : nil)
                     if let id = model.selectedId, let session = model.sessions.first(where: { $0.id == id }),
-                       model.boardProject == nil, model.splitProject == nil, model.appTab == nil,
+                       model.boardProject == nil, model.splitProject == nil, model.appTab == nil, model.modTab == nil,
                        let collisions = model.swarm(for: session.cwd)?.collisions, !collisions.isEmpty {
                         CollisionBanner(collisions: collisions)
                     }
@@ -137,6 +137,9 @@ private struct RightPane: View {
                         } else if let app = model.appTab {
                             AppTabPane(model: model, app: app)
                                 .id(app.id)
+                        } else if let tab = model.modTab {
+                            ModTabPane(model: model, tab: tab)
+                                .id(tab.id)
                         } else {
                             TerminalPane(model: model)
                         }

@@ -7,6 +7,8 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
         case agent(AgentKind)
         case terminal
         case app
+        /// A tab a mod added with `$.tab.add`.
+        case mod
         case split
     }
 
@@ -57,7 +59,17 @@ public enum ProjectTabs {
         "app:" + standardized(project) + "#" + standardized(folder)
     }
 
-    /// The Board, then the Split when `split` holds two or more live terminals, then the project's agent sessions, then its terminals, then its open apps — each in the order they were opened. `titles` holds live
+    /// A mod tab's id: the surface's own id, which names the mod and the tab.
+    public static func modTabID(surfaceID: String) -> String {
+        "mod:" + surfaceID
+    }
+
+    /// The surface id a mod tab's id was made from; nil for any other tab.
+    public static func modSurfaceID(fromTab id: String) -> String? {
+        id.hasPrefix("mod:") ? String(id.dropFirst("mod:".count)) : nil
+    }
+
+    /// The Board, then the Split when `split` holds two or more live terminals, then the project's agent sessions, then its terminals, then its open apps, then the tabs mods added — each in the order they were opened. `titles` holds live
     /// session titles, which win over the stored ones. `subagents` is how many a session runs now.
     ///
     /// - Precondition: Each `Session.cwd` is canonicalized upon creation (`Session.init`), so comparing
@@ -65,7 +77,8 @@ public enum ProjectTabs {
     ///   session whose terminal was filed under another project is that project's tab.
     public static func tabs(
         project path: String, sessions: [Session], shells: [ShellRow], filed: [String: String] = [:], titles: [String: String],
-        openApps: [OpenApp] = [], split: ProjectSplit? = nil, subagents: (Session) -> Int = { _ in 0 }
+        openApps: [OpenApp] = [], modTabs: [(id: String, title: String)] = [], split: ProjectSplit? = nil,
+        subagents: (Session) -> Int = { _ in 0 }
     ) -> [ProjectTab] {
         let folder = standardized(path)
         var tabs = [ProjectTab(id: boardID(canonical: folder), kind: .board, title: "Board", isWorking: false)]
@@ -84,6 +97,9 @@ public enum ProjectTabs {
         for app in openApps {
             tabs.append(ProjectTab(id: appTabID(project: folder, folder: app.folder), kind: .app, title: app.name, isWorking: false))
         }
+        for tab in modTabs {
+            tabs.append(ProjectTab(id: tab.id, kind: .mod, title: tab.title, isWorking: false))
+        }
         if let split, split.isActive(liveIDs: Set(terminalIDs(tabs))) {
             tabs.insert(ProjectTab(id: splitID(canonical: folder), kind: .split, title: "Split", isWorking: false), at: 1)
         }
@@ -96,7 +112,7 @@ public enum ProjectTabs {
         tabs.compactMap { tab in
             switch tab.kind {
             case .agent, .terminal: return tab.id
-            case .board, .app, .split: return nil
+            case .board, .app, .mod, .split: return nil
             }
         }
     }

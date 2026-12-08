@@ -8,7 +8,7 @@ extension AppModel {
     /// is showing a terminal.
     var dictationTargetId: String? {
         if let id = keyWindowSessionId { return id }
-        guard boardProject == nil, appTab == nil, readingAgent == nil else { return nil }
+        guard boardProject == nil, appTab == nil, modTab == nil, readingAgent == nil else { return nil }
         return onScreenSessionId
     }
 
