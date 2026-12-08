@@ -1,7 +1,7 @@
 import SwiftUI
 import LinkCKit
 
-/// Compact micro-badge showing the active AI CLI agent (CLAUDE, AGY, CURSOR, CODEX, GROK, OPENCODE, CRUSH, SHELL).
+/// Compact micro-badge showing the active AI CLI agent (CLAUDE, AGY, CURSOR, CODEX, GROK, OPENCODE, CRUSH, DEEPSEEK, SHELL).
 struct AgentPill: View {
     let agent: AgentKind
     var isSelected: Bool = false

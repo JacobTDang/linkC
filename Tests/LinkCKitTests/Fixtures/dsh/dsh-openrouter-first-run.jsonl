@@ -1,0 +1,7 @@
+{"type":"session","sessionId":"session-d1575d28-b700-4d73-ab68-d087fd02b2c0","cwd":"/tmp/dsh-work"}
+{"type":"status","phase":"turn_start","turn":1}
+{"type":"status","phase":"step_start","turn":1,"step":1}
+{"type":"text","text":"pong"}
+{"type":"status","phase":"step_end","turn":1,"step":1,"usage":{"inputTokens":11281,"outputTokens":3,"totalTokens":11284}}
+{"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-d1575d28-b700-4d73-ab68-d087fd02b2c0","reason":{"kind":"completed"},"text":"pong"}

@@ -40,7 +40,7 @@ public enum AgentEffortSupport: Sendable, Equatable {
         case .opencode, .kilo:
             return .unsupported(
                 reason: "not supported by \(agent.displayName) — the TUI has no effort flag")
-        case .freebuff, .shell:
+        case .freebuff, .dsh, .shell:
             return .unsupported(reason: "not supported by \(agent.displayName)")
         }
     }

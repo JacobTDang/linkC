@@ -126,6 +126,8 @@ public enum TerminalPreview {
         }
         // Crush's footer, not its spinner (gone while text streams), says a turn runs.
         if agent == .crush, let state = CrushScreen.state(in: rows) { return state == .working ? "Working" : nil }
+        // dsh's chat prints a fixed working line for the length of a run (DshMarkers).
+        if agent == .dsh, let state = DshScreen.state(in: rows) { return state == .working ? "Working" : nil }
         if agent == .freebuff { return FreebuffScreen.activity(in: rows) }
         if FreebuffScreen.looksLikeFreebuff(rows) { return nil }
         return genericLiveActivity(from: rows)

@@ -713,17 +713,17 @@ extension AppCoordinator {
             lastSpawnFailure = SpawnFailure(agent: task.toAgent, workspacePath: workspacePath, error: String(describing: error))
             NSLog("[linkC relay] dispatchTasks: task %@ could not spawn %@ — %@",
                   task.shortId, task.toAgent.displayName, String(describing: error))
-            // A Crush launch that throws is a refusal Jacob must act on (no OpenRouter key, a project
-            // crushrc or model override, an unreadable config): retrying it every pass changes nothing,
+            // A Crush or dsh launch that throws is a refusal Jacob must act on (no OpenRouter key, a project
+            // crushrc or model override, an unreadable config, dsh not installed): retrying it every pass changes nothing,
             // so the task fails now, whether or not it names a model, and its delegator and Jacob are
             // told what to fix. It is never left queued for the hour the queue would hold it.
-            if task.toAgent == .crush {
+            if task.toAgent == .crush || task.toAgent == .dsh {
                 let reason = String(describing: error)
                 do {
                     try inboxStore.failTaskAndNotify(
                         taskId: task.id, reason: reason, notifyBody: "failed — \(reason)", timeout: Self.relayLockTimeout)
                     logTaskEnded(task, as: "failed", reason: reason)
-                    notifications.post(title: Self.crushRefusalTitle, body: reason, project: workspacePath)
+                    notifications.post(title: Self.freeAgentRefusalTitle(for: task.toAgent), body: reason, project: workspacePath)
                 } catch {
                     if isRelayLockTimeout(error) { return true }
                     NSLog("[linkC relay] dispatchTasks: task %@ Crush refusal — %@", task.shortId, String(describing: error))
@@ -975,9 +975,9 @@ extension AppCoordinator {
                     lastSpawnFailure = SpawnFailure(agent: message.toAgent, workspacePath: workspacePath, error: String(describing: error))
                     NSLog("[linkC relay] dispatchMessages: message %@ could not spawn %@ — %@",
                           message.id, message.toAgent.displayName, String(describing: error))
-                    // A refused Crush launch does not mend by waiting: the brief fails, its sender is told
+                    // A refused Crush or dsh launch does not mend by waiting: the brief fails, its sender is told
                     // what to fix, and so is Jacob.
-                    if message.toAgent == .crush {
+                    if message.toAgent == .crush || message.toAgent == .dsh {
                         let reason = String(describing: error)
                         do {
                             try inboxStore.markMessageFailed(id: message.id, timeout: Self.relayLockTimeout)
@@ -986,8 +986,9 @@ extension AppCoordinator {
                             NSLog("[linkC relay] dispatchMessages: message %@ Crush refusal — %@", message.id, String(describing: error))
                             continue
                         }
-                        announceOpenCodeRefusal(reason, notice: reason, from: .crush, to: message.fromAgent,
-                                                taskId: message.taskId, inboxStore: inboxStore, title: Self.crushRefusalTitle)
+                        announceOpenCodeRefusal(reason, notice: reason, from: message.toAgent, to: message.fromAgent,
+                                                taskId: message.taskId, inboxStore: inboxStore,
+                                                title: Self.freeAgentRefusalTitle(for: message.toAgent))
                     }
                 }
                 continue
@@ -1147,11 +1148,13 @@ extension AppCoordinator {
     static let openCodeRefusalTitle = "linkC: OpenCode could not start"
     static let kiloRefusalTitle = "linkC: Kilo could not start"
     static let crushRefusalTitle = "linkC: Crush could not start"
+    static let dshRefusalTitle = "linkC: DeepSeek could not start"
 
     private static func freeAgentRefusalTitle(for agent: AgentKind) -> String {
         switch agent {
         case .kilo: return kiloRefusalTitle
         case .crush: return crushRefusalTitle
+        case .dsh: return dshRefusalTitle
         default: return openCodeRefusalTitle
         }
     }

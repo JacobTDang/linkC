@@ -146,6 +146,20 @@ public struct LimitDetector: Sendable {
                   regexPattern: "\\b(?:error\\s+too many requests|retry error: too many requests)\\b")
     ]
 
+    /// dsh's REPL prints `dsh error <CODE>: <message>` when a run ends in an error (`DshMarkers`). dsh's own
+    /// error codes (dsh-llm, classifyPiAiError) put an HTTP 429 or "rate limit" text under RATE_LIMIT, and
+    /// a spent quota under QUOTA or ACCOUNT_QUOTA; dsh already retries a rate limit five times before it
+    /// fails. No reset time is given, so a limit waits the default cooldown. Every other code (AUTH,
+    /// TIMEOUT, SERVER, ...) is an error, not a limit. The marker has to begin its row at column 0, with no
+    /// whitespace before it: the chat prints the model's own text indented, and a task typed at the prompt
+    /// follows `dsh> `, so neither is the REPL's error line.
+    private static let dshRules: [LimitRule] = ["RATE_LIMIT", "QUOTA", "ACCOUNT_QUOTA"].map { code in
+        LimitRule(
+            canonicalPattern: "dsh \(code)",
+            regexPattern: "^dsh error \(code):",
+            options: [.anchorsMatchLines])
+    }
+
     private static func rules(for agent: AgentKind) -> [LimitRule] {
         switch agent {
         case .claude: return claudeRules
@@ -157,6 +171,7 @@ public struct LimitDetector: Sendable {
         case .freebuff: return freebuffRules
         case .kilo: return kiloRules
         case .crush: return crushRules
+        case .dsh: return dshRules
         case .shell: return []
         }
     }

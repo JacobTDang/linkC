@@ -4,10 +4,10 @@ import Foundation
 /// restorable session, or drop it. Pure — every input is a value — so each rule is tested without launching
 /// anything.
 ///
-/// Two sessions must never land on one conversation. A Claude or OpenCode entry with an id reopens
-/// exactly that conversation. An OpenCode entry without one continues the folder's newest
-/// conversation that no session has open, and a Kilo or Crush entry opens a new one, so every one of
-/// those comes back. Every other entry can only continue its folder's newest conversation for its
+/// Two sessions must never land on one conversation. A Claude, OpenCode or dsh entry with an id
+/// reopens exactly that conversation. An OpenCode entry without one continues the folder's newest
+/// conversation that no session has open, and a Kilo, Crush or dsh entry opens a new one, so every
+/// one of those comes back. Every other entry can only continue its folder's newest conversation for its
 /// agent, so at most one per folder and agent may. Whenever entries compete, the user's own session
 /// wins over a worker; among the user's (or, with none, among workers) the last in manifest order
 /// wins, since it was launched most recently.
@@ -85,7 +85,7 @@ public struct RelaunchPlan: Equatable, Sendable {
     }
 
     /// The agents whose conversation linkC reopens by its id.
-    static let reopensById: Set<AgentKind> = [.claude, .opencode]
+    static let reopensById: Set<AgentKind> = [.claude, .opencode, .dsh]
 
     /// The conversation `entry` reopens when it comes back as `agent`: its recorded id, for Claude
     /// and OpenCode. Nil when it has none, or comes back as another agent, to whom the id means nothing.
@@ -102,7 +102,7 @@ public struct RelaunchPlan: Equatable, Sendable {
         if let id = conversationToReopen(entry, as: entry.agentKind) {
             return "id|\(entry.agentKind.rawValue)|\(id)"
         }
-        if entry.agentKind == .opencode || entry.agentKind == .kilo || entry.agentKind == .crush {
+        if entry.agentKind == .opencode || entry.agentKind == .kilo || entry.agentKind == .crush || entry.agentKind == .dsh {
             return "new|\(entry.linkcId)"
         }
         return "continue|\(folder(entry))|\(entry.agentKind.rawValue)"

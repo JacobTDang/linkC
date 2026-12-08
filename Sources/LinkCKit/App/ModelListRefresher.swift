@@ -274,7 +274,7 @@ enum ModelListCommands {
             return try await capture(agent: .kilo, args: MCPServer.kiloModelsArguments)
         case .crush:
             return try await capture(agent: .crush, args: ["models"])
-        case .claude, .codex, .freebuff, .shell:
+        case .claude, .codex, .freebuff, .dsh, .shell:
             throw LinkCError.process("\(agent.rawValue) has no model listing command")
         }
     }

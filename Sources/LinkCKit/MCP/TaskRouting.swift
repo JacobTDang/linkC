@@ -28,6 +28,9 @@ struct RouteContext: Sendable {
     /// Why each agent's model for `tier` cannot take the task, as the free-model rules and the cached
     /// lists judge it.
     let refusals: [AgentKind: String]
+    /// The agent that takes the task whenever it can (`Router.route`): set by a caller that prefers one, and only
+    /// below the deep tier.
+    var preferred: AgentKind?
 
     /// The agents the prompt could go to, in installed order.
     func eligible(settings: AgentModelSettings) -> [AgentKind] {
@@ -59,9 +62,11 @@ struct RoutedTask: Sendable {
 enum TaskRouting {
     /// Reads everything routing `prompt` needs except an agent's own model listing: the installed agents,
     /// their live limits and usage, the agents open in the folder, and each tier model checked against the
-    /// free-model rules and the cached lists. Runs no agent CLI.
+    /// free-model rules and the cached lists. Runs no agent CLI. `preferring` is an agent that takes the
+    /// light and standard tasks whenever it can; deep tasks route as ever.
     static func gather(
-        prompt: String, settings: AgentModelSettings, sources: TierModelSources, inputs: RouteInputs
+        prompt: String, settings: AgentModelSettings, sources: TierModelSources, inputs: RouteInputs,
+        preferring: AgentKind? = nil
     ) throws -> RouteContext {
         let present = AgentKind.peers.filter { inputs.isInstalled($0) }
         guard !present.isEmpty else {
@@ -94,7 +99,7 @@ enum TaskRouting {
         let open = inputs.agentsOpen()
         return RouteContext(
             installed: installed, limits: limits, usageTight: tight, activeInFolder: open.agents,
-            openProblem: open.problem, tier: tier, refusals: refusals)
+            openProblem: open.problem, tier: tier, refusals: refusals, preferred: tier == .deep ? nil : preferring)
     }
 
     /// Picks an agent, tier and effort from `context`. `only` is an agent the user picked by hand: it is
@@ -119,7 +124,8 @@ enum TaskRouting {
         func route() throws -> RouterDecision {
             try Router.route(
                 prompt: prompt, installed: context.installed, settings: settings, limits: context.limits,
-                usageTight: context.usageTight, activeInFolder: context.activeInFolder, refusals: refusals)
+                usageTight: context.usageTight, activeInFolder: context.activeInFolder, refusals: refusals,
+                preferring: context.preferred)
         }
         var decision = try route()
         var listingRefusals: [AgentKind: String] = [:]

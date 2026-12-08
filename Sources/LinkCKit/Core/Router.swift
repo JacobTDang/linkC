@@ -130,8 +130,11 @@ public enum Router {
     }
 
     /// Picks an agent, tier and effort. `activeInFolder` holds the agents with a session already
-    /// open in the folder (the caller's own excluded): a tie goes to one of them. Throws, naming
-    /// why each agent was skipped, when no installed agent can take the work.
+    /// open in the folder (the caller's own excluded): a tie goes to one of them. `preferring` names an
+    /// agent that takes the task whenever it can, ahead of the installed order and of that tie: the
+    /// prompt bar's dsh. It is passed over like any other agent when it is limited, refused or cannot
+    /// browse for web research. Throws, naming why each agent was skipped, when no installed agent can
+    /// take the work.
     public static func route(
         prompt: String,
         installed: [AgentKind],
@@ -139,7 +142,8 @@ public enum Router {
         limits: [RouterLimit],
         usageTight: Set<AgentKind>,
         activeInFolder: Set<AgentKind>,
-        refusals: [AgentKind: String] = [:]
+        refusals: [AgentKind: String] = [:],
+        preferring: AgentKind? = nil
     ) throws -> RouterDecision {
         let kind = classify(prompt)
         let tier = tier(for: kind, prompt: prompt)
@@ -160,9 +164,11 @@ public enum Router {
         // Usage headroom first; when every agent in the pool is tight, they all stay in.
         let withHeadroom = pool.filter { !usageTight.contains($0) }
         let picks = withHeadroom.isEmpty ? pool : withHeadroom
-        // A tie goes to an agent already open in the folder, else to the first in `installed` order.
-        let active = picks.first(where: activeInFolder.contains)
-        let chosen = active ?? picks[0]
+        // A preferred agent that can take the task takes it. Otherwise a tie goes to an agent already open
+        // in the folder, else to the first in `installed` order.
+        let preferred = preferring.flatMap { picks.contains($0) ? $0 : nil }
+        let active = preferred == nil ? picks.first(where: activeInFolder.contains) : nil
+        let chosen = preferred ?? active ?? picks[0]
 
         let label: String, qualifier: String?
         switch kind {

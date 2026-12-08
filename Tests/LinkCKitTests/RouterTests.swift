@@ -12,7 +12,8 @@ final class RouterTests: XCTestCase {
         usage: [AgentKind: Double] = [:],
         active: Set<AgentKind> = [],
         settings: AgentModelSettings? = nil,
-        refusals: [AgentKind: String] = [:]
+        refusals: [AgentKind: String] = [:],
+        preferring: AgentKind? = nil
     ) throws -> RouterDecision {
         try Router.route(
             prompt: prompt,
@@ -21,8 +22,46 @@ final class RouterTests: XCTestCase {
             limits: limited,
             usageTight: Set(usage.filter { $0.value >= 80 }.map(\.key)),
             activeInFolder: active,
-            refusals: refusals
+            refusals: refusals,
+            preferring: preferring
         )
+    }
+
+    // MARK: - A preferred agent (the prompt bar's dsh)
+
+    private let implement = "Implement the login form and add unit tests"
+
+    /// The preferred agent comes first: ahead of the installed order, and ahead of an agent already open in the
+    /// folder, which would win a plain tie.
+    func testAPreferredAgentTakesTheTaskAheadOfTheOrderAndTheFolderTieBreak() throws {
+        let installed: [AgentKind] = [.claude, .codex, .dsh]
+        XCTAssertEqual(try route(implement, installed: installed, active: [.codex]).agent, .codex, "as today")
+        let decision = try route(implement, installed: installed, active: [.codex], preferring: .dsh)
+        XCTAssertEqual(decision.agent, .dsh)
+        XCTAssertEqual(decision.tier, .standard)
+        XCTAssertEqual(decision.reason, "implementation → dsh standard")
+        XCTAssertEqual(decision.notes, [])
+    }
+
+    func testAPreferredAgentThatIsLimitedRefusedOrNotInstalledIsSkipped() throws {
+        let installed: [AgentKind] = [.claude, .dsh]
+        let limited = try route(implement, installed: installed, limited: [RouterLimit(agent: .dsh, pool: nil)], preferring: .dsh)
+        XCTAssertEqual(limited.agent, .claude)
+        XCTAssertEqual(limited.summary, "implementation")
+        XCTAssertEqual(limited.notes, [], "routing goes on as it does without a preference")
+        XCTAssertEqual(try route(implement, installed: installed, refusals: [.dsh: "not free"], preferring: .dsh).agent, .claude)
+        XCTAssertEqual(try route(implement, installed: [.claude, .codex], preferring: .dsh).agent, .claude)
+        var noModel = settings
+        noModel.setModel("", for: .dsh, tier: .standard)
+        XCTAssertEqual(try route(implement, installed: installed, settings: noModel, preferring: .dsh).agent, .claude)
+    }
+
+    /// Research that needs a browser still goes to a browse-capable agent: the preference picks among
+    /// the agents that can take the task, it does not widen them.
+    func testAPreferredAgentDoesNotTakeWebResearchFromABrowseCapableAgent() throws {
+        let installed: [AgentKind] = [.claude, .agy, .dsh]
+        XCTAssertEqual(try route("Do some web research on Swift concurrency", installed: installed, preferring: .dsh).agent, .agy)
+        XCTAssertEqual(try route("Do some web research on Swift concurrency", installed: [.claude, .dsh], preferring: .dsh).agent, .dsh)
     }
 
     func testTrivialEditKeywordsPickLight() throws {

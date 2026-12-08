@@ -44,7 +44,7 @@ public struct UsageRow: Equatable, Sendable, Identifiable {
 /// input is a value, and `now` is injected, so every rule below is tested without a clock.
 public enum UsageRows {
     /// Fixed, so the section never reshuffles as numbers change.
-    public static let order: [AgentKind] = [.claude, .codex, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .agy]
+    public static let order: [AgentKind] = [.claude, .codex, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .dsh, .agy]
 
     /// Each enabled agent's row, by the first rule that fits: a cap linkC watched, then a reading's
     /// windows, then a failed read. An agent that matches none has no row, so only agents with
@@ -70,7 +70,7 @@ public enum UsageRows {
             switch agent {
             case .claude: usage = claude
             case .codex: usage = codex
-            case .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .agy, .shell: usage = nil
+            case .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .dsh, .agy, .shell: usage = nil
             }
             guard let usage else { continue }
 

@@ -1,0 +1,7 @@
+{"type":"session","sessionId":"session-9206fe77-3688-4dcf-a6c5-7a67abfd6eae","cwd":"/tmp/dsh-work"}
+{"type":"status","phase":"turn_start","turn":2}
+{"type":"status","phase":"step_start","turn":2,"step":1}
+{"type":"text","text":"{\"name\": \"read\", \"arguments\": {\"file_path\": \"a.txt\"}}"}
+{"type":"status","phase":"step_end","turn":2,"step":1,"usage":{"inputTokens":9010,"outputTokens":18,"totalTokens":9028}}
+{"type":"status","phase":"turn_end","turn":2,"reason":{"kind":"completed"}}
+{"type":"final","sessionId":"session-9206fe77-3688-4dcf-a6c5-7a67abfd6eae","reason":{"kind":"completed"},"text":"{\"name\": \"read\", \"arguments\": {\"file_path\": \"a.txt\"}}"}

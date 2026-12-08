@@ -55,6 +55,7 @@ public struct TierModelChoices: Equatable, Sendable {
                 if agent == .opencode { return OpenCodeFreeModels.isFree($0.id) }
                 if agent == .kilo { return KiloFreeModels.isFree($0.id) }
                 if agent == .crush { return CrushFreeModels.isFree($0.id) }
+                if agent == .dsh { return DshFreeModels.isFree($0.id) }
                 return true
             }
         let ids = available.map(\.id)
@@ -96,6 +97,8 @@ public struct TierModelChoices: Equatable, Sendable {
             return KiloFreeModels.isFree(trimmed) ? nil : "\(trimmed) is not a free Kilo model"
         case .crush:
             return CrushFreeModels.isFree(trimmed) ? nil : "\(trimmed) is not a free Crush model"
+        case .dsh:
+            return DshFreeModels.isFree(trimmed) ? nil : "\(trimmed) is not a free DeepSeek model"
         default:
             return nil
         }

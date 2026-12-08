@@ -169,8 +169,8 @@ final class AgentDescriptorTests: XCTestCase {
     }
 
     func testPeersAreEveryAgentButAShell() {
-        XCTAssertEqual(AgentKind.peers, [.claude, .agy, .cursor, .codex, .grok, .opencode, .freebuff, .kilo, .crush])
-        XCTAssertEqual(AgentKind.peerList, "claude, agy, cursor, codex, grok, opencode, freebuff, kilo, crush")
+        XCTAssertEqual(AgentKind.peers, [.claude, .agy, .cursor, .codex, .grok, .opencode, .freebuff, .kilo, .crush, .dsh])
+        XCTAssertEqual(AgentKind.peerList, "claude, agy, cursor, codex, grok, opencode, freebuff, kilo, crush, dsh")
     }
 
     /// OpenCode runs its own binary, on a private server of its own, with every permission approved. It never gets `--continue`:

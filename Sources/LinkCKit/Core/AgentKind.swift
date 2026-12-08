@@ -11,6 +11,7 @@ public enum AgentKind: String, Sendable, CaseIterable, Codable {
     case freebuff
     case kilo
     case crush
+    case dsh
     case shell
 
     /// Concise uppercase badge text for pills and cards.
@@ -25,6 +26,7 @@ public enum AgentKind: String, Sendable, CaseIterable, Codable {
         case .freebuff: return "FREEBUFF"
         case .kilo: return "KILO"
         case .crush: return "CRUSH"
+        case .dsh: return "DEEPSEEK"
         case .shell: return "SHELL"
         }
     }
@@ -41,6 +43,7 @@ public enum AgentKind: String, Sendable, CaseIterable, Codable {
         case .freebuff: return "#FBF0DF"  // warm cream used by Freebuff's own UI
         case .kilo: return "#617A91"      // kilo.ai UI accent
         case .crush: return "#6B50FF"     // Charple, the primary of Crush's own theme
+        case .dsh: return "#4D6BFE"       // DeepSeek blue
         case .shell: return "#8E8E93"     // neutral grey
         }
     }
@@ -57,6 +60,7 @@ public enum AgentKind: String, Sendable, CaseIterable, Codable {
         case .freebuff: return "Freebuff"
         case .kilo: return "Kilo"
         case .crush: return "Crush"
+        case .dsh: return "DeepSeek"
         case .shell: return "Terminal (zsh)"
         }
     }
@@ -73,6 +77,7 @@ public enum AgentKind: String, Sendable, CaseIterable, Codable {
         case .freebuff: return "Freebuff"
         case .kilo: return "Kilo"
         case .crush: return "Crush"
+        case .dsh: return "DeepSeek"
         case .shell: return "Terminal"
         }
     }
@@ -84,14 +89,15 @@ public enum AgentKind: String, Sendable, CaseIterable, Codable {
     /// Every agent that can take a task: all but a plain shell, in declaration order.
     public static var peers: [AgentKind] { allCases.filter { $0 != .shell } }
 
-    /// `peers` as text, for tool descriptions and errors: "claude, agy, cursor, codex, grok, opencode, crush".
+    /// `peers` as text, for tool descriptions and errors: "claude, agy, cursor, codex, grok, opencode, crush, dsh".
     public static var peerList: String { peers.map(\.rawValue).joined(separator: ", ") }
 
     /// Agents every launch names a model for, a tier or not, because their CLI's own default is not
     /// theirs: Grok's Cursor defaults to Auto, OpenCode and Kilo run a session whose model they do
     /// not know on whatever they pick, which may not be free, and Crush runs the user's own large
-    /// model, which may be a paid one.
-    public static let alwaysNamesModel: Set<AgentKind> = [.grok, .opencode, .kilo, .crush]
+    /// model, which may be a paid one. dsh's REPL takes its model as a flag, so every launch names the
+    /// tier's free one.
+    public static let alwaysNamesModel: Set<AgentKind> = [.grok, .opencode, .kilo, .crush, .dsh]
 
     public var isLongTaskOnly: Bool { self == .freebuff }
 }
@@ -237,6 +243,24 @@ public struct AgentDescriptor: Sendable {
                 continueArgs: [],
                 resumeArgs: []
             )
+        case .dsh:
+            // dsh has no terminal UI of its own: the terminal runs linkC's REPL, `linkc-cli dsh`
+            // (`DshCommand`), which runs `dsh` once per message. The REPL is the bundled CLI, linked
+            // into `~/.local/bin` as `linkc` (`MCPRegistrar.defaultBinaryPath` finds `linkc-mcp` the
+            // same way); `resolveExecutable` also needs `dsh` itself on the PATH.
+            return AgentDescriptor(
+                kind: .dsh,
+                binaryName: "linkc-cli",
+                defaultCandidatePaths: [
+                    home.appendingPathComponent(".local/bin/linkc"),
+                    "/Applications/linkC.app/Contents/MacOS/linkc-cli"
+                ],
+                yoloFlags: ["dsh"],
+                // linkC reopens a dsh session by the id the REPL recorded (`--resume <id>`, added at
+                // launch); without one it starts a new session.
+                continueArgs: [],
+                resumeArgs: []
+            )
         case .shell:
             return AgentDescriptor(
                 kind: .shell,
@@ -353,12 +377,14 @@ public struct AgentDescriptor: Sendable {
         case .claude, .agy, .crush: return .terminalEnvironment
         case .codex: return .codexOverrides
         case .opencode, .kilo: return .inlineConfig
-        case .cursor, .grok, .freebuff, .shell: return nil
+        case .cursor, .grok, .freebuff, .dsh, .shell: return nil
         }
     }
 
     /// Resolve an absolute executable path on disk for the agent.
     public static func resolveExecutable(for kind: AgentKind, fileManager: FileManager = .default) -> String? {
+        // dsh runs through linkC's own CLI, which can do nothing without `dsh` itself.
+        if kind == .dsh, DshInstall.resolve(fileManager: fileManager) == nil { return nil }
         let desc = descriptor(for: kind)
         for path in desc.defaultCandidatePaths {
             if fileManager.isExecutableFile(atPath: path) {

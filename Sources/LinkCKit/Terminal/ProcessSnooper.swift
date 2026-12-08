@@ -29,6 +29,10 @@ public struct ProcessSnooper: Sendable {
             return .kilo
         case "crush":
             return .crush
+        case "dsh":
+            // The dsh REPL's own process is linkC's CLI, which other agents run too, so only
+            // the `dsh` binary itself names the agent.
+            return .dsh
         default:
             if trimmed.contains("/claude/versions/") {
                 return .claude
@@ -53,7 +57,19 @@ public struct ProcessSnooper: Sendable {
             if let agent = detectAgent(inPath: path) { return agent }
         }
         guard let buffer = procArgs2Buffer(for: pid) else { return nil }
-        return detectAgent(inPath: cString(in: buffer, startingAt: MemoryLayout<Int32>.size).value)
+        return detectAgent(
+            inPath: cString(in: buffer, startingAt: MemoryLayout<Int32>.size).value,
+            arguments: arguments(inBuffer: buffer) ?? [])
+    }
+
+    /// `detectAgent(inPath:)`, and for linkC's own CLI what it was asked to run: `linkc-cli dsh` is the
+    /// chat of a DeepSeek terminal, which lives as long as the session. The `dsh` of one run is a node
+    /// process that lives only for that run, so the agent a terminal runs is its parent.
+    static func detectAgent(inPath path: String, arguments: [String]) -> AgentKind? {
+        if let agent = detectAgent(inPath: path) { return agent }
+        guard ["linkc", "linkc-cli"].contains((path as NSString).lastPathComponent),
+              arguments.count > 1, arguments[1] == "dsh" else { return nil }
+        return .dsh
     }
 
     /// Queries the Darwin kernel for child processes of `ppid` and returns the first detected `AgentKind`.
@@ -280,7 +296,12 @@ public struct ProcessSnooper: Sendable {
     /// `pid`'s argv from its `KERN_PROCARGS2` buffer (see `parseProcArgs2` for the layout). Nil when
     /// there is no such process or the kernel refuses.
     public static func arguments(of pid: pid_t) -> [String]? {
-        guard let buffer = procArgs2Buffer(for: pid), buffer.count >= 4 else { return nil }
+        guard let buffer = procArgs2Buffer(for: pid) else { return nil }
+        return arguments(inBuffer: buffer)
+    }
+
+    static func arguments(inBuffer buffer: [UInt8]) -> [String]? {
+        guard buffer.count >= 4 else { return nil }
         let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
         var offset = 4
         (_, offset) = cString(in: buffer, startingAt: offset)

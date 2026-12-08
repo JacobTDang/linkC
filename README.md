@@ -1,7 +1,7 @@
 # linkC
 
 linkC is a macOS menu-bar app for running AI coding agents side by side. It runs Claude Code,
-Codex, Antigravity, Cursor Agent, Grok and OpenCode in one panel, shows at a glance which ones
+Codex, Antigravity, Cursor Agent, Grok, OpenCode and DeepSeek Harness in one panel, shows at a glance which ones
 are working and which need you, and lets them hand tasks and messages to each other.
 
 ![Four pixel mascots, one for each agent: Claude Code, Codex, Antigravity and Cursor. They go into the linkC panel. Claude gives a task to Antigravity. Codex reaches its usage limit, and its task moves to Cursor. Then the Board shows a card for an arrow](docs/images/linkc.gif)
@@ -9,7 +9,8 @@ are working and which need you, and lets them hand tasks and messages to each ot
 A few terms used throughout this README:
 
 - **Agent** — an AI coding CLI: Claude Code, Codex, Antigravity, Cursor Agent, Grok (which runs
-  through Cursor Agent), or OpenCode (on its free models).
+  through Cursor Agent), OpenCode (on its free models), or DeepSeek Harness (`dsh`, on OpenRouter's
+  free models).
 - **Session** — one agent running in a linkC terminal.
 - **Terminal** — a plain shell, for a dev server or anything else.
 - **Project** — the folder a session or terminal runs in.
@@ -84,7 +85,8 @@ Board, ⌘2–⌘9 for the rest). Open a plain terminal with **New terminal** in
 
 At the bottom of the center, the prompt bar opens with ⌘K and takes a task typed once. As you type,
 it shows the agent, model and effort the router picks for it, and why: the same router as
-`linkc_delegate_task` with no `to`. Tab moves the pick to the next agent that could take the task
+`linkc_delegate_task` with no `to`, except that for light and standard tasks the bar tries
+DeepSeek first (see [DeepSeek Harness](#deepseek-harness-dsh)). Tab moves the pick to the next agent that could take the task
 (Shift-Tab to the previous one), Enter opens your own session of it in the project with the task as
 its opening prompt, and Esc clears the bar; Esc on an empty bar closes it. If Enter finds the pick
 changed, as when OpenCode's or Kilo's own CLI turns its model down and another agent is free,
@@ -318,6 +320,50 @@ task that stalls: no start after 10 minutes, a question left unanswered for 5 mi
 screen change for 15 minutes. When one of those trips, linkC tells both you and the agent that
 handed off the task.
 
+### DeepSeek Harness (dsh)
+
+DeepSeek Harness is [dsh](https://www.npmjs.com/package/@deepseek-ai/dsh), DeepSeek's coding agent.
+linkC runs it on OpenRouter's free models: `nvidia/nemotron-3.5-super-vl:free` for the light and
+standard tiers, and no model for deep until you set one under **Settings > Models**. Only `:free`
+ids are accepted, wherever they are set.
+
+Set it up once: install dsh, then put your OpenRouter key in `~/.dsh/.env`.
+
+```sh
+npm i -g @deepseek-ai/dsh
+```
+
+```sh
+OPENROUTER_API_KEY=<your OpenRouter key>
+```
+
+linkC never edits `~/.dsh` and never holds the key: dsh reads `OPENROUTER_API_KEY` itself. Each
+run gets a temporary overlay (`dsh --patch`) that picks the free model and, in a linkC session,
+adds linkC's tools; the overlay is deleted when the session ends. Your own dsh setup is untouched.
+
+dsh ships no terminal interface, so a DeepSeek terminal runs a small chat that linkC provides,
+`linkc dsh [--resume <session id>] [--model <id>] [--prompt <text>]`. It runs
+`dsh --profile headless --json` once per message, with the message on standard input and the
+session carried on from one message to the next, and prints the answer, a line for each tool call
+and a token count. Ctrl-C stops the run that is live and returns to the prompt; Ctrl-D exits.
+Pasting works, so a delegated task or the prompt bar's opening prompt arrives as one message.
+Continue and restore reopen the session with `--resume`.
+
+linkC reads the screen by the chat's fixed lines. A marker begins at column 0; the answer, the tool
+lines and the step lines are printed two spaces in, so nothing the model writes can pass for one:
+
+| Line | Meaning |
+|---|---|
+| `dsh> ` | The chat is idle and waiting for a message. |
+| `dsh working… (Ctrl-C stops the run)` | A run is live, until the next `dsh> `. |
+| `dsh session <id>` | The dsh session's id, printed once. |
+| `dsh stopped` | Ctrl-C stopped the run. |
+| `dsh error <CODE>: <message>` | The run failed. `RATE_LIMIT`, `QUOTA` and `ACCOUNT_QUOTA` count as a usage limit, and linkC routes around DeepSeek for the usual cooldown. `AUTH` and `MISSING_CREDENTIAL` say to check `OPENROUTER_API_KEY` in `~/.dsh/.env`. |
+
+The prompt bar tries DeepSeek first for light and standard tasks, when `dsh` is installed, on in
+**Settings > Providers**, not limited and given a free model for the tier. Deep tasks, and tasks
+delegated by an agent with `linkc_delegate_task`, are routed as before.
+
 ### Discord
 
 linkC can post its events to a Discord channel, so you can follow your agents from your phone:
@@ -467,13 +513,14 @@ The sidebar's **≡ menu** opens these:
 | Freebuff | `freebuff` | Freebuff on its own default model (DeepSeek V4.1 Flash), within its free daily hours. For long-running work only: linkC never routes a task to it on its own, and it takes no tier or model. |
 | Kilo | `kilo` | Kilo on one of its free models (`:free`, `-free`, or a `/free` router), pinned per session. Free models need no Kilo login. |
 | Crush | `crush` | Crush on OpenRouter's free models (`openrouter/…:free`) for both its large and small model, pinned per session. Needs your free OpenRouter key in Crush. |
+| DeepSeek Harness | `dsh` | dsh on OpenRouter's free models (`…:free`), through linkC's own chat (`linkc dsh`). linkC reads the chat's fixed `dsh>`, `dsh working…` and `dsh error` lines. Needs your free OpenRouter key in `~/.dsh/.env`; see [DeepSeek Harness](#deepseek-harness-dsh). |
 
 ## Requirements
 
 - macOS 14 or later.
 - Claude Code, with `claude` on your PATH — linkC won't start without it.
-- Optional: Codex (`codex`), Antigravity (`agy`), Cursor Agent (`cursor`) and OpenCode
-  (`opencode`). linkC can only start an agent whose command is installed. Grok needs Cursor Agent
+- Optional: Codex (`codex`), Antigravity (`agy`), Cursor Agent (`cursor`), OpenCode
+  (`opencode`) and DeepSeek Harness (`dsh`). linkC can only start an agent whose command is installed. Grok needs Cursor Agent
   and a Cursor plan that includes Grok 4.7; it uses Cursor's existing login. OpenCode's free models
   need no account.
 - Optional: Docker for the **Tool servers** screen.
@@ -594,6 +641,7 @@ swift test                                     # run the unit and integration te
 | `Sources/LinkCKit/Blackboard` | The shared state of a project: the inbox, tasks, messages, notes and handoffs. |
 | `Sources/LinkCKit/Board` | The Board model: edits, merges, layout, arrow routing, component kinds and logos. |
 | `Sources/LinkCKit/Config` | Integrations: Docker, MCP server health and skills. |
+| `Sources/LinkCKit/Dsh` | DeepSeek Harness: the `linkc dsh` chat, its event renderer, marker lines and overlay, and the session-id files. |
 | `Sources/LinkCKit/Discord` | Discord: events, webhook URLs in the Keychain, the paced queue and the message cards. |
 | `Sources/LinkCKit/Core` | Domain models, agent kinds, model tiers, the session store and project grouping. |
 | `Sources/LinkCKit/Git` | The Git commands for verified tasks. |
