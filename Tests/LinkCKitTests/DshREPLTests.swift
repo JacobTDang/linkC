@@ -1,0 +1,331 @@
+import XCTest
+@testable import LinkCKit
+
+/// The REPL against a fake `dsh` script that replays the captured events (Fixtures/dsh): what it runs,
+/// what it prints, and how it ends a run.
+final class DshREPLTests: XCTestCase {
+    private var dir: URL!
+    private var overlays: URL!
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("dsh-repl-\(UUID().uuidString)", isDirectory: true)
+        overlays = dir.appendingPathComponent("overlays", isDirectory: true)
+        try FileManager.default.createDirectory(at: overlays, withIntermediateDirectories: true)
+        let script = """
+            #!/bin/sh
+            n=1
+            while [ -e "$FAKE_DSH_DIR/argv-$n" ]; do n=$((n+1)); done
+            dir="$FAKE_DSH_DIR"
+            printf '%s\\n' "$@" > "$dir/argv-$n"
+            prev=""
+            for a in "$@"; do
+              if [ "$prev" = "--patch" ]; then cp "$a" "$dir/overlay-$n"; stat -f %Lp "$a" > "$dir/mode-$n"; fi
+              prev="$a"
+            done
+            realpath . > "$dir/cwd-$n"
+            cat > "$dir/stdin-$n"
+            if [ -e "$dir/script-$n" ]; then . "$dir/script-$n"; fi
+            if [ -e "$dir/out-$n" ]; then cat "$dir/out-$n"; fi
+            if [ -e "$dir/err-$n" ]; then cat "$dir/err-$n" >&2; fi
+            if [ -e "$dir/exit-$n" ]; then exit "$(cat "$dir/exit-$n")"; fi
+            exit 0
+            """
+        try script.write(to: dir.appendingPathComponent("dsh"), atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.appendingPathComponent("dsh").path)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    // MARK: - Harness
+
+    /// Gives run `n` the fixture's events (and exit status, standard error, or a script of its own).
+    private func script(run n: Int, fixture: String? = nil, stderr: String? = nil, exit status: Int? = nil, shell: String? = nil) throws {
+        if let fixture {
+            let url = try XCTUnwrap(Bundle.module.url(forResource: "dsh-\(fixture)", withExtension: "jsonl"), fixture)
+            try FileManager.default.copyItem(at: url, to: dir.appendingPathComponent("out-\(n)"))
+        }
+        if let stderr { try stderr.write(to: dir.appendingPathComponent("err-\(n)"), atomically: true, encoding: .utf8) }
+        if let status { try "\(status)".write(to: dir.appendingPathComponent("exit-\(n)"), atomically: true, encoding: .utf8) }
+        if let shell { try shell.write(to: dir.appendingPathComponent("script-\(n)"), atomically: true, encoding: .utf8) }
+    }
+
+    private func file(_ name: String) -> String? {
+        try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    private func argv(_ n: Int) -> [String] {
+        (file("argv-\(n)") ?? "").split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init)
+    }
+
+    final class ScriptedInput: DshInput, @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String?]
+        private var onInterrupt: (@Sendable () -> Void)?
+        private(set) var runs = 0
+
+        init(_ lines: [String?]) { self.lines = lines }
+
+        func readLine() -> String? {
+            lock.lock(); defer { lock.unlock() }
+            return lines.isEmpty ? nil : lines.removeFirst()
+        }
+        func beginRun(onInterrupt: @escaping @Sendable () -> Void) {
+            lock.lock(); defer { lock.unlock() }
+            runs += 1
+            self.onInterrupt = onInterrupt
+        }
+        func endRun() {
+            lock.lock(); defer { lock.unlock() }
+            onInterrupt = nil
+        }
+        /// The user presses Ctrl-C while a run is live.
+        func interrupt() {
+            lock.lock()
+            let handler = onInterrupt
+            lock.unlock()
+            handler?()
+        }
+    }
+
+    final class Output: @unchecked Sendable {
+        private let lock = NSLock()
+        private var text = ""
+        func write(_ chunk: String) { lock.lock(); text += chunk; lock.unlock() }
+        var all: String { lock.lock(); defer { lock.unlock() }; return text }
+    }
+
+    private func make(
+        _ options: DshCommand.Options = DshCommand.Options(resume: nil, model: nil, prompt: nil),
+        input: DshInput, output: Output,
+        environment: [String: String] = [:], mcpCommand: String? = nil, sessionFile: URL? = nil,
+        dsh: String? = nil
+    ) -> DshREPL {
+        var env = environment
+        env["FAKE_DSH_DIR"] = dir.path
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        return DshREPL(
+            options: options,
+            settings: DshREPL.Settings(
+                dshPath: dsh ?? dir.appendingPathComponent("dsh").path, directory: dir.path, environment: env,
+                mcpCommand: mcpCommand, overlayDirectory: overlays, sessionFile: sessionFile),
+            input: input, output: { output.write($0) })
+    }
+
+    private let firstSession = "session-9206fe77-3688-4dcf-a6c5-7a67abfd6eae"
+
+    // MARK: - A conversation
+
+    func testTheFirstRunHasNoSessionIdAndTheSecondContinuesIt() throws {
+        try script(run: 1, fixture: "first-run")
+        try script(run: 2, fixture: "resume-run")
+        let output = Output()
+        let status = make(input: ScriptedInput(["say pong", "and again", nil]), output: output).run()
+        XCTAssertEqual(status, 0)
+
+        let first = argv(1)
+        XCTAssertEqual(Array(first.prefix(3)), ["--profile", "headless", "--json"])
+        XCTAssertEqual(first[3], "--patch")
+        XCTAssertTrue(first[4].hasPrefix(overlays.path) && first[4].hasSuffix(".yml"), first[4])
+        XCTAssertEqual(Array(first.suffix(1)), ["-"])
+        XCTAssertEqual(first.count, 6, "no --session-id on the first run")
+        XCTAssertEqual(file("stdin-1"), "say pong", "the task goes in on standard input")
+        XCTAssertTrue(file("cwd-1")?.hasSuffix("/\(dir.lastPathComponent)\n") == true, "runs in the REPL's folder")
+
+        let second = argv(2)
+        XCTAssertEqual(Array(second.prefix(5)), ["--profile", "headless", "--json", "--session-id", firstSession])
+        XCTAssertEqual(second[5], "--patch")
+        XCTAssertEqual(file("stdin-2"), "and again")
+
+        XCTAssertTrue(output.all.contains(
+            "dsh working… (Ctrl-C stops the run)\ndsh session \(firstSession)\npong\n· tokens 8985 in, 2 out\ndsh> "), output.all)
+        XCTAssertEqual(output.all.components(separatedBy: "dsh session \(firstSession)").count, 2, "the session is announced once")
+        XCTAssertTrue(output.all.contains(#"{"name": "read", "arguments": {"file_path": "a.txt"}}"#))
+        XCTAssertTrue(output.all.hasPrefix("dsh · nvidia/nemotron-3.5-super-vl:free · Ctrl-D exits\ndsh> "), output.all)
+    }
+
+    func testTheOverlayIsWrittenOncePerSessionAndRemovedOnExit() throws {
+        try script(run: 1, fixture: "first-run")
+        try script(run: 2, fixture: "resume-run")
+        let output = Output()
+        _ = make(DshCommand.Options(resume: nil, model: "nvidia/nemotron-3-ultra-550b-a55b:free", prompt: nil),
+                 input: ScriptedInput(["a", "b", nil]), output: output).run()
+        XCTAssertEqual(argv(1)[4], argv(2)[6], "one overlay file for the session")
+        XCTAssertEqual(file("overlay-1"), try DshOverlay.yaml(model: "nvidia/nemotron-3-ultra-550b-a55b:free"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: overlays.path), [], "removed on exit")
+        XCTAssertTrue(output.all.contains("dsh · nvidia/nemotron-3-ultra-550b-a55b:free"))
+    }
+
+    func testTheOverlayIsPrivateToItsOwner() throws {
+        try script(run: 1, fixture: "first-run")
+        _ = make(input: ScriptedInput(["a", nil]), output: Output()).run()
+        XCTAssertEqual(file("mode-1"), "600\n")
+    }
+
+    func testLinkCsToolServerIsInTheOverlayInsideALinkCSession() throws {
+        try script(run: 1, fixture: "first-run")
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", nil]), output: output,
+                 environment: ["LINKC_SESSION": "S-1"], mcpCommand: "/Users/someone/.local/bin/linkc-mcp").run()
+        let overlay = try XCTUnwrap(file("overlay-1"))
+        XCTAssertTrue(overlay.contains(#"command: "/Users/someone/.local/bin/linkc-mcp""#), overlay)
+        XCTAssertTrue(overlay.contains(#"LINKC_SESSION: "S-1""#), overlay)
+        XCTAssertTrue(overlay.contains(#"LINKC_AGENT: "dsh""#), overlay)
+    }
+
+    func testNoToolServerOutsideALinkCSession() throws {
+        try script(run: 1, fixture: "first-run")
+        _ = make(input: ScriptedInput(["a", nil]), output: Output(), mcpCommand: "/x/linkc-mcp").run()
+        XCTAssertFalse(try XCTUnwrap(file("overlay-1")).contains("insert"))
+    }
+
+    func testBlankLinesAreNotRuns() throws {
+        try script(run: 1, fixture: "first-run")
+        let output = Output()
+        _ = make(input: ScriptedInput(["", "   ", "x", nil]), output: output).run()
+        XCTAssertNil(file("argv-2"))
+        XCTAssertEqual(file("stdin-1"), "x")
+    }
+
+    func testAPastedTaskKeepsItsNewlines() throws {
+        try script(run: 1, fixture: "first-run")
+        _ = make(input: ScriptedInput(["line one\nline two", nil]), output: Output()).run()
+        XCTAssertEqual(file("stdin-1"), "line one\nline two")
+    }
+
+    // MARK: - Starting
+
+    func testResumeContinuesTheSessionFromTheFirstRunAndAnnouncesIt() throws {
+        try script(run: 1, fixture: "resume-run")
+        let output = Output()
+        _ = make(DshCommand.Options(resume: firstSession, model: nil, prompt: nil),
+                 input: ScriptedInput(["more", nil]), output: output).run()
+        XCTAssertEqual(Array(argv(1).prefix(5)), ["--profile", "headless", "--json", "--session-id", firstSession])
+        XCTAssertTrue(output.all.contains("dsh session \(firstSession)\ndsh> "), "printed once at start: \(output.all)")
+        XCTAssertEqual(output.all.components(separatedBy: "dsh session \(firstSession)").count, 2)
+    }
+
+    func testPromptRunsAFirstTaskBeforeTheFirstPrompt() throws {
+        try script(run: 1, fixture: "first-run")
+        let output = Output()
+        _ = make(DshCommand.Options(resume: nil, model: nil, prompt: "do the thing"),
+                 input: ScriptedInput([nil]), output: output).run()
+        XCTAssertEqual(file("stdin-1"), "do the thing")
+        XCTAssertTrue(output.all.contains("dsh> do the thing\ndsh working…"), output.all)
+        XCTAssertTrue(output.all.hasSuffix("· tokens 8985 in, 2 out\ndsh> \n"), output.all)
+    }
+
+    func testAModelThatIsNotFreeStopsBeforeAnythingRuns() throws {
+        let output = Output()
+        let status = make(DshCommand.Options(resume: nil, model: "deepseek/deepseek-v4", prompt: nil),
+                          input: ScriptedInput(["x"]), output: output).run()
+        XCTAssertEqual(status, 1)
+        XCTAssertEqual(output.all, "dsh error MODEL: deepseek/deepseek-v4 is not a free DeepSeek model\n")
+        XCTAssertNil(file("argv-1"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: overlays.path), [])
+    }
+
+    func testTheSessionIdIsWrittenWhereLinkCReadsIt() throws {
+        try script(run: 1, fixture: "first-run")
+        let record = dir.appendingPathComponent("dsh-session-id")
+        _ = make(input: ScriptedInput(["a", nil]), output: Output(), sessionFile: record).run()
+        XCTAssertEqual(try String(contentsOf: record, encoding: .utf8), firstSession)
+    }
+
+    func testAResumedSessionIsWrittenAtStart() throws {
+        let record = dir.appendingPathComponent("dsh-session-id")
+        _ = make(DshCommand.Options(resume: "session-x", model: nil, prompt: nil),
+                 input: ScriptedInput([nil]), output: Output(), sessionFile: record).run()
+        XCTAssertEqual(try String(contentsOf: record, encoding: .utf8), "session-x")
+    }
+
+    func testASessionFileThatCannotBeWrittenIsSaidSo() throws {
+        try script(run: 1, fixture: "first-run")
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", nil]), output: output,
+                 sessionFile: dir.appendingPathComponent("no-such-folder/id")).run()
+        XCTAssertTrue(output.all.contains("dsh: could not save the session id for linkC"), output.all)
+    }
+
+    // MARK: - Errors
+
+    func testAnErrorRunPrintsItsMarkerOnceAndReturnsToThePrompt() throws {
+        try script(run: 1, fixture: "error-missing-credential",
+                   stderr: try XCTUnwrap(String(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "dsh-error-missing-credential", withExtension: "stderr")))),
+                   exit: 1)
+        let output = Output()
+        XCTAssertEqual(make(input: ScriptedInput(["a", nil]), output: output).run(), 0)
+        let errors = output.all.split(separator: "\n").filter { $0.hasPrefix("dsh error ") }
+        XCTAssertEqual(errors.count, 1, output.all)
+        XCTAssertTrue(errors[0].hasPrefix("dsh error MISSING_CREDENTIAL: "), String(errors[0]))
+        XCTAssertTrue(output.all.hasSuffix("\ndsh> \n"))
+    }
+
+    func testARateLimitRunIsTheLimitMarker() throws {
+        try script(run: 1, fixture: "synthesized-error-rate-limit", exit: 1)
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", nil]), output: output).run()
+        XCTAssertTrue(output.all.contains("\ndsh error RATE_LIMIT: llm-pi-ai: 429 Too Many Requests"), output.all)
+    }
+
+    func testARunThatDiedBeforeAnyEventLeavesItsStandardErrorAsTheError() throws {
+        try script(run: 1, stderr: "dsh: NO_ADAPTER: no adapter registered\n", exit: 1)
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", nil]), output: output).run()
+        XCTAssertTrue(output.all.contains("\ndsh error NO_ADAPTER: no adapter registered\n"), output.all)
+    }
+
+    func testARunThatCrashedWithTextOnStandardErrorSaysItsStatusAndTheText() throws {
+        try script(run: 1, stderr: "kaboom\n  at x.js:1\n", exit: 3)
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", nil]), output: output).run()
+        XCTAssertTrue(output.all.contains("\ndsh error EXIT_3: kaboom at x.js:1\n"), output.all)
+    }
+
+    func testARunThatEndedWithNoResultSaysSo() throws {
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", nil]), output: output).run()
+        XCTAssertTrue(output.all.contains("\ndsh error NO_RESULT: dsh finished without a result\n"), output.all)
+    }
+
+    func testADshThatCannotBeStartedIsSaidSoAndTheREPLGoesOn() throws {
+        let output = Output()
+        XCTAssertEqual(make(input: ScriptedInput(["a", "b", nil]), output: output, dsh: dir.appendingPathComponent("missing").path).run(), 0)
+        XCTAssertEqual(output.all.components(separatedBy: "\ndsh error LAUNCH: could not run ").count, 3, output.all)
+    }
+
+    // MARK: - Ctrl-C
+
+    func testCtrlCDuringARunStopsThatRunAndNotTheREPL() throws {
+        try script(run: 1, shell: """
+            trap 'echo int > "$dir/got-int"; exit 130' INT
+            echo '{"type":"session","sessionId":"s-int","cwd":"/x"}'
+            : > "$dir/started"
+            while true; do sleep 0.05; done
+            """)
+        try script(run: 2, fixture: "resume-run")
+        let input = ScriptedInput(["long task", "next", nil])
+        let output = Output()
+        let repl = make(input: input, output: output)
+        let started = dir.appendingPathComponent("started")
+        let presser = Thread {
+            let deadline = Date().addingTimeInterval(10)
+            while !FileManager.default.fileExists(atPath: started.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+            input.interrupt()
+        }
+        presser.start()
+        XCTAssertEqual(repl.run(), 0, "the REPL ended at Ctrl-D, not at Ctrl-C")
+        XCTAssertEqual(file("got-int"), "int\n", "the run got SIGINT")
+        XCTAssertTrue(output.all.contains("\ndsh stopped\ndsh> "), output.all)
+        XCTAssertEqual(file("stdin-2"), "next", "the REPL went on to the next message")
+        XCTAssertEqual(Array(argv(2).prefix(5)), ["--profile", "headless", "--json", "--session-id", "s-int"],
+                       "the stopped run's session carries on")
+        XCTAssertFalse(output.all.contains("dsh error"), output.all)
+    }
+
+    func testCtrlCWithNoRunLiveDoesNothing() throws {
+        let repl = make(input: ScriptedInput([nil]), output: Output())
+        repl.interrupt()
+    }
+}

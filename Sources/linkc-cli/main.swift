@@ -2,6 +2,11 @@ import AppKit
 import Foundation
 import LinkCKit
 
+// `linkc dsh` is the DeepSeek chat a linkC terminal runs, not a request to open an agent.
+if CommandLine.arguments.dropFirst().first == "dsh" {
+    exit(DshCommand.main(arguments: Array(CommandLine.arguments.dropFirst(2))))
+}
+
 let parsed: LinkCCommand.Parsed
 do {
     parsed = try LinkCCommand.parse(Array(CommandLine.arguments.dropFirst()))

@@ -3,6 +3,9 @@ import Foundation
 /// `linkc dsh [--resume <session id>] [--model <id>] [--prompt <text>]`: the REPL a linkC dsh terminal runs
 /// (`DshREPL`). The word `dsh` is the REPL here, not a request to open an agent as `linkc <agent>` is.
 public enum DshCommand {
+    /// The environment variable a linkC terminal sets to the file the REPL writes its dsh session id to.
+    public static let sessionFileVariable = "LINKC_DSH_SESSION_FILE"
+
     public static let usage = """
         Usage: linkc dsh [--resume <session id>] [--model <id>] [--prompt <text>]
 
