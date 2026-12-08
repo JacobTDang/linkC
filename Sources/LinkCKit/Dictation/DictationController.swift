@@ -4,8 +4,8 @@ import Observation
 /// ⌥Q dictation: listens through an engine and types what was said into the focused prompt, never submitting it.
 ///
 /// A terminal cannot un-type text and a recognizer revises what it has heard, so only settled words are typed:
-/// each final result as it arrives, and on stop whatever was still being revised. The in-progress words are
-/// `transcript`, for the hint bar. Everything that goes wrong reaches `surface`; nothing is dropped quietly.
+/// each final result as it arrives, and on stop whatever was still being revised. In-progress words are shown
+/// at the prompt as marked text and in the hint bar. Everything that goes wrong reaches `surface`.
 @MainActor
 @Observable
 public final class DictationController {
@@ -21,7 +21,7 @@ public final class DictationController {
     }
 
     public private(set) var state: State = .idle
-    /// The words still being revised: shown, not typed.
+    /// The words still being revised: previewed, not yet typed.
     public private(set) var transcript = ""
     /// The waveform's columns, `LevelMeter.width` block characters, newest last.
     public private(set) var waveform = LevelMeter().text
@@ -118,6 +118,7 @@ public final class DictationController {
                 try engine.start { [weak self] event in self?.handle(event) }
             } catch {
                 state = .idle
+                sink.showPreview("")
                 surface(Self.message(for: error))
             }
         }
@@ -135,8 +136,10 @@ public final class DictationController {
             if meter.feed(rms: rms, at: clock()) { waveform = meter.text }
         case .partial(let text):
             transcript = text
+            sink.showPreview(text)
         case .final(let text):
             transcript = ""
+            sink.showPreview("")
             type(text)
         case .ended:
             let alone = state == .listening
@@ -159,6 +162,7 @@ public final class DictationController {
     private func finish(typing words: [String]? = nil) -> Bool {
         let rest = words ?? [transcript]
         transcript = ""
+        sink.showPreview("")
         meter.reset()
         waveform = meter.text
         state = .idle
