@@ -10,7 +10,7 @@ Jacob wants DeepSeek Harness as a linkC agent, and wants the prompt bar ("descri
 dsh 0.2.2-rc.5 is installed (`npm i -g @deepseek-ai/dsh`, `/opt/homebrew/bin/dsh`). Facts checked on this machine, 2026-12-07:
 
 - **No terminal UI ships.** The shipped profiles are `headless` and `web`. `dsh tui` fails: `profile "tui" does not exist`.
-- **One-shot runs:** `dsh --profile headless [--json] [--session-id <id>] [--patch <file>] "<task>"`, or `-` to read the task from stdin. Answer on stdout, diagnostics on stderr. Exit 0 on success, 1 on error.
+- **One-shot runs:** `dsh --profile headless [--patch <file>] [--json] [--session-id <id>] "<task>"`, or `-` to read the task from stdin. `--patch` is a launcher flag and goes before the app's own flags (`--json`, `--session-id`); after them dsh answers `{"type":"error","message":"unknown option '--patch'"}` and exits 1. Answer on stdout, diagnostics on stderr. Exit 0 on success, 1 on error.
 - **`--json` events**, one per line:
   ```
   {"type":"session","sessionId":"session-…","cwd":"…"}
@@ -48,7 +48,7 @@ dsh 0.2.2-rc.5 is installed (`npm i -g @deepseek-ai/dsh`, `/opt/homebrew/bin/dsh
 
 - **A full linkC agent**, as OpenCode, Kilo and Crush are (specs 2026-11-07-opencode-agent, 2026-11-12-freebuff-kilo-crush): its own `AgentKind` (`dsh`, shown as "DeepSeek"), pill, colour and logo, New menu entry, Continue and restore, delegation, linkC's MCP tools, limits.
 - **Chat tab.** A dsh session is a normal linkC terminal running a small REPL that linkC ships, `linkc dsh` (in `linkc-cli`):
-  - It prints a prompt line, reads a line (bracketed paste included, so linkC's paste-and-submit delivery works), and runs `dsh --profile headless --json --session-id <id> --patch <linkC overlay> -` with the text on stdin.
+  - It prints a prompt line, reads a line (bracketed paste included, so linkC's paste-and-submit delivery works), and runs `dsh --profile headless --patch <linkC overlay> --json --session-id <id> -` with the text on stdin.
   - It renders the events as plain text: the answer text, one short line per step (`· step 2`), and a usage line at the end of a turn.
   - Then it prints the prompt again. The first run has no `--session-id`; the id from its `session` event is kept for every later run.
   - Fixed, documented markers for linkC's screen reader: the idle prompt, a working line while a run is live, and `dsh error <CODE>: <message>` on an error.

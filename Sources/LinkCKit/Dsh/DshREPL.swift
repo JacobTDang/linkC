@@ -10,7 +10,7 @@ public protocol DshInput: AnyObject {
 }
 
 /// The chat a linkC dsh terminal runs (`linkc dsh`). dsh has no terminal UI, so each message runs
-/// `dsh --profile headless --json [--session-id <id>] --patch <overlay> -` once with the message on
+/// `dsh --profile headless --patch <overlay> --json [--session-id <id>] -` once with the message on
 /// standard input, prints the events as plain text (`DshRenderer`), and prints the prompt again. The
 /// first run names no session; the id from its `session` event is kept for every later one. linkC reads
 /// the screen by the markers in `DshMarkers`, and reads the session id from `Settings.sessionFile`.
@@ -159,12 +159,13 @@ public final class DshREPL: @unchecked Sendable {
     // MARK: - One run
 
     private func arguments(overlay: URL) -> [String] {
-        var arguments = ["--profile", "headless", "--json"]
+        // --patch is a launcher flag: it comes before the app's own (--json, --session-id).
+        var arguments = ["--profile", "headless", "--patch", overlay.path, "--json"]
         lock.lock()
         let session = sessionId
         lock.unlock()
         if let session { arguments += ["--session-id", session] }
-        return arguments + ["--patch", overlay.path, "-"]
+        return arguments + ["-"]
     }
 
     private func runOnce(_ text: String, overlay: URL) {

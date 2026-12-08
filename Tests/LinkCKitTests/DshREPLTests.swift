@@ -125,17 +125,13 @@ final class DshREPLTests: XCTestCase {
         XCTAssertEqual(status, 0)
 
         let first = argv(1)
-        XCTAssertEqual(Array(first.prefix(3)), ["--profile", "headless", "--json"])
-        XCTAssertEqual(first[3], "--patch")
-        XCTAssertTrue(first[4].hasPrefix(overlays.path) && first[4].hasSuffix(".yml"), first[4])
-        XCTAssertEqual(Array(first.suffix(1)), ["-"])
-        XCTAssertEqual(first.count, 6, "no --session-id on the first run")
+        XCTAssertTrue(first.count > 3 && first[3].hasPrefix(overlays.path) && first[3].hasSuffix(".yml"), "\(first)")
+        XCTAssertEqual(first, ["--profile", "headless", "--patch", first[3], "--json", "-"], "no --session-id on the first run")
         XCTAssertEqual(file("stdin-1"), "say pong", "the task goes in on standard input")
         XCTAssertTrue(file("cwd-1")?.hasSuffix("/\(dir.lastPathComponent)\n") == true, "runs in the REPL's folder")
 
-        let second = argv(2)
-        XCTAssertEqual(Array(second.prefix(5)), ["--profile", "headless", "--json", "--session-id", firstSession])
-        XCTAssertEqual(second[5], "--patch")
+        XCTAssertEqual(argv(2), ["--profile", "headless", "--patch", first[3], "--json", "--session-id", firstSession, "-"],
+                       "--patch is a launcher flag: it comes before the app's flags")
         XCTAssertEqual(file("stdin-2"), "and again")
 
         XCTAssertTrue(output.all.contains(
@@ -151,7 +147,7 @@ final class DshREPLTests: XCTestCase {
         let output = Output()
         _ = make(DshCommand.Options(resume: nil, model: "nvidia/nemotron-3-ultra-550b-a55b:free", prompt: nil),
                  input: ScriptedInput(["a", "b", nil]), output: output).run()
-        XCTAssertEqual(argv(1)[4], argv(2)[6], "one overlay file for the session")
+        XCTAssertEqual(argv(1)[3], argv(2)[3], "one overlay file for the session")
         XCTAssertEqual(file("overlay-1"), try DshOverlay.yaml(model: "nvidia/nemotron-3-ultra-550b-a55b:free"))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: overlays.path), [], "removed on exit")
         XCTAssertTrue(output.all.contains("dsh · nvidia/nemotron-3-ultra-550b-a55b:free"))
@@ -201,7 +197,8 @@ final class DshREPLTests: XCTestCase {
         let output = Output()
         _ = make(DshCommand.Options(resume: firstSession, model: nil, prompt: nil),
                  input: ScriptedInput(["more", nil]), output: output).run()
-        XCTAssertEqual(Array(argv(1).prefix(5)), ["--profile", "headless", "--json", "--session-id", firstSession])
+        let resumed = argv(1)
+        XCTAssertEqual(resumed, ["--profile", "headless", "--patch", resumed.count > 3 ? resumed[3] : "", "--json", "--session-id", firstSession, "-"])
         XCTAssertTrue(output.all.contains("dsh session \(firstSession)\ndsh> "), "printed once at start: \(output.all)")
         XCTAssertEqual(output.all.components(separatedBy: "dsh session \(firstSession)").count, 2)
     }
@@ -319,8 +316,7 @@ final class DshREPLTests: XCTestCase {
         XCTAssertEqual(file("got-int"), "int\n", "the run got SIGINT")
         XCTAssertTrue(output.all.contains("\ndsh stopped\ndsh> "), output.all)
         XCTAssertEqual(file("stdin-2"), "next", "the REPL went on to the next message")
-        XCTAssertEqual(Array(argv(2).prefix(5)), ["--profile", "headless", "--json", "--session-id", "s-int"],
-                       "the stopped run's session carries on")
+        XCTAssertEqual(Array(argv(2).suffix(3)), ["--session-id", "s-int", "-"], "the stopped run's session carries on")
         XCTAssertFalse(output.all.contains("dsh error"), output.all)
     }
 
