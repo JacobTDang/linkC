@@ -390,10 +390,11 @@ each Claude Code session, and Codex usage from session files under `~/.codex/ses
 leaves your machine. If you have a status line of your own, linkC runs it behind its own: yours still
 shows, and linkC reads the usage it reports. Every five minutes while the panel is open, linkC also asks
 three agents what they have used, and shows the answer unless the agent is turned off: Antigravity's
-5-hour and weekly quota from `agy usage --json`, today's request count from `opencode stats` (OpenCode's
-free models publish no quota, so that line has no meter), and DeepSeek's free requests for the day from
-OpenRouter. For that last one linkC reads `OPENROUTER_API_KEY` from `~/.dsh/.env` at each poll and sends
-it, as a bearer token, only to `https://openrouter.ai/api/v1/key`; it keeps the numbers and not the key.
+5-hour and weekly quota from `agy usage --json` (with more than one quota group, each window is tagged
+with its group, as `gemini 5h`), today's request count from `opencode stats` (OpenCode's free models publish
+no quota, so that line has no meter), and the free-model requests for the day on the OpenRouter key dsh
+uses, from OpenRouter. For that last one linkC reads `OPENROUTER_API_KEY` from `~/.dsh/.env` at each poll
+and sends it, as a bearer token, only to `https://openrouter.ai/api/v1/key`; it keeps the numbers and not the key.
 A read that fails shows as an error line with the reason. Cursor Agent and Grok don't keep local usage
 records, so linkC can only show a limit for them once the limit message actually appears in the
 terminal. An agent with nothing to show has no row.

@@ -124,6 +124,8 @@ public struct OpenRouterUsageReader: Sendable {
 
     /// When the day's count starts over: the next 00:00 UTC after `now`, never `now` itself. A UTC day is
     /// always 86 400 s of the Unix clock, which has no leap seconds.
+    ///
+    /// The UTC midnight is linkC's assumption: OpenRouter's answer has no reset field to read the hour from.
     static func nextUTCMidnight(after now: Date) -> Date {
         let day: TimeInterval = 86_400
         return Date(timeIntervalSince1970: (now.timeIntervalSince1970 / day).rounded(.down) * day + day)
