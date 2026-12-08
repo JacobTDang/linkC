@@ -209,6 +209,32 @@ final class ModHostHarness {
 
 /// Example mods, as the files a user would write.
 enum ModFixtures {
+    /// A repo mod like the roblox-automation progress tab, drawn from what agents post to it: a meter and the
+    /// newest picture, redrawn on each post.
+    static let postedProgress: (manifest: String, index: String) = (
+        manifest: """
+        { "name": "progress", "version": "1.0.0", "description": "Progress of the retest run, as the agent reports it",
+          "permissions": ["tab", "data"] }
+        """,
+        index: """
+        interface Post { data: { step: string; pct: number }; image?: string }
+
+        let current: Post | null = null
+
+        export function register($: LinkC): void {
+          current = $.data.latest()
+          $.data.on((post: Post) => { current = post; $.ui.refresh() })
+          $.tab.add("run", "Run", () => {
+            if (!current) return [$.ui.Text({ text: "waiting for the agent", tone: "tertiary" })]
+            const rows = [
+              $.ui.Text({ text: current.data.step, bold: true }),
+              $.ui.Meter({ label: "run", value: current.data.pct, detail: Math.round(current.data.pct * 100) + "%" }),
+            ]
+            return current.image ? [...rows, $.ui.Image({ path: current.image, maxHeight: 12 })] : rows
+          })
+        }
+        """)
+
     /// A user mod that toasts when a session waits for you: the mod the spec's example sounds would be.
     static let sessionToasts: (manifest: String, index: String) = (
         manifest: """
