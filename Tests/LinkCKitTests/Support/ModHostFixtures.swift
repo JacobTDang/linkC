@@ -53,6 +53,8 @@ final class ModHostHarness {
     private(set) var logged: [String] = []
     /// What the trust prompt answers.
     var trustAnswer = true
+    /// Runs while the trust prompt is open: for a test where the files change under the question.
+    var whileAsking: (() -> Void)?
 
     init() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-mod-host-\(UUID().uuidString)")
@@ -85,6 +87,7 @@ final class ModHostHarness {
             watch: { [watchers] root, filter, onChange in try watchers.make(root: root, filter: filter, onChange: onChange) },
             askTrust: { [unowned self] request in
                 asked.append(request)
+                whileAsking?()
                 return trustAnswer
             },
             toast: { [unowned self] toast in

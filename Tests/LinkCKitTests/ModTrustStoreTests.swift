@@ -16,60 +16,120 @@ final class ModTrustStoreTests: XCTestCase {
     }
 
     private let project = "/work/roblox-automation"
+    private let code = "code-v1"
 
     func testAModNobodyAnsweredAboutAsks() {
         let store = ModTrustStore(defaults: defaults)
-        XCTAssertNil(store.answer(for: manifest(), in: project))
+        XCTAssertNil(store.answer(for: manifest(), codeHash: code, in: project))
     }
 
     func testATrustedModIsTrustedAgainAfterARelaunch() {
-        ModTrustStore(defaults: defaults).record(.trusted, for: manifest(), in: project)
-        XCTAssertEqual(ModTrustStore(defaults: defaults).answer(for: manifest(), in: project), .trusted)
+        ModTrustStore(defaults: defaults).record(.trusted, for: manifest(), codeHash: code, in: project)
+        XCTAssertEqual(ModTrustStore(defaults: defaults).answer(for: manifest(), codeHash: code, in: project), .trusted)
     }
 
     func testANewVersionAsksAgain() {
         let store = ModTrustStore(defaults: defaults)
-        store.record(.trusted, for: manifest(version: "1.0.0"), in: project)
-        XCTAssertNil(store.answer(for: manifest(version: "1.0.1"), in: project))
+        store.record(.trusted, for: manifest(version: "1.0.0"), codeHash: code, in: project)
+        XCTAssertNil(store.answer(for: manifest(version: "1.0.1"), codeHash: code, in: project))
     }
 
     func testChangedPermissionsAskAgain() {
         let store = ModTrustStore(defaults: defaults)
-        store.record(.trusted, for: manifest(permissions: [.tab]), in: project)
-        XCTAssertNil(store.answer(for: manifest(permissions: [.tab, .fsRead]), in: project))
-        XCTAssertEqual(store.answer(for: manifest(permissions: [.tab]), in: project), .trusted)
+        store.record(.trusted, for: manifest(permissions: [.tab]), codeHash: code, in: project)
+        XCTAssertNil(store.answer(for: manifest(permissions: [.tab, .fsRead]), codeHash: code, in: project))
+        XCTAssertEqual(store.answer(for: manifest(permissions: [.tab]), codeHash: code, in: project), .trusted)
     }
 
     func testTheSamePermissionsInAnotherOrderAreTheSameAnswer() {
         let store = ModTrustStore(defaults: defaults)
-        store.record(.trusted, for: manifest(permissions: [.tab, .data]), in: project)
-        XCTAssertEqual(store.answer(for: manifest(permissions: [.data, .tab]), in: project), .trusted)
+        store.record(.trusted, for: manifest(permissions: [.tab, .data]), codeHash: code, in: project)
+        XCTAssertEqual(store.answer(for: manifest(permissions: [.data, .tab]), codeHash: code, in: project), .trusted)
     }
 
     func testADeclineIsKeptButLiftsOnTheNextVersion() {
         let store = ModTrustStore(defaults: defaults)
-        store.record(.declined, for: manifest(version: "1.0.0"), in: project)
-        XCTAssertEqual(store.answer(for: manifest(version: "1.0.0"), in: project), .declined)
-        XCTAssertNil(store.answer(for: manifest(version: "2.0.0"), in: project), "a changed mod is asked about again")
+        store.record(.declined, for: manifest(version: "1.0.0"), codeHash: code, in: project)
+        XCTAssertEqual(store.answer(for: manifest(version: "1.0.0"), codeHash: code, in: project), .declined)
+        XCTAssertNil(store.answer(for: manifest(version: "2.0.0"), codeHash: code, in: project), "a changed mod is asked about again")
+    }
+
+    func testChangedCodeAsksAgain() {
+        let store = ModTrustStore(defaults: defaults)
+        store.record(.trusted, for: manifest(), codeHash: "code-v1", in: project)
+        XCTAssertEqual(store.answer(for: manifest(), codeHash: "code-v1", in: project), .trusted)
+        XCTAssertNil(store.answer(for: manifest(), codeHash: "code-v2", in: project))
+    }
+
+    func testADeclineIsLiftedByChangedCodeToo() {
+        let store = ModTrustStore(defaults: defaults)
+        store.record(.declined, for: manifest(), codeHash: "code-v1", in: project)
+        XCTAssertEqual(store.answer(for: manifest(), codeHash: "code-v1", in: project), .declined)
+        XCTAssertNil(store.answer(for: manifest(), codeHash: "code-v2", in: project))
+    }
+
+    func testTheCodeHashIsKeptAcrossARelaunch() {
+        ModTrustStore(defaults: defaults).record(.trusted, for: manifest(), codeHash: "code-v1", in: project)
+        let again = ModTrustStore(defaults: defaults)
+        XCTAssertEqual(again.answer(for: manifest(), codeHash: "code-v1", in: project), .trusted)
+        XCTAssertNil(again.answer(for: manifest(), codeHash: "code-v2", in: project))
+    }
+
+    /// An answer saved before the code hash existed: the same JSON the old build wrote.
+    private func seedOldAnswer(_ answer: String) throws {
+        let old = """
+        { "answers": { "\(project)": { "progress": {
+            "version": "1.0.0", "permissionsHash": "\(manifest().permissionsHash)", "answer": "\(answer)" } } },
+          "turnedOff": [] }
+        """
+        defaults.set(Data(old.utf8), forKey: ModTrustStore.key)
+    }
+
+    func testAnAnswerSavedBeforeTheCodeHashExistedCountsAsNotAsked() throws {
+        try seedOldAnswer("trusted")
+        let store = ModTrustStore(defaults: defaults)
+        XCTAssertNil(store.unreadable, "the old data still reads")
+        XCTAssertNil(store.answer(for: manifest(), codeHash: code, in: project))
+        XCTAssertNil(store.answerBeforeCodeChanged(for: manifest(), codeHash: code, in: project),
+                     "nothing says the code changed: it was never recorded")
+        store.record(.trusted, for: manifest(), codeHash: code, in: project)
+        XCTAssertEqual(ModTrustStore(defaults: defaults).answer(for: manifest(), codeHash: code, in: project), .trusted)
+    }
+
+    func testTurnedOffModsSurviveTheOldFormat() throws {
+        let old = #"{ "answers": {}, "turnedOff": ["user/sounds"] }"#
+        defaults.set(Data(old.utf8), forKey: ModTrustStore.key)
+        XCTAssertTrue(ModTrustStore(defaults: defaults).isTurnedOff(ModID(scope: .user, name: "sounds")))
+    }
+
+    func testTheEarlierAnswerIsReportedWhenOnlyTheCodeChanged() {
+        let store = ModTrustStore(defaults: defaults)
+        XCTAssertNil(store.answerBeforeCodeChanged(for: manifest(), codeHash: "code-v1", in: project), "never asked")
+        store.record(.trusted, for: manifest(), codeHash: "code-v1", in: project)
+        XCTAssertNil(store.answerBeforeCodeChanged(for: manifest(), codeHash: "code-v1", in: project), "nothing changed")
+        XCTAssertEqual(store.answerBeforeCodeChanged(for: manifest(), codeHash: "code-v2", in: project), .trusted)
+        store.record(.declined, for: manifest(), codeHash: "code-v2", in: project)
+        XCTAssertEqual(store.answerBeforeCodeChanged(for: manifest(), codeHash: "code-v3", in: project), .declined)
+        XCTAssertNil(store.answerBeforeCodeChanged(for: manifest(), codeHash: "code-v3", in: "/work/another-repo"))
     }
 
     func testTrustingLaterReplacesADecline() {
         let store = ModTrustStore(defaults: defaults)
-        store.record(.declined, for: manifest(), in: project)
-        store.record(.trusted, for: manifest(), in: project)
-        XCTAssertEqual(ModTrustStore(defaults: defaults).answer(for: manifest(), in: project), .trusted)
+        store.record(.declined, for: manifest(), codeHash: code, in: project)
+        store.record(.trusted, for: manifest(), codeHash: code, in: project)
+        XCTAssertEqual(ModTrustStore(defaults: defaults).answer(for: manifest(), codeHash: code, in: project), .trusted)
     }
 
     func testTrustIsPerProject() {
         let store = ModTrustStore(defaults: defaults)
-        store.record(.trusted, for: manifest(), in: project)
-        XCTAssertNil(store.answer(for: manifest(), in: "/work/another-repo"))
+        store.record(.trusted, for: manifest(), codeHash: code, in: project)
+        XCTAssertNil(store.answer(for: manifest(), codeHash: code, in: "/work/another-repo"))
     }
 
     func testTrustIsPerModName() {
         let store = ModTrustStore(defaults: defaults)
-        store.record(.trusted, for: manifest(), in: project)
-        XCTAssertNil(store.answer(for: ModManifest(name: "other", version: "1.0.0", permissions: [.tab, .data]), in: project))
+        store.record(.trusted, for: manifest(), codeHash: code, in: project)
+        XCTAssertNil(store.answer(for: ModManifest(name: "other", version: "1.0.0", permissions: [.tab, .data]), codeHash: code, in: project))
     }
 
     func testAProjectPathIsKeptInItsCanonicalForm() throws {
@@ -80,8 +140,8 @@ final class ModTrustStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = ModTrustStore(defaults: defaults)
-        store.record(.trusted, for: manifest(), in: real.path)
-        XCTAssertEqual(store.answer(for: manifest(), in: root.appendingPathComponent("link").path), .trusted)
+        store.record(.trusted, for: manifest(), codeHash: code, in: real.path)
+        XCTAssertEqual(store.answer(for: manifest(), codeHash: code, in: root.appendingPathComponent("link").path), .trusted)
     }
 
     func testTurningAModOffIsRememberedPerMod() {
@@ -107,7 +167,7 @@ final class ModTrustStoreTests: XCTestCase {
         XCTAssertTrue(store.unreadable?.hasPrefix("the saved answers about mods cannot be read") == true, store.unreadable ?? "")
 
         // Nothing may write over it while it is unresolved.
-        store.record(.trusted, for: manifest(), in: project)
+        store.record(.trusted, for: manifest(), codeHash: code, in: project)
         store.setTurnedOff(true, ModID(scope: .user, name: "x"))
         XCTAssertEqual(defaults.data(forKey: ModTrustStore.key), garbage)
     }
@@ -123,8 +183,8 @@ final class ModTrustStoreTests: XCTestCase {
         XCTAssertEqual(defaults.data(forKey: aside), garbage, "kept, not deleted")
         XCTAssertNil(defaults.data(forKey: ModTrustStore.key))
         XCTAssertNil(store.unreadable)
-        store.record(.trusted, for: manifest(), in: project)
-        XCTAssertEqual(ModTrustStore(defaults: defaults).answer(for: manifest(), in: project), .trusted)
+        store.record(.trusted, for: manifest(), codeHash: code, in: project)
+        XCTAssertEqual(ModTrustStore(defaults: defaults).answer(for: manifest(), codeHash: code, in: project), .trusted)
         XCTAssertEqual(defaults.data(forKey: aside), garbage, "and left alone after")
     }
 

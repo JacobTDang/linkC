@@ -83,8 +83,7 @@ enum ModTrustPrompt {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = request.title
-        alert.informativeText = "Version \(request.manifest.version). \(request.detail)\n\n"
-            + "A repo mod is code the repo ships. linkC runs it only if you trust it."
+        alert.informativeText = request.message
         alert.addButton(withTitle: "Trust")
         alert.addButton(withTitle: "Don't trust")
         NSApp.activate(ignoringOtherApps: true)

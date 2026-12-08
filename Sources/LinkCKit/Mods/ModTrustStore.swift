@@ -3,8 +3,10 @@ import Foundation
 /// What the user said about repo mods, and which mods they turned off.
 ///
 /// A repo mod is code its repo ships, so it runs only after the user trusts it. The answer is kept per
-/// (project, mod name) together with the version and the permissions it was given for: a new version or
-/// a changed permission set is a different mod, and is asked about again. Persisted as one JSON value
+/// (project, mod name) together with the version, the permissions and the code hash (`ModCodeHash`) it was
+/// given for: a new version, a changed permission set or changed code is a different mod, and is asked
+/// about again. An answer saved before the code hash existed has none, so it is asked about once more.
+/// Persisted as one JSON value
 /// in an injectable `UserDefaults` suite (as `SidebarState` is), so tests never touch the real domain.
 @MainActor
 public final class ModTrustStore {
@@ -15,6 +17,8 @@ public final class ModTrustStore {
     private struct Record: Codable {
         var version: String
         var permissionsHash: String
+        /// Nil in an answer saved before the code hash existed.
+        var codeHash: String?
         var answer: Answer
     }
 
@@ -67,17 +71,27 @@ public final class ModTrustStore {
         return aside
     }
 
-    /// The answer for exactly this version and permission set of `manifest` in `project`, or nil when
+    /// The answer for exactly this version, permission set and code of `manifest` in `project`, or nil when
     /// the user has not been asked about it.
-    public func answer(for manifest: ModManifest, in project: String) -> Answer? {
+    public func answer(for manifest: ModManifest, codeHash: String, in project: String) -> Answer? {
         guard let record = stored.answers[ProjectPath.canonical(project)]?[manifest.name],
-              record.version == manifest.version, record.permissionsHash == manifest.permissionsHash else { return nil }
+              record.version == manifest.version, record.permissionsHash == manifest.permissionsHash,
+              record.codeHash == codeHash else { return nil }
         return record.answer
     }
 
-    public func record(_ answer: Answer, for manifest: ModManifest, in project: String) {
+    /// What the user answered before, when the answer no longer holds because the code is not what they
+    /// answered about: nil when they were never asked, when nothing changed, and for an answer saved before
+    /// the code hash existed (nothing says its code changed).
+    public func answerBeforeCodeChanged(for manifest: ModManifest, codeHash: String, in project: String) -> Answer? {
+        guard let record = stored.answers[ProjectPath.canonical(project)]?[manifest.name],
+              let recorded = record.codeHash, recorded != codeHash else { return nil }
+        return record.answer
+    }
+
+    public func record(_ answer: Answer, for manifest: ModManifest, codeHash: String, in project: String) {
         stored.answers[ProjectPath.canonical(project), default: [:]][manifest.name] = Record(
-            version: manifest.version, permissionsHash: manifest.permissionsHash, answer: answer)
+            version: manifest.version, permissionsHash: manifest.permissionsHash, codeHash: codeHash, answer: answer)
         save()
     }
 

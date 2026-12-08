@@ -760,6 +760,206 @@ final class ModHostTests: XCTestCase {
         XCTAssertEqual(harness.said, ["v1"], "v2 never ran")
     }
 
+    // MARK: - Trust asks again when the code changes
+
+    private func progressMod(_ index: String, version: String = "1.0.0", permissions: [String] = ["events"]) throws -> URL {
+        try harness.writeMod("progress", in: harness.repoMods(harness.projectA), version: version, permissions: permissions, index: index)
+    }
+
+    func testUnchangedCodeKeepsTheAnswerWhateverElseIsInTheFolder() async throws {
+        let folder = try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
+        var host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+
+        try Data("notes".utf8).write(to: folder.appendingPathComponent("README.md"))
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("data.json"))
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1, "neither file is code")
+        XCTAssertEqual(host.mods.first?.state, .on)
+    }
+
+    func testAChangedTypeScriptFileAsksAgainAfterARelaunchAndSaysWhy() async throws {
+        let folder = try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
+        var host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.first?.reason, .firstAsk)
+        XCTAssertNil(harness.asked.first?.why)
+
+        try Data(#"export function register($: LinkC): void { $.toast("v1 but different") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.trustAnswer = false
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+
+        XCTAssertEqual(harness.asked.count, 2)
+        let request = try XCTUnwrap(harness.asked.last)
+        XCTAssertEqual(request.reason, .codeChanged(previously: .trusted))
+        XCTAssertEqual(request.title, #"Trust mod "progress" from roblox-automation?"#)
+        XCTAssertEqual(request.why, "Its code changed since you trusted it.")
+        XCTAssertEqual(host.mods.first?.state, .declined)
+        XCTAssertEqual(host.mods.first?.note, "Its code changed since you trusted it.", "Settings > Mods says why it waits")
+        XCTAssertEqual(harness.said, ["v1"], "the changed code never ran")
+    }
+
+    func testAChangedImportedFileOrManifestAsksAgain() async throws {
+        let folder = try progressMod(#"import { n } from "./lib/n"; export function register($: LinkC): void { $.toast("n=" + n) }"#)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("lib"), withIntermediateDirectories: true)
+        try Data("export const n = 1".utf8).write(to: folder.appendingPathComponent("lib/n.ts"))
+        var host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+
+        try Data("export const n = 2".utf8).write(to: folder.appendingPathComponent("lib/n.ts"))
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 2, "a helper file is code")
+        XCTAssertEqual(harness.asked.last?.reason, .codeChanged(previously: .trusted))
+
+        // The same version and permissions, with only a description added to mod.json.
+        try Data(#"{ "name": "progress", "version": "1.0.0", "description": "now described", "permissions": ["events"] }"#.utf8)
+            .write(to: folder.appendingPathComponent("mod.json"))
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 3, "mod.json is code")
+    }
+
+    func testACodeOnlyEditOfARunningRepoModAsksBeforeTheNewCodeRuns() async throws {
+        let folder = try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+        XCTAssertEqual(host.mods.first?.state, .on)
+
+        // Saved by hand, or by an agent: same version, same permissions, new code.
+        try Data(#"export function register($: LinkC): void { $.toast("v2") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.trustAnswer = false
+        harness.watchers.fire()
+        await harness.settleReload(host)
+
+        XCTAssertEqual(harness.asked.count, 2)
+        XCTAssertEqual(harness.asked.last?.reason, .codeChanged(previously: .trusted))
+        XCTAssertEqual(host.mods.first?.state, .declined)
+        XCTAssertEqual(harness.said, ["v1"], "v2 never ran")
+    }
+
+    func testTrustedCodeEditedAndTrustedAgainRunsTheNewCode() async throws {
+        let folder = try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        try Data(#"export function register($: LinkC): void { $.toast("v2") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.watchers.fire()
+        await harness.settleReload(host)
+        XCTAssertEqual(harness.asked.count, 2)
+        XCTAssertEqual(host.mods.first?.state, .on)
+        XCTAssertEqual(harness.said, ["v1", "v2"])
+
+        // Touching the file without changing it is no new code.
+        try Data(#"export function register($: LinkC): void { $.toast("v2") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.watchers.fire()
+        await harness.settleReload(host)
+        XCTAssertEqual(harness.asked.count, 2)
+        XCTAssertEqual(harness.said, ["v1", "v2", "v2"])
+    }
+
+    func testADeclinedModWhoseCodeChangedIsAskedAgain() async throws {
+        let folder = try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
+        harness.trustAnswer = false
+        var host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(host.mods.first?.state, .declined)
+
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1, "the decline holds while the code does not change")
+
+        try Data(#"export function register($: LinkC): void { $.toast("v2") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 2)
+        XCTAssertEqual(harness.asked.last?.reason, .codeChanged(previously: .declined))
+        XCTAssertEqual(harness.asked.last?.why, "Its code changed since you declined it.")
+    }
+
+    func testAnAnswerSavedBeforeTheCodeHashExistedIsAskedOnceMoreAsAFirstAsk() async throws {
+        try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
+        let manifest = ModManifest(name: "progress", version: "1.0.0", permissions: [.events])
+        let old = """
+        { "answers": { "\(harness.projectA)": { "progress": {
+            "version": "1.0.0", "permissionsHash": "\(manifest.permissionsHash)", "answer": "trusted" } } }, "turnedOff": [] }
+        """
+        harness.defaults.set(Data(old.utf8), forKey: ModTrustStore.key)
+        var host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+        XCTAssertEqual(harness.asked.first?.reason, .firstAsk)
+        XCTAssertEqual(host.mods.first?.state, .on)
+
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1, "and the new answer holds")
+    }
+
+    func testAUserModIsNeverAskedWhenItsCodeChanges() async throws {
+        let folder = try harness.writeMod("mine", index: #"export function register($: LinkC): void { $.toast("v1") }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        try Data(#"export function register($: LinkC): void { $.toast("v2") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.watchers.fire()
+        await harness.settleReload(host)
+        XCTAssertEqual(harness.asked.count, 0)
+        XCTAssertEqual(harness.said, ["v1", "v2"])
+    }
+
+    func testCodeThatChangesWhileTheQuestionIsOpenIsNotTrustedAndIsAskedAbout() async throws {
+        let folder = try progressMod(#"export function register($: LinkC): void { $.toast("asked about this") }"#)
+        harness.whileAsking = { [harness] in
+            harness?.whileAsking = nil
+            try? Data(#"export function register($: LinkC): void { $.toast("swapped in") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        }
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 2, "the answer was for other code, so the new code is asked about")
+        XCTAssertEqual(harness.asked.last?.reason, .codeChanged(previously: .trusted), "the first answer was for the first code")
+        XCTAssertEqual(host.mods.first?.state, .on)
+        XCTAssertEqual(harness.said, ["swapped in"], "the code that was asked about never ran")
+    }
+
+    func testTrustingInSettingsTrustsTheCodeThatIsThereNow() async throws {
+        let folder = try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
+        harness.trustAnswer = false
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        await host.trust(repoModID(harness.projectA))
+        XCTAssertEqual(host.mods.first?.state, .on)
+
+        try Data(#"export function register($: LinkC): void { $.toast("v2") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+        harness.watchers.fire()
+        await harness.settleReload(host)
+        XCTAssertEqual(harness.asked.count, 2, "trusting v1 is not trusting v2")
+        XCTAssertEqual(harness.asked.last?.reason, .codeChanged(previously: .trusted))
+    }
+
+    func testARepoModWithAFileThatCannotBeReadFailsLoudlyAndIsNotAsked() async throws {
+        let folder = try progressMod("export function register($) {}")
+        let outside = harness.root.appendingPathComponent("elsewhere.ts")
+        try Data("export const x = 1".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("sneaky.ts"), withDestinationURL: outside)
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(host.mods.first?.state, .error)
+        XCTAssertEqual(host.mods.first?.lastError, "mod progress: sneaky.ts is outside the mod folder (it is a link to somewhere else) (sneaky.ts)")
+        XCTAssertEqual(harness.asked.count, 0)
+        XCTAssertEqual(harness.toasts.count, 0, "a repo's own mistake is listed and logged, not shown")
+    }
+
     func testARepoModOfAProjectThatLeavesTheListIsUnloaded() async throws {
         try harness.writeMod("progress", in: harness.repoMods(harness.projectA), index: #"export function register($: LinkC): void { $.toast("a") }"#)
         let host = try harness.makeHost()

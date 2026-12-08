@@ -24,6 +24,9 @@ public struct ModStatus: Identifiable, Equatable, Sendable {
     public let description: String?
     public let permissions: [ModPermission]
     public let folder: URL
+    /// Why a declined repo mod waits for the owner, when it is more than "not asked yet": "Its code changed
+    /// since you trusted it."
+    public private(set) var note: String? = nil
 
     public var name: String { id.name }
     public var scope: ModScope { id.scope }
@@ -58,10 +61,34 @@ public struct ModStatus: Identifiable, Equatable, Sendable {
     public var canToggle: Bool { state != .declined }
 }
 
-/// What the trust prompt asks: "Trust mod "progress" from roblox-automation?" and what the mod can do.
+/// What the trust prompt asks: "Trust mod "progress" from roblox-automation?", why it asks, and what the mod
+/// can do.
 public struct ModTrustRequest: Equatable, Sendable {
+    /// Why the owner is asked.
+    public enum Reason: Equatable, Sendable {
+        /// Nobody has answered about this mod, or the answer is older than the code hash.
+        case firstAsk
+        /// The owner answered about other code of this mod.
+        case codeChanged(previously: ModTrustStore.Answer)
+    }
+
     public let mod: ModID
     public let manifest: ModManifest
+    public let reason: Reason
+
+    public init(mod: ModID, manifest: ModManifest, reason: Reason = .firstAsk) {
+        self.mod = mod
+        self.manifest = manifest
+        self.reason = reason
+    }
+
+    /// "Its code changed since you trusted it." for a mod asked about again; nil for a first ask.
+    public var why: String? {
+        switch reason {
+        case .firstAsk: return nil
+        case .codeChanged(let previously): return "Its code changed since you \(previously == .trusted ? "trusted" : "declined") it."
+        }
+    }
 
     public var projectName: String {
         mod.scope.project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
@@ -71,6 +98,14 @@ public struct ModTrustRequest: Equatable, Sendable {
 
     /// "It can: add a tab, read files in this repo, receive agent data."
     public var detail: String { manifest.capabilitySummary }
+
+    /// The body of the prompt: why it asks (when it is not the first time), what the mod is and can do, and
+    /// what trusting means.
+    public var message: String {
+        [why, "Version \(manifest.version). \(detail)",
+         "A repo mod is code the repo ships. linkC runs it only if you trust it, and asks again when its code changes."]
+            .compactMap { $0 }.joined(separator: "\n\n")
+    }
 }
 
 /// Runs linkC mods: finds the folders, checks `mod.json` and trust, runs each mod's `index.ts` in a
@@ -142,6 +177,8 @@ public final class ModHost {
         var state: ModState
         var runtime: ModRuntime?
         var lastError: ModFailure?
+        /// `ModStatus.note`.
+        var note: String?
     }
 
     /// Every mod found, user mods first, then repo mods by project and name.
@@ -254,7 +291,7 @@ public final class ModHost {
         }
         for candidate in found {
             teardown(candidate.id)
-            entries[candidate.id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: failure)
+            entries[candidate.id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: failure, note: nil)
         }
         if reportedTrustProblem != problem {
             reportedTrustProblem = problem
@@ -275,7 +312,7 @@ public final class ModHost {
     /// `ending` is what the mod's last run said on its way out, kept as its last error.
     private func load(_ candidate: ModCandidate, afterEnding ending: ModFailure? = nil) async {
         let id = candidate.id
-        entries[id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: ending)
+        entries[id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: ending, note: nil)
         let manifest: ModManifest
         switch candidate.manifest {
         case .failure(let failure):
@@ -289,22 +326,48 @@ public final class ModHost {
         guard !configuration.trust.isTurnedOff(id) else { return }
 
         if let project = id.scope.project {
-            switch configuration.trust.answer(for: manifest, in: project) {
-            case .trusted?:
-                break
-            case .declined?:
-                entries[id]?.state = .declined
-                publish()
-                return
-            case nil:
-                entries[id]?.state = .declined
-                publish()
-                let trusted = await configuration.askTrust(ModTrustRequest(mod: id, manifest: manifest))
-                configuration.trust.record(trusted ? .trusted : .declined, for: manifest, in: project)
-                guard trusted else { return }
-            }
+            guard await isTrusted(id, manifest: manifest, in: project) else { return }
         }
         start(id, manifest: manifest)
+    }
+
+    /// Whether the owner trusts this repo mod, code and all: from the answer kept for exactly this code, or
+    /// by asking. Code that changes while the owner is asked about it is not what they answered about: their
+    /// answer is kept for the code they saw, and the folder is looked at again, so the new code is asked
+    /// about before it runs. A file that cannot be read fails the load.
+    private func isTrusted(_ id: ModID, manifest: ModManifest, in project: String) async -> Bool {
+        let codeHash: String
+        do {
+            codeHash = try ModCodeHash.compute(of: entries[id]?.candidate.folder ?? URL(fileURLWithPath: project))
+        } catch {
+            // The files are the repo's, not yet trusted by anyone: as with a broken `mod.json`, the mistake is
+            // listed in Settings and logged, but does not get to put a message on screen.
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: false)
+            return false
+        }
+        switch configuration.trust.answer(for: manifest, codeHash: codeHash, in: project) {
+        case .trusted?:
+            return true
+        case .declined?:
+            entries[id]?.state = .declined
+            publish()
+            return false
+        case nil:
+            let earlier = configuration.trust.answerBeforeCodeChanged(for: manifest, codeHash: codeHash, in: project)
+            let request = ModTrustRequest(mod: id, manifest: manifest, reason: earlier.map { .codeChanged(previously: $0) } ?? .firstAsk)
+            entries[id]?.state = .declined
+            entries[id]?.note = request.why
+            publish()
+            let trusted = await configuration.askTrust(request)
+            configuration.trust.record(trusted ? .trusted : .declined, for: manifest, codeHash: codeHash, in: project)
+            guard let folder = entries[id]?.candidate.folder, (try? ModCodeHash.compute(of: folder)) == codeHash else {
+                configuration.log("mod \(id.name): its code changed while you were asked about it, so it is asked about again")
+                rescanSoon()
+                return false
+            }
+            if trusted { entries[id]?.note = nil }
+            return trusted
+        }
     }
 
     /// Builds a mod's runtime and runs its `register`. A failure turns the mod off.
@@ -435,7 +498,14 @@ public final class ModHost {
     public func trust(_ id: ModID) async {
         guard let project = id.scope.project, let candidate = entries[id]?.candidate,
               case .success(let manifest) = candidate.manifest, requireWorkingControls(for: "trust \(id.name)") else { return }
-        configuration.trust.record(.trusted, for: manifest, in: project)
+        let codeHash: String
+        do {
+            codeHash = try ModCodeHash.compute(of: candidate.folder)
+        } catch {
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: false)
+            return
+        }
+        configuration.trust.record(.trusted, for: manifest, codeHash: codeHash, in: project)
         configuration.trust.setTurnedOff(false, id)
         await load(candidate, afterEnding: teardown(id))
         publish()
@@ -691,6 +761,12 @@ public final class ModHost {
         }
     }
 
+    /// Looks at every folder again without waiting for a file change to say so: in the pass running now, or in
+    /// one after the delay.
+    private func rescanSoon() {
+        if syncing { syncRequested = true } else { filesChanged() }
+    }
+
     /// Ends every mod, calling `unregister`, and stops watching.
     public func stop() {
         pendingSync?.cancel()
@@ -727,7 +803,7 @@ public final class ModHost {
             return ModStatus(
                 id: id, state: entry.state, lastError: entry.lastError?.described(mod: id.name),
                 version: manifest?.version, description: manifest?.description, permissions: manifest?.permissions ?? [],
-                folder: entry.candidate.folder)
+                folder: entry.candidate.folder, note: entry.state == .declined ? entry.note : nil)
         }
         // A scan that found nothing new must not wake everything that watches the list.
         if list != mods { mods = list }
