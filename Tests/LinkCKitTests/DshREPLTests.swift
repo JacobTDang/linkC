@@ -6,8 +6,10 @@ import XCTest
 final class DshREPLTests: XCTestCase {
     private var dir: URL!
     private var overlays: URL!
+    private var watchdog: RunWatchdog!
 
     override func setUpWithError() throws {
+        watchdog = RunWatchdog(after: 30)
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("dsh-repl-\(UUID().uuidString)", isDirectory: true)
         overlays = dir.appendingPathComponent("overlays", isDirectory: true)
         try FileManager.default.createDirectory(at: overlays, withIntermediateDirectories: true)
@@ -35,7 +37,9 @@ final class DshREPLTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        let stopped = watchdog.disarm()
         try? FileManager.default.removeItem(at: dir)
+        XCTAssertFalse(stopped, "a run did not end within the time a test is given, and was stopped")
     }
 
     // MARK: - Harness
@@ -89,6 +93,42 @@ final class DshREPLTests: XCTestCase {
         }
     }
 
+    /// Ends the REPLs a test made once the test has run too long, so a run that never ends fails the test
+    /// instead of hanging the job: `cleanup` stops its dsh and lets `run()` return.
+    final class RunWatchdog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var repls: [DshREPL] = []
+        private var fired = false
+        private let timer: DispatchSourceTimer
+
+        init(after seconds: TimeInterval) {
+            timer = DispatchSource.makeTimerSource(queue: .global())
+            timer.schedule(deadline: .now() + seconds)
+            timer.setEventHandler { [weak self] in self?.fire() }
+            timer.resume()
+        }
+
+        func watch(_ repl: DshREPL) {
+            lock.lock(); defer { lock.unlock() }
+            repls.append(repl)
+        }
+
+        private func fire() {
+            lock.lock()
+            fired = true
+            let all = repls
+            lock.unlock()
+            for repl in all { repl.cleanup(grace: 0.5) }
+        }
+
+        /// Stops the timer; whether it had already stopped the runs.
+        func disarm() -> Bool {
+            timer.cancel()
+            lock.lock(); defer { lock.unlock() }
+            return fired
+        }
+    }
+
     final class Output: @unchecked Sendable {
         private let lock = NSLock()
         private var text = ""
@@ -105,12 +145,14 @@ final class DshREPLTests: XCTestCase {
         var env = environment
         env["FAKE_DSH_DIR"] = dir.path
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
-        return DshREPL(
+        let repl = DshREPL(
             options: options,
             settings: DshREPL.Settings(
                 dshPath: dsh ?? dir.appendingPathComponent("dsh").path, directory: dir.path, environment: env,
                 mcpCommand: mcpCommand, overlayDirectory: overlays, sessionFile: sessionFile),
             input: input, output: { output.write($0) })
+        watchdog.watch(repl)
+        return repl
     }
 
     private let firstSession = "session-9206fe77-3688-4dcf-a6c5-7a67abfd6eae"
@@ -414,7 +456,10 @@ final class DshREPLTests: XCTestCase {
 
     /// Ctrl-C before dsh has said anything proves nothing against the session.
     func testStoppingAResumedRunBeforeItsSessionEventKeepsTheId() throws {
+        // The trap is what ends this script. Without one, a shell whose next `sleep` is only being started when
+        // SIGINT arrives does not stop: it lets the signal go when that child ends normally, and the run never ends.
         try script(run: 1, shell: """
+            trap 'exit 130' INT
             : > "$dir/started"
             while true; do sleep 0.05; done
             """)
@@ -534,6 +579,28 @@ final class DshREPLTests: XCTestCase {
         XCTAssertEqual(file("stdin-2"), "next", "the REPL went on to the next message")
         XCTAssertEqual(Array(argv(2).suffix(3)), ["--session-id", "s-int", "-"], "the stopped run's session carries on")
         XCTAssertFalse(output.all.contains("dsh error"), output.all)
+    }
+
+    /// SIGINT that the child dsh is waiting for ignores: dsh acts on it when that child is done, and the REPL waits.
+    func testCtrlCEndsADshThatIsWaitingForAChildThatIgnoresIt() throws {
+        try script(run: 1, shell: """
+            trap 'exit 130' INT
+            : > "$dir/started"
+            while true; do (trap '' INT; sleep 0.3); done
+            """)
+        try script(run: 2, fixture: "resume-run")
+        let input = ScriptedInput(["long task", "next", nil])
+        let output = Output()
+        let repl = make(input: input, output: output)
+        let started = dir.appendingPathComponent("started")
+        Thread.detachNewThread {
+            let deadline = Date().addingTimeInterval(10)
+            while !FileManager.default.fileExists(atPath: started.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+            input.interrupt()
+        }
+        XCTAssertEqual(repl.run(), 0)
+        XCTAssertTrue(output.all.contains("\ndsh stopped\ndsh> "), output.all)
+        XCTAssertEqual(file("stdin-2"), "next", "the REPL went on to the next message")
     }
 
     func testCtrlCWithNoRunLiveDoesNothing() throws {
