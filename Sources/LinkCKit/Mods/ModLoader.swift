@@ -66,22 +66,19 @@ public enum ModLoader {
         return candidates
     }
 
-    /// A digest of every file's path, size and modification time. A folder is the same mod while it is the same.
+    /// A digest of the path, size and modification time of every code file (`ModCode`). A folder is the same mod
+    /// while its code is the same: other files, hidden ones and `node_modules` do not make it a new one. A
+    /// folder that cannot be listed digests as one with no code, and loading it says why.
     static func fingerprint(of folder: URL) -> String {
         var lines: [String] = []
-        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
-        if let walker = FileManager.default.enumerator(
-            at: folder, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) {
-            for case let url as URL in walker {
-                if url.lastPathComponent == "node_modules" {
-                    walker.skipDescendants()
-                    continue
-                }
-                guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
-                let relative = String(url.path.dropFirst(folder.path.count))
-                lines.append("\(relative)|\(values.fileSize ?? -1)|\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)")
+        for relative in (try? ModCode.paths(in: folder)) ?? [] {
+            var info = stat()
+            if stat(folder.appendingPathComponent(relative).path, &info) == 0 {
+                lines.append("\(relative)|\(info.st_size)|\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)")
+            } else {
+                lines.append("\(relative)|missing")
             }
         }
-        return SHA256.hash(data: Data(lines.sorted().joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: Data(lines.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

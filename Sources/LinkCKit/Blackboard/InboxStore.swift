@@ -256,7 +256,8 @@ public final class InboxStore: Sendable {
     /// `<report>` block (`LinkCFrame.completionPrompt`). The loop guard reads `body` alone, so a report
     /// never trips it. `context` and `outputFormat` are the sender's for a `.peerNote`, each in a block of its
     /// own beside the `<message>` (`LinkCFrame.peerNotePrompt`); like the body they are refused when they
-    /// begin with a frame marker. An argument given to a kind it does not belong to is refused, not dropped.
+    /// begin with a frame marker. `fromMod` is the name of the mod a `.peerNote` is from, for a note a mod's
+    /// `$.session.send` queues. An argument given to a kind it does not belong to is refused, not dropped.
     public func enqueue(
         from: AgentKind,
         to: AgentKind,
@@ -269,11 +270,13 @@ public final class InboxStore: Sendable {
         chainDepth: Int = 0,
         context: String? = nil,
         outputFormat: String? = nil,
+        fromMod: String? = nil,
         report: TaskReport? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> PendingMessage {
         guard kind != .task else { throw InboxError.kindNotAllowed(.task) }
         let forOneKind: [(argument: String, owner: MessageKind, isGiven: Bool)] = [
+            ("fromMod", .peerNote, fromMod != nil),
             ("report", .completion, report != nil),
             ("context", .peerNote, context != nil),
             ("output_format", .peerNote, outputFormat != nil),
@@ -301,6 +304,12 @@ public final class InboxStore: Sendable {
             hashPrompt = prompt
         case .peerNote:
             guard LinkCFrame.block("message", body) != nil else { throw InboxError.emptyPeerNote }
+            if let fromMod {
+                // A note from a mod says so, and offers no reply: a mod cannot answer one.
+                prompt = LinkCFrame.modNotePrompt(mod: fromMod, body: body)
+                hashPrompt = prompt
+                break
+            }
             let project = fromProject.map { URL(fileURLWithPath: $0).lastPathComponent }
             // The reply instructions carry this message's own id, so the hash that merges a resend leaves them out.
             hashPrompt = LinkCFrame.peerNotePrompt(from: from, project: project, body: body, context: context,

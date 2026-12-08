@@ -155,6 +155,7 @@ private struct ModRow: View {
                 .fixedSize()
                 if status.canTrust {
                     QuietLink("Trust", size: 11) { Task { await host.trust(status.id) } }
+                        .help("Trust the code as it is now. linkC asks again if it changes.")
                         .disabled(!host.controlsWork)
                 }
                 if status.canToggle {
@@ -177,6 +178,12 @@ private struct ModRow: View {
                 .font(.system(size: 10))
                 .foregroundStyle(Theme.textTertiary)
                 .lineLimit(1)
+            if let note = status.note {
+                Text(note)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.contextWarn)
+                    .lineLimit(2)
+            }
             if let error = status.lastError {
                 Text("× " + error)
                     .font(Theme.mono(Theme.smallSize))

@@ -40,6 +40,8 @@ final class ModHostHarness {
     let root: URL
     let userMods: URL
     let storeDirectory: URL
+    /// Where agents' posts go and where the host lists its mods: never the real Application Support.
+    let posts: ModPostLocation
     let projectA: String
     let projectB: String
     let defaults = InMemoryUserDefaults()
@@ -51,13 +53,22 @@ final class ModHostHarness {
     private(set) var asked: [ModTrustRequest] = []
     /// What the host wrote to the log.
     private(set) var logged: [String] = []
+    /// What `$.session.list()` reads: every session linkC has.
+    var sessions: [ModSessionSnapshot] = []
+    /// What mods sent with `$.session.send`, as linkC was asked to deliver it.
+    private(set) var sent: [(session: String, text: String, mod: ModID)] = []
+    /// Why delivering a message fails, when it does.
+    var sendFailure: ModFailure?
     /// What the trust prompt answers.
     var trustAnswer = true
+    /// Runs while the trust prompt is open: for a test where the files change under the question.
+    var whileAsking: (() -> Void)?
 
     init() throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-mod-host-\(UUID().uuidString)")
         userMods = root.appendingPathComponent("user-mods")
         storeDirectory = root.appendingPathComponent("store")
+        posts = ModPostLocation(root: root.appendingPathComponent("mod-posts"))
         let a = root.appendingPathComponent("roblox-automation")
         let b = root.appendingPathComponent("other-repo")
         for folder in [userMods, a, b] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
@@ -76,6 +87,7 @@ final class ModHostHarness {
         let made = try ModHost(configuration: .init(
             userModsDirectory: userMods,
             storeDirectory: storeDirectory,
+            posts: posts,
             trust: ModTrustStore(defaults: defaults),
             transformer: ModTransformer.bundled(),
             clock: clock,
@@ -83,8 +95,14 @@ final class ModHostHarness {
             log: { [unowned self] line in logged.append(line) },
             timeLimit: timeLimit,
             watch: { [watchers] root, filter, onChange in try watchers.make(root: root, filter: filter, onChange: onChange) },
+            sessions: { [unowned self] in sessions },
+            sendToSession: { [unowned self] session, text, mod in
+                if let sendFailure { throw sendFailure }
+                sent.append((session, text, mod))
+            },
             askTrust: { [unowned self] request in
                 asked.append(request)
+                whileAsking?()
                 return trustAnswer
             },
             toast: { [unowned self] toast in
@@ -93,6 +111,47 @@ final class ModHostHarness {
             }))
         box.host = made
         return made
+    }
+
+    private let postTicks = PostTicks()
+
+    private final class PostTicks: @unchecked Sendable {
+        var time = Date(timeIntervalSince1970: 1_800_000_000)
+        var count = 0
+    }
+
+    /// Posts as `linkc-mcp` writes them: the same writer, with a clock that moves a millisecond each time.
+    var postWriter: ModPostWriter {
+        ModPostWriter(
+            location: posts,
+            now: { [postTicks] in
+                postTicks.time = postTicks.time.addingTimeInterval(0.001)
+                return postTicks.time
+            },
+            suffix: { [postTicks] in
+                postTicks.count += 1
+                return String(format: "%04x", postTicks.count)
+            })
+    }
+
+    /// Where a post to `mod` is written.
+    func postFolder(_ mod: ModID) -> URL { posts.folder(for: mod) }
+
+    /// A change in `mod`'s post folder, as the file watcher reports it.
+    func firePosts(_ mod: ModID) {
+        watchers.fire(path: postFolder(mod).path + "/new.json")
+    }
+
+    /// Lets the host's tasks run until `condition` holds (or says it never did).
+    func settle(_ message: String = "the host never got there", file: StaticString = #filePath, line: UInt = #line,
+                until condition: () -> Bool) async {
+        for _ in 0..<10_000 where !condition() { await Task.yield() }
+        XCTAssertTrue(condition(), message, file: file, line: line)
+    }
+
+    /// Lets the host's tasks run for a while, for a test that waits for something not to happen.
+    func letTasksRun() async {
+        for _ in 0..<300 { await Task.yield() }
     }
 
     /// Forgets what was said, for a test that runs several mods one after another.
@@ -150,6 +209,32 @@ final class ModHostHarness {
 
 /// Example mods, as the files a user would write.
 enum ModFixtures {
+    /// A repo mod like the roblox-automation progress tab, drawn from what agents post to it: a meter and the
+    /// newest picture, redrawn on each post.
+    static let postedProgress: (manifest: String, index: String) = (
+        manifest: """
+        { "name": "progress", "version": "1.0.0", "description": "Progress of the retest run, as the agent reports it",
+          "permissions": ["tab", "data"] }
+        """,
+        index: """
+        interface Post { data: { step: string; pct: number }; image?: string }
+
+        let current: Post | null = null
+
+        export function register($: LinkC): void {
+          current = $.data.latest()
+          $.data.on((post: Post) => { current = post; $.ui.refresh() })
+          $.tab.add("run", "Run", () => {
+            if (!current) return [$.ui.Text({ text: "waiting for the agent", tone: "tertiary" })]
+            const rows = [
+              $.ui.Text({ text: current.data.step, bold: true }),
+              $.ui.Meter({ label: "run", value: current.data.pct, detail: Math.round(current.data.pct * 100) + "%" }),
+            ]
+            return current.image ? [...rows, $.ui.Image({ path: current.image, maxHeight: 12 })] : rows
+          })
+        }
+        """)
+
     /// A user mod that toasts when a session waits for you: the mod the spec's example sounds would be.
     static let sessionToasts: (manifest: String, index: String) = (
         manifest: """

@@ -15,8 +15,16 @@ extension AppModel {
             host = try ModHost(configuration: .init(
                 userModsDirectory: directory,
                 storeDirectory: support.appendingPathComponent("mod-store", isDirectory: true),
+                posts: ModPostLocation(root: support.appendingPathComponent("mod-posts", isDirectory: true)),
                 trust: ModTrustStore(),
                 transformer: try .bundled(),
+                sessions: { [weak coordinator] in coordinator?.store.sessions.map { ModSessionSnapshot($0) } ?? [] },
+                sendToSession: { [weak coordinator] session, text, mod in
+                    guard let found = coordinator?.store.session(id: session) else {
+                        throw ModFailure(message: "no session \(session) is open")
+                    }
+                    try ModSessionDelivery.send(text, to: found, from: mod, inbox: InboxStore(workspaceRoot: found.cwd))
+                },
                 askTrust: { await ModTrustPrompt.ask($0) },
                 toast: { [weak self] in self?.show($0) }))
         } catch {
@@ -83,8 +91,7 @@ enum ModTrustPrompt {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = request.title
-        alert.informativeText = "Version \(request.manifest.version). \(request.detail)\n\n"
-            + "A repo mod is code the repo ships. linkC runs it only if you trust it."
+        alert.informativeText = request.message
         alert.addButton(withTitle: "Trust")
         alert.addButton(withTitle: "Don't trust")
         NSApp.activate(ignoringOtherApps: true)

@@ -186,6 +186,7 @@ hand off work and share context with each other:
 | `linkc_get_project_context` | Show the Board, and the goals and notes of the other agents. With `project`, read another project's: its notes are listed by title, and `note` reads one in full. |
 | `linkc_get_board`, `linkc_edit_board` | Read or edit the Board, or a detail board. The `detail` step creates a component's detail board; the `column` step adds, changes or removes a table column. `linkc_get_board` with `project` reads another project's Board. |
 | `linkc_get_models`, `linkc_switch_model` | List the models each agent offers (with the tier using each, agy's quota pool and the active limits), or change one. With `task_id`, `linkc_switch_model` changes the worker holding that task. |
+| `linkc_mod_post` | Send `data` (any JSON, at most 64 KB) and optionally an `image` (a PNG or JPEG, at most 8 MB) to a [mod](#mods) the owner has, such as a progress tab, by its `mod` name. linkC looks among the calling project's mods first, then the owner's own. The mod must be running and declare the `data` permission; otherwise the call fails and says why. linkC copies the image and keeps the newest 50 posts of each mod. |
 | `linkc_get_usage_status` | Show the usage each agent has left. |
 | `linkc_code_graph` | Ask a local graph of the project's code where something is defined, what calls it, how two parts connect, or what a change affects. Listed only while **Settings > Code graph (Graphify)** is on and Graphify is installed. |
 
@@ -360,20 +361,40 @@ still running. A tab that fails to start shows the reason and the app's last out
 
 ### Mods
 
-A linkC mod is a folder with a `mod.json` and an `index.ts` that adds to linkC. This is the first phase
-of the mod system: the runtime, with commands, events and storage, and the UI: tabs, inspector and sidebar
-sections and bottom-bar widgets, drawn from elements, and read-only file access. Agent data and themes of the
-[design](docs/superpowers/specs/2026-12-06-linkc-mods-design.md) come in later phases.
+A linkC mod is a folder with a `mod.json` and an `index.ts` that adds to linkC. So far the mod system has
+the runtime, with commands, events and storage; the UI: tabs, inspector and sidebar sections and bottom-bar
+widgets, drawn from elements; read-only file access; and the agent bridge: data that agents post to a mod,
+and the sessions a mod can see and message. Themes of the
+[design](docs/superpowers/specs/2026-12-06-linkc-mods-design.md) come in a later phase.
 
 - **Where they live.** User mods go in `~/Library/Application Support/linkC/mods/<name>/` and run
   everywhere. A project can ship its own in `.linkc/mods/<name>/`: those run only for that project, and
-  only after you trust them in a prompt that lists what the mod can do. A new version, or a changed
-  permission list, asks again.
+  only after you trust them in a prompt that lists what the mod can do. linkC asks again whenever the
+  mod's code changes: a changed `mod.json` or any `.ts` file in its folder, which covers a new version or a
+  changed permission list. Hidden files and folders (names that start with `.`) and `node_modules` are not
+  code: they are not checked, and a mod cannot import them. linkC reads a mod's code once and runs what it
+  read, so what you are asked about is what runs, even for a file a mod imports later. An answer saved
+  before linkC began to check the code counts as not asked. User mods are yours and are not asked about.
 - **What a mod can do.** `register($)` receives `$`. `$.toast` shows a message in the hint bar, `$.store`
   keeps JSON per mod, `$.events.on` hears `session.started`, `session.working`, `session.idle`,
   `session.waiting`, `session.ended`, `limit.hit`, `limit.cleared` and `project.selected`, and
   `$.command.add` adds a command to the prompt bar (type `>` in it) with an optional shortcut. A
   permission in `mod.json` gates each of them.
+- **Agent data.** A mod with `data` receives what agents send it with `linkc_mod_post` (see
+  [Agents that work together](#agents-that-work-together)). `$.data.on(fn)` calls `fn` once with each new
+  post, oldest first, as `{ data, image?, from: { agent, sessionId? }, at }`; posts that were already there when
+  the mod started are not replayed. `$.data.latest()` is the newest post or `null`, so a mod that starts again
+  can draw at once. `image` is a path an `Image` element can show: linkC copied the picture into the mod's own
+  post folder, and an `Image` may name that folder as well as what `$.fs` reaches. A handler is held to the
+  same time limit and failure rules as an event handler. A post linkC cannot read is logged, shown as a
+  message and skipped. A repo mod takes posts only from agents in its own project; a user mod from any.
+  Posts live in `~/Library/Application Support/linkC/mod-posts/`.
+- **Sessions.** `$.session.list()` (permission `sessions`) returns `{ id, agent, title, project, state, since }`
+  for each session, where `state` is `working`, `waiting`, `idle` or `ended` and `since` is an ISO time.
+  `$.session.send(id, text)` (permission `sessions:send`, a separate grant) sends `text`, at most 4,000
+  characters, to that session as a note from the mod, which linkC delivers as it does a message from an
+  agent (`[Peer Note from mod <name>]`); an unknown or ended session is an error. A repo mod sees and reaches only the sessions of its own project, a user mod
+  every one.
 - **Surfaces.** A mod draws with `$.tab.add(id, title, render)` (a tab beside "board"; permission `tab`),
   `$.inspector.section(id, title, render)` (below the built-in inspector sections; `inspector`),
   `$.sidebar.section(id, title, render)` (under the selected project's rows; `sidebar`) and
@@ -388,19 +409,21 @@ sections and bottom-bar widgets, drawn from elements, and read-only file access.
   anything else, a bad field, a meter outside 0 to 1, more than 1000 elements or a tree nested more than
   12 deep turns the mod off. A builder reports a mistake at the line that made it; a bottom-bar widget may
   hold only `Text`, `Meter`, `Button` and `Row` of those. An `Image` path is held to the same scope as
-  `$.fs`.
+  `$.fs`, and for a mod with `data` also its own post folder.
 - **Files.** `$.fs.read(path)`, `$.fs.list(path)` and `$.fs.watch(path, fn)` need `fs:read`. A repo mod
   sees only its own project and a user mod only its own folder; a path that leaves it by `..`, an
   absolute path or a link is an error, not an empty answer. A read is at most 2 MB of UTF-8 text.
   `$.fs.list` returns `{ name, isDirectory, size }` for each entry, and `$.fs.watch` watches a folder.
 - **TypeScript.** Types are stripped on load. A mod can import only relative `.ts` files inside its own
-  folder; a link in the folder that leads out of it is refused for every file, `mod.json` and `index.ts`
-  included. A mod's `version` must look like `1.2.3`.
+  folder, none of them hidden or in `node_modules`; a link in the folder that leads out of it fails the
+  mod, whichever file it is, `mod.json` and `index.ts` included. A mod's code is read once when it loads,
+  at most 16 MB a file and 64 MB in all; a file that changes later is not run until the mod reloads. A
+  mod's `version` must look like `1.2.3`.
 - **Its words.** A `$.toast` message always starts with `mod <name>:`, is cut to one line, and a mod may
   show three in ten seconds (the rest go to the log). `$.store.set` takes at most 256 KB per key and 1 MB
   per mod. Events reach a mod one at a time, after the change that caused them has finished.
-- **Hot reload.** Saving a file in a mod's folder reloads that mod: its `unregister` runs, everything it
-  registered is dropped, and `register` runs again.
+- **Hot reload.** Saving `mod.json` or a `.ts` file in a mod's folder reloads that mod: its `unregister`
+  runs, everything it registered is dropped, and `register` runs again.
 - **Failing loud.** A mod that throws, fails to load, or runs for more than 250 ms in one call turns off,
   shows `mod <name>: <message> (<file>:<line>)` as a message (for a cut-off, where the script had got to),
   logs it, and keeps the error in **Settings > Mods**, where each mod also has a switch and a declined

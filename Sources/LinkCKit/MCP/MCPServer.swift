@@ -245,6 +245,8 @@ public final class MCPServer: Sendable {
     public let remoteControlAnswerWait: HandoffAnswerWait
     /// What `linkc_code_graph` asks, and where it finds Graphify.
     public let codeGraph: CodeGraph
+    /// Where `linkc_mod_post` writes posts, and where it reads the list of mods linkC runs.
+    public let modPosts: ModPostWriter
 
     /// Tools an unidentified caller may still use.
     public static let readOnlyTools: Set<String> = [
@@ -311,7 +313,8 @@ public final class MCPServer: Sendable {
         handoffAnswerWait: HandoffAnswerWait = .standard,
         remoteControlRequests: OpenRequestStore = .remoteControlApplicationSupport,
         remoteControlAnswerWait: HandoffAnswerWait = HandoffAnswerWait(timeout: RemoteControl.answerTimeout),
-        codeGraph: CodeGraph = .live
+        codeGraph: CodeGraph = .live,
+        modPosts: ModPostWriter = .applicationSupport
     ) {
         self.workspaceRoot = (workspaceRoot as NSString).standardizingPath
         self.store = store ?? BlackboardStore(workspaceRoot: workspaceRoot)
@@ -335,6 +338,7 @@ public final class MCPServer: Sendable {
         self.remoteControlRequests = remoteControlRequests
         self.remoteControlAnswerWait = remoteControlAnswerWait
         self.codeGraph = codeGraph
+        self.modPosts = modPosts
     }
 
     /// The project a tool's `project` argument names, or nil when the call has none and so acts on
@@ -511,7 +515,7 @@ public final class MCPServer: Sendable {
     /// The caller's linkC session: `LINKC_SESSION` env → `sessionResolver` (an ancestor's real
     /// environment). A caller whose registration never passed the variable down — Codex's MCP
     /// servers, notably — still resolves to the session its CLI process carries.
-    private func callerSessionId() -> String? {
+    func callerSessionId() -> String? {
         if let session = environment["LINKC_SESSION"], !session.isEmpty { return session }
         return sessionResolver()
     }
@@ -851,7 +855,7 @@ public final class MCPServer: Sendable {
                 "inputSchema": ["type": "object", "properties": [:]]
             ]
         ]
-        return successResponse(id: id, result: ["tools": tools + codeGraphToolDefinitions()])
+        return successResponse(id: id, result: ["tools": tools + codeGraphToolDefinitions() + [Self.modPostToolDefinition]])
     }
 
     private func handleToolsCall(id: Any?, params: [String: Any]) -> Data? {
@@ -899,6 +903,9 @@ public final class MCPServer: Sendable {
                 } catch {
                     return errorResult(id: id, error)
                 }
+
+            case Self.modPostToolName:
+                return modPostResult(id: id, caller: caller, args: args)
 
             case "linkc_code_graph":
                 do {
