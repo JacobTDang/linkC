@@ -30,6 +30,16 @@ public struct ModColor: Equatable, Sendable {
 
     /// `"#rrggbb"`, in lowercase.
     public var hex: String { String(format: "#%02x%02x%02x", r, g, b) }
+
+    /// The color's relative luminance, from 0 (black) to 1 (white): the weighted sum of its channels once each
+    /// is made linear (the sRGB definition WCAG uses).
+    public var relativeLuminance: Double {
+        func linear(_ channel: UInt8) -> Double {
+            let value = Double(channel) / 255
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
 }
 
 /// The twelve colors of a theme. Every one is required: a theme that leaves one out would draw it in a color
@@ -67,6 +77,10 @@ public struct ModThemePalette: Equatable, Sendable {
         self.error = error
     }
 
+    /// Whether windows drawn on this palette's background are dark: its relative luminance is under half. The
+    /// system draws the controls and the title bar of a window to match.
+    public var isDark: Bool { background.relativeLuminance < 0.5 }
+
     /// The keys of `palette`, in the order the spec lists them.
     static let keys = [
         "background", "raised", "hover", "hairline", "textPrimary", "textSecondary", "textTertiary",
@@ -75,7 +89,7 @@ public struct ModThemePalette: Equatable, Sendable {
 }
 
 /// The glyphs a theme draws a status with instead of linkC's own. Each is optional, and when given is one
-/// character that shows.
+/// character that shows and takes one cell.
 public struct ModThemeGlyphs: Equatable, Sendable {
     public let working: Character?
     public let idle: Character?
@@ -112,7 +126,6 @@ public struct ModTheme: Equatable, Sendable, Identifiable {
 
     /// Reads what `$.theme.define` was given. A mistake is a `ModFailure` that says which field and what it
     /// must be.
-    @MainActor
     static func parse(_ spec: JSONValue, mod: ModID) throws -> ModTheme {
         let call = "$.theme.define"
         guard case .object(let fields) = spec else { throw ModFailure(message: "\(call) needs an object") }
@@ -153,8 +166,8 @@ public struct ModTheme: Equatable, Sendable, Identifiable {
             }
             func glyph(_ key: String) throws -> Character? {
                 guard let value = given[key] else { return nil }
-                guard case .string(let text) = value, text.count == 1, let character = text.first, character.shows else {
-                    throw ModFailure(message: "\(call): glyphs.\(key) must be one character")
+                guard case .string(let text) = value, text.count == 1, let character = text.first, character.shows, character.isNarrow else {
+                    throw ModFailure(message: "\(call): glyphs.\(key) must be one narrow character")
                 }
                 return character
             }
@@ -170,5 +183,14 @@ private extension Character {
     /// characters (a zero-width space is one character that shows nothing).
     var shows: Bool {
         !isWhitespace && !unicodeScalars.allSatisfy { [.control, .format].contains($0.properties.generalCategory) }
+    }
+
+    /// Whether the character takes one cell: one scalar (apart from variation selectors) that is not drawn as
+    /// an emoji. Combining marks, joiners and skin tones add scalars, a flag or a family is several, and
+    /// an emoji is wide; U+FE0F asks for the emoji look of a scalar that has a plain one.
+    var isNarrow: Bool {
+        let scalars = unicodeScalars.filter { !$0.properties.isVariationSelector }
+        guard scalars.count == 1, let scalar = scalars.first else { return false }
+        return !scalar.properties.isEmojiPresentation && !unicodeScalars.contains("\u{FE0F}")
     }
 }

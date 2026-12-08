@@ -81,7 +81,7 @@ struct PanelView: View {
         }
         .frame(minWidth: 300, maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
         .background(Theme.surface)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, Theme.colorScheme)
         // Stock controls (switches, pickers, spinners) inherit the system's blue accent
         // otherwise — the panel's controls take the UI periwinkle.
         .tint(Theme.ui)

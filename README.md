@@ -464,10 +464,13 @@ and the sessions a mod can see and message; and themes. The rest of the
   **Settings > Theme**, where one is chosen at a time; "linkC" is the built-in one. `palette` needs all twelve
   colors, each `"#rrggbb"`: `background`, `raised`, `hover`, `hairline`, `textPrimary`, `textSecondary`,
   `textTertiary`, `focus`, `attention`, `working`, `success` and `error`. `glyphs` may replace `working`,
-  `idle`, `needsYou` and `shell`, each with one character. A mod may define several themes, each name once.
+  `idle`, `needsYou` and `shell`, each with one narrow character (an emoji is wide, so it is refused). A mod
+  may define at most 16 themes, each name once.
   Only user mods may define themes: a repo mod that asks for `theme` fails to load. The board's colors, the
-  note colors and each agent's color are not themed. The choice is kept; when the mod that defines it is off
-  or has failed, linkC draws its own colors and Settings says so. Saving the mod recolors linkC at once.
+  note colors and each agent's color are not themed, and nor are a terminal's text colors, so a light
+  background suits terminals poorly. A light background does turn the windows' title bars and controls
+  light. The choice is kept; when the mod that defines it is off or has failed, linkC draws its own colors
+  and Settings says so. Saving the mod recolors linkC at once.
 - **TypeScript.** Types are stripped on load. A mod can import only relative `.ts` files inside its own
   folder, none of them hidden or in `node_modules`; a link in the folder that leads out of it fails the
   mod, whichever file it is, `mod.json` and `index.ts` included. A mod's code is read once when it loads,

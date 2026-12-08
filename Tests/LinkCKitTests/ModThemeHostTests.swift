@@ -30,6 +30,7 @@ final class ModThemeHostTests: XCTestCase {
         "$.theme.define({ name: \"\(name)\", palette: \(palette(focus: focus)),\(glyphs.isEmpty ? "" : " glyphs: \(glyphs),") })"
     }
 
+    @discardableResult
     private func themeMod(_ name: String, themes: [String], permissions: [String] = ["theme"], in directory: URL? = nil) throws -> URL {
         try harness.writeMod(name, in: directory, permissions: permissions, index: """
         export function register($: LinkC): void {
@@ -89,6 +90,23 @@ final class ModThemeHostTests: XCTestCase {
         await host.start(projects: [])
         XCTAssertEqual(status(host, "twice")?.state, .error)
         XCTAssertEqual(status(host, "twice")?.lastError, #"mod twice: theme "Night" is already defined (index.ts:3)"#)
+        XCTAssertEqual(host.themes, [], "a mod that failed leaves no themes behind")
+    }
+
+    func testAModMayDefineSixteenThemes() async throws {
+        try themeMod("many", themes: (1...16).map { "Theme \($0)" })
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "many")?.state, .on)
+        XCTAssertEqual(host.themes.count, 16)
+    }
+
+    func testASeventeenthThemeIsRefused() async throws {
+        try themeMod("many", themes: (1...17).map { "Theme \($0)" })
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "many")?.state, .error)
+        XCTAssertEqual(status(host, "many")?.lastError, "mod many: $.theme.define: a mod may define at most 16 themes (index.ts:18)")
         XCTAssertEqual(host.themes, [], "a mod that failed leaves no themes behind")
     }
 

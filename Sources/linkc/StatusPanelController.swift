@@ -483,14 +483,17 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
     }
 }
 
-/// The opaque near-black behind the panel and the torn-off windows: the theme's background.
+/// The opaque surface behind the panel and the torn-off windows: the theme's background, near-black in linkC's
+/// own, and the light or dark look of the system that suits it.
 @MainActor
 final class SolidSurfaceView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        Theme.follow { [weak self] in self?.layer?.backgroundColor = Theme.surfaceNS.cgColor }
-        appearance = NSAppearance(named: .darkAqua)
+        Theme.follow { [weak self] in
+            self?.layer?.backgroundColor = Theme.surfaceNS.cgColor
+            self?.appearance = NSAppearance(named: Theme.appearanceName)
+        }
     }
 
     required init?(coder: NSCoder) {

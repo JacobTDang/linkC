@@ -77,9 +77,11 @@ final class ModThemeTests: XCTestCase {
         XCTAssertEqual(ModColor(r: 0x59, g: 0xc2, b: 0xff).hex, "#59c2ff")
     }
 
-    func testAGlyphMayBeOneCharacterOfSeveralScalars() throws {
-        let theme = try ModTheme.parse(spec(glyphs: ["idle": .string("👍🏽")]), mod: mod)
-        XCTAssertEqual(theme.glyphs.idle, "👍🏽")
+    func testANarrowGlyphIsAccepted() throws {
+        for text in ["▶", "·", "!", ">", "✓", "▶\u{FE0E}"] {
+            let theme = try ModTheme.parse(spec(glyphs: ["idle": .string(text)]), mod: mod)
+            XCTAssertEqual(theme.glyphs.idle.map(String.init), text, "\(text.debugDescription)")
+        }
     }
 
     func testTheNameIsMadeOneLineAndKeptShort() throws {
@@ -125,13 +127,18 @@ final class ModThemeTests: XCTestCase {
         XCTAssertEqual(refusal(.object(fields)), ##"$.theme.define: palette.error must be "#rrggbb""##)
     }
 
-    func testAGlyphMustBeOneNonBlankCharacter() {
-        for text in ["", "ab", "▶▶", " ", "\t", "\n", "\r\n", "a ", "\u{200B}", "\u{7}"] {
+    func testAGlyphMustBeOneNonBlankNarrowCharacter() {
+        let wide = [
+            "👍", "👍🏽", "😀", "👨\u{200D}👩\u{200D}👧", "🇯🇵", "▶\u{FE0F}", "e\u{301}",
+        ]
+        for text in ["", "ab", "▶▶", " ", "\t", "\n", "\r\n", "a ", "\u{200B}", "\u{7}"] + wide {
             XCTAssertEqual(
-                refusal(spec(glyphs: ["idle": .string(text)])), "$.theme.define: glyphs.idle must be one character", "\(text.debugDescription)")
+                refusal(spec(glyphs: ["idle": .string(text)])), "$.theme.define: glyphs.idle must be one narrow character",
+                "\(text.debugDescription)")
         }
-        XCTAssertEqual(refusal(spec(glyphs: ["working": .int(1)])), "$.theme.define: glyphs.working must be one character")
-        XCTAssertEqual(refusal(spec(glyphs: ["needsYou": .null])), "$.theme.define: glyphs.needsYou must be one character")
+        XCTAssertEqual(refusal(spec(glyphs: ["working": .int(1)])), "$.theme.define: glyphs.working must be one narrow character")
+        XCTAssertEqual(refusal(spec(glyphs: ["needsYou": .null])), "$.theme.define: glyphs.needsYou must be one narrow character")
+        XCTAssertEqual(refusal(spec(glyphs: ["shell": .string("👍")])), "$.theme.define: glyphs.shell must be one narrow character")
     }
 
     func testAnUnknownGlyphKeyIsRefused() {
@@ -164,6 +171,55 @@ final class ModThemeTests: XCTestCase {
         XCTAssertEqual(
             refusal(spec(extra: ["colors": .object([:])])),
             #"$.theme.define has no field "colors" (it has the fields name, palette, glyphs)"#)
+    }
+
+    // MARK: - Light or dark
+
+    private func palette(background: ModColor) -> ModThemePalette {
+        let other = ModColor(r: 0x80, g: 0x80, b: 0x80)
+        return ModThemePalette(
+            background: background, raised: other, hover: other, hairline: other, textPrimary: other, textSecondary: other,
+            textTertiary: other, focus: other, attention: other, working: other, success: other, error: other)
+    }
+
+    func testRelativeLuminanceRunsFromBlackToWhite() {
+        XCTAssertEqual(ModColor(r: 0, g: 0, b: 0).relativeLuminance, 0, accuracy: 1e-9)
+        XCTAssertEqual(ModColor(r: 255, g: 255, b: 255).relativeLuminance, 1, accuracy: 1e-9)
+        XCTAssertEqual(ModColor(r: 255, g: 0, b: 0).relativeLuminance, 0.2126, accuracy: 1e-9)
+        XCTAssertEqual(ModColor(r: 0, g: 255, b: 0).relativeLuminance, 0.7152, accuracy: 1e-9)
+        XCTAssertEqual(ModColor(r: 0, g: 0, b: 255).relativeLuminance, 0.0722, accuracy: 1e-9)
+    }
+
+    func testADarkBackgroundMakesADarkTheme() {
+        XCTAssertTrue(palette(background: ModColor(r: 0, g: 0, b: 0)).isDark)
+        XCTAssertTrue(palette(background: ModColor(r: 11, g: 11, b: 12)).isDark)
+        XCTAssertTrue(palette(background: ModColor(r: 0x0f, g: 0x14, b: 0x19)).isDark)
+        XCTAssertTrue(palette(background: ModColor(r: 0x80, g: 0x80, b: 0x80)).isDark)
+    }
+
+    func testALightBackgroundMakesALightTheme() {
+        XCTAssertFalse(palette(background: ModColor(r: 255, g: 255, b: 255)).isDark)
+        XCTAssertFalse(palette(background: ModColor(r: 0xfd, g: 0xf6, b: 0xe3)).isDark)
+        XCTAssertFalse(palette(background: ModColor(r: 0xe0, g: 0xe0, b: 0xe0)).isDark)
+    }
+
+    func testTheLineBetweenDarkAndLightIsHalfALuminance() {
+        // 187 is the last gray below 0.5 relative luminance, 188 the first at or above it.
+        XCTAssertTrue(palette(background: ModColor(r: 187, g: 187, b: 187)).isDark)
+        XCTAssertFalse(palette(background: ModColor(r: 188, g: 188, b: 188)).isDark)
+    }
+
+    func testOnlyTheBackgroundDecidesLightOrDark() {
+        let light = ModColor(r: 255, g: 255, b: 255)
+        let dark = ModColor(r: 0, g: 0, b: 0)
+        let lightInk = ModThemePalette(
+            background: dark, raised: light, hover: light, hairline: light, textPrimary: light, textSecondary: light,
+            textTertiary: light, focus: light, attention: light, working: light, success: light, error: light)
+        XCTAssertTrue(lightInk.isDark)
+        let darkInk = ModThemePalette(
+            background: light, raised: dark, hover: dark, hairline: dark, textPrimary: dark, textSecondary: dark,
+            textTertiary: dark, focus: dark, attention: dark, working: dark, success: dark, error: dark)
+        XCTAssertFalse(darkInk.isDark)
     }
 
     // MARK: - Which theme applies

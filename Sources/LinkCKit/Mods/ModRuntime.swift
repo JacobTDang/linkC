@@ -113,8 +113,9 @@ final class ModRuntime {
     static let messageLimit = 300
     static let fileLimit = 120
     static let toastLimit = 200
-    static let titleLimit = 80
+    nonisolated static let titleLimit = 80
     static let surfaceLimit = 16
+    static let themeLimit = 16
 
     let id: ModID
     let manifest: ModManifest
@@ -797,10 +798,13 @@ final class ModRuntime {
         sinks.refresh()
     }
 
-    /// Registers a theme: each name once per mod.
+    /// Registers a theme: each name once per mod, and at most `themeLimit`.
     func add(theme: ModTheme) throws {
         guard !registrations.themes.contains(where: { $0.name == theme.name }) else {
             throw ModAPIError(message: #"theme "\#(theme.name)" is already defined"#)
+        }
+        guard registrations.themes.count < Self.themeLimit else {
+            throw ModAPIError(message: "$.theme.define: a mod may define at most \(Self.themeLimit) themes")
         }
         registrations.themes.append(theme)
         sinks.themesChanged()

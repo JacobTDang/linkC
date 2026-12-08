@@ -58,6 +58,12 @@ enum Theme {
         }
     }
 
+    /// The system look a window takes, so its title bar and stock controls read on the theme's background: dark
+    /// on a dark background, light on a light one.
+    static var appearanceName: NSAppearance.Name { palette.isDark ? .darkAqua : .aqua }
+    /// The same choice for SwiftUI's `colorScheme`.
+    static var colorScheme: ColorScheme { palette.isDark ? .dark : .light }
+
     /// The glyph a status is drawn with: the theme's own for the statuses a theme may restyle (needs you,
     /// working, idle and a plain terminal), otherwise the status's.
     static func glyph(_ status: TUIStatus) -> String {

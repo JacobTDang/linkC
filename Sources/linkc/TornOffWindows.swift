@@ -13,7 +13,7 @@ struct TornOffView: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .environment(\.colorScheme, .dark)
+            .environment(\.colorScheme, Theme.colorScheme)
             .tint(Theme.ui)
     }
 
@@ -140,7 +140,7 @@ private struct TornOffInspectorToggle: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, Theme.colorScheme)
         .tint(Theme.ui)
     }
 }
@@ -275,10 +275,13 @@ final class TornOffWindows: NSObject, NSWindowDelegate {
         // "Prefer tabs: Always" would merge every torn-off window into one tabbed window.
         window.tabbingMode = .disallowed
         window.minSize = Self.minSize
-        // The panel's solid surface, even in Light Mode; the title and traffic lights read on it.
-        window.appearance = NSAppearance(named: .darkAqua)
+        // The panel's solid surface, even in Light Mode; the title and traffic lights read on it, so the window
+        // is as light or dark as the theme's background.
         window.isOpaque = true
-        Theme.follow { [weak window] in window?.backgroundColor = Theme.surfaceNS }
+        Theme.follow { [weak window] in
+            window?.appearance = NSAppearance(named: Theme.appearanceName)
+            window?.backgroundColor = Theme.surfaceNS
+        }
         // The saved frame, moved back onto a screen that is still there if its display was unplugged.
         let screens = NSScreen.screens.map(\.visibleFrame)
         window.setFrame(entry.frame.clamped(within: screens).rect, display: false)
