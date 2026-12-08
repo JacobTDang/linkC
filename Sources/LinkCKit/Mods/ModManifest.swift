@@ -75,6 +75,11 @@ public struct ModManifest: Equatable, Sendable {
         return name.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
     }
 
+    /// What is said of a name that is not valid: in a `mod.json`, and by `linkc mod new`.
+    static func invalidNameMessage(_ name: String) -> String {
+        #"name "\#(name)" must be lowercase letters, digits and "-", and not start with "-""#
+    }
+
     /// One to three numbers joined by dots, then an optional `-` or `+` suffix of letters, digits, dots and
     /// dashes; at most 32 characters. The version is shown in the trust prompt and in Settings, and a mod
     /// writes it.
@@ -103,9 +108,7 @@ public struct ModManifest: Equatable, Sendable {
         }
 
         let name = try text("name")
-        guard isValidName(name) else {
-            throw refuse(#"name "\#(name)" must be lowercase letters, digits and "-", and not start with "-""#)
-        }
+        guard isValidName(name) else { throw refuse(invalidNameMessage(name)) }
         guard name == folderName else { throw refuse(#"name "\#(name)" must match its folder name "\#(folderName)""#) }
         let version = try text("version")
         guard isValidVersion(version) else {
