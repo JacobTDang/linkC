@@ -275,9 +275,15 @@ public struct ModPostWriter: Sendable {
 
     public static var applicationSupport: ModPostWriter { ModPostWriter(location: .applicationSupport) }
 
+    /// How many names are tried before the writer gives up: a name is taken only by a post (or a copy of an
+    /// image) of the same millisecond, so one more try is nearly always the last.
+    static let attempts = 16
+
     /// Writes one post of `data` (and a copy of `image`) for `mod`, then keeps the newest `ModPosts.keep`.
-    /// Everything is checked before anything is written, so a refused post leaves nothing behind. The post
-    /// file is written under a temporary name and renamed, so the app never reads half of one.
+    /// Everything is checked before anything is written, so a refused post leaves nothing behind. Each file
+    /// is written under a temporary name and put in place with a name that must be free (`publish`), so the
+    /// app never reads half of a post and two writers that chose the same name never replace each other's:
+    /// the one that finds the name taken tries another.
     public func post(to mod: ModID, data: JSONValue, image: URL?, from sender: ModPost.Sender) throws -> Receipt {
         let encoded = try JSONEncoder().encode(data)
         guard encoded.count <= ModPosts.maxData else { throw ModPostError.dataTooLarge(bytes: encoded.count) }
@@ -292,44 +298,50 @@ public struct ModPostWriter: Sendable {
             }
         }
         try create(folder)
+        let images = folder.appendingPathComponent("images")
+        if picture != nil { try create(images) }
 
         let milliseconds = Int64((moment.timeIntervalSince1970 * 1000).rounded())
-        var stem = ""
-        for _ in 0..<16 {
-            stem = String(format: "%015lld-%@", milliseconds, suffix())
-            if !fileManager.fileExists(atPath: folder.appendingPathComponent("\(stem).json").path) { break }
-        }
-
-        var copy: URL?
-        if let picture {
-            let images = folder.appendingPathComponent("images")
-            try create(images)
-            let target = images.appendingPathComponent("\(stem).\(picture.fileExtension)")
-            do { try picture.bytes.write(to: target) } catch {
-                throw ModPostError.failed("the image could not be copied to \(target.path): \(error.localizedDescription)")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        for _ in 0..<Self.attempts {
+            let stem = String(format: "%015lld-%@", milliseconds, suffix())
+            var copy: URL?
+            if let picture {
+                let target = images.appendingPathComponent("\(stem).\(picture.fileExtension)")
+                guard try Self.publish(picture.bytes, as: target, what: "the image") else { continue }
+                copy = target
             }
-            copy = target
-        }
-
-        let post = ModPost(data: data, image: copy?.path, from: sender, at: ModEvents.iso(moment))
-        let final = folder.appendingPathComponent("\(stem).json")
-        let temporary = folder.appendingPathComponent(".\(stem).json.tmp")
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            try encoder.encode(post).write(to: temporary)
-            guard rename(temporary.path, final.path) == 0 else {
-                throw ModPostError.failed("the post could not be put in place: \(String(cString: strerror(errno)))")
+            let final = folder.appendingPathComponent("\(stem).json")
+            do {
+                let post = ModPost(data: data, image: copy?.path, from: sender, at: ModEvents.iso(moment))
+                if try Self.publish(try encoder.encode(post), as: final, what: "the post") {
+                    var problem: String?
+                    do { try ModPosts.prune(in: folder) } catch { problem = (error as? ModPostError)?.errorDescription ?? "\(error)" }
+                    return Receipt(file: final, image: copy, pruneProblem: problem)
+                }
+            } catch {
+                if let copy { try? fileManager.removeItem(at: copy) }
+                throw error
             }
-        } catch {
-            try? fileManager.removeItem(at: temporary)
+            // The name was taken after the copy was made under it: the copy goes, and the next name is tried.
             if let copy { try? fileManager.removeItem(at: copy) }
-            throw error as? ModPostError ?? ModPostError.failed("the post could not be written: \(error.localizedDescription)")
         }
+        throw ModPostError.failed("no free name for the post was found in \(Self.attempts) tries in \(folder.path)")
+    }
 
-        var problem: String?
-        do { try ModPosts.prune(in: folder) } catch { problem = (error as? ModPostError)?.errorDescription ?? "\(error)" }
-        return Receipt(file: final, image: copy, pruneProblem: problem)
+    /// Puts `bytes` at `final`, if nothing is there: they are written under a temporary name beside it and
+    /// linked to `final`, which fails if the name is taken (a rename would replace what is there), then the
+    /// temporary name is removed. False when the name was taken.
+    private static func publish(_ bytes: Data, as final: URL, what: String) throws -> Bool {
+        let temporary = final.deletingLastPathComponent().appendingPathComponent(".\(final.lastPathComponent).\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        do { try bytes.write(to: temporary) } catch {
+            throw ModPostError.failed("\(what) could not be written to \(final.path): \(error.localizedDescription)")
+        }
+        if link(temporary.path, final.path) == 0 { return true }
+        if errno == EEXIST { return false }
+        throw ModPostError.failed("\(what) could not be put in place at \(final.path): \(String(cString: strerror(errno)))")
     }
 }
 

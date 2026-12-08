@@ -320,6 +320,102 @@ final class ModPostsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(first.image).path), "its image went with it: the post was read")
     }
 
+    // MARK: - A name that is taken stays taken
+
+    /// A writer whose clock stands still and whose suffixes run `aaaa`, `bbbb`, ...: so a test knows which names
+    /// it will try, in order.
+    private static func steadyWriter(_ location: ModPostLocation) -> ModPostWriter {
+        let ticks = Ticks()
+        return ModPostWriter(
+            location: location,
+            now: { Date(timeIntervalSince1970: 1_800_000_000.123) },
+            suffix: {
+                ticks.count += 1
+                return String(repeating: Character(UnicodeScalar(UInt8(96 + ticks.count))), count: 4)
+            })
+    }
+
+    func testAPostNeverReplacesAFileThatHasItsName() throws {
+        let folder = location.folder(for: repoMod)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let taken = folder.appendingPathComponent("001800000000123-aaaa.json")
+        try Data("somebody else's post".utf8).write(to: taken)
+        let receipt = try Self.steadyWriter(location).post(to: repoMod, data: .int(1), image: nil, from: sender)
+        XCTAssertEqual(receipt.file.lastPathComponent, "001800000000123-bbbb.json")
+        XCTAssertEqual(try String(contentsOf: taken, encoding: .utf8), "somebody else's post")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), ["001800000000123-aaaa.json", "001800000000123-bbbb.json"],
+                       "no temporary file is left")
+    }
+
+    func testACopiedImageNeverReplacesAFileThatHasItsName() throws {
+        let images = location.folder(for: repoMod).appendingPathComponent("images")
+        try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+        let taken = images.appendingPathComponent("001800000000123-aaaa.png")
+        try Data("somebody else's picture".utf8).write(to: taken)
+        let receipt = try Self.steadyWriter(location).post(to: repoMod, data: .int(1), image: try file("sheet.png", png), from: sender)
+        XCTAssertEqual(receipt.file.lastPathComponent, "001800000000123-bbbb.json")
+        XCTAssertEqual(receipt.image?.lastPathComponent, "001800000000123-bbbb.png")
+        XCTAssertEqual(try String(contentsOf: taken, encoding: .utf8), "somebody else's picture")
+        XCTAssertEqual(try ModPosts.read(receipt.file.lastPathComponent, in: location.folder(for: repoMod)).image, receipt.image?.path)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: images.path).sorted(),
+                       ["001800000000123-aaaa.png", "001800000000123-bbbb.png"], "no temporary file is left")
+    }
+
+    func testAPostNameThatIsTakenLeavesNoCopyOfTheImageUnderTheNameItTried() throws {
+        let folder = location.folder(for: repoMod)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: folder.appendingPathComponent("001800000000123-aaaa.json"))
+        let receipt = try Self.steadyWriter(location).post(to: repoMod, data: .int(1), image: try file("sheet.png", png), from: sender)
+        XCTAssertEqual(receipt.image?.lastPathComponent, "001800000000123-bbbb.png")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("images").path), ["001800000000123-bbbb.png"],
+                       "the copy made under the first name went when that name turned out to be taken")
+    }
+
+    func testWritersThatChooseTheSameNamesEachKeepTheirOwnPost() throws {
+        let location = self.location!
+        let image = try file("sheet.png", png)
+        let count = 8
+        let lock = NSLock()
+        nonisolated(unsafe) var failures: [String] = []
+        DispatchQueue.concurrentPerform(iterations: count) { number in
+            do {
+                _ = try Self.steadyWriter(location).post(
+                    to: ModID(scope: .user, name: "sounds"), data: .int(number), image: number.isMultiple(of: 2) ? image : nil,
+                    from: ModPost.Sender(agent: "codex", sessionId: nil))
+            } catch {
+                lock.lock()
+                failures.append("\(error)")
+                lock.unlock()
+            }
+        }
+        XCTAssertEqual(failures, [])
+        let folder = location.folder(for: userMod)
+        let posts = try ModPosts.names(in: folder).map { try ModPosts.read($0, in: folder) }
+        let numbers = posts.compactMap { post -> Int? in
+            if case .int(let number) = post.data { return number }
+            return nil
+        }
+        XCTAssertEqual(numbers.sorted(), Array(0..<count), "every post is there, none replaced")
+        XCTAssertEqual(posts.count, count)
+        let pictures = Set(posts.compactMap(\.image))
+        XCTAssertEqual(pictures.count, count / 2, "each picture has a name of its own")
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("images").path)).count, count / 2,
+                       "and nothing else is in the images folder")
+    }
+
+    func testAWriterThatCannotFindAFreeNameSaysSo() throws {
+        let folder = location.folder(for: repoMod)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let writer = ModPostWriter(location: location, now: { Date(timeIntervalSince1970: 1_800_000_000.123) }, suffix: { "aaaa" })
+        let taken = folder.appendingPathComponent("001800000000123-aaaa.json")
+        try Data("mine".utf8).write(to: taken)
+        XCTAssertThrowsError(try writer.post(to: repoMod, data: .int(1), image: nil, from: sender)) {
+            XCTAssertTrue(($0 as? ModPostError)?.errorDescription?.contains("name") == true, "\($0)")
+        }
+        XCTAssertEqual(try String(contentsOf: taken, encoding: .utf8), "mine", "the post that is there stays")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["001800000000123-aaaa.json"], "and nothing is left beside it")
+    }
+
     // MARK: - Reading posts
 
     func testNamesAreThePostFilesInOrderAndNothingElse() throws {
