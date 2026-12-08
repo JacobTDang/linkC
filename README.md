@@ -385,12 +385,18 @@ posting, and linkC tells you so.
 
 The inspector shows what each agent has left, including its 5-hour and 7-day windows where the agent
 reports one: its **usage** block covers each agent that has something to show, with the selected
-session's agent first. linkC reads Claude Code's 5-hour and 7-day limits
-from the status line it adds to each Claude Code session, and Codex usage from session files under
-`~/.codex/sessions` — none of it leaves your machine. If you have a status line of your own, linkC
-runs it behind its own: yours still shows, and linkC reads the usage it reports. Cursor Agent, Grok,
-OpenCode and Antigravity don't keep local usage records, so linkC can only show a limit for them
-once the limit message actually appears in the terminal. An agent with nothing to show has no row.
+session's agent first. linkC reads Claude Code's 5-hour and 7-day limits from the status line it adds to
+each Claude Code session, and Codex usage from session files under `~/.codex/sessions` — none of it
+leaves your machine. If you have a status line of your own, linkC runs it behind its own: yours still
+shows, and linkC reads the usage it reports. Every five minutes while the panel is open, linkC also asks
+three agents what they have used, and shows the answer unless the agent is turned off: Antigravity's
+5-hour and weekly quota from `agy usage --json`, today's request count from `opencode stats` (OpenCode's
+free models publish no quota, so that line has no meter), and DeepSeek's free requests for the day from
+OpenRouter. For that last one linkC reads `OPENROUTER_API_KEY` from `~/.dsh/.env` at each poll and sends
+it, as a bearer token, only to `https://openrouter.ai/api/v1/key`; it keeps the numbers and not the key.
+A read that fails shows as an error line with the reason. Cursor Agent and Grok don't keep local usage
+records, so linkC can only show a limit for them once the limit message actually appears in the
+terminal. An agent with nothing to show has no row.
 Antigravity's quota comes in two pools, Gemini and Claude/GPT, and linkC limits only the pool that
 ran out: with the Gemini pool spent, agy can still run Claude Opus or Sonnet. Your own agy sessions
 open on agy's default tier model so linkC knows which pool they draw on.
