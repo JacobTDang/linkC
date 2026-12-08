@@ -146,6 +146,20 @@ final class DshAgentTests: XCTestCase {
                      "the REPL's own process is linkC's CLI, which other agents also run")
     }
 
+    /// The chat a dsh terminal runs is `linkc-cli dsh` (or its `linkc` link); that process lives as long as
+    /// the session, while the `dsh` of one run is a node process that lives only for that run.
+    func testTheREPLProcessIsDshByItsArguments() {
+        let bundled = "/Applications/linkC.app/Contents/MacOS/linkc-cli"
+        XCTAssertEqual(ProcessSnooper.detectAgent(inPath: bundled, arguments: ["linkc-cli", "dsh"]), .dsh)
+        XCTAssertEqual(ProcessSnooper.detectAgent(inPath: "/Users/someone/.local/bin/linkc", arguments: ["linkc", "dsh", "--model", "a/b:free"]), .dsh)
+        XCTAssertNil(ProcessSnooper.detectAgent(inPath: bundled, arguments: ["linkc-cli", "claude"]))
+        XCTAssertNil(ProcessSnooper.detectAgent(inPath: bundled, arguments: ["linkc-cli"]))
+        XCTAssertNil(ProcessSnooper.detectAgent(inPath: "/usr/bin/vim", arguments: ["vim", "dsh"]))
+        XCTAssertEqual(ProcessSnooper.detectAgent(inPath: "/opt/homebrew/bin/dsh", arguments: ["dsh"]), .dsh)
+        XCTAssertEqual(ProcessSnooper.detectAgent(inPath: "/opt/homebrew/bin/claude", arguments: ["claude", "dsh"]), .claude,
+                       "the path names the agent first")
+    }
+
     private func entry(_ id: String, conversation: String? = nil, worker: Bool = false) -> RestorableSession {
         RestorableSession(
             linkcId: id, claudeSessionId: conversation, cwd: "/p/linkC", title: "t", agentKind: .dsh,

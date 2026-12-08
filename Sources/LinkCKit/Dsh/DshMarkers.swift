@@ -8,9 +8,9 @@ public enum DshMarkers {
     /// The idle prompt, which waits for a line (the user's, or one linkC pastes).
     public static let prompt = "dsh> "
     /// What a row begins with while a run is live. The prompt after the run ends is what ends it.
-    public static let workingPrefix = "dsh working"
+    public static let workingPrefix = "dsh working…"
     /// Printed when a run starts.
-    public static let working = "dsh working… (Ctrl-C stops the run)"
+    public static let working = workingPrefix + " (Ctrl-C stops the run)"
     /// Printed when Ctrl-C stopped a run.
     public static let stopped = "dsh stopped"
     /// What an error row begins with: `dsh error <CODE>: <message>`.
