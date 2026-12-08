@@ -271,27 +271,14 @@ extension AppModel {
         }, lastSeen: attention.lastSeen)
     }
 
-    /// A click on an attention item: opens it, says why it was listed in the error strip until dismissed, and
-    /// takes it off the list until its state changes again. The reason is read first: opening a session can
-    /// change its state.
+    /// A click on an attention item: opens it and takes it off the list until its state changes again.
     func openAttentionItem(_ id: String, now: Date = Date()) {
-        let reason = attentionReason(for: id, now: now)
         focus(id)
         if let session = sessions.first(where: { $0.id == id }) {
             attention.markSeen(session, at: now)
         } else if let since = shellRows.first(where: { $0.id == id })?.agentActivity?.since {
             attention.markSeen(id: id, since: since, at: now)
         }
-        // It stays until dismissed (the strip's ×) or replaced: the click is the owner's only explanation.
-        if let reason { errorFlash.show(reason, expires: false) }
-    }
-
-    private func attentionReason(for id: String, now: Date) -> String? {
-        if let session = sessions.first(where: { $0.id == id }) {
-            return AttentionReason.line(agent: session.agentKind, state: session.state, limit: agentLimit(for: session),
-                                        usage: coordinator?.claudeUsage, now: now)
-        }
-        return shellRows.first(where: { $0.id == id })?.runningAgent.map(AttentionReason.terminalLine)
     }
 
     /// Live sessions, for the `projects` header's qualifier.
