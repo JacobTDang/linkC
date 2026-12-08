@@ -102,12 +102,18 @@ final class ModUIHardeningTests: XCTestCase {
         let written = DispatchSemaphore(value: 0)
         let writer = Thread {
             let fd = open(fifo, O_WRONLY)
-            if fd >= 0 { _ = write(fd, "leak", 4); close(fd) }
+            if fd >= 0 {
+                // The host's own read opens the pipe (without blocking) and closes it again once it sees a pipe,
+                // which lets this open through; a write after that close must fail with EPIPE, not raise
+                // SIGPIPE and end the whole test process.
+                _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+                _ = write(fd, "leak", 4)
+                close(fd)
+            }
             written.signal()
         }
         writer.start()
-        // The writer is let go by opening the pipe for reading, and the reader stays open until it has written:
-        // a write with no reader left raises SIGPIPE, which ends the whole test process.
+        // A writer still waiting is let go by opening the pipe for reading.
         defer {
             let fd = open(fifo, O_RDONLY | O_NONBLOCK)
             XCTAssertEqual(written.wait(timeout: .now() + 5), .success, "the writer never finished")
