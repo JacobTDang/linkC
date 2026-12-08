@@ -23,9 +23,14 @@ public enum DshMarkers {
         sessionPrefix + id
     }
 
-    /// The error line: one line whatever the message holds.
+    /// The codes that mean OpenRouter's key is missing or refused. dsh holds the key itself, in its
+    /// credentials service or `~/.dsh/.env`, so the line says where to look.
+    static let keyCodes: Set<String> = ["AUTH", "MISSING_CREDENTIAL"]
+
+    /// The error line: one line whatever the message holds. A key problem says where the key lives.
     public static func error(code: String, message: String) -> String {
-        "\(errorPrefix)\(code): \(oneLine(message))"
+        let hint = keyCodes.contains(code) ? " — check OPENROUTER_API_KEY in ~/.dsh/.env" : ""
+        return "\(errorPrefix)\(code): \(oneLine(message))\(hint)"
     }
 
     static func oneLine(_ text: String) -> String {

@@ -124,9 +124,91 @@ final class DshRendererTests: XCTestCase {
         XCTAssertEqual(result.output, ["dsh output was not an event: Segmentation fault"])
     }
 
-    func testAnEventOfAnUnknownTypeIsNamed() {
-        let result = render([#"{"type":"tool_call","name":"read"}"#], known: "s-1")
-        XCTAssertEqual(result.output, [#"· dsh event "tool_call""#])
+    /// A newer dsh may send events this build does not know: they render as nothing, and the run goes on.
+    func testAnEventOfAnUnknownTypeRendersAsNothing() {
+        let result = render([
+            #"{"type":"progress","percent":40}"#,
+            #"{"type":"status","phase":"compaction","turn":1}"#,
+            #"{"type":"text","text":"still here"}"#,
+            #"{"type":"final","sessionId":"s-1","reason":{"kind":"completed"},"text":"still here"}"#,
+        ], known: "s-1")
+        XCTAssertEqual(result.output, ["still here"])
+        XCTAssertTrue(result.renderer.finished)
+    }
+
+    func testAnEventWithMissingFieldsDoesNotCrashOrPrint() {
+        let result = render([
+            #"{"type":"text"}"#, #"{"type":"session"}"#, #"{"type":"status"}"#,
+            #"{"type":"tool_call"}"#, #"{"type":"tool_result"}"#, #"{"type":"final"}"#, "[]", "3",
+        ], known: "s-1")
+        XCTAssertEqual(result.output, ["dsh output was not an event: []", "dsh output was not an event: 3"])
+    }
+
+    // MARK: - Tool calls
+
+    func testAToolCallAndItsResultAreOneShortLineEach() throws {
+        let result = render(try fixture("openrouter-resume-tool-call"), known: "session-d1575d28-b700-4d73-ab68-d087fd02b2c0")
+        XCTAssertEqual(result.output, [
+            "· tool read file_path=a.txt",
+            "· read completed",
+            "· step 2",
+            "The exact content of a.txt is:",
+            "",
+            "hello",
+            "· tokens 5419 in, 36 out, 17344 cached",
+        ])
+        XCTAssertFalse(result.output.joined().contains("End of file"), "the result's body is not dumped")
+    }
+
+    func testTheOpenRouterFirstRunIsTheSameShapeAsTheLocalOne() throws {
+        let result = render(try fixture("openrouter-first-run"))
+        XCTAssertEqual(result.output, [
+            "dsh session session-d1575d28-b700-4d73-ab68-d087fd02b2c0", "pong", "· tokens 11281 in, 3 out",
+        ])
+    }
+
+    func testAToolCallsInputIsSummarisedAndCutShort() {
+        let long = String(repeating: "x", count: 200)
+        let result = render([
+            #"{"type":"tool_call","callId":"c1","tool":"bash","input":{"command":"ls\n  -la","cwd":"/tmp"}}"#,
+            #"{"type":"tool_call","callId":"c2","tool":"write","input":{"content":"\#(long)","file_path":"b.txt"}}"#,
+            #"{"type":"tool_call","callId":"c3","tool":"noargs"}"#,
+        ], known: "s-1").output
+        XCTAssertEqual(result[0], "· tool bash command=ls -la cwd=/tmp")
+        XCTAssertTrue(result[1].hasPrefix("· tool write content=xxxx"), result[1])
+        XCTAssertLessThanOrEqual(result[1].count, 100, result[1])
+        XCTAssertTrue(result[1].contains("…"), result[1])
+        XCTAssertEqual(result[2], "· tool noargs")
+    }
+
+    func testAFailedToolResultSaysWhyInOneShortLine() {
+        let result = render([
+            #"{"type":"tool_call","callId":"c1","tool":"read","input":{"file_path":"nope"}}"#,
+            #"{"type":"tool_result","callId":"c1","status":"error","result":"ENOENT: no such file\nat read (x.js:1)"}"#,
+            #"{"type":"tool_result","callId":"other","status":"completed","result":"x"}"#,
+        ], known: "s-1").output
+        XCTAssertEqual(result, ["· tool read file_path=nope", "· read error: ENOENT: no such file", "· tool result completed"])
+    }
+
+    // MARK: - Limits and keys
+
+    func testTheSynthesizedRateLimitIsAnErrorMarkerWithItsCode() throws {
+        let result = render(try fixture("synthesized-error-rate-limit"))
+        XCTAssertEqual(result.output.count, 2)
+        XCTAssertEqual(result.output[1], "dsh error RATE_LIMIT: llm-pi-ai: 429 Too Many Requests: rate limit exceeded for free models (free-models-per-day)")
+        XCTAssertEqual(result.renderer.failure?.code, "RATE_LIMIT")
+        XCTAssertEqual(DshRenderer.failure(fromStderr: try fixture("synthesized-error-rate-limit", ext: "stderr").joined(separator: "\n"))?.code,
+                       "RATE_LIMIT")
+    }
+
+    func testAuthAndMissingCredentialErrorsSayWhereTheKeyLives() throws {
+        let hint = " — check OPENROUTER_API_KEY in ~/.dsh/.env"
+        XCTAssertEqual(DshMarkers.error(code: "AUTH", message: "401 unauthorized"), "dsh error AUTH: 401 unauthorized" + hint)
+        XCTAssertTrue(DshMarkers.error(code: "MISSING_CREDENTIAL", message: "no key").hasSuffix(hint))
+        XCTAssertFalse(DshMarkers.error(code: "RATE_LIMIT", message: "slow down").contains("OPENROUTER_API_KEY"))
+        let result = render(try fixture("error-missing-credential"))
+        XCTAssertTrue(result.output[1].hasSuffix(hint), result.output[1])
+        XCTAssertEqual(result.output[1].filter { $0 == "\n" }.count, 0)
     }
 
     // MARK: - Markers

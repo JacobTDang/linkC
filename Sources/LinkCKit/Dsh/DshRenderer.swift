@@ -12,10 +12,12 @@ public struct DshFailure: Equatable, Sendable {
 }
 
 /// Turns the events of one `dsh --json` run into the plain lines the REPL prints: the session's id
-/// once, the answer, a short line for every step after the first, a usage line at the end of a turn, and
-/// `DshMarkers.error` for an error. Pure: it is fed one line of dsh's output at a time and returns the
-/// lines to print. Anything it cannot read is shown as such, never dropped. The event shapes are in
-/// docs/superpowers/specs/2026-12-07-dsh-agent-design.md §1 (dsh 0.2.2-rc.5).
+/// once, the answer, a line for every tool call and its result, a short line for every step after the
+/// first, a usage line at the end of a turn, and `DshMarkers.error` for an error. Pure: it is fed one
+/// line of dsh's output at a time and returns the lines to print. A line that is not an event at all is
+/// shown as such; an event of a type this build does not know renders as nothing, so a newer dsh never
+/// breaks the run. The event shapes are in docs/superpowers/specs/2026-12-07-dsh-agent-design.md §1 and
+/// the captures in Tests/LinkCKitTests/Fixtures/dsh (dsh 0.2.2-rc.5).
 public struct DshRenderer: Sendable {
     /// The session's id, once known: from the `session` event, or the one the run was given.
     public private(set) var sessionId: String?
@@ -27,7 +29,10 @@ public struct DshRenderer: Sendable {
     private var textPrinted = false
     private var inputTokens = 0
     private var outputTokens = 0
+    private var cachedTokens = 0
     private var sawUsage = false
+    /// The tool each call id named, so its result's line can say which tool answered.
+    private var toolsByCall: [String: String] = [:]
 
     /// `knownSessionId` is the id the run continues, which is not announced again.
     public init(knownSessionId: String?) {
@@ -56,9 +61,40 @@ public struct DshRenderer: Sendable {
             var lines = reportError(in: object["reason"])
             if !textPrinted, let text = object["text"] as? String { lines += printText(text) }
             return lines
+        case "tool_call":
+            guard let tool = object["tool"] as? String else { return [] }
+            if let callId = object["callId"] as? String { toolsByCall[callId] = tool }
+            let summary = Self.summary(ofInput: object["input"])
+            return ["· tool \(tool)" + (summary.isEmpty ? "" : " " + summary)]
+        case "tool_result":
+            guard let status = object["status"] as? String else { return [] }
+            let tool = (object["callId"] as? String).flatMap { toolsByCall[$0] }
+            let name = tool ?? "tool result"
+            guard status != "completed", let body = object["result"] as? String,
+                  let first = body.split(whereSeparator: \.isNewline).first else { return ["· \(name) \(status)"] }
+            return ["· \(name) \(status): \(Self.shorten(DshMarkers.oneLine(String(first)), to: 80))"]
         default:
-            return [#"· dsh event "\#(type)""#]
+            return []
         }
+    }
+
+    /// `key=value` for each key of a tool's input, in key order, each value on one line and cut short.
+    static func summary(ofInput input: Any?) -> String {
+        guard let input = input as? [String: Any] else { return "" }
+        let parts = input.sorted { $0.key < $1.key }.map { key, value -> String in
+            let text: String
+            switch value {
+            case let string as String: text = DshMarkers.oneLine(string)
+            case is [Any], is [String: Any]: text = "…"
+            default: text = String(describing: value)
+            }
+            return "\(key)=\(shorten(text, to: 40))"
+        }
+        return shorten(parts.joined(separator: " "), to: 100)
+    }
+
+    private static func shorten(_ text: String, to limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit)) + "…" : text
     }
 
     private mutating func renderStatus(_ object: [String: Any]) -> [String] {
@@ -67,6 +103,7 @@ public struct DshRenderer: Sendable {
         case "turn_start":
             inputTokens = 0
             outputTokens = 0
+            cachedTokens = 0
             sawUsage = false
             return []
         case "step_start":
@@ -77,13 +114,15 @@ public struct DshRenderer: Sendable {
                 sawUsage = true
                 inputTokens += usage["inputTokens"] as? Int ?? 0
                 outputTokens += usage["outputTokens"] as? Int ?? 0
+                cachedTokens += usage["cacheReadTokens"] as? Int ?? 0
             }
             return []
         case "turn_end":
             let reason = object["reason"] as? [String: Any]
             switch reason?["kind"] as? String {
             case "completed":
-                return sawUsage ? ["· tokens \(inputTokens) in, \(outputTokens) out"] : []
+                guard sawUsage else { return [] }
+                return ["· tokens \(inputTokens) in, \(outputTokens) out" + (cachedTokens > 0 ? ", \(cachedTokens) cached" : "")]
             case "error":
                 return reportError(in: reason)
             case let kind?:
@@ -92,7 +131,7 @@ public struct DshRenderer: Sendable {
                 return ["· turn ended with no reason"]
             }
         default:
-            return [#"· dsh event "status:\#(phase)""#]
+            return []
         }
     }
 
