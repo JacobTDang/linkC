@@ -161,7 +161,7 @@ type LinkCInlineElement = LinkCText | LinkCMeter | LinkCButton | LinkCInlineRow
 /** A session, in an event. */
 interface LinkCSessionInfo {
   id: string
-  /** The agent's name, such as "claude" or "codex". */
+  /** The agent's name, such as "codex" or "agy". */
   agent: string
   title: string
   /** The folder the session works in. */

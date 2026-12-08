@@ -1,0 +1,6 @@
+{
+  "name": "session-sounds",
+  "version": "1.0.0",
+  "description": "Plays a sound when a session waits for you, and another when an agent hits a usage limit",
+  "permissions": ["events"]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "progress",
+  "version": "1.0.0",
+  "description": "A tab that shows the latest progress an agent posts: a step, a meter and a picture",
+  "permissions": ["tab", "data"]
+}
