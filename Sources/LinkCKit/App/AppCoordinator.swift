@@ -77,6 +77,10 @@ public final class AppCoordinator {
     /// Where Crush's per-session config folders are made, and the user's own to copy from. Nil when linkC
     /// has no home folder for Crush's config: a Crush launch then fails loud, never runs unpinned.
     let crushSessions: CrushSessionConfig?
+    /// The files dsh's chat writes its session ids to (`learnDshSessions`).
+    let dshSessions: DshSessionFiles
+    /// The dsh sessions whose id file could not be read, so it is said once and not on every pass.
+    var unreadableDshSessions: Set<String> = []
     /// Where the selected session is remembered between launches. nil remembers nothing: only the
     /// production initializer passes `.standard`, so a test never reads or writes the real domain —
     /// a shared global that made `testStartRestoresTabSelectionFromUserDefaults` depend on which
@@ -461,6 +465,7 @@ public final class AppCoordinator {
         } else {
             self.crushSessions = nil
         }
+        self.dshSessions = DshSessionFiles(root: settingsDir.appendingPathComponent("dsh-sessions", isDirectory: true))
         self.defaults = defaults
         self.verifier = verifier
         self.modelSettings = modelSettings
@@ -675,6 +680,7 @@ public final class AppCoordinator {
     public func start() throws {
         sweepOrphanedSettingsFiles()
         if let crushSessions { reportCrushCleanup { try crushSessions.sweep() } }
+        reportDshCleanup { try dshSessions.sweep() }
         statusLines.sweep()
         // Registration rewrites every agent's real config, so it needs a home to write to.
         if let userHome {
@@ -843,6 +849,7 @@ public final class AppCoordinator {
         clearRefutedClaudeLimits(in: watched)
         sampleAgentStates()
         learnOpenCodeConversations()
+        learnDshSessions()
         refreshLiveDetails(liveSessions)
         // After the sampling, so the file holds the states it just settled.
         publishKnownProjects(sidebar: sidebar, mcpFolders: mcpFolders)
@@ -1097,11 +1104,15 @@ public final class AppCoordinator {
             failModelTasksRejectedAtLaunch(
                 session: ending, model: model, screen: terminals.session(id: sessionId)?.screenSnapshot())
         }
+        // The chat may have written its id since the last sweep, and the card it leaves needs it.
+        if ending?.agentKind == .dsh { learnDshSession(sessionId) }
         store.remove(id: sessionId)
         terminals.remove(sessionId)
         let settingsFile = settingsDir.appendingPathComponent("session-\(sessionId).json")
         try? FileManager.default.removeItem(at: settingsFile)
         if let crushSessions { reportCrushCleanup { try crushSessions.remove(sessionId: sessionId) } }
+        reportDshCleanup { try dshSessions.remove(sessionId: sessionId) }
+        unreadableDshSessions.remove(sessionId)
         forgetState(of: sessionId)
         if let ending { removeHandoffMemo(of: ending) }
         if wasWorker || end == .abandoned {
@@ -1480,6 +1491,9 @@ public final class AppCoordinator {
             if agent == .crush {
                 env.merge(try crushEnvironment(sessionId: session.id, cwd: cwd, model: model, effort: launchEffort)) { _, crush in crush }
             }
+            if agent == .dsh {
+                env[DshCommand.sessionFileVariable] = try dshSessions.prepare(sessionId: session.id).path
+            }
 
             let arguments: (SharedBrowserLease?) -> [String]
             if agent == .claude {
@@ -1538,6 +1552,7 @@ public final class AppCoordinator {
                 let extra = (argvModel.map { AgentModelCatalog.launchArguments(model: $0, for: agent) } ?? [])
                     + (argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
                     + (openCode.map { OpenCodeConversations.launchArguments(conversationId: $0.id) } ?? [])
+                    + Self.dshResumeArguments(agent: agent, conversationId: conversationId)
                 let sessionId = session.id
                 arguments = { browser in
                     AgentDescriptor.arguments(for: agent, mode: mode, sessionId: sessionId, browser: browser) + extra
