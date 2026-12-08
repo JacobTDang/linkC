@@ -70,6 +70,8 @@ struct ModRegistrations {
     var commands: [Command] = []
     var watches: [Watch] = []
     var surfaces: [Surface] = []
+    /// The functions given to `$.data.on`.
+    var dataHandlers: [JSValue] = []
 }
 
 /// An error a `$` call raises in the mod. Becomes a JavaScript `Error` at the call.
@@ -93,6 +95,14 @@ final class ModRuntime {
         let refresh: () -> Void
         /// Starts watching `folder` for the watch with this token.
         let watch: (URL, Int) throws -> any ModFolderWatching
+        /// Starts watching the mod's post folder.
+        let watchPosts: (URL) throws -> any ModFolderWatching
+        /// A post that could not be read: said, and skipped.
+        let postProblem: (ModFailure) -> Void
+        /// The sessions this mod may see.
+        let sessions: () -> [ModSessionSnapshot]
+        /// Delivers `text` to the session with this id, which the host has checked the mod may reach.
+        let sendToSession: (_ session: String, _ text: String) throws -> Void
     }
 
     static let entryFile = "index.ts"
@@ -110,6 +120,8 @@ final class ModRuntime {
     private let transformer: ModTransformer
     private let store: ModStore
     private let sinks: Sinks
+    /// Where agents' posts to this mod are written.
+    private let postFolder: URL
     private(set) var context: JSContext?
     private(set) var registrations = ModRegistrations()
     private var modules: [String: JSValue] = [:]
@@ -129,15 +141,21 @@ final class ModRuntime {
     private var actionsBySurface: [String: [Int]] = [:]
     private var nextAction = 0
     private var nextWatch = 0
+    /// The watch on `postFolder`, while the mod has `data`.
+    private var postWatch: (any ModFolderWatching)?
+    /// The posts already seen, delivered or not: a post is looked at once.
+    private var postsSeen: Set<String> = []
+    private var latestPost: ModPost?
 
     init(id: ModID, manifest: ModManifest, folder: URL, machine: ModMachine, transformer: ModTransformer,
-         store: ModStore, sinks: Sinks) {
+         store: ModStore, postFolder: URL, sinks: Sinks) {
         self.id = id
         self.manifest = manifest
         self.folder = folder.resolvingSymlinksInPath()
         self.machine = machine
         self.transformer = transformer
         self.store = store
+        self.postFolder = postFolder
         self.sinks = sinks
     }
 
@@ -153,6 +171,10 @@ final class ModRuntime {
     /// Drops the context and everything registered: nothing of the mod can run any more.
     func dispose() {
         for watch in registrations.watches { watch.handle.stop() }
+        postWatch?.stop()
+        postWatch = nil
+        postsSeen = []
+        latestPost = nil
         registrations = ModRegistrations()
         modules = [:]
         registerFunction = nil
@@ -189,6 +211,7 @@ final class ModRuntime {
         })()
         """)
         installConsole(in: context)
+        if hasData { try beginPosts() }
         try enter {
             guard let exports = loadModule(Self.entryFile) else { return }
             guard let register = exports.forProperty("register"), isFunction(register) else {
@@ -324,6 +347,84 @@ final class ModRuntime {
         try enter { _ = watch.handler.call(withArguments: []) }
     }
 
+    // MARK: - Posts
+
+    var hasData: Bool { manifest.permissions.contains(.data) }
+
+    /// Makes the post folder, starts watching it, and notes what is in it: those posts are not delivered, and
+    /// the newest one is what `$.data.latest()` says. A post that cannot be read is reported and skipped.
+    private func beginPosts() throws {
+        do { try FileManager.default.createDirectory(at: postFolder, withIntermediateDirectories: true) } catch {
+            throw ModFailure(message: "the post folder \(postFolder.path) could not be made: \(error.localizedDescription)")
+        }
+        // Watching first: a post that comes while the folder is looked at is then seen by the watch.
+        do { postWatch = try sinks.watchPosts(postFolder) } catch {
+            throw ModFailure(message: "posts cannot be watched: \((error as? ModFailure)?.message ?? error.localizedDescription)")
+        }
+        let names: [String]
+        do { names = try ModPosts.names(in: postFolder) } catch {
+            throw ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)")
+        }
+        postsSeen = Set(names)
+        for name in names.reversed() {
+            do {
+                latestPost = try ModPosts.read(name, in: postFolder)
+                break
+            } catch {
+                sinks.postProblem(ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)"))
+            }
+        }
+    }
+
+    /// The posts that came since the last look, oldest first. One that cannot be read is reported, once, and
+    /// skipped.
+    func newPosts() -> [ModPost] {
+        let names: [String]
+        do { names = try ModPosts.names(in: postFolder) } catch {
+            sinks.postProblem(ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)"))
+            return []
+        }
+        var fresh: [ModPost] = []
+        for name in names where !postsSeen.contains(name) {
+            postsSeen.insert(name)
+            do { fresh.append(try ModPosts.read(name, in: postFolder)) } catch {
+                sinks.postProblem(ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)"))
+            }
+        }
+        // A post pruned away is forgotten, so the set stays as small as the folder.
+        postsSeen.formIntersection(names)
+        return fresh
+    }
+
+    /// Hands `post` to every `$.data.on` handler, each with its own copy.
+    func dispatch(post: ModPost) throws {
+        latestPost = post
+        for handler in registrations.dataHandlers {
+            try enter {
+                guard let payload = toJS(post.json) else { return }
+                _ = handler.call(withArguments: [payload])
+            }
+        }
+    }
+
+    /// `$.data.latest()`: the newest post, or `null`.
+    func latestPostValue() throws -> JSValue? {
+        guard let context else { throw ModAPIError(message: "the mod is not running") }
+        return latestPost.flatMap { toJS($0.json) } ?? JSValue(nullIn: context)
+    }
+
+    func add(dataHandler: JSValue) { registrations.dataHandlers.append(dataHandler) }
+
+    // MARK: - Sessions
+
+    func sessionList() throws -> JSValue? {
+        toJS(.array(sinks.sessions().map(\.json)))
+    }
+
+    func send(_ text: String, toSession id: String) throws {
+        try sinks.sendToSession(id, text)
+    }
+
     // MARK: - Drawing
 
     /// Turns a render's result into plain data: each function in it is set aside (the tree holds `{"$fn": n}`
@@ -447,12 +548,18 @@ final class ModRuntime {
         switch element {
         case .image(let path, let maxHeight, _):
             let scope = fsScope
-            let outside = ModFailure(message: #"\#(what): Image "\#(path)" is outside \#(scope.outside)"#)
-            guard let url = ModFiles.resolve(path, in: scope.root) else { throw outside }
+            // What `$.fs` may reach, and a mod with `data` also its own post folder, where the pictures posted
+            // to it are copied. Nothing else.
+            let roots = [scope.root] + (hasData ? [postFolder] : [])
+            let outside = ModFailure(
+                message: #"\#(what): Image "\#(path)" is outside \#(scope.outside)\#(hasData ? " (or its own posts)" : "")"#)
+            guard let (url, root) = roots.lazy.compactMap({ root in ModFiles.resolve(path, in: root).map { ($0, root) } }).first else {
+                throw outside
+            }
             let name = (path as NSString).lastPathComponent
             let source: ModImageSource
             do {
-                source = .bytes(try ModFiles.readRegularFile(url, in: scope.root, limit: Self.imageLimit))
+                source = .bytes(try ModFiles.readRegularFile(url, in: root, limit: Self.imageLimit))
             } catch ModFiles.ReadError.outside {
                 throw outside
             } catch ModFiles.ReadError.missing {

@@ -403,6 +403,12 @@ public enum LinkCFrame {
         ])
     }
 
+    /// A note from a mod as pasted: `[Peer Note from mod progress]`, then the `<message>`. A mod cannot be
+    /// answered, so there are no reply instructions.
+    public static func modNotePrompt(mod: String, body: String) -> String {
+        compose(marker: "\(peerNotePrefix) mod \(mod)]", blocks: [block("message", body)])
+    }
+
     /// Kind inference for v1 rows that carry no `kind` field.
     public static func inferLegacyKind(prompt: String) -> MessageKind {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)

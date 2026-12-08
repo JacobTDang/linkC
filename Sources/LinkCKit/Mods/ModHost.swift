@@ -125,6 +125,9 @@ public final class ModHost {
         public var userModsDirectory: URL
         /// Where `$.store` keeps its files.
         public var storeDirectory: URL
+        /// Where agents' posts to mods are written (by `linkc-mcp`) and where the host lists the mods that
+        /// run, for it to read.
+        public var posts: ModPostLocation
         public var trust: ModTrustStore
         public var transformer: ModTransformer
         public var clock: any Clock<Duration>
@@ -140,24 +143,34 @@ public final class ModHost {
         public var builtInShortcuts: Set<ModShortcut>
         /// Starts watching a folder tree; `onChange` may run on any thread.
         public var watch: @MainActor (_ root: URL, _ filter: ModWatchFilter, _ onChange: @escaping @Sendable () -> Void) throws -> any ModFolderWatching
+        /// Every session linkC has, for `$.session.list()` (the host narrows it to what a mod may see).
+        public var sessions: @MainActor () -> [ModSessionSnapshot]
+        /// Delivers `text` to the session with this id, from the mod, the way linkC delivers a message. The
+        /// host has checked the mod may reach it; throws when delivery fails.
+        public var sendToSession: @MainActor (_ session: String, _ text: String, _ mod: ModID) throws -> Void
         /// Asks the user about a repo mod. True: trust it.
         public var askTrust: @MainActor (ModTrustRequest) async -> Bool
         /// Shows a message: a mod's `$.toast`, or a failure.
         public var toast: @MainActor (ModToast) -> Void
 
         public init(
-            userModsDirectory: URL, storeDirectory: URL, trust: ModTrustStore, transformer: ModTransformer,
+            userModsDirectory: URL, storeDirectory: URL, posts: ModPostLocation, trust: ModTrustStore, transformer: ModTransformer,
             clock: any Clock<Duration> = ContinuousClock(), uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
             log: @escaping @MainActor (String) -> Void = { NSLog("[linkC] %@", $0) }, reloadDelay: Duration = .milliseconds(300),
             timeLimit: TimeInterval = Configuration.defaultTimeLimit, builtInShortcuts: Set<ModShortcut> = ModShortcut.builtIn,
             watch: @escaping @MainActor (URL, ModWatchFilter, @escaping @Sendable () -> Void) throws -> any ModFolderWatching = {
                 try FSEventsFolderWatcher(directory: $0, filter: $1, onChange: $2)
             },
+            sessions: @escaping @MainActor () -> [ModSessionSnapshot] = { [] },
+            sendToSession: @escaping @MainActor (String, String, ModID) throws -> Void = { _, _, _ in
+                throw ModFailure(message: "this linkC cannot send to sessions")
+            },
             askTrust: @escaping @MainActor (ModTrustRequest) async -> Bool,
             toast: @escaping @MainActor (ModToast) -> Void
         ) {
             self.userModsDirectory = userModsDirectory
             self.storeDirectory = storeDirectory
+            self.posts = posts
             self.trust = trust
             self.transformer = transformer
             self.clock = clock
@@ -167,6 +180,8 @@ public final class ModHost {
             self.timeLimit = timeLimit
             self.builtInShortcuts = builtInShortcuts
             self.watch = watch
+            self.sessions = sessions
+            self.sendToSession = sendToSession
             self.askTrust = askTrust
             self.toast = toast
         }
@@ -207,6 +222,9 @@ public final class ModHost {
     /// The task emptying the event queue, while there is something in it: tests wait on it.
     @ObservationIgnored private(set) var pendingDelivery: Task<Void, Never>?
     @ObservationIgnored private var reportedTrustProblem: String?
+    /// What `mods.json` last said, for the writes that would say the same again.
+    @ObservationIgnored private var published: [PublishedMod]?
+    @ObservationIgnored private var reportedPublishProblem: String?
     @ObservationIgnored private var toastLimiter = ModToastLimiter()
     @ObservationIgnored private var syncing = false
     @ObservationIgnored private var syncRequested = false
@@ -220,6 +238,7 @@ public final class ModHost {
         machine = try ModMachine(timeLimit: configuration.timeLimit)
         capabilities = [
             ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(), FSCapability(),
+            DataCapability(), SessionCapability(),
         ]
     }
 
@@ -377,6 +396,7 @@ public final class ModHost {
         let runtime = ModRuntime(
             id: id, manifest: manifest, folder: candidate.folder, machine: machine, transformer: configuration.transformer,
             store: ModStore(file: ModStore.file(in: configuration.storeDirectory, for: id)),
+            postFolder: configuration.posts.folder(for: id),
             sinks: .init(
                 toast: { [weak self] in self?.relay($0, from: id) },
                 shortcutOwner: { [weak self] in self?.owner(of: $0) },
@@ -386,6 +406,18 @@ public final class ModHost {
                     return try self.configuration.watch(folder, .inside(folder)) { [weak self] in
                         Task { @MainActor in self?.watched(id, token) }
                     }
+                },
+                watchPosts: { [weak self] folder in
+                    guard let self else { throw ModFailure(message: "linkC is shutting down") }
+                    return try self.configuration.watch(folder, .inside(folder)) { [weak self] in
+                        Task { @MainActor in self?.postsChanged(id) }
+                    }
+                },
+                postProblem: { [weak self] in self?.reportPost($0, for: id) },
+                sessions: { [weak self] in self?.sessions(visibleTo: id) ?? [] },
+                sendToSession: { [weak self] session, text in
+                    guard let self else { throw ModFailure(message: "linkC is shutting down") }
+                    try self.send(text, toSession: session, from: id)
                 }))
         do {
             try runtime.start(capabilities: capabilities)
@@ -711,6 +743,45 @@ public final class ModHost {
         if list != surfaces { surfaces = list }
     }
 
+    // MARK: - Agent posts and sessions
+
+    /// Something arrived in a mod's post folder: each new post goes to its handlers, one at a time. A handler
+    /// that fails or runs too long turns the mod off, as an event handler does.
+    private func postsChanged(_ id: ModID) {
+        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return }
+        for post in runtime.newPosts() {
+            guard entries[id]?.state == .on, entries[id]?.runtime === runtime else { return }
+            do {
+                try timed(id, "a $.data handler") { try runtime.dispatch(post: post) }
+            } catch {
+                fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
+                return
+            }
+        }
+    }
+
+    /// A post that could not be read: in the log and, within the limit on a mod's messages, on screen.
+    private func reportPost(_ failure: ModFailure, for id: ModID) {
+        let text = failure.described(mod: id.name)
+        NSLog("[linkC] %@", text)
+        guard toastLimiter.allows(id.id, at: configuration.uptime()) else { return }
+        configuration.toast(ModToast(mod: id.name, text: text, tone: .error))
+    }
+
+    /// The sessions `id` may see: a user mod's every one, a repo mod's those of its own project.
+    private func sessions(visibleTo id: ModID) -> [ModSessionSnapshot] {
+        configuration.sessions().filter { id.scope.project == nil || ProjectPath.canonical($0.project) == id.scope.project }
+    }
+
+    private func send(_ text: String, toSession session: String, from id: ModID) throws {
+        let place = id.scope.project == nil ? "" : " in this project"
+        guard let found = sessions(visibleTo: id).first(where: { $0.id == session }) else {
+            throw ModAPIError(message: #"$.session.send: no session "\#(session)"\#(place)"#)
+        }
+        guard found.state != .ended else { throw ModAPIError(message: #"$.session.send: session "\#(session)" has ended"#) }
+        try configuration.sendToSession(session, text, id)
+    }
+
     // MARK: - Hot reload
 
     /// Watches the user mods folder and each project's mods folder. A project that has no `.linkc/mods` yet
@@ -807,5 +878,24 @@ public final class ModHost {
         }
         // A scan that found nothing new must not wake everything that watches the list.
         if list != mods { mods = list }
+        publishToAgents(list)
+    }
+
+    /// Tells `linkc-mcp`, which cannot see this host, which mods run: it reads the list on every post. A list
+    /// that cannot be written is said once, in the strip, and tried again on the next change.
+    private func publishToAgents(_ list: [ModStatus]) {
+        let entries = ModPublication.entries(for: list)
+        guard entries != published else { return }
+        do {
+            try ModPublication.write(entries, to: configuration.posts)
+            published = entries
+            reportedPublishProblem = nil
+        } catch {
+            let message = "mods: agents cannot be told which mods run: \(error.localizedDescription)"
+            guard reportedPublishProblem != message else { return }
+            reportedPublishProblem = message
+            NSLog("[linkC] %@", message)
+            configuration.toast(ModToast(mod: nil, text: message, tone: .error))
+        }
     }
 }

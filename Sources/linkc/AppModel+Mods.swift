@@ -15,8 +15,16 @@ extension AppModel {
             host = try ModHost(configuration: .init(
                 userModsDirectory: directory,
                 storeDirectory: support.appendingPathComponent("mod-store", isDirectory: true),
+                posts: ModPostLocation(root: support.appendingPathComponent("mod-posts", isDirectory: true)),
                 trust: ModTrustStore(),
                 transformer: try .bundled(),
+                sessions: { [weak coordinator] in coordinator?.store.sessions.map { ModSessionSnapshot($0) } ?? [] },
+                sendToSession: { [weak coordinator] session, text, mod in
+                    guard let found = coordinator?.store.session(id: session) else {
+                        throw ModFailure(message: "no session \(session) is open")
+                    }
+                    try ModSessionDelivery.send(text, to: found, from: mod, inbox: InboxStore(workspaceRoot: found.cwd))
+                },
                 askTrust: { await ModTrustPrompt.ask($0) },
                 toast: { [weak self] in self?.show($0) }))
         } catch {
