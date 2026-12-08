@@ -25,6 +25,9 @@ final class RefreshScheduleTests: XCTestCase {
         XCTAssertEqual(runs[.servers], 21, "every 15 s")
         XCTAssertEqual(runs[.updateCheck], 11, "every 30 s")
         XCTAssertEqual(runs[.codexUsage], 2, "every 300 s")
+        XCTAssertEqual(runs[.agyUsage], 2, "every 300 s")
+        XCTAssertEqual(runs[.dshUsage], 2, "every 300 s")
+        XCTAssertEqual(runs[.openCodeUsage], 2, "every 300 s")
     }
 
     func testATimerTickThatFiresALittleEarlyStillRunsWhatIsDue() {
@@ -86,5 +89,25 @@ final class RefreshScheduleTests: XCTestCase {
     func testTheResultFollowsTheDeclarationOrder() {
         var schedule = RefreshSchedule.panel
         XCTAssertEqual(schedule.takeDue(at: start), PanelRefresh.allCases)
+    }
+
+    /// A refresh run out of turn counts as run: it is next due an interval later, not on the next tick.
+    func testARefreshRunOutOfTurnIsNotDueAgainUntilItsIntervalPasses() {
+        var schedule = RefreshSchedule.panel
+        _ = schedule.takeDue(at: start)
+        schedule.recordRun(.agyUsage, at: at(100))
+        XCTAssertFalse(schedule.takeDue(at: at(105)).contains(.agyUsage))
+        XCTAssertFalse(schedule.takeDue(at: at(396)).contains(.agyUsage), "300 s from the run at 100 s, less the tick's slack")
+        XCTAssertTrue(schedule.takeDue(at: at(400)).contains(.agyUsage))
+    }
+
+    /// The refresh that asks an agent for its usage, for an agent that is switched on in Settings.
+    func testEachAskedAgentHasItsOwnRefresh() {
+        XCTAssertEqual(PanelRefresh.askingUsage(of: .agy), .agyUsage)
+        XCTAssertEqual(PanelRefresh.askingUsage(of: .dsh), .dshUsage)
+        XCTAssertEqual(PanelRefresh.askingUsage(of: .opencode), .openCodeUsage)
+        for agent in [AgentKind.claude, .codex, .cursor, .grok, .freebuff, .kilo, .crush, .shell] {
+            XCTAssertNil(PanelRefresh.askingUsage(of: agent), "\(agent)")
+        }
     }
 }

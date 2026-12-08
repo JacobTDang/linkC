@@ -166,6 +166,7 @@ struct SettingsScreen: View {
                                 get: { model.preferences.agentModels.isEnabled(agent) },
                                 set: { isOn in
                                     model.preferences.agentModels.setEnabled(isOn, for: agent)
+                                    model.agentSwitched(agent)
                                     // Its CLI was not listed while it was off.
                                     if isOn { Task { await refresher?.refreshNow() } }
                                 }

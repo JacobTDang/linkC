@@ -10,14 +10,27 @@ public struct UsageWindow: Sendable, Equatable {
     /// range was read — `tokens` is then a floor, not the true total. Never inferred from
     /// silence: a reader that stayed within budget must set this false explicitly.
     public let tokensAreLowerBound: Bool
+    /// The requests the window counted, for a provider that counts them: with a `usedPercent` it is the
+    /// figure that percentage came from, without one it is all the provider says (no limit to measure
+    /// it against).
+    public let requests: Int?
+    /// The most requests the window allows, when the provider says.
+    public let requestLimit: Int?
+    /// The quota group the window belongs to, for a provider that reports more than one: each group has a 5h and
+    /// a weekly window of its own, so the window alone does not say which it is. nil when there is one group.
+    public let group: String?
 
     public init(label: String, usedPercent: Double?, tokens: Int?, resetsAt: Date?,
-                tokensAreLowerBound: Bool = false) {
+                tokensAreLowerBound: Bool = false, requests: Int? = nil, requestLimit: Int? = nil,
+                group: String? = nil) {
         self.label = label
         self.usedPercent = usedPercent
         self.tokens = tokens
         self.resetsAt = resetsAt
         self.tokensAreLowerBound = tokensAreLowerBound
+        self.requests = requests
+        self.requestLimit = requestLimit
+        self.group = group
     }
 }
 

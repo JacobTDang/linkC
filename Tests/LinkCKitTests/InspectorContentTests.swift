@@ -406,6 +406,51 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(content.usage.map(\.percent), [0, 29, 0, 0, nil])
     }
 
+    /// agy, dsh and OpenCode come through `UsageRows.build` into the overview: dsh and agy as meters, OpenCode as a
+    /// line of words with no meter, its window column blank.
+    func testTheOverviewShowsTheAskedAgentsAndOpenCodesLineHasNoMeter() {
+        let agy = AgentUsage(
+            agent: .agy, windows: [UsageWindow(label: "5h", usedPercent: 0, tokens: nil, resetsAt: now + 5 * 3600),
+                                   UsageWindow(label: "7d", usedPercent: 6, tokens: nil, resetsAt: now + 5 * 86_400)],
+            planType: "Gemini Models", observedAt: now - 60, unavailableReason: nil)
+        let dsh = AgentUsage(
+            agent: .dsh, windows: [UsageWindow(label: "day", usedPercent: 3.2, tokens: nil, resetsAt: now + 13 * 3600,
+                                               requests: 32, requestLimit: 1000)],
+            planType: "1000 free requests/day", observedAt: now - 60, unavailableReason: nil)
+        let opencode = AgentUsage(
+            agent: .opencode, windows: [UsageWindow(label: "today", usedPercent: nil, tokens: nil, resetsAt: nil, requests: 4)],
+            planType: "OpenCode publishes no quota", observedAt: now - 60, unavailableReason: nil)
+        let usage = UsageRows.build(claude: nil, codex: nil, agy: agy, dsh: dsh, opencode: opencode, limits: [:], now: now)
+
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+        XCTAssertEqual(content.usage.map(\.label), ["opencode    ", "dsh      day", "agy      5h ", "         wk "])
+        XCTAssertEqual(content.usage.map(\.text), ["today 4 requests", "3% · 13h", "0% · 5h", "6% · 5d"])
+        XCTAssertEqual(content.usage.map(\.percent), [nil, 3, 0, 6])
+        XCTAssertEqual(content.usage.first?.help, "OpenCode publishes no quota · read 1m ago")
+    }
+
+    /// agy with two groups tags its windows with the group, and the window column widens to the longest tag so every
+    /// row's meters still start in the same place.
+    func testGroupTaggedWindowsKeepTheMeterColumnAligned() {
+        let agy = AgentUsage(
+            agent: .agy,
+            windows: [UsageWindow(label: "5h", usedPercent: 0, tokens: nil, resetsAt: now + 5 * 3600, group: "Gemini Models"),
+                      UsageWindow(label: "7d", usedPercent: 6, tokens: nil, resetsAt: now + 5 * 86_400, group: "Gemini Models"),
+                      UsageWindow(label: "5h", usedPercent: 25, tokens: nil, resetsAt: now + 2 * 3600, group: "Claude Models"),
+                      UsageWindow(label: "7d", usedPercent: 50, tokens: nil, resetsAt: now + 4 * 86_400, group: "Claude Models")],
+            planType: "Gemini Models, Claude Models", observedAt: now - 60, unavailableReason: nil)
+        let dsh = AgentUsage(
+            agent: .dsh, windows: [UsageWindow(label: "day", usedPercent: 3.2, tokens: nil, resetsAt: now + 13 * 3600,
+                                               requests: 32, requestLimit: 1000)],
+            planType: "1000 free requests/day", observedAt: now - 60, unavailableReason: nil)
+        let usage = UsageRows.build(claude: nil, codex: nil, agy: agy, dsh: dsh, limits: [:], now: now)
+
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+        XCTAssertEqual(content.usage.map(\.label), ["dsh day      ", "agy gemini 5h", "    gemini wk",
+                                                    "    claude 5h", "    claude wk"])
+        XCTAssertEqual(Set(content.usage.map(\.label.count)), [13], "every label is as wide as the longest")
+    }
+
     /// What the agent CLI's status line sends when only the weekly window is known, from its body to
     /// the overview: one line, labelled by the agent and the window, with the wait in days.
     func testAWeeklyOnlyStatusBodyIsOneLineInTheOverview() throws {
