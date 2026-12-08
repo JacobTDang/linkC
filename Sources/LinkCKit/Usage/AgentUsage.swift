@@ -16,9 +16,13 @@ public struct UsageWindow: Sendable, Equatable {
     public let requests: Int?
     /// The most requests the window allows, when the provider says.
     public let requestLimit: Int?
+    /// The quota group the window belongs to, for a provider that reports more than one: each group has a 5h and
+    /// a weekly window of its own, so the window alone does not say which it is. nil when there is one group.
+    public let group: String?
 
     public init(label: String, usedPercent: Double?, tokens: Int?, resetsAt: Date?,
-                tokensAreLowerBound: Bool = false, requests: Int? = nil, requestLimit: Int? = nil) {
+                tokensAreLowerBound: Bool = false, requests: Int? = nil, requestLimit: Int? = nil,
+                group: String? = nil) {
         self.label = label
         self.usedPercent = usedPercent
         self.tokens = tokens
@@ -26,6 +30,7 @@ public struct UsageWindow: Sendable, Equatable {
         self.tokensAreLowerBound = tokensAreLowerBound
         self.requests = requests
         self.requestLimit = requestLimit
+        self.group = group
     }
 }
 

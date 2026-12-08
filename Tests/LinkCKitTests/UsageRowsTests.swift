@@ -258,10 +258,11 @@ final class UsageRowsTests: XCTestCase {
     }
 
     /// What the OpenCode reader reports: a count of today's requests and nothing to measure it against.
-    private func openCodeReading(requests: Int, observedAgo: TimeInterval = 120) -> AgentUsage {
+    private func openCodeReading(requests: Int, observedAgo: TimeInterval = 120, resetsIn: TimeInterval? = nil) -> AgentUsage {
         AgentUsage(
             agent: .opencode,
-            windows: [UsageWindow(label: "today", usedPercent: nil, tokens: nil, resetsAt: nil, requests: requests)],
+            windows: [UsageWindow(label: "today", usedPercent: nil, tokens: nil,
+                                  resetsAt: resetsIn.map { now.addingTimeInterval($0) }, requests: requests)],
             planType: "OpenCode publishes no quota", observedAt: now.addingTimeInterval(-observedAgo),
             unavailableReason: nil)
     }
@@ -274,6 +275,35 @@ final class UsageRowsTests: XCTestCase {
         XCTAssertEqual(agy.map(\.text), ["0% · 5h", "6% · 5d"])
         XCTAssertEqual(agy.map(\.percent), [0, 6])
         XCTAssertEqual(agy.map(\.help), ["Gemini Models · read 2m ago", "Gemini Models · read 2m ago"])
+    }
+
+    /// Two groups each have a 5h and a weekly window: each is tagged with its group's first word, in the order the
+    /// groups were read, and its hover names its own group.
+    func testAgyWithTwoGroupsTagsEachWindowWithItsGroup() {
+        let windows = [
+            UsageWindow(label: "7d", usedPercent: 10, tokens: nil, resetsAt: now + 5 * day, group: "Gemini Models"),
+            UsageWindow(label: "5h", usedPercent: 0, tokens: nil, resetsAt: now + 5 * hour, group: "Gemini Models"),
+            UsageWindow(label: "7d", usedPercent: 50, tokens: nil, resetsAt: now + 4 * day, group: "Claude Models"),
+            UsageWindow(label: "5h", usedPercent: 25, tokens: nil, resetsAt: now + 2 * hour, group: "Claude Models")]
+        let agy = lines(build(agy: reading(windows, agent: .agy, plan: "Gemini Models, Claude Models")), .agy)
+        XCTAssertEqual(agy.map(\.window), ["gemini 5h", "gemini wk", "claude 5h", "claude wk"])
+        XCTAssertEqual(agy.map(\.text), ["0% · 5h", "10% · 5d", "25% · 2h", "50% · 4d"])
+        XCTAssertEqual(agy.map(\.help), ["Gemini Models · read 2m ago", "Gemini Models · read 2m ago",
+                                         "Claude Models · read 2m ago", "Claude Models · read 2m ago"])
+    }
+
+    func testAWindowGroupsTagIsItsFirstWordInLowerCaseCutToSixCharacters() {
+        XCTAssertEqual(UsageRows.groupTag("Gemini Models"), "gemini")
+        XCTAssertEqual(UsageRows.groupTag("Claude Models"), "claude")
+        XCTAssertEqual(UsageRows.groupTag("GPT"), "gpt")
+        XCTAssertEqual(UsageRows.groupTag("Anthropic Models"), "anthro")
+        XCTAssertEqual(UsageRows.groupTag("  Open Source"), "open")
+    }
+
+    func testAgyWithOneGroupKeepsTheBareWindowLabels() {
+        let agy = lines(build(agy: reading(
+            [window("5h", 0, resetsIn: 5 * hour), window("7d", 6, resetsIn: 5 * day)], agent: .agy, plan: "Gemini Models")), .agy)
+        XCTAssertEqual(agy.map(\.window), ["5h", "wk"])
     }
 
     func testDshReadingIsADayMeterWithItsCountInTheHelp() {
@@ -309,6 +339,17 @@ final class UsageRowsTests: XCTestCase {
     func testOpenCodeSaysOneRequestInTheSingular() {
         XCTAssertEqual(lines(build(opencode: openCodeReading(requests: 1)), .opencode).map(\.text), ["today 1 request"])
         XCTAssertEqual(lines(build(opencode: openCodeReading(requests: 0)), .opencode).map(\.text), ["today 0 requests"])
+    }
+
+    /// The count is of a day that ends at local midnight: once that has passed it is nobody's count of today, and
+    /// nothing is shown until the next poll reads the new day.
+    func testOpenCodesCountIsDroppedOnceItsDayHasEnded() {
+        XCTAssertEqual(lines(build(opencode: openCodeReading(requests: 3, resetsIn: 3600)), .opencode).map(\.text),
+                       ["today 3 requests"])
+        for ended in [-1.0, 0, -3600] {
+            let result = build(opencode: openCodeReading(requests: 3, resetsIn: ended))
+            XCTAssertTrue(result.isEmpty, "a day that ended \(ended) s from now leaves no row")
+        }
     }
 
     func testAnOldOpenCodeCountDims() {

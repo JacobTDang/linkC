@@ -57,6 +57,46 @@ final class CLIUsageReaderTests: XCTestCase {
         XCTAssertEqual(byLabel["5h"]?.resetsAt, Date(timeIntervalSince1970: 1_796_774_919))
         XCTAssertEqual(byLabel["7d"]?.resetsAt, Date(timeIntervalSince1970: 1_797_236_815))
         XCTAssertEqual(usage.windows.map(\.tokens), [nil, nil])
+        XCTAssertEqual(usage.windows.map(\.group), [nil, nil], "one group needs no tag to tell its windows apart")
+    }
+
+    private let twoGroups = """
+        {"command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[
+        {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9,"reset_time":"2026-12-14T08:26:55Z"},
+        {"id":"gemini-5h","window":"5h","remaining_fraction":1,"reset_time":"2026-12-09T00:08:39Z"}]},
+        {"name":"Claude Models","buckets":[
+        {"id":"claude-weekly","window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-13T08:26:55Z"},
+        {"id":"claude-5h","window":"5h","remaining_fraction":0.75,"reset_time":"2026-12-09T01:08:39Z"}]}]}}}
+        """
+
+    /// Two groups each have a 5h and a weekly window: merged, they would read as `5h, 5h, wk, wk` with nothing
+    /// to say which is which, so each window keeps the group it came from.
+    func testAgyWithTwoGroupsKeepsEachWindowWithItsGroup() {
+        let usage = agy(Runner(stdout: twoGroups))
+        XCTAssertFalse(usage.readFailed)
+        XCTAssertEqual(usage.windows.map { "\($0.group ?? "-") \($0.label)" },
+                       ["Gemini Models 7d", "Gemini Models 5h", "Claude Models 7d", "Claude Models 5h"])
+        XCTAssertEqual(usage.windows.map { Int(($0.usedPercent ?? -1).rounded()) }, [10, 0, 50, 25])
+        XCTAssertEqual(usage.planType, "Gemini Models, Claude Models")
+    }
+
+    func testAgyGroupWithNoBucketsDoesNotMakeTheOtherGroupNeedATag() {
+        let usage = agy(Runner(stdout: """
+            {"command":{"data":{"groups":[{"name":"Empty","buckets":[]},{"name":"Gemini Models","buckets":[
+            {"id":"a","window":"5h","remaining_fraction":0.5}]}]}}}
+            """))
+        XCTAssertEqual(usage.windows.map(\.group), [nil])
+    }
+
+    func testAgyGroupWithoutANameAmongSeveralIsAFailedRead() {
+        let usage = agy(Runner(stdout: """
+            {"command":{"data":{"groups":[
+            {"name":"Gemini Models","buckets":[{"id":"a","window":"5h","remaining_fraction":0.5}]},
+            {"buckets":[{"id":"b","window":"5h","remaining_fraction":0.5}]}]}}}
+            """))
+        XCTAssertTrue(usage.readFailed)
+        XCTAssertEqual(usage.unavailableReason, "agy usage has several groups and group 2 has no name")
     }
 
     func testAgyIsRunAsUsageJsonWithATenSecondLimit() throws {
@@ -182,8 +222,41 @@ final class CLIUsageReaderTests: XCTestCase {
 
     // MARK: - OpenCode
 
-    private func openCode(_ runner: Runner, executable: String? = "/fake/bin/opencode") -> AgentUsage {
-        OpenCodeUsageReader(executable: executable, run: runner.run).read(now: now)
+    private func openCode(
+        _ runner: Runner, executable: String? = "/fake/bin/opencode", now: Date? = nil, calendar: Calendar = .current
+    ) -> AgentUsage {
+        OpenCodeUsageReader(executable: executable, run: runner.run).read(now: now ?? self.now, calendar: calendar)
+    }
+
+    private func losAngeles() throws -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        return calendar
+    }
+
+    private func utc(_ text: String) throws -> Date {
+        try XCTUnwrap(ISO8601DateFormatter().date(from: text), text)
+    }
+
+    /// OpenCode counts a day from local midnight, so the count starts over at the next one.
+    func testOpenCodeTodayResetsAtTheNextLocalMidnight() throws {
+        let usage = openCode(Runner(stdout: #"{"steps":4}"#), now: try utc("2026-12-11T22:40:00Z"),
+                             calendar: try losAngeles())
+        XCTAssertEqual(usage.windows.first?.resetsAt, try utc("2026-12-12T08:00:00Z"), "00:00 PST on the 12th")
+    }
+
+    /// The day the clocks go back is 25 hours long: a day added to its start would land an hour before midnight.
+    func testOpenCodeTodayResetsAtMidnightOnTheNightTheClocksGoBack() throws {
+        let usage = openCode(Runner(stdout: #"{"steps":4}"#), now: try utc("2026-11-01T18:00:00Z"),
+                             calendar: try losAngeles())
+        XCTAssertEqual(usage.windows.first?.resetsAt, try utc("2026-11-02T08:00:00Z"), "00:00 PST on the 2nd")
+    }
+
+    /// A read made at midnight sharp counts the new day, which ends a day later, never at that same midnight.
+    func testOpenCodeTodayReadAtMidnightResetsAtTheNextOne() throws {
+        let usage = openCode(Runner(stdout: #"{"steps":0}"#), now: try utc("2026-12-12T08:00:00Z"),
+                             calendar: try losAngeles())
+        XCTAssertEqual(usage.windows.first?.resetsAt, try utc("2026-12-13T08:00:00Z"))
     }
 
     func testOpenCodeCountsTodaysRequestsAsItsSteps() throws {
