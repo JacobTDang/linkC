@@ -223,6 +223,22 @@ final class ModSurfaceTests: XCTestCase {
         XCTAssertEqual(harness.played, [], "nothing was played")
     }
 
+    func testDefiningAThemeInARenderIsAnError() async throws {
+        try harness.writeMod("restyler", permissions: ["tab", "theme"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("x", "T", () => {
+            $.theme.define({ name: "late", palette: {} as any })
+            return []
+          })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "restyler")?.lastError,
+                       "mod restyler: a render must be pure: $.theme.define is not allowed inside it (index.ts:3)")
+        XCTAssertEqual(host.themes, [], "no theme was defined")
+    }
+
     // MARK: - Refresh
 
     func testRefreshDrawsAgain() async throws {

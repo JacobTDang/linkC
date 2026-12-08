@@ -17,8 +17,6 @@ final class ModTypesTests: XCTestCase {
 
     /// Calls the types describe that this build of linkC does not have yet. Phase 4 adds `$.theme.define`;
     /// delete this entry when it lands, and the test then holds the runtime to the types.
-    private static let typedBeforeBuilt: Set<String> = ["theme.define"]
-
     private func types() throws -> String { try ModResources.linkcTypes() }
 
     // MARK: - Reading the types
@@ -108,17 +106,13 @@ final class ModTypesTests: XCTestCase {
     func testEveryTypedCallExists() async throws {
         let installed = try await installedCalls()
         let typed = try typedCalls()
-        XCTAssertEqual(typed.subtracting(installed).subtracting(Self.typedBeforeBuilt), [], "typed calls that linkC does not have")
-    }
-
-    func testTheCallsNotBuiltYetAreTyped() throws {
-        XCTAssertEqual(Self.typedBeforeBuilt.subtracting(try typedCalls()), [], "the types must have what phase 4 adds")
+        XCTAssertEqual(typed.subtracting(installed), [], "typed calls that linkC does not have")
     }
 
     func testTheWalkSeesTheCallsThatAreThere() async throws {
         let installed = try await installedCalls()
         for call in ["toast", "sound", "store.get", "events.on", "command.add", "tab.add", "ui.Text", "ui.refresh", "fs.watch",
-                     "data.latest", "session.send"] {
+                     "data.latest", "session.send", "theme.define"] {
             XCTAssertTrue(installed.contains(call), "\(call) is not on $: \(installed.sorted())")
         }
     }
@@ -128,7 +122,7 @@ final class ModTypesTests: XCTestCase {
     func testTheGuideNamesEveryCallPermissionEventToneAndSound() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let guide = try String(contentsOf: root.appendingPathComponent("docs/mods.md"), encoding: .utf8)
-        for call in try await installedCalls().union(Self.typedBeforeBuilt) {
+        for call in try await installedCalls() {
             let written = call.hasPrefix("ui.") && call != "ui.refresh" ? "`\(call.dropFirst(3))`" : "$.\(call)"
             XCTAssertTrue(guide.contains(written), "docs/mods.md does not name \(written)")
         }

@@ -211,7 +211,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 - A user mod's surfaces show for every project. A repo mod's show only while its project is selected.
 - linkC draws when the mod loads, after `$.ui.refresh()` and after `$.store.set`. Event handlers, data handlers,
   watch callbacks, clicks and commands do not draw by themselves: call `$.ui.refresh()`.
-- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast` and `$.sound` throw inside it.
+- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast`, `$.sound` and `$.theme.define` throw inside it.
 - Ids are unique per kind, and a mod may add at most 16 surfaces of one kind.
 - A render that returns something that is not an array of elements turns the mod off.
 
@@ -300,7 +300,16 @@ $.theme.define({
 })
 ```
 
-Every palette entry is a `"#rrggbb"` string. Each glyph is optional.
+Rules, each refused with an error at the call (`$.theme.define: palette.focus must be "#rrggbb"` and the like):
+
+- All 12 palette entries are required, each a `"#rrggbb"` string. An unknown key is refused.
+- The name is required and may not contain `/`. A mod may not define the same name twice, and may define at most 16 themes.
+- Each glyph is optional, and must be one narrow character: no emoji, nothing two cells wide.
+- A repo mod that declares `theme` does not load at all; it is listed with the error before linkC asks you to trust it.
+
+One theme is active at a time; the choice is saved. The whole panel, torn-off windows and terminal backgrounds recolor live, also when the theme's mod reloads. Board, note and agent colors keep linkC's own. Window chrome follows the background: dark when white text reads better on it, light otherwise. Terminal text colors are not themed, so a light background suits terminals poorly.
+
+When the chosen theme's mod is off or failed, Settings > Theme says so and linkC draws its own palette until the theme is back.
 
 ## Hot reload
 

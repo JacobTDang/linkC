@@ -174,6 +174,7 @@ struct ThemeCapability: ModCapability {
     func install(into api: ModAPI) {
         api.define("define", on: api.namespace("theme"), needs: .theme) { arguments in
             let call = "$.theme.define"
+            try arguments.runtime.requireNotRendering(call: call)
             guard let spec = arguments[0], spec.isObject, !spec.isArray, !arguments.runtime.isFunction(spec) else {
                 throw ModAPIError(message: "\(call) needs an object")
             }
