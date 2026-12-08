@@ -206,6 +206,9 @@ final class AppModel {
     let sidebarState = SidebarState()
     /// Codex's own rate-limit snapshot, re-read off the main thread. nil until the first read lands.
     private(set) var codexUsage: AgentUsage?
+    /// agy's, dsh's and OpenCode's usage, each asked of the agent itself (`refreshUsage`). An agent not yet
+    /// asked, or turned off, has no entry.
+    private(set) var askedUsage = AskedUsage()
     /// The sidebar's non-observable inputs, published by `sampleSidebar()` only when they change.
     let sidebarSignal = SidebarSignalFeed()
     /// The repo of each known project folder, for the inspector's repo list. Filled by the
@@ -510,6 +513,37 @@ final class AppModel {
                 self?.codexUsage = usage
                 self?.codexUsageRefreshInFlight = false
             }
+        }
+    }
+
+    /// Ask an agent how much it has left, off the main actor, and keep the answer in `askedUsage`. An agent
+    /// that is turned off is not asked, and an answer that lands after it was turned off is dropped.
+    private func refreshUsage(of agent: AgentKind, read: @escaping @Sendable () async -> AgentUsage) {
+        guard askedUsage.startAsking(agent, isEnabled: preferences.agentModels.isEnabled(agent)) else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            let usage = await read()
+            await MainActor.run {
+                guard let self else { return }
+                self.askedUsage.answered(agent, with: usage, isEnabled: self.preferences.agentModels.isEnabled(agent))
+            }
+        }
+    }
+
+    /// `agent` was turned on or off in Settings. Turned off, an agent that is asked for its usage loses its reading
+    /// at once; turned on, it is asked right away rather than at the next five-minute poll.
+    func agentSwitched(_ agent: AgentKind) {
+        let isEnabled = preferences.agentModels.isEnabled(agent)
+        askedUsage.switched(agent, isEnabled: isEnabled)
+        guard isEnabled, let refresh = PanelRefresh.askingUsage(of: agent) else { return }
+        refreshSchedule.recordRun(refresh, at: Date())
+        runRefreshes([refresh])
+    }
+
+    /// Runs a reader that waits on a process on a dispatch thread: a wait of up to ten seconds would
+    /// otherwise hold a thread of the cooperative pool (`LiveProcessRunner.runCapturing` does the same).
+    private static func onDispatchThread(_ read: @escaping @Sendable () -> AgentUsage) async -> AgentUsage {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async { continuation.resume(returning: read()) }
         }
     }
 
@@ -1336,6 +1370,22 @@ final class AppModel {
                 checkForUpdate()
             case .codexUsage:
                 refreshCodexUsage()
+            case .agyUsage:
+                refreshUsage(of: .agy) {
+                    let executable = AgentDescriptor.resolveExecutable(for: .agy)
+                    return await Self.onDispatchThread { AgyUsageReader(executable: executable).read() }
+                }
+            case .openCodeUsage:
+                refreshUsage(of: .opencode) {
+                    let executable = AgentDescriptor.resolveExecutable(for: .opencode)
+                    return await Self.onDispatchThread { OpenCodeUsageReader(executable: executable).read() }
+                }
+            case .dshUsage:
+                refreshUsage(of: .dsh) {
+                    await OpenRouterUsageReader(
+                        envFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".dsh/.env")
+                    ).read()
+                }
             }
         }
     }

@@ -6,6 +6,19 @@ public enum PanelRefresh: CaseIterable, Hashable, Sendable {
     case servers
     case updateCheck
     case codexUsage
+    case agyUsage
+    case dshUsage
+    case openCodeUsage
+
+    /// The refresh that asks `agent` for its own usage, nil for an agent linkC does not ask.
+    public static func askingUsage(of agent: AgentKind) -> PanelRefresh? {
+        switch agent {
+        case .agy: .agyUsage
+        case .dsh: .dshUsage
+        case .opencode: .openCodeUsage
+        default: nil
+        }
+    }
 
     /// How long a refresh's result stays fresh.
     var interval: TimeInterval {
@@ -17,6 +30,9 @@ public enum PanelRefresh: CaseIterable, Hashable, Sendable {
         case .updateCheck: 30
         // Codex writes its snapshot every turn; five minutes is live enough to read it.
         case .codexUsage: 300
+        // agy, OpenRouter and OpenCode are asked, not read from a file: five minutes keeps a quota fresh enough
+        // for a glance without a process or a request every few seconds.
+        case .agyUsage, .dshUsage, .openCodeUsage: 300
         }
     }
 }
@@ -43,5 +59,10 @@ public struct RefreshSchedule: Sendable {
         }
         for refresh in due { lastRun[refresh] = now }
         return due
+    }
+
+    /// Records `refresh` as run at `now`, for a caller that runs it out of turn: it is next due an interval later.
+    public mutating func recordRun(_ refresh: PanelRefresh, at now: Date) {
+        lastRun[refresh] = now
     }
 }
