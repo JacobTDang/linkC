@@ -99,9 +99,20 @@ final class ModUIHardeningTests: XCTestCase {
         let fifo = harness.projectA + "/pipe"
         XCTAssertEqual(mkfifo(fifo, 0o600), 0)
         // If the read opened the pipe, a writer would let it succeed instead of hanging the test run.
-        let writer = Thread { let fd = open(fifo, O_WRONLY); if fd >= 0 { _ = write(fd, "leak", 4); close(fd) } }
+        let written = DispatchSemaphore(value: 0)
+        let writer = Thread {
+            let fd = open(fifo, O_WRONLY)
+            if fd >= 0 { _ = write(fd, "leak", 4); close(fd) }
+            written.signal()
+        }
         writer.start()
-        defer { let fd = open(fifo, O_RDONLY | O_NONBLOCK); if fd >= 0 { close(fd) } }
+        // The writer is let go by opening the pipe for reading, and the reader stays open until it has written:
+        // a write with no reader left raises SIGPIPE, which ends the whole test process.
+        defer {
+            let fd = open(fifo, O_RDONLY | O_NONBLOCK)
+            XCTAssertEqual(written.wait(timeout: .now() + 5), .success, "the writer never finished")
+            if fd >= 0 { close(fd) }
+        }
         try harness.writeMod("piper", in: harness.repoMods(harness.projectA), permissions: ["fs:read"], index: """
         export function register($: LinkC): void {
           $.toast($.fs.read("pipe"))
