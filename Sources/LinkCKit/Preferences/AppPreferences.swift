@@ -60,6 +60,7 @@ public final class AppPreferences {
         static let discordProjects = "discordWebhookProjects"
         static let discordProjectsUnreadable = "discordWebhookProjects.unreadable"
         static let showsInspector = "showsInspector"
+        static let selectedTheme = "selectedTheme"
     }
 
     public var hotKeyPreset: HotKeyPreset {
@@ -121,6 +122,18 @@ public final class AppPreferences {
         didSet { defaults.set(showsInspector, forKey: Keys.showsInspector) }
     }
 
+    /// The id (`ModTheme.id`) of the theme a mod defined that the user picked in Settings; nil is linkC's own.
+    /// What it names may not be defined right now (its mod is off): `ThemeChoice` says so.
+    public var selectedTheme: String? {
+        didSet {
+            if let selectedTheme {
+                defaults.set(selectedTheme, forKey: Keys.selectedTheme)
+            } else {
+                defaults.removeObject(forKey: Keys.selectedTheme)
+            }
+        }
+    }
+
     private let defaults: UserDefaults
     private let modelStore: AgentModelStore
 
@@ -155,6 +168,7 @@ public final class AppPreferences {
         }
         self.discordProjects = storedProjects as? [String] ?? []
         self.showsInspector = defaults.object(forKey: Keys.showsInspector) as? Bool ?? true
+        self.selectedTheme = defaults.string(forKey: Keys.selectedTheme)
         self.linkCApps = apps
     }
 }
