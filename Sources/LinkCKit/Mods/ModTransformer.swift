@@ -74,11 +74,34 @@ public final class ModTransformer {
 enum ModResources {
     static let bundleName = "linkC_LinkCKit.bundle"
 
-    /// `sucrase.js` from the resource bundle SwiftPM builds for LinkCKit. In the app that bundle sits in
+    /// Why a shipped file could not be read: not in the app, or unreadable.
+    struct Problem: Error {
+        let message: String
+    }
+
+    /// `sucrase.js` from the resource bundle SwiftPM builds for LinkCKit (see `text(of:)`).
+    static func sucraseSource() throws -> String {
+        do {
+            return try text(of: "sucrase.js")
+        } catch let problem as Problem {
+            throw ModFailure(message: "\(ModTransformer.startFailure): \(problem.message)")
+        }
+    }
+
+    /// `linkc.d.ts`, the types of `$`: what `linkc mod new` writes into a new mod.
+    static func linkcTypes() throws -> String {
+        do {
+            return try text(of: "linkc.d.ts")
+        } catch let problem as Problem {
+            throw ModFailure(message: problem.message)
+        }
+    }
+
+    /// The file `name` of the resource bundle SwiftPM builds for LinkCKit. In the app that bundle sits in
     /// `Contents/Resources` (`build-app.sh` puts it there). It is looked for by hand because SwiftPM's
     /// own `Bundle.module` checks only the app's root folder and the build machine's path, and
     /// crashes when it finds neither.
-    static func sucraseSource() throws -> String {
+    private static func text(of name: String) throws -> String {
         var searched: [String] = []
         var folders: [URL] = []
         if let resources = Bundle.main.resourceURL { folders.append(resources) }
@@ -88,15 +111,15 @@ enum ModResources {
         folders.append(Bundle.module.bundleURL.deletingLastPathComponent())
         #endif
         for folder in folders {
-            let file = folder.appendingPathComponent(bundleName).appendingPathComponent("sucrase.js")
+            let file = folder.appendingPathComponent(bundleName).appendingPathComponent(name)
             searched.append(file.path)
             guard FileManager.default.fileExists(atPath: file.path) else { continue }
             do {
                 return try String(contentsOf: file, encoding: .utf8)
             } catch {
-                throw ModFailure(message: "\(ModTransformer.startFailure): \(file.path) is unreadable: \(error.localizedDescription)")
+                throw Problem(message: "\(file.path) is unreadable: \(error.localizedDescription)")
             }
         }
-        throw ModFailure(message: "\(ModTransformer.startFailure): sucrase.js is not in the app (looked in \(searched.joined(separator: ", ")))")
+        throw Problem(message: "\(name) is not in the app (looked in \(searched.joined(separator: ", ")))")
     }
 }
