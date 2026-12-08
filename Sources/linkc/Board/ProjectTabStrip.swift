@@ -308,7 +308,7 @@ private struct TabRowHeader: View {
                     if !agents.isEmpty {
                         Menu {
                             ForEach(agents) { agent in
-                                Button(agent.menuTitle()) { model.readingAgent = agent }
+                                Button(agent.menuTitle(runningGlyph: Theme.glyph(.working))) { model.readingAgent = agent }
                             }
                         } label: {
                             Text(agents.count == 1 ? "1 subagent ▾" : "\(agents.count) subagents ▾")
