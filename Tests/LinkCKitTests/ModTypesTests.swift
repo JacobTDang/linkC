@@ -123,6 +123,20 @@ final class ModTypesTests: XCTestCase {
         }
     }
 
+    // MARK: - The guide
+
+    func testTheGuideNamesEveryCallPermissionEventToneAndSound() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let guide = try String(contentsOf: root.appendingPathComponent("docs/mods.md"), encoding: .utf8)
+        for call in try await installedCalls().union(Self.typedBeforeBuilt) {
+            let written = call.hasPrefix("ui.") && call != "ui.refresh" ? "`\(call.dropFirst(3))`" : "$.\(call)"
+            XCTAssertTrue(guide.contains(written), "docs/mods.md does not name \(written)")
+        }
+        let names = ModPermission.allCases.map(\.rawValue) + ModEventName.allCases.map(\.rawValue) + ModTone.allCases.map(\.rawValue)
+            + ModSounds.names
+        for name in names { XCTAssertTrue(guide.contains("`\(name)`") || guide.contains(name), "docs/mods.md does not name \(name)") }
+    }
+
     // MARK: - The names
 
     func testPermissionsAreTheOnesModJsonTakes() throws {
