@@ -1,0 +1,230 @@
+import XCTest
+@testable import LinkCKit
+
+/// `linkc mod check`: a mod folder loaded the way linkC loads it, in a host of its own, and what that says.
+@MainActor
+final class ModCheckTests: XCTestCase {
+    nonisolated(unsafe) private var harness: ModHostHarness!
+
+    override func setUp() async throws {
+        harness = try ModHostHarness()
+    }
+
+    override func tearDown() async throws {
+        harness.cleanUp()
+    }
+
+    // MARK: - A mod that works
+
+    func testAGoodModPassesAndSaysWhatItAdded() async throws {
+        let folder = try harness.writeMod("hello", permissions: ["tab", "commands"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("main", "Hello", () => [$.ui.Text({ text: "hi" })])
+          $.command.add({ id: "go", title: "Go", run() {} })
+        }
+        """)
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, [])
+        XCTAssertTrue(report.isOK)
+        XCTAssertEqual(report.summary, "ok hello 1.0.0: 1 surface(s), 1 command(s)")
+    }
+
+    func testEveryKindOfSurfaceIsCounted() async throws {
+        let folder = try harness.writeMod("all-four", permissions: ["tab", "inspector", "sidebar", "bar"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("t", "T", () => [$.ui.Text({ text: "t" })])
+          $.inspector.section("i", "I", () => [$.ui.Text({ text: "i" })])
+          $.sidebar.section("s", "S", () => [$.ui.Text({ text: "s" })])
+          $.bar.widget("b", () => [$.ui.Text({ text: "b" })])
+        }
+        """)
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.summary, "ok all-four 1.0.0: 4 surface(s), 0 command(s)")
+    }
+
+    func testARenderThatThrowsIsAnError() async throws {
+        let folder = try harness.writeMod("drawn", permissions: ["tab"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("t", "T", () => { throw new Error("render ran") })
+        }
+        """)
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, ["mod drawn: render ran (index.ts:2)"])
+    }
+
+    // MARK: - A mod that does not
+
+    func testAThrowInRegisterNamesTheFileAndLine() async throws {
+        let folder = try harness.writeMod("boom", index: """
+        export function register($: LinkC): void {
+          throw new Error("no good")
+        }
+        """)
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, ["mod boom: no good (index.ts:2)"])
+        XCTAssertFalse(report.isOK)
+        XCTAssertNil(report.summary)
+    }
+
+    func testASyntaxErrorNamesTheLine() async throws {
+        let folder = try harness.writeMod("syntax", index: "export function register($: LinkC): void {\n  const = 5\n}")
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors.count, 1)
+        XCTAssertTrue(report.errors[0].hasPrefix("mod syntax: "), report.errors[0])
+        XCTAssertTrue(report.errors[0].hasSuffix("(index.ts:2)"), report.errors[0])
+    }
+
+    func testAnErrorInAnImportedFileNamesThatFile() async throws {
+        let folder = try harness.writeMod("imports", index: """
+        import { go } from "./lib/go"
+        export function register($: LinkC): void { go() }
+        """, files: ["lib/go.ts": "export function go(): void {\n  throw new Error(\"deep\")\n}\n"])
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, ["mod imports: deep (lib/go.ts:2)"])
+    }
+
+    func testAPermissionTheModDoesNotDeclareIsAnError() async throws {
+        let folder = try harness.writeMod("shy", index: """
+        export function register($: LinkC): void {
+          $.tab.add("t", "T", () => [])
+        }
+        """)
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, [#"mod shy: permission "tab" not declared in mod.json (index.ts:2)"#])
+    }
+
+    func testARenderThatReturnsNoElementsIsAnError() async throws {
+        let folder = try harness.writeMod("junk", permissions: ["tab"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("t", "T", () => "not elements" as any)
+        }
+        """)
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors.count, 1)
+        XCTAssertTrue(report.errors[0].hasPrefix(#"mod junk: tab "t": a render must return an array of elements"#), report.errors[0])
+    }
+
+    func testAnUnregisterThatThrowsIsAnError() async throws {
+        let folder = try harness.writeMod("messy", index: """
+        export function register($: LinkC): void {}
+        export function unregister(): void {
+          throw new Error("could not clean up")
+        }
+        """)
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, ["mod messy: could not clean up (index.ts:3)"])
+    }
+
+    func testAModWithoutRegisterIsAnError() async throws {
+        let folder = try harness.writeMod("empty", index: "export const x = 1")
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, ["mod empty: index.ts must export a function named register (index.ts)"])
+    }
+
+    // MARK: - A folder that is not a mod
+
+    func testAFolderThatIsNotThereIsAnError() async {
+        let missing = harness.root.appendingPathComponent("nowhere")
+        let report = await ModCheck.run(folder: missing)
+        XCTAssertEqual(report.errors, ["no folder at \(missing.path)"])
+    }
+
+    func testAFileIsNotAModFolder() async throws {
+        let file = harness.root.appendingPathComponent("loose.txt")
+        try Data("x".utf8).write(to: file)
+        let report = await ModCheck.run(folder: file)
+        XCTAssertEqual(report.errors, ["\(file.path) is a file, not a mod folder"])
+    }
+
+    func testAFolderWithoutAManifestIsAnError() async throws {
+        let folder = harness.userMods.appendingPathComponent("bare")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, ["mod bare: mod.json not found (mod.json)"])
+    }
+
+    func testABrokenManifestIsAnError() async throws {
+        let folder = try harness.writeMod("odd", manifest: #"{ "name": "odd", "version": "1.0.0", "permissions": ["teleport"] }"#, index: "")
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, [#"mod odd: unknown permission "teleport" (mod.json)"#])
+    }
+
+    func testANameThatIsNotTheFoldersIsAnError() async throws {
+        let folder = try harness.writeMod("one", manifest: #"{ "name": "two", "version": "1.0.0" }"#, index: "")
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, [#"mod one: name "two" must match its folder name "one" (mod.json)"#])
+    }
+
+    // MARK: - Scope
+
+    func testAFolderUnderAProjectsLinkcModsIsThatProjectsRepoMod() async throws {
+        try Data("from the project".utf8).write(to: URL(fileURLWithPath: harness.projectA).appendingPathComponent("note.txt"))
+        let source = """
+        export function register($: LinkC): void {
+          $.tab.add("t", "T", () => [$.ui.Text({ text: $.fs.read("note.txt") })])
+        }
+        """
+        let repo = try harness.writeMod("reader", in: harness.repoMods(harness.projectA), permissions: ["tab", "fs:read"], index: source)
+        let repoReport = await ModCheck.run(folder: repo)
+        XCTAssertEqual(repoReport.errors, [], "a repo mod reads its project")
+        XCTAssertEqual(repoReport.summary, "ok reader 1.0.0: 1 surface(s), 0 command(s)")
+
+        let user = try harness.writeMod("reader", permissions: ["tab", "fs:read"], index: source)
+        let userReport = await ModCheck.run(folder: user)
+        XCTAssertEqual(userReport.errors.count, 1, "a user mod sees only its own folder")
+        XCTAssertTrue(userReport.errors[0].contains(#"no such file "note.txt""#), userReport.errors[0])
+    }
+
+    func testARepoModRunsWithNoTrustPromptAndLeavesNoAnswerBehind() async throws {
+        let repo = try harness.writeMod("quiet", in: harness.repoMods(harness.projectA), permissions: ["events"], index: """
+        export function register($: LinkC): void { $.events.on("session.started", () => {}) }
+        """)
+        let report = await ModCheck.run(folder: repo)
+        XCTAssertEqual(report.errors, [])
+        let saved = UserDefaults.standard.data(forKey: ModTrustStore.key).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        XCTAssertFalse(saved.contains("quiet"), "the answer went to a store of the check's own")
+    }
+
+    func testARelativePathIsTheCurrentFolders() async throws {
+        let folder = try harness.writeMod("here", index: "export function register($: LinkC): void {}")
+        let report = await ModCheck.run(folder: URL(fileURLWithPath: folder.path + "/../here/."))
+        XCTAssertEqual(report.summary, "ok here 1.0.0: 0 surface(s), 0 command(s)")
+    }
+
+    // MARK: - It touches nothing of the user's
+
+    func testItNeverWritesToTheUsersStoreOrPosts() async throws {
+        let name = "check-isolation-\(UUID().uuidString.prefix(8).lowercased())"
+        let folder = try harness.writeMod(name, permissions: ["data", "tab"], index: """
+        export function register($: LinkC): void {
+          $.store.set("k", 1)
+          $.data.latest()
+          $.tab.add("t", "T", () => [$.ui.Text({ text: "x" })])
+        }
+        """)
+        let report = await ModCheck.run(folder: folder)
+        XCTAssertEqual(report.errors, [])
+
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let id = ModID(scope: .user, name: name)
+        let realStore = ModStore.file(in: support.appendingPathComponent("linkC/mod-store"), for: id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: realStore.path), "wrote to the user's mod store")
+        let realPosts = ModPostLocation.applicationSupport.folder(for: id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: realPosts.path), "made a post folder among the user's")
+        if let listed = try? String(contentsOf: ModPostLocation.applicationSupport.modsFile, encoding: .utf8) {
+            XCTAssertFalse(listed.contains(name), "told agents the user's linkC runs this mod")
+        }
+    }
+
+    func testItLeavesNoScratchFolderBehind() async throws {
+        let before = scratchFolders()
+        let folder = try harness.writeMod("tidy", index: "export function register($: LinkC): void {}")
+        _ = await ModCheck.run(folder: folder)
+        XCTAssertEqual(scratchFolders().subtracting(before), [])
+    }
+
+    private func scratchFolders() -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []
+        return Set(names.filter { $0.hasPrefix("linkc-mod-check-") })
+    }
+}

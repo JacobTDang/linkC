@@ -155,6 +155,9 @@ public final class ModHost {
         /// Plays the macOS system sound with this name (one of `ModSounds.names`): a mod's `$.sound`. A sound
         /// that cannot be played is said, not ignored.
         public var playSound: @MainActor (String) -> Void
+        /// Finds the mod folders: every mod of the user's folder and of each project. Only `ModCheck` changes
+        /// it, to load the one folder it was asked about.
+        var discover: (_ userMods: URL, _ projects: [String]) -> [ModCandidate] = { ModLoader.discover(userMods: $0, projects: $1) }
 
         public init(
             userModsDirectory: URL, storeDirectory: URL, posts: ModPostLocation, trust: ModTrustStore, transformer: ModTransformer,
@@ -289,7 +292,7 @@ public final class ModHost {
         defer { syncing = false }
         repeat {
             syncRequested = false
-            let found = ModLoader.discover(userMods: configuration.userModsDirectory, projects: projects)
+            let found = configuration.discover(configuration.userModsDirectory, projects)
             let foundIDs = Set(found.map(\.id))
             if let problem = configuration.trust.unreadable {
                 holdAll(found, because: problem)
