@@ -50,8 +50,9 @@ extension DshCommand {
         if let warning { write(warning + "\n") }
 
         // A terminal in raw mode sends Ctrl-C as a byte (DshTerminalInput); a SIGINT that still arrives (input
-        // that is not a terminal) stops the run the same way. A closed terminal or a SIGTERM ends the REPL
-        // the way Ctrl-D does, after stopping the run and removing the overlay.
+        // that is not a terminal) stops the run the same way. A closed terminal or a SIGTERM closes the chat:
+        // dsh gets SIGTERM (SIGKILL after two seconds), the overlay is removed, the terminal is restored, and
+        // the process exits 128 + the signal.
         var sources: [DispatchSourceSignal] = []
         for (number, action) in [
             (SIGINT, { repl.interrupt() }),
@@ -66,6 +67,8 @@ extension DshCommand {
         }
         let status = repl.run()
         input.restore()
+        // A SIGHUP or SIGTERM is closing the chat on another thread; it exits with its own status once dsh is gone.
+        while repl.isClosing { Thread.sleep(forTimeInterval: 0.1) }
         withExtendedLifetime(sources) {}
         return status
     }

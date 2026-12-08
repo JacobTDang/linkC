@@ -35,7 +35,9 @@ public final class DshTerminalInput: DshInput, @unchecked Sendable {
         guard tcgetattr(fd, &settings) == 0 else {
             throw LinkCError.process("could not read the terminal's settings: errno \(errno)")
         }
+        lock.lock()
         original = settings
+        lock.unlock()
         settings.c_lflag &= ~tcflag_t(ICANON | ECHO | ISIG | IEXTEN)
         settings.c_iflag &= ~tcflag_t(ICRNL | INLCR | IGNCR | IXON)
         withUnsafeMutablePointer(to: &settings.c_cc) {
@@ -50,11 +52,16 @@ public final class DshTerminalInput: DshInput, @unchecked Sendable {
         write("\u{1b}[?2004h")
     }
 
+    /// Puts the terminal back as `enter` found it. Safe to call from any thread and more than once: the
+    /// closing signals (SIGHUP, SIGTERM) restore it on their own thread while the main one may do the same,
+    /// and whichever is second waits until the first is done and finds nothing left to do.
     public func restore() {
+        lock.lock()
+        defer { lock.unlock() }
         guard var settings = original else { return }
+        original = nil
         write("\u{1b}[?2004l")
         tcsetattr(fd, TCSANOW, &settings)
-        original = nil
     }
 
     // MARK: - DshInput

@@ -319,6 +319,81 @@ final class DshREPLTests: XCTestCase {
         XCTAssertEqual(output.all.components(separatedBy: "\ndsh error LAUNCH: could not run ").count, 3, output.all)
     }
 
+    // MARK: - SIGHUP and SIGTERM
+
+    /// Runs the REPL on its own thread, as the process does, with `input` feeding it; returns once dsh has started.
+    private func startRun(_ input: ScriptedInput, output: Output) throws -> (repl: DshREPL, finished: XCTestExpectation) {
+        let repl = make(input: input, output: output)
+        let finished = expectation(description: "the REPL returned")
+        Thread.detachNewThread {
+            _ = repl.run()
+            finished.fulfill()
+        }
+        let started = dir.appendingPathComponent("started")
+        let deadline = Date().addingTimeInterval(10)
+        while !FileManager.default.fileExists(atPath: started.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        try XCTUnwrap(file("started"), "dsh did not start")
+        return (repl, finished)
+    }
+
+    private func isGone(pidFile: String) throws -> Bool {
+        let pid = try XCTUnwrap(Int32(try XCTUnwrap(file(pidFile)).trimmingCharacters(in: .whitespacesAndNewlines)))
+        return kill(pid, 0) == -1 && errno == ESRCH
+    }
+
+    func testCleanupTerminatesTheLiveRunWaitsForItAndRemovesTheOverlay() throws {
+        try script(run: 1, shell: """
+            trap 'echo term > "$dir/got-term"; exit 0' TERM
+            echo $$ > "$dir/pid"
+            : > "$dir/started"
+            while true; do sleep 0.05; done
+            """)
+        let input = ScriptedInput(["long task", "never run", nil])
+        let output = Output()
+        let (repl, finished) = try startRun(input, output: output)
+
+        let began = Date()
+        repl.cleanup(grace: 5)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 3, "a dsh that answers SIGTERM is not waited on for the whole grace")
+        XCTAssertEqual(file("got-term"), "term\n", "dsh got SIGTERM")
+        XCTAssertTrue(try isGone(pidFile: "pid"), "cleanup returns after dsh is gone")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: overlays.path), [], "the overlay is removed")
+        XCTAssertTrue(repl.isClosing)
+
+        wait(for: [finished], timeout: 10)
+        XCTAssertNil(file("argv-2"), "nothing runs after cleanup")
+        XCTAssertFalse(output.all.contains("SIGNAL_"), "the stop is ours, not an error: \(output.all)")
+        XCTAssertFalse(output.all.contains("dsh error"), output.all)
+    }
+
+    func testCleanupKillsADshThatIgnoresSIGTERMAfterTheGrace() throws {
+        try script(run: 1, shell: """
+            trap '' TERM
+            echo $$ > "$dir/pid"
+            : > "$dir/started"
+            while true; do sleep 0.05; done
+            """)
+        let output = Output()
+        let (repl, finished) = try startRun(ScriptedInput(["long task", nil]), output: output)
+        XCTAssertFalse(try isGone(pidFile: "pid"))
+
+        let began = Date()
+        repl.cleanup(grace: 0.4)
+        let waited = Date().timeIntervalSince(began)
+        XCTAssertGreaterThanOrEqual(waited, 0.4, "SIGTERM was given the whole grace")
+        XCTAssertLessThan(waited, 4)
+        XCTAssertTrue(try isGone(pidFile: "pid"), "then SIGKILL")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: overlays.path), [])
+        wait(for: [finished], timeout: 10)
+    }
+
+    func testCleanupWithNoRunLiveOnlyRemovesTheOverlayAndIsRepeatable() throws {
+        let repl = make(input: ScriptedInput([nil]), output: Output())
+        repl.cleanup()
+        repl.cleanup()
+        XCTAssertTrue(repl.isClosing)
+    }
+
     // MARK: - Ctrl-C
 
     func testCtrlCDuringARunStopsThatRunAndNotTheREPL() throws {

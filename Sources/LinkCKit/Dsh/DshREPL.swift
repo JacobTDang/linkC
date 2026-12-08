@@ -57,9 +57,12 @@ public final class DshREPL: @unchecked Sendable {
     private var interrupted = false
     private var reportedUnsavedSession = false
     private var overlayFile: URL?
+    private var closing = false
 
     /// How long the REPL waits, after dsh exits, for a process it started to let go of the output.
     private static let drainTimeout: TimeInterval = 2
+    /// How long `cleanup` gives dsh to answer SIGTERM before it sends SIGKILL.
+    public static let terminationGrace: TimeInterval = 2
 
     public init(options: DshCommand.Options, settings: Settings, input: DshInput, output: @escaping (String) -> Void) {
         self.options = options
@@ -77,6 +80,14 @@ public final class DshREPL: @unchecked Sendable {
         guard let process = live, process.isRunning else { return }
         interrupted = true
         process.interrupt()
+    }
+
+    /// Whether `cleanup` has been called: the chat is being closed from outside (SIGHUP, SIGTERM) and does
+    /// not start another run or print anything more.
+    public var isClosing: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closing
     }
 
     /// Runs until the input ends. Returns the exit status: 0 at the end of the input, 1 when it could not start.
@@ -98,7 +109,7 @@ public final class DshREPL: @unchecked Sendable {
         lock.lock()
         overlayFile = overlay
         lock.unlock()
-        defer { cleanup() }
+        defer { removeOverlay() }
 
         say("dsh · \(model) · Ctrl-D exits")
         if let resumed = options.resume {
@@ -109,31 +120,62 @@ public final class DshREPL: @unchecked Sendable {
             say(DshMarkers.prompt + prompt)
             runOnce(prompt, overlay: overlay)
         }
-        while true {
-            output(DshMarkers.prompt)
+        while !isClosing {
+            emit(DshMarkers.prompt)
             guard let line = input.readLine() else {
-                output("\n")
+                emit("\n")
                 return 0
             }
             let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { runOnce(text, overlay: overlay) }
         }
+        return 0
     }
 
-    /// Stops the run that is live and removes the overlay: what the REPL does when it ends, and what a
-    /// closed terminal (SIGHUP) or a SIGTERM must do before the process exits.
-    public func cleanup() {
+    /// Closes the chat from outside, as a closed terminal (SIGHUP) or a SIGTERM must before the process exits:
+    /// the run that is live gets SIGTERM and `grace` seconds to end, then SIGKILL; the overlay is removed.
+    /// Returns once dsh is gone. From then on the chat starts no run and prints nothing. Safe to call twice,
+    /// and while the chat itself is ending.
+    public func cleanup(grace: TimeInterval = DshREPL.terminationGrace) {
         lock.lock()
+        closing = true
         let process = live
+        lock.unlock()
+        if let process, process.isRunning {
+            process.terminate()
+            if !waitForExit(process, within: grace) {
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                _ = waitForExit(process, within: Self.drainTimeout)
+            }
+        }
+        removeOverlay()
+    }
+
+    private func waitForExit(_ process: Process, within seconds: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while process.isRunning {
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return true
+    }
+
+    private func removeOverlay() {
+        lock.lock()
         let file = overlayFile
         overlayFile = nil
         lock.unlock()
-        if let process, process.isRunning { process.terminate() }
         if let file { try? FileManager.default.removeItem(at: file) }
     }
 
     private func say(_ line: String) {
-        output(line + "\n")
+        emit(line + "\n")
+    }
+
+    /// Every write goes through here: a chat being closed writes no more, to a terminal that may be gone.
+    private func emit(_ text: String) {
+        guard !isClosing else { return }
+        output(text)
     }
 
     // MARK: - The overlay
@@ -169,6 +211,7 @@ public final class DshREPL: @unchecked Sendable {
     }
 
     private func runOnce(_ text: String, overlay: URL) {
+        guard !isClosing else { return }
         say(DshMarkers.working)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: settings.dshPath)
@@ -188,7 +231,10 @@ public final class DshREPL: @unchecked Sendable {
         lock.lock()
         live = process
         interrupted = false
+        let alreadyClosing = closing
         lock.unlock()
+        // `cleanup` ran between the launch and here, so it did not see this run.
+        if alreadyClosing { process.terminate() }
         input.beginRun { [weak self] in self?.interrupt() }
 
         let readers = DispatchGroup()
@@ -217,6 +263,7 @@ public final class DshREPL: @unchecked Sendable {
         live = nil
         let wasInterrupted = interrupted
         lock.unlock()
+        guard !isClosing else { return }
 
         for line in finish(process, state: state, interrupted: wasInterrupted) { say(line) }
     }
