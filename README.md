@@ -334,7 +334,7 @@ npm i -g @deepseek-ai/dsh
 ```
 
 ```sh
-OPENROUTER_API_KEY=sk-or-…
+OPENROUTER_API_KEY=<your OpenRouter key>
 ```
 
 linkC never edits `~/.dsh` and never holds the key: dsh reads `OPENROUTER_API_KEY` itself. Each
