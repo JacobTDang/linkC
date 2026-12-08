@@ -278,7 +278,7 @@ final class TornOffWindows: NSObject, NSWindowDelegate {
         // The panel's solid surface, even in Light Mode; the title and traffic lights read on it.
         window.appearance = NSAppearance(named: .darkAqua)
         window.isOpaque = true
-        window.backgroundColor = Theme.surfaceNS
+        Theme.follow { [weak window] in window?.backgroundColor = Theme.surfaceNS }
         // The saved frame, moved back onto a screen that is still there if its display was unplugged.
         let screens = NSScreen.screens.map(\.visibleFrame)
         window.setFrame(entry.frame.clamped(within: screens).rect, display: false)

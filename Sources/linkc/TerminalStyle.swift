@@ -10,6 +10,15 @@ enum TerminalStyle {
     @MainActor static func apply(to session: TerminalSession?) {
         guard let view = session?.terminalView else { return }
         view.font = font
+        paintBackground(of: view)
+    }
+
+    /// The theme's background alone, for a terminal that is open when the theme changes: its font stays as it is.
+    @MainActor static func repaint(_ session: TerminalSession) {
+        paintBackground(of: session.terminalView)
+    }
+
+    @MainActor private static func paintBackground(of view: LinkCTerminalView) {
         view.nativeBackgroundColor = Theme.surfaceNS
         view.layer?.backgroundColor = Theme.surfaceNS.cgColor
     }

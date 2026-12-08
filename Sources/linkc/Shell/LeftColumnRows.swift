@@ -70,7 +70,7 @@ struct ProjectHeaderRow<Actions: View>: View {
             if hovering { actions() }
             switch ProjectHeaderTrailing.of(wantsYou: wantsYou, rowCount: rowCount, isExpanded: isExpanded) {
             case .wantsYou(let count):
-                Text(" \(TUIStatus.needsYou.glyph) \(count)").foregroundStyle(Theme.attention).monospacedDigit()
+                Text(" \(Theme.glyph(.needsYou)) \(count)").foregroundStyle(Theme.attention).monospacedDigit()
             case .hidden(let count):
                 Text(" \(count)").foregroundStyle(Theme.textTertiary).monospacedDigit()
                     .accessibilityLabel("\(count) hidden")
@@ -100,7 +100,7 @@ struct AttentionRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 0) {
-                Text(item.status.glyph + " ").foregroundStyle(Theme.tone(item.status.tone)).fixedSize()
+                Text(Theme.glyph(item.status) + " ").foregroundStyle(Theme.tone(item.status.tone)).fixedSize()
                 // The project rides along only when title and project both fit whole: a half-cut
                 // " · …" says nothing, and the `.help` already names the project.
                 ViewThatFits(in: .horizontal) {

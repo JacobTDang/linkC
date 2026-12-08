@@ -1,4 +1,6 @@
 import AppKit
+import Observation
+import os
 import SwiftUI
 import LinkCKit
 
@@ -6,39 +8,43 @@ import LinkCKit
 /// SF Mono only, and color only where state needs it. Every color, size and font a shell view uses
 /// comes from here.
 enum Theme {
+    /// The colors of the theme in use: linkC's own, or the one the user chose from a mod. Read through the
+    /// observable `ThemeState`, so a view that draws with one is drawn again when the theme changes.
+    private static var palette: ModThemePalette { ThemeState.shared.palette }
+
     // Surface.
-    /// The panel and every window: opaque, ~#0B0B0C.
-    static let surface = Color(red: 11 / 255, green: 11 / 255, blue: 12 / 255)
-    static let surfaceNS = NSColor(srgbRed: 11 / 255, green: 11 / 255, blue: 12 / 255, alpha: 1)
+    /// The panel and every window: opaque, ~#0B0B0C in linkC's own theme.
+    static var surface: Color { palette.background.color }
+    static var surfaceNS: NSColor { palette.background.nsColor }
     /// The one raised step, for blocks: the prompt, the selected row and tab (~#161618).
-    static let raised = Color(red: 22 / 255, green: 22 / 255, blue: 24 / 255)
+    static var raised: Color { palette.raised.color }
     /// The raised step under the pointer (~#1C1C1F).
-    static let raisedHover = Color(red: 28 / 255, green: 28 / 255, blue: 31 / 255)
+    static var raisedHover: Color { palette.hover.color }
     /// Dividers (~#1F1F22).
-    static let hairline = Color(red: 31 / 255, green: 31 / 255, blue: 34 / 255)
+    static var hairline: Color { palette.hairline.color }
 
     // Text, three tones.
-    static let textPrimary = Color(red: 228 / 255, green: 228 / 255, blue: 230 / 255)   // #E4E4E6
-    static let textSecondary = Color(red: 154 / 255, green: 154 / 255, blue: 160 / 255) // #9A9AA0
-    static let textTertiary = Color(red: 92 / 255, green: 92 / 255, blue: 99 / 255)     // #5C5C63
+    static var textPrimary: Color { palette.textPrimary.color }     // #E4E4E6
+    static var textSecondary: Color { palette.textSecondary.color } // #9A9AA0
+    static var textTertiary: Color { palette.textTertiary.color }   // #5C5C63
 
     /// Periwinkle (~#7C9CF5): focus, selection, meters, the mode badge.
-    static let ui = Color(red: 124 / 255, green: 156 / 255, blue: 245 / 255)
+    static var ui: Color { palette.focus.color }
     /// Claude coral (~#D97757): needs you, and nothing else in the shell.
-    static let accent = Color(red: 0.851, green: 0.467, blue: 0.341)
-    static let attention = accent
+    static var accent: Color { palette.attention.color }
+    static var attention: Color { accent }
     /// Amber (~#E5A84B): at work, a usage limit, a context near auto-compact.
-    static let working = Color(red: 229 / 255, green: 168 / 255, blue: 75 / 255)
+    static var working: Color { palette.working.color }
     /// Green (~#5EB59C): a live terminal.
-    static let ok = Color(red: 0.369, green: 0.710, blue: 0.612)
+    static var ok: Color { palette.success.color }
     /// Red (~#D9534F): errors.
-    static let error = Color(red: 217 / 255, green: 83 / 255, blue: 79 / 255)
+    static var error: Color { palette.error.color }
 
     // Names the screens and the Board read.
-    static let statusRunning = ok
-    static let statusWorking = textSecondary
-    static let statusError = error
-    static let contextWarn = working
+    static var statusRunning: Color { ok }
+    static var statusWorking: Color { textSecondary }
+    static var statusError: Color { error }
+    static var contextWarn: Color { working }
 
     /// The color of a TUI tone.
     static func tone(_ tone: TUITone) -> Color {
@@ -49,6 +55,31 @@ enum Theme {
         case .error: return error
         case .dim: return textTertiary
         case .secondary: return textSecondary
+        }
+    }
+
+    /// The glyph a status is drawn with: the theme's own for the statuses a theme may restyle (needs you,
+    /// working, idle and a plain terminal), otherwise the status's.
+    static func glyph(_ status: TUIStatus) -> String {
+        let glyphs = ThemeState.shared.glyphs
+        let own: Character?
+        switch status {
+        case .needsYou: own = glyphs.needsYou
+        case .working: own = glyphs.working
+        case .idle: own = glyphs.idle
+        case .shell: own = glyphs.shell
+        default: own = nil
+        }
+        return own.map(String.init) ?? status.glyph
+    }
+
+    /// Runs `apply` now, and again after each change of what it reads from `Theme`: for AppKit objects that
+    /// copy a color once. `apply` holds its object weakly; once the object is gone it reads nothing, and the
+    /// loop ends.
+    @MainActor
+    static func follow(_ apply: @escaping @MainActor () -> Void) {
+        withObservationTracking(apply) {
+            Task { @MainActor in follow(apply) }
         }
     }
 
@@ -90,10 +121,10 @@ enum Theme {
         return hovering ? raisedHover : raised
     }
 
-    static let hover = raisedHover
-    static let errorWash = error.opacity(0.12)
+    static var hover: Color { raisedHover }
+    static var errorWash: Color { error.opacity(0.12) }
     /// The faint UI-blue wash inside the attention block's box.
-    static let uiWash = ui.opacity(0.1)
+    static var uiWash: Color { ui.opacity(0.1) }
     static let contentMaxWidth: CGFloat = 560
 
     // Square everywhere. The panel window alone keeps a corner radius, as its window shape.
@@ -149,6 +180,62 @@ enum Theme {
     /// The hover card's and the docked inspector's plane — a shade darker than `boardBox`, from
     /// the approved mockup (~#232327).
     static let boardCardFill = Color(red: 0.137, green: 0.137, blue: 0.153)
+}
+
+/// The theme linkC draws with now. `Theme` reads its palette from here, and being observable is what makes a
+/// view that draws with a themed color draw again when the theme changes. It is read from anywhere (the board
+/// draws with themed colors off the main actor's own functions) and changed only by `apply`, on the main actor.
+final class ThemeState: Observable, Sendable {
+    static let shared = ThemeState()
+
+    private struct Snapshot: Sendable {
+        var palette = ModThemePalette.linkC
+        var glyphs = ModThemeGlyphs()
+    }
+
+    private let registrar = ObservationRegistrar()
+    private let snapshot = OSAllocatedUnfairLock(initialState: Snapshot())
+
+    var palette: ModThemePalette {
+        registrar.access(self, keyPath: \.palette)
+        return snapshot.withLock { $0.palette }
+    }
+
+    var glyphs: ModThemeGlyphs {
+        registrar.access(self, keyPath: \.glyphs)
+        return snapshot.withLock { $0.glyphs }
+    }
+
+    /// Draws with `choice`: a mod's theme, or linkC's own for the built-in one and for a chosen theme that no
+    /// mod defines now. Only what changed is announced, so a theme that reloads with the same colors redraws
+    /// nothing.
+    @MainActor
+    func apply(_ choice: ThemeChoice) {
+        let palette = choice.theme?.palette ?? .linkC
+        if snapshot.withLock({ $0.palette }) != palette {
+            registrar.withMutation(of: self, keyPath: \.palette) { snapshot.withLock { $0.palette = palette } }
+        }
+        let glyphs = choice.theme?.glyphs ?? ModThemeGlyphs()
+        if snapshot.withLock({ $0.glyphs }) != glyphs {
+            registrar.withMutation(of: self, keyPath: \.glyphs) { snapshot.withLock { $0.glyphs = glyphs } }
+        }
+    }
+}
+
+extension ModThemePalette {
+    /// linkC's own colors, as `Theme` has always drawn them.
+    static let linkC = ModThemePalette(
+        background: ModColor(r: 11, g: 11, b: 12), raised: ModColor(r: 22, g: 22, b: 24), hover: ModColor(r: 28, g: 28, b: 31),
+        hairline: ModColor(r: 31, g: 31, b: 34),
+        textPrimary: ModColor(r: 228, g: 228, b: 230), textSecondary: ModColor(r: 154, g: 154, b: 160),
+        textTertiary: ModColor(r: 92, g: 92, b: 99),
+        focus: ModColor(r: 124, g: 156, b: 245), attention: ModColor(r: 217, g: 119, b: 87), working: ModColor(r: 229, g: 168, b: 75),
+        success: ModColor(r: 94, g: 181, b: 156), error: ModColor(r: 217, g: 83, b: 79))
+}
+
+private extension ModColor {
+    var color: Color { Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255) }
+    var nsColor: NSColor { NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1) }
 }
 
 /// The shared card treatment: one flat fill, nothing else.
