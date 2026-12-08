@@ -105,6 +105,18 @@ final class ModWatchFilterTests: XCTestCase {
         XCTAssertFalse(mods.isRelevant("/elsewhere/index.ts"))
     }
 
+    func testAModsFolderIgnoresExactlyWhatIsNotACodePath() {
+        let base = "/work/repo/.linkc/mods/progress/"
+        for relative in [".hidden/x.ts", "lib/.x.ts", ".x.ts", "node_modules/x.ts", "lib/node_modules/x/y.ts", "a/.b/c/d.ts"] {
+            XCTAssertTrue(ModCode.isExcluded(path: relative), relative)
+            XCTAssertFalse(mods.isRelevant(base + relative), relative)
+        }
+        for relative in ["index.ts", "mod.json", "lib/x.ts", "hidden/x.ts", "lib/node_modules_not/x.ts", "lib"] {
+            XCTAssertFalse(ModCode.isExcluded(path: relative), relative)
+            XCTAssertTrue(mods.isRelevant(base + relative), relative)
+        }
+    }
+
     func testAProjectRootCaresOnlyAboutItsLinkcFolder() {
         XCTAssertTrue(project.isRelevant("/work/repo/.linkc"))
         XCTAssertTrue(project.isRelevant("/work/repo/.linkc/mods"))

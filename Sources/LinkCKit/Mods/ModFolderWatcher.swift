@@ -23,7 +23,7 @@ public struct ModWatchFilter: Sendable {
 
     /// A mods folder (`~/Library/Application Support/linkC/mods`, `<project>/.linkc/mods`). Hidden files, a
     /// Claude Code mod's `.claude-plugin` folder (its engine writes there while it runs) and `node_modules`
-    /// are not linkC mods' files.
+    /// are not linkC mods' files: what `ModCode` leaves out of a mod's code.
     public static func mods(in folder: URL) -> ModWatchFilter { ModWatchFilter(root: folder.path, rule: .mods) }
 
     /// A project folder that has no `.linkc/mods` yet: only `.linkc` and what is in `.linkc/mods` matter.
@@ -39,7 +39,7 @@ public struct ModWatchFilter: Sendable {
         let below = resolved.dropFirst(root.count).split(separator: "/")
         switch rule {
         case .mods:
-            return !below.contains { $0.hasPrefix(".") || $0 == "node_modules" }
+            return !ModCode.isExcluded(path: resolved.dropFirst(root.count))
         case .projectRoot:
             return below.first == ".linkc" && (below.count == 1 || below[1] == "mods")
         case .inside:

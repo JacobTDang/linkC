@@ -2,7 +2,8 @@ import CryptoKit
 import XCTest
 @testable import LinkCKit
 
-/// The code hash a repo mod's trust is kept against: `mod.json` and every `.ts` file, by path, in order.
+/// The code of a mod, read once, and the hash a repo mod's trust is kept against: `mod.json` and every `.ts`
+/// file that is not hidden or in `node_modules`, by path, in order.
 final class ModCodeHashTests: XCTestCase {
     private var root: URL!
     private var folder: URL!
@@ -25,7 +26,9 @@ final class ModCodeHashTests: XCTestCase {
         try Data(text.utf8).write(to: url)
     }
 
-    private func hash() throws -> String { try ModCodeHash.compute(of: folder) }
+    private func snapshot() throws -> ModCodeSnapshot { try ModCodeSnapshot.take(of: folder) }
+
+    private func hash() throws -> String { try snapshot().hash }
 
     func testTheHashIsTheSha256OfEachPathAndItsBytesInSortedOrder() throws {
         try write("lib/util.ts", "export const x = 1")
@@ -74,10 +77,86 @@ final class ModCodeHashTests: XCTestCase {
         XCTAssertEqual(try hash(), before)
     }
 
-    func testAHiddenTypeScriptFileCounts() throws {
+    func testHiddenAndDependencyFilesAreNotCode() throws {
         let before = try hash()
+        for path in [".hidden/secret.ts", "lib/.private.ts", ".root.ts", "node_modules/pkg/index.ts", "lib/node_modules/x.ts", "lib/.cache/deep/y.ts"] {
+            try write(path, "export const x = 1")
+        }
+        XCTAssertEqual(try hash(), before, "a hidden file or one in node_modules is not code, so it is not hashed")
+        XCTAssertEqual(Set(try snapshot().files.keys), ["mod.json", "index.ts"], "nor is it in the snapshot, so it cannot run")
+    }
+
+    func testAFolderThatOnlyLooksLikeAHiddenOneOrNodeModulesIsCode() throws {
+        for path in ["hidden/a.ts", "lib/node_modules_but_not/b.ts", "lib/my.node_modules/c.ts", "lib/a.b.ts"] { try write(path, "export {}") }
+        XCTAssertEqual(
+            Set(try snapshot().files.keys),
+            ["mod.json", "index.ts", "hidden/a.ts", "lib/node_modules_but_not/b.ts", "lib/my.node_modules/c.ts", "lib/a.b.ts"])
+    }
+
+    func testTypeScriptFilesAreRecognisedWhateverTheirCase() throws {
+        try write("lib/Upper.TS", "export {}")
+        XCTAssertTrue(try snapshot().files.keys.contains("lib/Upper.TS"))
+    }
+
+    // MARK: - The snapshot
+
+    func testTheSnapshotHoldsTheBytesOfEveryCodeFileAndNothingElse() throws {
+        try write("lib/util.ts", "export const x = 1")
+        try write("README.md", "words")
+        try write("data.json", "{}")
         try write(".hidden/secret.ts", "export {}")
-        XCTAssertNotEqual(try hash(), before, "a mod may import it, so it is code")
+        let snapshot = try snapshot()
+        XCTAssertEqual(snapshot.files, [
+            "mod.json": Data(#"{ "name": "progress", "version": "1.0.0" }"#.utf8),
+            "index.ts": Data("export function register($) {}".utf8),
+            "lib/util.ts": Data("export const x = 1".utf8),
+        ])
+    }
+
+    func testTheHashIsOfTheBytesInTheSnapshotNotOfTheFolderAfterwards() throws {
+        let taken = try snapshot()
+        let before = taken.hash
+        try write("index.ts", "export function register($) { $.toast('changed after the snapshot') }")
+        try write("late.ts", "export {}")
+        XCTAssertEqual(taken.hash, before)
+        XCTAssertEqual(taken.files["index.ts"], Data("export function register($) {}".utf8), "the snapshot keeps what was read")
+        XCTAssertNil(taken.files["late.ts"])
+        XCTAssertNotEqual(try hash(), before, "a snapshot taken now has other bytes")
+    }
+
+    func testASnapshotMadeOfTheSameFilesHasTheSameHashWhereverTheyCameFrom() throws {
+        let direct = ModCodeSnapshot(files: try snapshot().files)
+        XCTAssertEqual(direct.hash, try hash())
+        XCTAssertNotEqual(ModCodeSnapshot(files: ["index.ts": Data("a".utf8)]).hash, ModCodeSnapshot(files: ["index.ts": Data("b".utf8)]).hash)
+        XCTAssertNotEqual(ModCodeSnapshot(files: ["a.ts": Data("x".utf8)]).hash, ModCodeSnapshot(files: ["b.ts": Data("x".utf8)]).hash, "the path counts")
+    }
+
+    func testMoreCodeThanTheTotalLimitFailsLoudly() throws {
+        try write("lib/a.ts", String(repeating: "/", count: 600))
+        try write("lib/b.ts", String(repeating: "/", count: 600))
+        XCTAssertNoThrow(try ModCodeSnapshot.take(of: folder, totalLimit: 2_000))
+        XCTAssertThrowsError(try ModCodeSnapshot.take(of: folder, totalLimit: 1_200)) { error in
+            XCTAssertTrue((error as? ModFailure)?.message.contains("in all") == true, "\(error)")
+        }
+    }
+
+    func testAFileOverTheFileLimitFailsLoudlyNamingIt() throws {
+        try write("lib/big.ts", String(repeating: "/", count: 600))
+        XCTAssertThrowsError(try ModCodeSnapshot.take(of: folder, fileLimit: 500)) { error in
+            XCTAssertEqual((error as? ModFailure)?.file, "lib/big.ts")
+            XCTAssertTrue((error as? ModFailure)?.message.contains("limit") == true, "\(error)")
+        }
+    }
+
+    func testAFolderThatCannotBeListedFailsLoudly() throws {
+        try write("lib/a.ts", "export {}")
+        let lib = folder.appendingPathComponent("lib")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: lib.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lib.path) }
+        XCTAssertThrowsError(try snapshot()) { error in
+            XCTAssertEqual((error as? ModFailure)?.file, "lib")
+            XCTAssertTrue((error as? ModFailure)?.message.contains("could not be listed") == true, "\(error)")
+        }
     }
 
     func testALinkToAFileInsideTheFolderIsRead() throws {

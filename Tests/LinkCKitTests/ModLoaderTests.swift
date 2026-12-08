@@ -42,26 +42,49 @@ final class ModLoaderTests: XCTestCase {
         XCTAssertEqual(ModLoader.repoModsDirectory(of: project.path), project.appendingPathComponent(".linkc/mods", isDirectory: true))
     }
 
-    func testTheFingerprintChangesWhenAnyFileDoes() throws {
+    func testTheFingerprintChangesWhenAnyCodeFileDoes() throws {
         let folder = try mod("alpha", files: ["mod.json": #"{ "name": "alpha", "version": "1" }"#, "index.ts": "a", "lib/util.ts": "b"])
         let before = ModLoader.fingerprint(of: folder)
         XCTAssertEqual(ModLoader.fingerprint(of: folder), before)
 
         try Data("bb".utf8).write(to: folder.appendingPathComponent("lib/util.ts"))
         let edited = ModLoader.fingerprint(of: folder)
-        XCTAssertNotEqual(edited, before)
+        XCTAssertNotEqual(edited, before, "a .ts file in a subfolder")
 
         try Data("x".utf8).write(to: folder.appendingPathComponent("lib/new.ts"))
-        XCTAssertNotEqual(ModLoader.fingerprint(of: folder), edited)
+        let added = ModLoader.fingerprint(of: folder)
+        XCTAssertNotEqual(added, edited)
+
+        try Data(#"{ "name": "alpha", "version": "2" }"#.utf8).write(to: folder.appendingPathComponent("mod.json"))
+        XCTAssertNotEqual(ModLoader.fingerprint(of: folder), added, "mod.json")
+    }
+
+    func testFilesThatAreNotCodeDoNotChangeTheFingerprint() throws {
+        let folder = try mod("alpha")
+        let before = ModLoader.fingerprint(of: folder)
+        try Data("x".utf8).write(to: folder.appendingPathComponent("README.md"))
+        try Data("x".utf8).write(to: folder.appendingPathComponent("data.json"))
+        XCTAssertEqual(ModLoader.fingerprint(of: folder), before, "the same files as the code hash looks at, no more")
     }
 
     func testHiddenFilesAndNodeModulesDoNotChangeTheFingerprint() throws {
         let folder = try mod("alpha")
         let before = ModLoader.fingerprint(of: folder)
         try Data("x".utf8).write(to: folder.appendingPathComponent(".DS_Store"))
+        try Data("x".utf8).write(to: folder.appendingPathComponent(".hidden.ts"))
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent(".hidden"), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: folder.appendingPathComponent(".hidden/inside.ts"))
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("node_modules/types"), withIntermediateDirectories: true)
         try Data("x".utf8).write(to: folder.appendingPathComponent("node_modules/types/index.d.ts"))
         XCTAssertEqual(ModLoader.fingerprint(of: folder), before)
+    }
+
+    func testALinkedTypeScriptFileIsPartOfTheFingerprintAndFollowsItsTarget() throws {
+        let folder = try mod("alpha", files: ["mod.json": #"{ "name": "alpha", "version": "1" }"#, "index.ts": "a", "real.ts": "b"])
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("alias.ts"), withDestinationURL: folder.appendingPathComponent("real.ts"))
+        let before = ModLoader.fingerprint(of: folder)
+        try Data("bbbb".utf8).write(to: folder.appendingPathComponent("real.ts"))
+        XCTAssertNotEqual(ModLoader.fingerprint(of: folder), before)
     }
 
     func testAFolderWithAnUnreadableManifestIsAFailureNotMissing() throws {

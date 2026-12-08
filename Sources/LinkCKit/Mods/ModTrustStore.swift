@@ -3,7 +3,7 @@ import Foundation
 /// What the user said about repo mods, and which mods they turned off.
 ///
 /// A repo mod is code its repo ships, so it runs only after the user trusts it. The answer is kept per
-/// (project, mod name) together with the version, the permissions and the code hash (`ModCodeHash`) it was
+/// (project, mod name) together with the version, the permissions and the code hash (`ModCodeSnapshot.hash`) it was
 /// given for: a new version, a changed permission set or changed code is a different mod, and is asked
 /// about again. An answer saved before the code hash existed has none, so it is asked about once more.
 /// Persisted as one JSON value

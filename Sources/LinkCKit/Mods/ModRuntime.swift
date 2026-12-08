@@ -116,6 +116,8 @@ final class ModRuntime {
     let id: ModID
     let manifest: ModManifest
     private let folder: URL
+    /// The mod's code, as it was when it was hashed: every module is served from it, never from the disk.
+    private let snapshot: ModCodeSnapshot
     private let machine: ModMachine
     private let transformer: ModTransformer
     private let store: ModStore
@@ -147,11 +149,12 @@ final class ModRuntime {
     private var postsSeen: Set<String> = []
     private var latestPost: ModPost?
 
-    init(id: ModID, manifest: ModManifest, folder: URL, machine: ModMachine, transformer: ModTransformer,
+    init(id: ModID, manifest: ModManifest, folder: URL, snapshot: ModCodeSnapshot, machine: ModMachine, transformer: ModTransformer,
          store: ModStore, postFolder: URL, sinks: Sinks) {
         self.id = id
         self.manifest = manifest
         self.folder = folder.resolvingSymlinksInPath()
+        self.snapshot = snapshot
         self.machine = machine
         self.transformer = transformer
         self.store = store
@@ -647,25 +650,27 @@ final class ModRuntime {
     // MARK: - Modules
 
     /// Evaluates the module at `path` (relative to the mod folder) once, and returns its `exports`; nil when
-    /// the module threw, leaving the exception in the context for the outermost `enter` to report.
+    /// the module threw, leaving the exception in the context for the outermost `enter` to report. The source
+    /// is the snapshot's: a module that is not in it is not found, whatever is on the disk.
     private func loadModule(_ path: String) -> JSValue? {
         if let cached = modules[path] { return cached.forProperty("exports") }
         guard let context else { return nil }
-        let file = folder.appendingPathComponent(path)
-        guard ModFiles.contained(file, in: folder) != nil else {
-            raise(ModFailure(message: "\(path) is outside the mod folder (it is a link to somewhere else)", file: path), in: context)
+        guard let bytes = snapshot.files[path] else {
+            raise(ModFailure(message: "\(path) not found", file: path), in: context)
             return nil
         }
-        let source: String
+        guard let source = String(data: bytes, encoding: .utf8) else {
+            raise(ModFailure(message: "\(path) is unreadable: it is not valid UTF-8", file: path), in: context)
+            return nil
+        }
         let code: String
         do {
-            source = try String(contentsOf: file, encoding: .utf8)
             code = try transformer.transform(source, file: path)
         } catch let failure as ModFailure {
             raise(failure, in: context)
             return nil
         } catch {
-            raise(ModFailure(message: "\(path) is unreadable: \(error.localizedDescription)", file: path), in: context)
+            raise(ModFailure(message: "\(path) could not be compiled: \(error.localizedDescription)", file: path), in: context)
             return nil
         }
         // On one line with the code's first, so no line moves.
@@ -703,7 +708,8 @@ final class ModRuntime {
     }
 
     /// The path, relative to the mod folder, that `specifier` names from a module in `directory`. Only a
-    /// relative `.ts` file inside the folder can be imported: a symlink out of it is out.
+    /// relative `.ts` file of the mod's code (`ModCode`) can be imported: not one outside the folder, in a
+    /// hidden path or in `node_modules`, and not one that is not in the snapshot.
     private func resolve(_ specifier: String, from directory: String) throws -> String {
         func refuse(_ why: String) -> ModFailure { ModFailure(message: #"import "\#(specifier)" refused: \#(why)"#) }
         guard specifier.hasPrefix("./") || specifier.hasPrefix("../") else {
@@ -711,17 +717,16 @@ final class ModRuntime {
         }
         let base = directory.isEmpty ? folder : folder.appendingPathComponent(directory)
         let target = base.appendingPathComponent(specifier).standardizedFileURL
-        let candidates = specifier.hasSuffix(".ts") ? [target] : [
-            target.appendingPathExtension("ts"), target.appendingPathComponent("index.ts"),
-        ]
         guard specifier.hasSuffix(".ts") || (specifier as NSString).pathExtension.isEmpty else {
             throw refuse("only .ts files can be imported")
         }
         guard target.path.hasPrefix(folder.path + "/") else { throw refuse("it is outside the mod folder") }
-        for candidate in candidates where FileManager.default.fileExists(atPath: candidate.path) {
-            guard ModFiles.contained(candidate, in: folder) != nil else { throw refuse("it is outside the mod folder") }
-            return String(candidate.path.dropFirst(folder.path.count + 1))
+        let inside = String(target.path.dropFirst(folder.path.count + 1))
+        guard !ModCode.isExcluded(path: inside) else {
+            throw refuse("a hidden file or folder, or node_modules, is not part of a mod's code")
         }
+        let candidates = specifier.hasSuffix(".ts") ? [inside] : [inside + ".ts", inside + "/index.ts"]
+        if let found = candidates.first(where: { snapshot.files[$0] != nil }) { return found }
         throw ModFailure(message: #"cannot find "\#(specifier)""#)
     }
 

@@ -328,8 +328,12 @@ public final class ModHost {
         return key(lhs) < key(rhs)
     }
 
+    /// Reads the mod's code once, asks about it if it is a repo mod's, and runs it: the code that runs is the
+    /// code that was read and, for a repo mod, hashed and answered about. `snapshot` is code read already
+    /// (Settings > Mods' Trust button has just trusted it).
+    ///
     /// `ending` is what the mod's last run said on its way out, kept as its last error.
-    private func load(_ candidate: ModCandidate, afterEnding ending: ModFailure? = nil) async {
+    private func load(_ candidate: ModCandidate, snapshot taken: ModCodeSnapshot? = nil, afterEnding ending: ModFailure? = nil) async {
         let id = candidate.id
         entries[id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: ending, note: nil)
         let manifest: ModManifest
@@ -344,27 +348,26 @@ public final class ModHost {
         }
         guard !configuration.trust.isTurnedOff(id) else { return }
 
-        if let project = id.scope.project {
-            guard await isTrusted(id, manifest: manifest, in: project) else { return }
+        let snapshot: ModCodeSnapshot
+        do {
+            snapshot = try taken ?? ModCodeSnapshot.take(of: candidate.folder)
+        } catch {
+            // As with a broken `mod.json`: a repo's own mistake is listed and logged, not shown.
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: id.scope.project == nil)
+            return
         }
-        start(id, manifest: manifest)
+        if let project = id.scope.project {
+            guard await isTrusted(id, manifest: manifest, code: snapshot, in: project) else { return }
+        }
+        start(id, manifest: manifest, code: snapshot)
     }
 
     /// Whether the owner trusts this repo mod, code and all: from the answer kept for exactly this code, or
-    /// by asking. Code that changes while the owner is asked about it is not what they answered about: their
-    /// answer is kept for the code they saw, and the folder is looked at again, so the new code is asked
-    /// about before it runs. A file that cannot be read fails the load.
-    private func isTrusted(_ id: ModID, manifest: ModManifest, in project: String) async -> Bool {
-        let codeHash: String
-        do {
-            codeHash = try ModCodeHash.compute(of: entries[id]?.candidate.folder ?? URL(fileURLWithPath: project))
-        } catch {
-            // The files are the repo's, not yet trusted by anyone: as with a broken `mod.json`, the mistake is
-            // listed in Settings and logged, but does not get to put a message on screen.
-            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: false)
-            return false
-        }
-        switch configuration.trust.answer(for: manifest, codeHash: codeHash, in: project) {
+    /// by asking. The answer is about `code`, which is what runs if it is yes, so code that changes while the
+    /// owner is asked about it is not run in place of what they saw: the folder is looked at again, and the
+    /// new code is asked about next.
+    private func isTrusted(_ id: ModID, manifest: ModManifest, code: ModCodeSnapshot, in project: String) async -> Bool {
+        switch configuration.trust.answer(for: manifest, codeHash: code.hash, in: project) {
         case .trusted?:
             return true
         case .declined?:
@@ -372,17 +375,16 @@ public final class ModHost {
             publish()
             return false
         case nil:
-            let earlier = configuration.trust.answerBeforeCodeChanged(for: manifest, codeHash: codeHash, in: project)
+            let earlier = configuration.trust.answerBeforeCodeChanged(for: manifest, codeHash: code.hash, in: project)
             let request = ModTrustRequest(mod: id, manifest: manifest, reason: earlier.map { .codeChanged(previously: $0) } ?? .firstAsk)
             entries[id]?.state = .declined
             entries[id]?.note = request.why
             publish()
             let trusted = await configuration.askTrust(request)
-            configuration.trust.record(trusted ? .trusted : .declined, for: manifest, codeHash: codeHash, in: project)
-            guard let folder = entries[id]?.candidate.folder, (try? ModCodeHash.compute(of: folder)) == codeHash else {
-                configuration.log("mod \(id.name): its code changed while you were asked about it, so it is asked about again")
+            configuration.trust.record(trusted ? .trusted : .declined, for: manifest, codeHash: code.hash, in: project)
+            if let candidate = entries[id]?.candidate, ModLoader.fingerprint(of: candidate.folder) != candidate.fingerprint {
+                configuration.log("mod \(id.name): its code changed while you were asked about it, so the new code is asked about next")
                 rescanSoon()
-                return false
             }
             if trusted { entries[id]?.note = nil }
             return trusted
@@ -390,11 +392,11 @@ public final class ModHost {
     }
 
     /// Builds a mod's runtime and runs its `register`. A failure turns the mod off.
-    private func start(_ id: ModID, manifest: ModManifest) {
+    private func start(_ id: ModID, manifest: ModManifest, code: ModCodeSnapshot) {
         guard let candidate = entries[id]?.candidate else { return }
         toastLimiter.forget(id.id)
         let runtime = ModRuntime(
-            id: id, manifest: manifest, folder: candidate.folder, machine: machine, transformer: configuration.transformer,
+            id: id, manifest: manifest, folder: candidate.folder, snapshot: code, machine: machine, transformer: configuration.transformer,
             store: ModStore(file: ModStore.file(in: configuration.storeDirectory, for: id)),
             postFolder: configuration.posts.folder(for: id),
             sinks: .init(
@@ -530,16 +532,16 @@ public final class ModHost {
     public func trust(_ id: ModID) async {
         guard let project = id.scope.project, let candidate = entries[id]?.candidate,
               case .success(let manifest) = candidate.manifest, requireWorkingControls(for: "trust \(id.name)") else { return }
-        let codeHash: String
+        let snapshot: ModCodeSnapshot
         do {
-            codeHash = try ModCodeHash.compute(of: candidate.folder)
+            snapshot = try ModCodeSnapshot.take(of: candidate.folder)
         } catch {
             fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: false)
             return
         }
-        configuration.trust.record(.trusted, for: manifest, codeHash: codeHash, in: project)
+        configuration.trust.record(.trusted, for: manifest, codeHash: snapshot.hash, in: project)
         configuration.trust.setTurnedOff(false, id)
-        await load(candidate, afterEnding: teardown(id))
+        await load(candidate, snapshot: snapshot, afterEnding: teardown(id))
         publish()
     }
 

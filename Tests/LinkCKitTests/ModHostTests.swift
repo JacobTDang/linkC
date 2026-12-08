@@ -88,7 +88,7 @@ final class ModHostTests: XCTestCase {
         XCTAssertEqual(harness.toasts.count, cases.count, "each refusal is a toast, and nothing else toasted")
     }
 
-    func testAnImportThroughASymlinkOutOfTheFolderIsRefused() async throws {
+    func testALinkOutOfTheFolderFailsTheModBeforeAnyOfItRuns() async throws {
         let outside = harness.root.appendingPathComponent("elsewhere.ts")
         try Data("export const x = 1".utf8).write(to: outside)
         let folder = try harness.writeMod("linked", index: """
@@ -99,7 +99,8 @@ final class ModHostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         XCTAssertEqual(status(host, "linked")?.state, .error)
-        XCTAssertTrue(status(host, "linked")?.lastError?.contains("refused") == true, status(host, "linked")?.lastError ?? "")
+        XCTAssertEqual(status(host, "linked")?.lastError, "mod linked: sneaky.ts is outside the mod folder (it is a link to somewhere else) (sneaky.ts)")
+        XCTAssertEqual(harness.said, [])
     }
 
     func testAMissingImportIsNamed() async throws {
@@ -918,18 +919,20 @@ final class ModHostTests: XCTestCase {
         XCTAssertEqual(harness.said, ["v1", "v2"])
     }
 
-    func testCodeThatChangesWhileTheQuestionIsOpenIsNotTrustedAndIsAskedAbout() async throws {
-        let folder = try progressMod(#"export function register($: LinkC): void { $.toast("asked about this") }"#)
+    func testCodeThatChangesWhileTheQuestionIsOpenRunsTheBytesThatWereAskedAboutAndTheNewCodeIsAskedAboutNext() async throws {
+        let folder = try progressMod(#"import { n } from "./lib/n"; export function register($: LinkC): void { $.toast("n=" + n) }"#)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("lib"), withIntermediateDirectories: true)
+        try Data("export const n = 1".utf8).write(to: folder.appendingPathComponent("lib/n.ts"))
         harness.whileAsking = { [harness] in
             harness?.whileAsking = nil
-            try? Data(#"export function register($: LinkC): void { $.toast("swapped in") }"#.utf8).write(to: folder.appendingPathComponent("index.ts"))
+            try? Data("export const n = 2".utf8).write(to: folder.appendingPathComponent("lib/n.ts"))
         }
         let host = try harness.makeHost()
         await host.start(projects: [harness.projectA])
-        XCTAssertEqual(harness.asked.count, 2, "the answer was for other code, so the new code is asked about")
+        XCTAssertEqual(harness.asked.count, 2, "the answer was for the first bytes, so the new ones are asked about")
         XCTAssertEqual(harness.asked.last?.reason, .codeChanged(previously: .trusted), "the first answer was for the first code")
         XCTAssertEqual(host.mods.first?.state, .on)
-        XCTAssertEqual(harness.said, ["swapped in"], "the code that was asked about never ran")
+        XCTAssertEqual(harness.said, ["n=1", "n=2"], "what was asked about ran, and the new code ran only after it was asked about too")
     }
 
     func testTrustingInSettingsTrustsTheCodeThatIsThereNow() async throws {
@@ -978,5 +981,132 @@ final class ModHostTests: XCTestCase {
         await host.start(projects: [harness.projectA, harness.projectB])
         XCTAssertEqual(host.mods.map(\.name), ["alpha", "zeta", "mid", "first"], "other-repo comes before roblox-automation")
         XCTAssertEqual(host.mods.map(\.projectName), [nil, nil, "other-repo", "roblox-automation"])
+    }
+
+    // MARK: - The code that runs is the code that was hashed
+
+    /// A mod whose command requires `./lib/lazy` only when it runs, after the mod has started.
+    @discardableResult
+    private func lazyMod(_ name: String = "progress", in directory: URL? = nil, files: [String: String] = [:]) throws -> URL {
+        try harness.writeMod(name, in: directory ?? harness.repoMods(harness.projectA), permissions: ["commands"], index: """
+        export function register($: LinkC): void {
+          $.command.add({ id: "go", title: "Go", run: () => { $.toast(String(require("./lib/lazy").value)) } })
+        }
+        """, files: files)
+    }
+
+    func testALazilyRequiredModuleRunsTheBytesThatWereHashedNotWhatIsOnDiskNow() async throws {
+        let folder = try lazyMod(files: ["lib/lazy.ts": "export const value = 'hashed'"])
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(host.mods.first?.state, .on)
+
+        try Data("export const value = 'swapped in after the trust answer'".utf8).write(to: folder.appendingPathComponent("lib/lazy.ts"))
+        host.run(try XCTUnwrap(host.commands(for: harness.projectA).first))
+        XCTAssertEqual(harness.said, ["hashed"])
+        XCTAssertEqual(host.mods.first?.state, .on)
+    }
+
+    func testAUserModsLazilyRequiredModuleRunsItsSnapshotToo() async throws {
+        let folder = try lazyMod(in: harness.userMods, files: ["lib/lazy.ts": "export const value = 'as loaded'"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        try Data("export const value = 'edited since'".utf8).write(to: folder.appendingPathComponent("lib/lazy.ts"))
+        host.run(try XCTUnwrap(host.commands(for: nil).first))
+        XCTAssertEqual(harness.said, ["as loaded"])
+    }
+
+    func testAModuleThatAppearsAfterTheSnapshotWasTakenCannotBeFound() async throws {
+        let folder = try lazyMod()
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("lib"), withIntermediateDirectories: true)
+        try Data("export const value = 'never hashed'".utf8).write(to: folder.appendingPathComponent("lib/lazy.ts"))
+        host.run(try XCTUnwrap(host.commands(for: harness.projectA).first))
+        XCTAssertEqual(harness.said, [])
+        XCTAssertEqual(host.mods.first?.state, .error)
+        XCTAssertTrue(host.mods.first?.lastError?.contains(#"cannot find "./lib/lazy""#) == true, host.mods.first?.lastError ?? "")
+    }
+
+    func testAReloadTakesANewSnapshot() async throws {
+        let folder = try lazyMod(files: ["lib/lazy.ts": "export const value = 'one'"])
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        try Data("export const value = 'two'".utf8).write(to: folder.appendingPathComponent("lib/lazy.ts"))
+        harness.watchers.fire(path: folder.appendingPathComponent("lib/lazy.ts").path)
+        await harness.settleReload(host)
+        XCTAssertEqual(host.mods.first?.state, .on)
+        host.run(try XCTUnwrap(host.commands(for: harness.projectA).first))
+        XCTAssertEqual(harness.said, ["two"])
+    }
+
+    func testEditingATypeScriptFileInASubfolderReloadsTheModAndAsksAgain() async throws {
+        let folder = try lazyMod(files: ["lib/lazy.ts": "export const value = 'one'"])
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+
+        try Data("export const value = 'two'".utf8).write(to: folder.appendingPathComponent("lib/lazy.ts"))
+        harness.trustAnswer = false
+        harness.watchers.fire(path: folder.appendingPathComponent("lib/lazy.ts").path)
+        await harness.settleReload(host)
+        XCTAssertEqual(harness.asked.count, 2)
+        XCTAssertEqual(harness.asked.last?.reason, .codeChanged(previously: .trusted))
+        XCTAssertEqual(host.mods.first?.state, .declined)
+        XCTAssertEqual(host.commands(for: harness.projectA), [], "the changed code did not run")
+    }
+
+    func testAnImportIntoAHiddenPathOrNodeModulesIsRefused() async throws {
+        let files = [
+            ".hidden/secret.ts": "export const x = 1", "node_modules/pkg/index.ts": "export const x = 1",
+            "lib/.private.ts": "export const x = 1", ".root.ts": "export const x = 1", "lib/plain.ts": "export const x = 1",
+        ]
+        let cases: [(name: String, spec: String)] = [
+            ("hidden-folder", "./.hidden/secret"), ("hidden-folder-with-extension", "./.hidden/secret.ts"),
+            ("dependency", "./node_modules/pkg/index"), ("dependency-folder", "./node_modules/pkg"),
+            ("hidden-file", "./lib/.private"), ("hidden-root-file", "./.root"), ("round-the-corner", "./lib/../.hidden/secret"),
+        ]
+        for (name, spec) in cases {
+            try harness.writeMod(name, index: """
+            import { x } from "\(spec)"
+            export function register($: LinkC): void { $.toast(String(x)) }
+            """, files: files)
+        }
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        for (name, spec) in cases {
+            let status = try XCTUnwrap(status(host, name))
+            XCTAssertEqual(status.state, .error, spec)
+            XCTAssertTrue(status.lastError?.hasPrefix(#"mod \#(name): import "\#(spec)" refused: "#) == true, "\(spec): \(status.lastError ?? "")")
+            XCTAssertTrue(status.lastError?.hasSuffix("(index.ts:1)") == true, "\(spec): \(status.lastError ?? "")")
+        }
+        XCTAssertEqual(harness.said, [])
+    }
+
+    func testAnImportOfAnOrdinaryFileNextToThemStillWorks() async throws {
+        try harness.writeMod("plain", index: """
+        import { x } from "./lib/plain"
+        export function register($: LinkC): void { $.toast("x=" + x) }
+        """, files: [".hidden/secret.ts": "export const x = 0", "node_modules/pkg/index.ts": "export const x = 0", "lib/plain.ts": "export const x = 1"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.said, ["x=1"])
+    }
+
+    func testEditingHiddenOrDependencyFilesNeitherChangesTheAnswerNorIsRun() async throws {
+        let folder = try progressMod(#"export function register($: LinkC): void { $.toast("v1") }"#)
+        var host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+
+        for (path, text) in [(".hidden/x.ts", "export {}"), ("node_modules/pkg/y.ts", "export {}"), ("lib/.z.ts", "export {}")] {
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent(path).deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: folder.appendingPathComponent(path))
+        }
+        host.stop()
+        host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1, "none of them is code, so the answer holds")
+        XCTAssertEqual(host.mods.first?.state, .on)
     }
 }

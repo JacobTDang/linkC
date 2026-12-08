@@ -371,8 +371,10 @@ and the sessions a mod can see and message. Themes of the
   everywhere. A project can ship its own in `.linkc/mods/<name>/`: those run only for that project, and
   only after you trust them in a prompt that lists what the mod can do. linkC asks again whenever the
   mod's code changes: a changed `mod.json` or any `.ts` file in its folder, which covers a new version or a
-  changed permission list. An answer saved before linkC began to check the code counts as not asked.
-  User mods are yours and are not asked about.
+  changed permission list. Hidden files and folders (names that start with `.`) and `node_modules` are not
+  code: they are not checked, and a mod cannot import them. linkC reads a mod's code once and runs what it
+  read, so what you are asked about is what runs, even for a file a mod imports later. An answer saved
+  before linkC began to check the code counts as not asked. User mods are yours and are not asked about.
 - **What a mod can do.** `register($)` receives `$`. `$.toast` shows a message in the hint bar, `$.store`
   keeps JSON per mod, `$.events.on` hears `session.started`, `session.working`, `session.idle`,
   `session.waiting`, `session.ended`, `limit.hit`, `limit.cleared` and `project.selected`, and
@@ -413,13 +415,15 @@ and the sessions a mod can see and message. Themes of the
   absolute path or a link is an error, not an empty answer. A read is at most 2 MB of UTF-8 text.
   `$.fs.list` returns `{ name, isDirectory, size }` for each entry, and `$.fs.watch` watches a folder.
 - **TypeScript.** Types are stripped on load. A mod can import only relative `.ts` files inside its own
-  folder; a link in the folder that leads out of it is refused for every file, `mod.json` and `index.ts`
-  included. A mod's `version` must look like `1.2.3`.
+  folder, none of them hidden or in `node_modules`; a link in the folder that leads out of it fails the
+  mod, whichever file it is, `mod.json` and `index.ts` included. A mod's code is read once when it loads,
+  at most 16 MB a file and 64 MB in all; a file that changes later is not run until the mod reloads. A
+  mod's `version` must look like `1.2.3`.
 - **Its words.** A `$.toast` message always starts with `mod <name>:`, is cut to one line, and a mod may
   show three in ten seconds (the rest go to the log). `$.store.set` takes at most 256 KB per key and 1 MB
   per mod. Events reach a mod one at a time, after the change that caused them has finished.
-- **Hot reload.** Saving a file in a mod's folder reloads that mod: its `unregister` runs, everything it
-  registered is dropped, and `register` runs again.
+- **Hot reload.** Saving `mod.json` or a `.ts` file in a mod's folder reloads that mod: its `unregister`
+  runs, everything it registered is dropped, and `register` runs again.
 - **Failing loud.** A mod that throws, fails to load, or runs for more than 250 ms in one call turns off,
   shows `mod <name>: <message> (<file>:<line>)` as a message (for a cut-off, where the script had got to),
   logs it, and keeps the error in **Settings > Mods**, where each mod also has a switch and a declined
