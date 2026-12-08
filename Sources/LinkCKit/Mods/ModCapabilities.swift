@@ -167,3 +167,18 @@ struct CommandCapability: ModCapability {
         }
     }
 }
+
+/// `$.theme.define({ name, palette, glyphs? })`; needs `theme`. A mod may define several themes, each name once.
+struct ThemeCapability: ModCapability {
+    func install(into api: ModAPI) {
+        api.define("define", on: api.namespace("theme"), needs: .theme) { arguments in
+            let call = "$.theme.define"
+            guard let spec = arguments[0], spec.isObject, !spec.isArray, !arguments.runtime.isFunction(spec) else {
+                throw ModAPIError(message: "\(call) needs an object")
+            }
+            let theme = try ModTheme.parse(try arguments.runtime.json(from: spec, call: call), mod: arguments.runtime.id)
+            try arguments.runtime.add(theme: theme)
+            return nil
+        }
+    }
+}
