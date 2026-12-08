@@ -200,12 +200,9 @@ public final class DshREPL: @unchecked Sendable {
 
     // MARK: - One run
 
-    private func arguments(overlay: URL) -> [String] {
+    private func arguments(overlay: URL, session: String?) -> [String] {
         // --patch is a launcher flag: it comes before the app's own (--json, --session-id).
         var arguments = ["--profile", "headless", "--patch", overlay.path, "--json"]
-        lock.lock()
-        let session = sessionId
-        lock.unlock()
         if let session { arguments += ["--session-id", session] }
         return arguments + ["-"]
     }
@@ -215,7 +212,8 @@ public final class DshREPL: @unchecked Sendable {
         say(DshMarkers.working)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: settings.dshPath)
-        process.arguments = arguments(overlay: overlay)
+        let startedWith = currentSessionId()
+        process.arguments = arguments(overlay: overlay, session: startedWith)
         process.currentDirectoryURL = URL(fileURLWithPath: settings.directory)
         process.environment = settings.environment
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
@@ -266,6 +264,40 @@ public final class DshREPL: @unchecked Sendable {
         guard !isClosing else { return }
 
         for line in finish(process, state: state, interrupted: wasInterrupted) { say(line) }
+        if let startedWith, !wasInterrupted { dropSessionIfUnconfirmed(startedWith, process: process, state: state) }
+    }
+
+    /// A session id is kept only when dsh confirmed it: a run that was given `id` and failed before any `session`
+    /// event, or failed with an error about an unknown session, did not continue it. The id is dropped, so the next
+    /// message starts a new session, and the terminal says so. A run that Ctrl-C stopped proves nothing and keeps it.
+    private func dropSessionIfUnconfirmed(_ id: String, process: Process, state: RunState) {
+        let snapshot = state.snapshot()
+        let failed = snapshot.failure != nil || process.terminationReason == .uncaughtSignal
+            || process.terminationStatus != 0 || !snapshot.finished
+        guard failed else { return }
+        let message = snapshot.failure?.message ?? DshRenderer.failure(fromStderr: snapshot.stderr)?.message
+            ?? DshRenderer.lastLine(ofStderr: snapshot.stderr) ?? ""
+        guard !snapshot.sawSession || Self.isUnknownSession(message) else { return }
+
+        lock.lock()
+        sessionId = nil
+        lock.unlock()
+        say("dsh: session \(id) could not be continued; the next message starts a new session")
+        guard let file = settings.sessionFile, FileManager.default.fileExists(atPath: file.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: file)
+        } catch {
+            say("dsh: could not clear the saved session id for linkC — \(error.localizedDescription)")
+        }
+    }
+
+    /// dsh's words for a session id it cannot use: `session "<id>" does not exist; omit --session-id ...`, or
+    /// one recorded elsewhere, or one it cannot adopt.
+    static func isUnknownSession(_ message: String) -> Bool {
+        let text = message.lowercased()
+        guard text.contains("session") else { return false }
+        return ["does not exist", "not found", "unknown session", "no such session", "cannot be adopted", "was recorded in"]
+            .contains { text.contains($0) }
     }
 
     /// What the run's end adds, beyond the events: that it was stopped, or the error that ended it when dsh
@@ -356,10 +388,10 @@ public final class DshREPL: @unchecked Sendable {
             lock.unlock()
         }
 
-        func snapshot() -> (failure: DshFailure?, finished: Bool, stderr: String) {
+        func snapshot() -> (failure: DshFailure?, finished: Bool, sawSession: Bool, stderr: String) {
             lock.lock()
             defer { lock.unlock() }
-            return (renderer.failure, renderer.finished, stderr)
+            return (renderer.failure, renderer.finished, renderer.sawSession, stderr)
         }
     }
 }

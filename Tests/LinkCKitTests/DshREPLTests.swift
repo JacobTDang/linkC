@@ -319,6 +319,120 @@ final class DshREPLTests: XCTestCase {
         XCTAssertEqual(output.all.components(separatedBy: "\ndsh error LAUNCH: could not run ").count, 3, output.all)
     }
 
+    // MARK: - A session id a run did not confirm
+
+    private func resumeOptions(_ id: String) -> DshCommand.Options {
+        DshCommand.Options(resume: id, model: nil, prompt: nil)
+    }
+
+    private func sessionArguments(_ n: Int) -> [String] {
+        let all = argv(n)
+        guard let index = all.firstIndex(of: "--session-id") else { return [] }
+        return Array(all[index...].prefix(2))
+    }
+
+    func testAResumeThatFailsBeforeAnySessionEventDropsTheIdAndSaysSo() throws {
+        try script(run: 1, fixture: "error-unknown-option", exit: 1)
+        try script(run: 2, fixture: "first-run")
+        let record = dir.appendingPathComponent("dsh-session-id")
+        let output = Output()
+        _ = make(resumeOptions("session-gone"), input: ScriptedInput(["a", "b", nil]), output: output, sessionFile: record).run()
+
+        XCTAssertEqual(sessionArguments(1), ["--session-id", "session-gone"])
+        XCTAssertEqual(sessionArguments(2), [], "the next message starts a new session")
+        XCTAssertTrue(output.all.contains("\ndsh: session session-gone could not be continued; the next message starts a new session\n"), output.all)
+        XCTAssertTrue(output.all.contains("dsh error ERROR: unknown option '--patch'"), "the error itself is still shown: \(output.all)")
+        XCTAssertEqual(try String(contentsOf: record, encoding: .utf8), firstSession, "linkC reads the new session, not the dropped one")
+    }
+
+    func testTheDroppedIdIsNotLeftWhereLinkCReadsIt() throws {
+        try script(run: 1, fixture: "error-unknown-option", exit: 1)
+        let record = dir.appendingPathComponent("dsh-session-id")
+        _ = make(resumeOptions("session-gone"), input: ScriptedInput(["a", nil]), output: Output(), sessionFile: record).run()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: record.path), "the saved id is removed with it")
+    }
+
+    func testAnUnknownSessionErrorOnStandardErrorAloneDropsTheId() throws {
+        try script(run: 1, stderr: "dsh: ERROR: session \"session-gone\" does not exist; omit --session-id to start a new Session\n", exit: 1)
+        try script(run: 2, fixture: "first-run")
+        let output = Output()
+        _ = make(resumeOptions("session-gone"), input: ScriptedInput(["a", "b", nil]), output: output).run()
+        XCTAssertEqual(sessionArguments(2), [])
+        XCTAssertTrue(output.all.contains("dsh: session session-gone could not be continued"), output.all)
+    }
+
+    /// An error that names an unknown session drops the id even when a session event came first.
+    func testAnUnknownSessionErrorAfterASessionEventDropsTheId() throws {
+        try script(run: 1, shell: """
+            echo '{"type":"session","sessionId":"session-gone","cwd":"/x"}'
+            echo '{"type":"error","message":"session \\"session-gone\\" does not exist; omit --session-id to start a new Session"}'
+            exit 1
+            """)
+        try script(run: 2, fixture: "first-run")
+        let output = Output()
+        _ = make(resumeOptions("session-gone"), input: ScriptedInput(["a", "b", nil]), output: output).run()
+        XCTAssertEqual(sessionArguments(1), ["--session-id", "session-gone"])
+        XCTAssertEqual(sessionArguments(2), [])
+        XCTAssertTrue(output.all.contains("dsh: session session-gone could not be continued"), output.all)
+    }
+
+    func testAResumeThatAnEventConfirmedIsKeptWhateverHappensNext() throws {
+        let id = "session-00000000-0000-4000-8000-000000000001"
+        try script(run: 1, fixture: "synthesized-error-rate-limit", exit: 1)
+        try script(run: 2, fixture: "synthesized-error-rate-limit", exit: 1)
+        let output = Output()
+        _ = make(resumeOptions(id), input: ScriptedInput(["a", "b", nil]), output: output).run()
+        XCTAssertEqual(sessionArguments(1), ["--session-id", id])
+        XCTAssertEqual(sessionArguments(2), ["--session-id", id], "a rate limit says nothing against the session")
+        XCTAssertFalse(output.all.contains("could not be continued"), output.all)
+    }
+
+    func testASessionThatContinuedIsKept() throws {
+        try script(run: 1, fixture: "resume-run")
+        try script(run: 2, fixture: "resume-run")
+        let output = Output()
+        _ = make(resumeOptions(firstSession), input: ScriptedInput(["a", "b", nil]), output: output).run()
+        XCTAssertEqual(sessionArguments(2), ["--session-id", firstSession])
+        XCTAssertFalse(output.all.contains("could not be continued"), output.all)
+    }
+
+    func testAFirstRunThatFailsAfterItsSessionEventKeepsThatSession() throws {
+        try script(run: 1, fixture: "synthesized-error-rate-limit", exit: 1)
+        try script(run: 2, fixture: "first-run")
+        _ = make(input: ScriptedInput(["a", "b", nil]), output: Output()).run()
+        XCTAssertEqual(sessionArguments(2), ["--session-id", "session-00000000-0000-4000-8000-000000000001"])
+    }
+
+    func testAFirstRunThatFailsBeforeAnySessionEventHasNoIdToDrop() throws {
+        try script(run: 1, fixture: "error-unknown-option", exit: 1)
+        try script(run: 2, fixture: "first-run")
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", "b", nil]), output: output).run()
+        XCTAssertEqual(sessionArguments(2), [])
+        XCTAssertFalse(output.all.contains("could not be continued"), output.all)
+    }
+
+    /// Ctrl-C before dsh has said anything proves nothing against the session.
+    func testStoppingAResumedRunBeforeItsSessionEventKeepsTheId() throws {
+        try script(run: 1, shell: """
+            : > "$dir/started"
+            while true; do sleep 0.05; done
+            """)
+        try script(run: 2, fixture: "resume-run")
+        let input = ScriptedInput(["long task", "next", nil])
+        let output = Output()
+        let repl = make(resumeOptions(firstSession), input: input, output: output)
+        let started = dir.appendingPathComponent("started")
+        Thread.detachNewThread {
+            let deadline = Date().addingTimeInterval(10)
+            while !FileManager.default.fileExists(atPath: started.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+            input.interrupt()
+        }
+        _ = repl.run()
+        XCTAssertEqual(sessionArguments(2), ["--session-id", firstSession])
+        XCTAssertFalse(output.all.contains("could not be continued"), output.all)
+    }
+
     // MARK: - SIGHUP and SIGTERM
 
     /// Runs the REPL on its own thread, as the process does, with `input` feeding it; returns once dsh has started.

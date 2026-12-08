@@ -28,6 +28,15 @@ final class DshRendererTests: XCTestCase {
         XCTAssertNil(result.renderer.failure)
     }
 
+    /// The REPL keeps a session id only when a `session` event of the run confirmed it.
+    func testASessionEventIsRememberedEvenWhenItIsTheKnownId() throws {
+        let known = "session-9206fe77-3688-4dcf-a6c5-7a67abfd6eae"
+        XCTAssertTrue(render(try fixture("resume-run"), known: known).renderer.sawSession)
+        XCTAssertFalse(render(try fixture("error-unknown-option"), known: known).renderer.sawSession)
+        XCTAssertFalse(render([#"{"type":"final","sessionId":"s-1","reason":{"kind":"completed"},"text":"x"}"#], known: "s-1").renderer.sawSession,
+                       "only a session event counts, not the id on the final one")
+    }
+
     func testAResumedRunDoesNotAnnounceTheSessionAgain() throws {
         let result = render(try fixture("resume-run"), known: "session-9206fe77-3688-4dcf-a6c5-7a67abfd6eae")
         XCTAssertEqual(result.output, [

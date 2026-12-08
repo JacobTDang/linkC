@@ -27,6 +27,8 @@ public struct DshRenderer: Sendable {
     public private(set) var failure: DshFailure?
     /// Whether the run's `final` event arrived.
     public private(set) var finished = false
+    /// Whether a `session` event arrived: dsh opened or adopted a session for this run.
+    public private(set) var sawSession = false
 
     private var textPrinted = false
     private var inputTokens = 0
@@ -50,7 +52,9 @@ public struct DshRenderer: Sendable {
         }
         switch type {
         case "session":
-            guard let id = object["sessionId"] as? String, !id.isEmpty, id != sessionId else { return [] }
+            guard let id = object["sessionId"] as? String, !id.isEmpty else { return [] }
+            sawSession = true
+            guard id != sessionId else { return [] }
             sessionId = id
             return [DshMarkers.session(id)]
         case "status":
