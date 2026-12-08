@@ -90,6 +90,8 @@ final class ModRuntime {
     /// What a runtime tells the host that owns it.
     struct Sinks {
         let toast: (ModToast) -> Void
+        /// The mod asked for a system sound by name, one of `ModSounds.names`.
+        let sound: (String) -> Void
         /// Who has `shortcut` already: "linkC", or "mod <name>". Nil when it is free.
         let shortcutOwner: (ModShortcut) -> String?
         /// The mod asked to be drawn again (`$.ui.refresh()`, a store write).
@@ -776,6 +778,8 @@ final class ModRuntime {
 
     func toast(_ toast: ModToast) { sinks.toast(toast) }
 
+    func play(sound name: String) { sinks.sound(name) }
+
     func shortcutOwner(_ shortcut: ModShortcut) -> String? {
         if registrations.commands.contains(where: { $0.info.shortcut == shortcut }) { return "mod \(name)" }
         return sinks.shortcutOwner(shortcut)
@@ -810,9 +814,14 @@ final class ModRuntime {
         sinks.themesChanged()
     }
 
+    /// A call with an effect (a refresh, a store write, a message, a sound) is not allowed inside a render.
+    func requireNotRendering(call: String) throws {
+        guard !rendering else { throw ModAPIError(message: "a render must be pure: \(call) is not allowed inside it") }
+    }
+
     /// `$.ui.refresh()`, or a store write: draw the mod again, soon. Not from inside a render.
     func requestRefresh(call: String) throws {
-        guard !rendering else { throw ModAPIError(message: "a render must be pure: \(call) is not allowed inside it") }
+        try requireNotRendering(call: call)
         sinks.refresh()
     }
 
@@ -821,7 +830,7 @@ final class ModRuntime {
     }
 
     func setStoreValue(_ key: String, _ value: JSONValue) throws {
-        guard !rendering else { throw ModAPIError(message: "a render must be pure: $.store.set is not allowed inside it") }
+        try requireNotRendering(call: "$.store.set")
         try store.set(key, value)
         sinks.refresh()
     }

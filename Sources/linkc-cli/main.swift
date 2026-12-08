@@ -7,6 +7,16 @@ if CommandLine.arguments.dropFirst().first == "dsh" {
     exit(DshCommand.main(arguments: Array(CommandLine.arguments.dropFirst(2))))
 }
 
+// `linkc mod new` and `linkc mod check` are the tools for writing a linkC mod. They run on the main actor,
+// which `dispatchMain()` serves; everything else here stays synchronous.
+if CommandLine.arguments.dropFirst().first == "mod" {
+    let arguments = Array(CommandLine.arguments.dropFirst(2))
+    Task { @MainActor in
+        exit(await ModCommand.main(arguments: arguments))
+    }
+    dispatchMain()
+}
+
 let parsed: LinkCCommand.Parsed
 do {
     parsed = try LinkCCommand.parse(Array(CommandLine.arguments.dropFirst()))

@@ -59,6 +59,10 @@ final class ModHostHarness {
     private(set) var sent: [(session: String, text: String, mod: ModID)] = []
     /// Why delivering a message fails, when it does.
     var sendFailure: ModFailure?
+    /// What mods played with `$.sound`, as the host asked linkC to play it, and for which mod.
+    private(set) var plays: [(sound: String, mod: ModID)] = []
+    /// The names of the sounds that were played.
+    var played: [String] { plays.map(\.sound) }
     /// What the trust prompt answers.
     var trustAnswer = true
     /// Runs while the trust prompt is open: for a test where the files change under the question.
@@ -108,7 +112,8 @@ final class ModHostHarness {
             toast: { [unowned self] toast in
                 toasts.append(toast)
                 if let onToast, let host = box.host { onToast(host, toast) }
-            }))
+            },
+            playSound: { [unowned self] name, mod in plays.append((name, mod)) }))
         box.host = made
         return made
     }

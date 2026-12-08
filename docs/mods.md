@@ -1,0 +1,352 @@
+# linkC mods
+
+A mod adds to linkC. It can draw a tab or a panel, play a sound, react to what agents do, add a command,
+take data that an agent posts, and restyle linkC.
+
+A mod is a folder with two files: `mod.json` and `index.ts`. linkC runs the TypeScript in JavaScriptCore and
+hands it one object, `$`. Everything a mod does goes through `$`.
+
+This guide covers what a mod can do, what linkC checks, and the tools for writing one. The design is in
+[the spec](superpowers/specs/2026-12-06-linkc-mods-design.md). Two finished mods are in
+[`mods-examples/`](../mods-examples).
+
+## Start a mod
+
+```sh
+linkc mod new hello          # ~/Library/Application Support/linkC/mods/hello
+linkc mod new hello --repo   # <this git repo>/.linkc/mods/hello
+```
+
+`mod new` makes four files and prints the folder:
+
+| File | What it is |
+|---|---|
+| `mod.json` | The name, version and permissions. The new mod asks for `tab`. |
+| `index.ts` | One tab with a heading and a line of text. |
+| `linkc.d.ts` | The types of `$`. Your editor reads them; linkC does not. |
+| `tsconfig.json` | Strict, no output, target ES2020, over `*.ts`. |
+
+It refuses a name `mod.json` would refuse, and it refuses a folder that exists. Edit `index.ts` and save: linkC
+loads the mod about 300 ms later.
+
+To check a mod without linkC, run this in its folder (or pass a path):
+
+```sh
+linkc mod check
+linkc mod check ~/Library/Application\ Support/linkC/mods/hello
+```
+
+The check loads the mod the way linkC does. It grants every permission the mod declares and does not ask about
+trust. It runs `register`, draws every tab, section and widget once, then runs `unregister`. It keeps what the
+mod stores and what agents post in a folder of its own, which it removes.
+
+- On success it prints `ok <name> <version>: <n> surface(s), <n> command(s)` and exits 0.
+- Otherwise it prints each error as linkC would show it, such as `mod hello: boom (index.ts:12)`, and exits 1.
+- A folder that is not there, or has no `mod.json`, is an error too.
+- A folder at `<project>/.linkc/mods/<name>` is checked as a repo mod of that project: `$.fs` reads the
+  project. Any other folder is checked as a user mod.
+
+The check does not type-check. To check types, run `tsc -p .` in the mod folder.
+
+## Where mods load from
+
+| Scope | Folder | Runs |
+|---|---|---|
+| User | `~/Library/Application Support/linkC/mods/<name>/` | For every project. linkC does not ask. |
+| Repo | `<project>/.linkc/mods/<name>/` | Only while that project is selected, and only once you trust it. |
+
+- A repo mod loads only for projects linkC knows: the ones in its sidebar.
+- Hidden folders, loose files and folders that belong to other tools are skipped.
+- A mod's name is its folder's name. The same name in two scopes is two mods.
+- Mods load in this order: user mods, then repo mods by project, each by name.
+
+## Trust
+
+A repo mod is code that the repo ships, so it runs only after you trust it.
+
+- linkC asks once: `Trust mod "progress" from roblox-automation?` The prompt lists what the mod can do.
+- The answer is kept for exactly one version, permission set and code hash. User mods are never asked.
+- The code hash covers `mod.json` and every `.ts` file in the folder, at any depth, except paths with a name
+  that starts with `.` and `node_modules`. `linkc.d.ts` counts. Any change to any of them, a comment
+  included, asks again.
+- A mod that is not trusted is listed as `declined` in **Settings > Mods**, where it has a **Trust** button.
+  A declined answer is not asked again until the code changes.
+- linkC reads the code once and runs what it read. What you are asked about is what runs.
+- Every save of a repo mod's code asks again. Write the mod as a user mod, then copy it into `.linkc/mods`.
+
+## mod.json
+
+```json
+{
+  "name": "progress",
+  "version": "1.0.0",
+  "description": "optional",
+  "permissions": ["tab", "data"]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `name` | Required. Lowercase letters, digits and `-`, not starting with `-`. Must equal the folder name. |
+| `version` | Required. `1`, `1.2` or `1.2.3`, with an optional `-suffix` or `+suffix`. At most 32 characters. |
+| `description` | Optional string. |
+| `permissions` | Optional array of the strings below. An unknown string is an error. |
+
+Other keys are ignored. Declare only what the mod uses: you read the list in the trust prompt.
+
+## Permissions
+
+A call without its permission throws `permission "<name>" not declared in mod.json` and turns the mod off.
+
+| Permission | Gates | The trust prompt says |
+|---|---|---|
+| `tab` | `$.tab.add` | add a tab |
+| `inspector` | `$.inspector.section` | add an inspector section |
+| `sidebar` | `$.sidebar.section` | add a sidebar section |
+| `bar` | `$.bar.widget` | add a bottom-bar widget |
+| `events` | `$.events.on` | watch agent activity |
+| `commands` | `$.command.add` | add commands |
+| `fs:read` | `$.fs.read`, `$.fs.list`, `$.fs.watch` | read files in this repo |
+| `data` | `$.data.on`, `$.data.latest`, and being the target of `linkc_mod_post` | receive agent data |
+| `sessions` | `$.session.list` | read your sessions |
+| `sessions:send` | `$.session.send` (a separate grant: it does not include `sessions`) | send text to your sessions |
+| `theme` | `$.theme.define` | restyle linkC |
+
+No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `Image` element.
+
+## Code
+
+- The entry file is `index.ts`. It must export `register($)`. It may export `unregister()`.
+- Sucrase strips the types and turns `import` and `export` into plain JavaScript. It does not type-check. There is
+  no JSX. Modern syntax such as `?.` and `??` runs as written. Lines do not move, so a line in an error is a
+  line in your file.
+- A mod may import relative `.ts` files in its own folder: `./x` finds `x.ts` or `x/index.ts`. linkC refuses bare
+  names (`lodash`, `node:fs`), absolute paths, `.json` and `.js` files, hidden paths, `node_modules` and a
+  link that leads out of the folder.
+- The runtime is plain JavaScriptCore. There is no DOM, no Node, no network and no processes. There is no
+  `setTimeout`, `setInterval`, `fetch`, `TextEncoder` or `URL`. Write synchronous code.
+- `console.log`, `info`, `warn`, `error` and `debug` write to the system log, tagged with the mod.
+- Code limits: 16 MB a file, 64 MB in all.
+
+## The `$` API
+
+Every call can throw: bad arguments, a missing file, a missing permission. An uncaught throw turns the mod off.
+
+| Call | Needs | What it does |
+|---|---|---|
+| `$.toast(text, tone?)` | none | Shows `mod <name>: <text>` in the hint bar. |
+| `$.sound(name)` | none | Plays a macOS system sound. |
+| `$.store.get(key)` | none | Reads a saved JSON value. A key never set gives `undefined`. |
+| `$.store.set(key, value)` | none | Saves a JSON value and draws the mod again. |
+| `$.events.on(name, fn)` | `events` | Calls `fn(payload)` when the event happens. |
+| `$.command.add({ id, title, shortcut?, run })` | `commands` | Adds a command to the prompt bar. |
+| `$.data.on(fn)` | `data` | Calls `fn(post)` once for each post an agent sends. |
+| `$.data.latest()` | `data` | The newest post, or `null`. |
+| `$.session.list()` | `sessions` | `[{ id, agent, title, project, state, since }]`. |
+| `$.session.send(id, text)` | `sessions:send` | Queues a note to a session. |
+| `$.tab.add(id, title, render)` | `tab` | A tab beside "board". |
+| `$.inspector.section(id, title, render)` | `inspector` | A section of the right column. |
+| `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column. |
+| `$.bar.widget(id, render)` | `bar` | One line in the bottom bar. |
+| `$.ui.refresh()` | none | Draws the mod again soon. |
+| `$.ui.Text`, `Meter`, `List`, `Image`, `Markdown`, `Row`, `Column`, `Button`, `Divider` | none | Build elements. |
+| `$.fs.read(path)` | `fs:read` | UTF-8 text, at most 2 MB. |
+| `$.fs.list(path)` | `fs:read` | `[{ name, isDirectory, size }]`, sorted by name, at most 5000. |
+| `$.fs.watch(path, fn)` | `fs:read` | Calls `fn()` after changes in a folder. At most 8 per mod. |
+| `$.theme.define(spec)` | `theme` | Adds a theme. See Themes. |
+
+### Messages: `$.toast`
+
+- `tone` is `primary` (the default), `secondary`, `tertiary`, `attention`, `error` or `success`. Any other
+  value throws `unknown tone "<x>"`. The `error` tone uses the error strip.
+- The text is one line, at most 200 characters, and always starts with `mod <name>:`.
+- A mod may show 3 messages in 10 seconds. The rest go to the log.
+- Errors: `$.toast needs a text string`, and `a render must be pure: $.toast is not allowed inside it`.
+
+### Sounds: `$.sound`
+
+`name` is one of the macOS system sounds: `Basso`, `Blow`, `Bottle`, `Frog`, `Funk`, `Glass`, `Hero`, `Morse`,
+`Ping`, `Pop`, `Purr`, `Sosumi`, `Submarine`, `Tink`.
+
+- Anything else throws `$.sound: unknown sound "<x>" (use one of: ...)`. A call with no string throws
+  `$.sound needs a sound name`. Inside a render it throws `a render must be pure: $.sound is not allowed inside it`.
+- A mod may play 3 sounds in 10 seconds, apart from its messages. The rest go to the log.
+- If macOS cannot play the sound, linkC says so in the error strip and the log, as `mod <name>: sound "<x>" ...`.
+
+### Storage: `$.store`
+
+- JSON values, saved per mod in Application Support. A stored `null` stays `null`: use `?? default`.
+- Limits: 256 KB a key, 1 MB a mod.
+- Errors: `$.store.get needs a string key`, `$.store.set: the value is not JSON`, and the size limits.
+- `$.store.set` is not allowed inside a render.
+
+### Commands: `$.command.add`
+
+- `id` and `title` are non-empty strings. `run` is a function. The id is unique in the mod
+  (`command "<id>" is already added`).
+- The command shows when you type `>` in the prompt bar (⌘K). A repo mod's commands show only for its project.
+- `shortcut` looks like `"opt+shift+p"`. It needs cmd, ctrl or opt, and one key. It works while linkC is
+  focused. A shortcut that linkC or another mod already uses throws
+  `shortcut "<x>" is already used by linkC` (or `by mod <name>`).
+
+### Sessions: `$.session`
+
+- `list()` gives `state` as `working`, `waiting`, `idle` or `ended`, and `since` as an ISO time.
+- `send(id, text)` queues 1 to 4000 characters. linkC delivers them as `[Peer Note from mod <name>]` when the
+  session can take input. It throws for an unknown, ended or (for a repo mod) other-project session.
+- A user mod sees every session. A repo mod sees only sessions whose folder is exactly its project.
+
+### Files: `$.fs`
+
+- A repo mod reads its project. A user mod reads only its own folder.
+- A path that leaves that folder by `..`, an absolute path or a link throws. It does not return nothing.
+- Errors: `no such file "<x>"`, `is a folder, not a file`, `is not UTF-8 text`, the 2 MB limit,
+  `no such folder "<x>"`. `$.fs.watch` takes a folder only.
+- A folder that is missing makes `list` and `watch` throw, so check with `$.fs.list` on the parent first.
+
+### Drawing: surfaces and `render`
+
+- A surface is a tab, an inspector section, a sidebar section or a bottom-bar widget. Its `render` is
+  `() => Element[]`. It takes no arguments.
+- A user mod's surfaces show for every project. A repo mod's show only while its project is selected.
+- linkC draws when the mod loads, after `$.ui.refresh()` and after `$.store.set`. Event handlers, data handlers,
+  watch callbacks, clicks and commands do not draw by themselves: call `$.ui.refresh()`.
+- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast`, `$.sound` and `$.theme.define` throw inside it.
+- Ids are unique per kind, and a mod may add at most 16 surfaces of one kind.
+- A render that returns something that is not an array of elements turns the mod off.
+
+## Elements
+
+Build them with `$.ui.<Name>({ ... })`. linkC draws them in its own monospace style. There is no field for a
+font, a size or a color besides `tone`. A field that is not listed is an error.
+
+| Element | Fields |
+|---|---|
+| `Text` | `text`, `tone?`, `bold?` |
+| `Meter` | `label`, `value` (0 to 1, else an error), `detail?` |
+| `List` | `items`: `{ glyph?, title, detail?, onClick? }`. A glyph is at most 4 characters. |
+| `Image` | `path`, `maxHeight?` (whole rows, 1 to 100) |
+| `Markdown` | `text`: headings, `-` or `*` bullets, `code` and emphasis |
+| `Row`, `Column` | `children` |
+| `Button` | `title`, `onClick` |
+| `Divider` | none |
+
+- `Image` reads a file inside what `$.fs` reaches. A mod with `data` may also show the `image` of a post it
+  received. The file is read at each render, so call `$.ui.refresh()` after it changes. A missing file shows
+  `× no image at <name>` in its place.
+- A bottom-bar widget is one line: only `Text`, `Meter`, `Button` and `Row` of those.
+- Limits: 1000 elements a render (each list row counts), nesting at most 12 deep. `Text` is at most 4000
+  characters, `Markdown` 20,000. Other strings are one line of at most 200 characters, and longer ones are
+  cut with `…`.
+
+## Events
+
+`$.events.on(name, fn)` needs `events`. `fn` gets a plain copy of the payload.
+
+| Event | Payload |
+|---|---|
+| `session.started`, `session.ended` | `{ id, agent, title, project }` |
+| `session.working`, `session.idle`, `session.waiting` | the same, plus `since` (ISO time, UTC) |
+| `limit.hit`, `limit.cleared` | `{ agent, window, resetsAt }` (`window` is a quota pool name or `null`) |
+| `project.selected` | `{ path }` |
+| `task.delegated`, `task.done` | Accepted as names. linkC does not send them yet. |
+
+- `agent` is the agent's id, such as `codex` or `agy`. `project` is the folder the session works in.
+- `session.waiting` means the session needs you: a permission, a finished turn, an error.
+- An unknown name throws `unknown event "<x>"`.
+- A user mod hears every event. A repo mod hears only events whose project is exactly its own. A session in a
+  subfolder of the project is a different project.
+- Events reach a mod one at a time, after the change that caused them. A mod keeps at most 256 waiting.
+
+## Agent posts
+
+An agent sends data to a mod that declares `data` with the `linkc_mod_post` tool:
+
+```json
+{
+  "mod": "progress",
+  "data": { "step": "retest boo-louder", "pct": 0.4 },
+  "image": "progress/sheet-01.png"
+}
+```
+
+- `mod` is the mod's name. linkC looks among the calling project's repo mods first, then among your user mods.
+  Another project's repo mod is never reached.
+- `data` is any JSON, at most 64 KB. `image` is optional: a PNG or JPEG, a path in the project or an absolute
+  one, at most 8 MB, checked by its first bytes. linkC copies it into the mod's post folder.
+- The mod gets `{ data, image?, from: { agent, sessionId? }, at }`. `image` is the path of linkC's copy: give it
+  to `$.ui.Image`. `at` is an ISO time, UTC.
+- linkC keeps the newest 50 posts of each mod. An older `image` path can show `× no image at <name>`.
+- The tool fails, and says why, when the mod is unknown, not trusted, off, failed, without `data`, or when the
+  data or the image is too big or missing.
+- Only a mod that is on gets posts. Posts that were there when the mod started are not replayed: read
+  `$.data.latest()` in `register` to draw them.
+- `data` is whatever the agent sent. Check its shape before you use it, because a render that throws turns the
+  mod off. Tell the agents the mod's name and what to post, for example in the repo's `AGENTS.md`.
+
+## Themes
+
+`$.theme.define(spec)` needs `theme` and is for user mods only. A defined theme is listed in **Settings > Theme**.
+
+```ts
+$.theme.define({
+  name: "dusk",
+  palette: {
+    background: "#14161b", raised: "#1c1f26", hover: "#252932", hairline: "#2f3440",
+    textPrimary: "#e6e8ee", textSecondary: "#a9afbd", textTertiary: "#6f7686",
+    focus: "#7aa2f7", attention: "#e0af68", working: "#7dcfff", success: "#9ece6a", error: "#f7768e",
+  },
+  glyphs: { working: "●", idle: "○", needsYou: "◉", shell: ">" }, // optional
+})
+```
+
+Rules, each refused with an error at the call (`$.theme.define: palette.focus must be "#rrggbb"` and the like):
+
+- All 12 palette entries are required, each a `"#rrggbb"` string. An unknown key is refused.
+- The name is required and may not contain `/`. A mod may not define the same name twice, and may define at most 16 themes.
+- Each glyph is optional, and must be one narrow character: no emoji, nothing two cells wide.
+- A repo mod that declares `theme` does not load at all; it is listed with the error before linkC asks you to trust it.
+
+One theme is active at a time; the choice is saved. The whole panel, torn-off windows and terminal backgrounds recolor live, also when the theme's mod reloads. Board, note and agent colors keep linkC's own. Window chrome follows the background: dark when white text reads better on it, light otherwise. Terminal text colors are not themed, so a light background suits terminals poorly.
+
+When the chosen theme's mod is off or failed, Settings > Theme says so and linkC draws its own palette until the theme is back.
+
+## Hot reload
+
+Saving `mod.json` or a `.ts` file reloads the mod about 300 ms later: `unregister` runs, everything the mod
+registered is dropped, and `register` runs again in a fresh context. Other files (a README, JSON, pictures)
+reload nothing. A repo mod asks to be trusted again after each reload.
+
+## Failing loud
+
+A mod turns off, and linkC says why, when any of these happens:
+
+- it fails to load or to transform;
+- `register`, a handler, a command, a click or a render throws;
+- a render returns something that is not an array of elements;
+- a call runs longer than 250 ms (a load, `register`, a handler, a command, a click, a watch callback; all the
+  renders of one pass share one 250 ms).
+
+The message is `mod <name>: <message> (<file>:<line>)`. It shows in the error strip (and as a macOS
+notification when the panel is hidden), goes to the system log, and stays in **Settings > Mods** as the last
+error. `unregister` does not run for a mod that failed. A broken `mod.json` or unreadable code in a repo mod
+you have not trusted is listed and logged, but not shown as a message.
+
+To read the log: `/usr/bin/log stream --predicate 'eventMessage CONTAINS "linkC"'`.
+
+If a mod shows `on` but nothing appears, check these:
+
+1. The right project is selected (a repo mod shows only for its project).
+2. `render` returned `[]`.
+3. A handler forgot `$.ui.refresh()`.
+
+## Examples
+
+Both are in [`mods-examples/`](../mods-examples). Each has `mod.json`, `index.ts`, `linkc.d.ts`, `tsconfig.json`
+and a README that says how to install it.
+
+- **`session-sounds`** (permission `events`). Plays `Glass` on `session.waiting` and `Basso` on `limit.hit`.
+- **`progress`** (permissions `tab`, `data`). A tab that shows the latest post: `data.step` as text, `data.pct`
+  as a meter, and the post's `image`. Before any post it says "waiting for the agent's first post".
+
+Check them with `linkc mod check mods-examples/progress`.

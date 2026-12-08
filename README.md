@@ -414,6 +414,8 @@ still running. A tab that fails to start shows the reason and the app's last out
 
 ### Mods
 
+The guide, the `$` API reference and two example mods are in [docs/mods.md](docs/mods.md). `linkc mod new <name> [--repo]` starts a mod and `linkc mod check [path]` checks one without opening linkC.
+
 A linkC mod is a folder with a `mod.json` and an `index.ts` that adds to linkC. So far the mod system has
 the runtime, with commands, events and storage; the UI: tabs, inspector and sidebar sections and bottom-bar
 widgets, drawn from elements; read-only file access; and the agent bridge: data that agents post to a mod,
@@ -428,7 +430,7 @@ and the sessions a mod can see and message; and themes. The rest of the
   code: they are not checked, and a mod cannot import them. linkC reads a mod's code once and runs what it
   read, so what you are asked about is what runs, even for a file a mod imports later. An answer saved
   before linkC began to check the code counts as not asked. User mods are yours and are not asked about.
-- **What a mod can do.** `register($)` receives `$`. `$.toast` shows a message in the hint bar, `$.store`
+- **What a mod can do.** `register($)` receives `$`. `$.toast` shows a message in the hint bar, `$.sound` plays a macOS system sound, `$.store`
   keeps JSON per mod, `$.events.on` hears `session.started`, `session.working`, `session.idle`,
   `session.waiting`, `session.ended`, `limit.hit`, `limit.cleared` and `project.selected`, and
   `$.command.add` adds a command to the prompt bar (type `>` in it) with an optional shortcut. A

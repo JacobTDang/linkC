@@ -85,6 +85,7 @@ struct ModArguments {
 struct ToastCapability: ModCapability {
     func install(into api: ModAPI) {
         api.define("toast", on: api.root) { arguments in
+            try arguments.runtime.requireNotRendering(call: "$.toast")
             let text = try arguments.string(0, call: "$.toast", wants: "a text string")
             var tone = ModTone.primary
             if let value = arguments[1], !value.isNull {
@@ -173,6 +174,7 @@ struct ThemeCapability: ModCapability {
     func install(into api: ModAPI) {
         api.define("define", on: api.namespace("theme"), needs: .theme) { arguments in
             let call = "$.theme.define"
+            try arguments.runtime.requireNotRendering(call: call)
             guard let spec = arguments[0], spec.isObject, !spec.isArray, !arguments.runtime.isFunction(spec) else {
                 throw ModAPIError(message: "\(call) needs an object")
             }

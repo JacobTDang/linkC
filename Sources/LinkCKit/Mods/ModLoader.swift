@@ -42,28 +42,34 @@ public enum ModLoader {
         for folder in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
             if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".claude-plugin").path) { continue }
-            let name = folder.lastPathComponent
-            let manifest: Result<ModManifest, ModFailure>
-            do {
-                let file = folder.appendingPathComponent(ModManifest.fileName)
-                if FileManager.default.fileExists(atPath: file.path), ModFiles.contained(file, in: folder) == nil {
-                    throw ModFailure(
-                        message: "mod.json is outside the mod folder (it is a link to somewhere else)", file: ModManifest.fileName)
-                }
-                let data = try Data(contentsOf: file)
-                manifest = .success(try ModManifest.parse(data, folderName: name))
-            } catch let failure as ModFailure {
-                manifest = .failure(failure)
-            } catch {
-                manifest = .failure(ModFailure(
-                    message: FileManager.default.fileExists(atPath: folder.appendingPathComponent(ModManifest.fileName).path)
-                        ? "mod.json is unreadable: \(error.localizedDescription)" : "mod.json not found",
-                    file: ModManifest.fileName))
-            }
-            candidates.append(ModCandidate(
-                id: ModID(scope: scope, name: name), folder: folder, manifest: manifest, fingerprint: fingerprint(of: folder)))
+            candidates.append(candidate(of: folder, scope: scope))
         }
         return candidates
+    }
+
+    /// The mod in `folder`, whose name is the folder's: whether its `mod.json` is good, and a fingerprint of
+    /// its code. A folder with no `mod.json` is a candidate whose manifest says so.
+    static func candidate(of folder: URL, scope: ModScope) -> ModCandidate {
+        let name = folder.lastPathComponent
+        let manifest: Result<ModManifest, ModFailure>
+        do {
+            let file = folder.appendingPathComponent(ModManifest.fileName)
+            if FileManager.default.fileExists(atPath: file.path), ModFiles.contained(file, in: folder) == nil {
+                throw ModFailure(
+                    message: "mod.json is outside the mod folder (it is a link to somewhere else)", file: ModManifest.fileName)
+            }
+            let data = try Data(contentsOf: file)
+            manifest = .success(try ModManifest.parse(data, folderName: name))
+        } catch let failure as ModFailure {
+            manifest = .failure(failure)
+        } catch {
+            manifest = .failure(ModFailure(
+                message: FileManager.default.fileExists(atPath: folder.appendingPathComponent(ModManifest.fileName).path)
+                    ? "mod.json is unreadable: \(error.localizedDescription)" : "mod.json not found",
+                file: ModManifest.fileName))
+        }
+        return ModCandidate(
+            id: ModID(scope: scope, name: name), folder: folder, manifest: manifest, fingerprint: fingerprint(of: folder))
     }
 
     /// A digest of the path, size and modification time of every code file (`ModCode`). A folder is the same mod
