@@ -417,6 +417,11 @@ public final class PromptBar {
 
     // MARK: - Routing, off the main thread
 
+    /// The agent the bar tries first for light and standard tasks: DeepSeek on OpenRouter's free Nemotron. It
+    /// takes the task when it is installed, on, not limited and has a free model for the tier; otherwise
+    /// the bar routes as the MCP tool does. Deep tasks never prefer it.
+    nonisolated static let preferredAgent: AgentKind = .dsh
+
     /// Everything one read of the pick needs, gathered on the main actor.
     private struct RouteRequest: Sendable {
         let prompt: String
@@ -444,7 +449,8 @@ public final class PromptBar {
         Result {
             let sources = request.sources
             let context = try TaskRouting.gather(
-                prompt: request.prompt, settings: request.settings, sources: sources, inputs: request.inputs)
+                prompt: request.prompt, settings: request.settings, sources: sources, inputs: request.inputs,
+                preferring: Self.preferredAgent)
             let eligible = context.eligible(settings: request.settings)
             let routed = Result {
                 try pick(request, context: context, sources: sources, only: nil, consultingFolderListing: false)
@@ -477,7 +483,8 @@ public final class PromptBar {
     nonisolated private static func route(_ request: RouteRequest, only: AgentKind?) throws -> EnterRead {
         let sources = request.sources
         let context = try TaskRouting.gather(
-            prompt: request.prompt, settings: request.settings, sources: sources, inputs: request.inputs)
+            prompt: request.prompt, settings: request.settings, sources: sources, inputs: request.inputs,
+            preferring: Self.preferredAgent)
         let routed = try TaskRouting.pick(
             prompt: request.prompt, context: context, settings: request.settings, sources: sources,
             only: only, consultingFolderListing: true)

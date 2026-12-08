@@ -566,7 +566,8 @@ final class PromptBarTests: XCTestCase {
     private func makeCoordinator(
         settings: AgentModelSettings = .seededOnFlash,
         modelLists: @escaping @MainActor @Sendable () throws -> [AgentKind: AgentModelList] = { [:] },
-        usageReaders: [AgentKind: MCPServer.UsageReader] = [:]
+        usageReaders: [AgentKind: MCPServer.UsageReader] = [:],
+        dshInstalled: Bool = false
     ) -> AppCoordinator {
         for kind in AgentKind.allCases {
             let script = tempDir.appendingPathComponent("agents/\(kind.rawValue)")
@@ -585,7 +586,10 @@ final class PromptBarTests: XCTestCase {
             settingsDir: settingsDir,
             userSettingsURL: tempDir.appendingPathComponent("user-settings.json"),
             manifestDir: tempDir.appendingPathComponent("manifest"),
-            agentPathResolver: { [tempDir] kind in tempDir!.appendingPathComponent("agents/\(kind.rawValue)").path },
+            // dsh is the bar's first pick, so it is installed only in the tests that mean it to be.
+            agentPathResolver: { [tempDir] kind in
+                kind == .dsh && !dshInstalled ? nil : tempDir!.appendingPathComponent("agents/\(kind.rawValue)").path
+            },
             modelSettings: { settings },
             modelLists: modelLists,
             usageReaders: usageReaders,
@@ -720,6 +724,87 @@ final class PromptBarTests: XCTestCase {
             folder: tempDir.path, agent: .codex, tier: .standard, effort: nil, prompt: Self.implement))
 
         XCTAssertEqual(session.cwd, folder)
+    }
+
+    // MARK: - dsh first
+
+    private func dshBar(installed: [AgentKind], settings: AgentModelSettings = .seededOnFlash, clock: ManualClock) -> PromptBar {
+        makeBar(installed: installed, settings: settings, clock: clock)
+    }
+
+    /// The bar puts dsh first for the light and standard tiers: an ordinary task goes to DeepSeek on its free
+    /// Nemotron even with Claude first in the order and open in the folder.
+    func testTheBarPutsDshFirstForLightAndStandardTasks() async throws {
+        for (prompt, tier) in [(Self.implement, ModelTier.standard), ("Fix a typo in the README", .light)] {
+            let clock = ManualClock()
+            let bar = dshBar(installed: [.claude, .codex, .dsh], clock: clock)
+
+            bar.text = prompt
+            await settle(bar, clock)
+
+            XCTAssertEqual(pick(bar)?.agent, .dsh, prompt)
+            XCTAssertEqual(pick(bar)?.tier, tier, prompt)
+            XCTAssertEqual(pick(bar)?.model, "nvidia/nemotron-3.5-super-vl:free", prompt)
+        }
+    }
+
+    func testTheBarRoutesADeepTaskAsToday() async {
+        let clock = ManualClock()
+        var settings = AgentModelSettings.seededOnFlash
+        settings.setModel("nvidia/nemotron-3-ultra-550b-a55b:free", for: .dsh, tier: .deep)
+        let bar = dshBar(installed: [.claude, .dsh], settings: settings, clock: clock)
+
+        bar.text = "Do a security review of the login flow"
+        await settle(bar, clock)
+
+        XCTAssertEqual(pick(bar)?.agent, .claude)
+        XCTAssertEqual(pick(bar)?.tier, .deep)
+    }
+
+    func testTheBarSkipsDshWhenItIsLimited() async throws {
+        try inbox.recordLimit(agent: .dsh, reason: "dsh RATE_LIMIT", cooldown: 3600)
+        let clock = ManualClock()
+        let bar = dshBar(installed: [.claude, .dsh], clock: clock)
+
+        bar.text = Self.implement
+        await settle(bar, clock)
+
+        XCTAssertEqual(pick(bar)?.agent, .claude)
+        XCTAssertEqual(pick(bar)?.reason, "implementation")
+    }
+
+    func testTheBarSkipsDshWhenItIsNotInstalled() async {
+        let clock = ManualClock()
+        let bar = dshBar(installed: [.claude, .codex], clock: clock)
+
+        bar.text = Self.implement
+        await settle(bar, clock)
+
+        XCTAssertEqual(pick(bar)?.agent, .claude)
+    }
+
+    /// The preference is the bar's alone: a task delegated through the MCP tool routes by the installed order.
+    func testTheToolsAutoRouteIsUnchangedByDsh() throws {
+        let server = MCPServer(
+            workspaceRoot: tempDir.path,
+            inboxStore: inbox,
+            environment: ["LINKC_AGENT": "codex"],
+            ancestorResolver: { _ in nil },
+            modelSettings: { .seededOnFlash },
+            sessionResolver: { nil },
+            isAgentInstalled: { [.claude, .dsh].contains($0) },
+            openCodeModels: { _ in [] },
+            kiloModels: { _ in [] },
+            modelLists: TestModelLists.none)
+        let request: [String: Any] = [
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": ["name": "linkc_delegate_task", "arguments": ["prompt": Self.implement]],
+        ]
+        let data = try XCTUnwrap(server.handleMessage(try JSONSerialization.data(withJSONObject: request)))
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let text = try XCTUnwrap(((json["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String)
+        XCTAssertTrue(text.contains("Routed: implementation → claude standard"), text)
+        XCTAssertEqual(try inbox.openTasks().first?.toAgent, .claude)
     }
 
     /// The MCP tool's auto-route and the bar read the same facts the same way: a usage window near its
