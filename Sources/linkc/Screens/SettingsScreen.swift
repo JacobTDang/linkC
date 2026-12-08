@@ -42,6 +42,50 @@ struct SettingsScreen: View {
         }
     }
 
+    /// The theme in use, against what the mods define now.
+    private var themeChoice: ThemeChoice {
+        ThemeChoice.resolve(selected: model.preferences.selectedTheme, themes: model.modHost?.themes ?? [])
+    }
+
+    /// THEME: linkC's own, and each theme a mod defines. A saved theme that no mod defines now stays in the menu,
+    /// so choosing linkC again is a change the menu can make.
+    @ViewBuilder private var themeSection: some View {
+        let themes = model.modHost?.themes ?? []
+        let choice = themeChoice
+        SectionHeader(title: "THEME").padding(.top, 6)
+        SettingRow(title: "Theme", detail: "The colors and status glyphs linkC draws with.") {
+            Picker("", selection: Binding(
+                get: { model.preferences.selectedTheme },
+                set: { model.preferences.selectedTheme = $0 }
+            )) {
+                Text("linkC").tag(String?.none)
+                ForEach(themes) { theme in
+                    Text("\(theme.name) · \(theme.mod.name)").tag(String?.some(theme.id))
+                }
+                if case .unavailable(let id) = choice {
+                    Text("\(id) (not loaded)").tag(String?.some(id))
+                }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .fixedSize()
+        }
+        if case .unavailable(let id) = choice {
+            Text("Theme \"\(id)\" is not loaded (its mod is off or failed); showing linkC.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.contextWarn)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+        if themes.isEmpty {
+            Text("Mods with the \"theme\" permission can add themes.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader(title: "Settings") { EmptyView() }
@@ -281,6 +325,8 @@ struct SettingsScreen: View {
                         .padding(.horizontal, 4)
                         .padding(.top, 2)
                     }
+
+                    themeSection
 
                     SectionHeader(title: "MODS").padding(.top, 6)
                     Text(

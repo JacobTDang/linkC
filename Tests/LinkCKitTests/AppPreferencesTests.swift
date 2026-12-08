@@ -143,4 +143,19 @@ final class AppPreferencesTests: XCTestCase {
         prefs.showsInspector = false
         XCTAssertFalse(AppPreferences(defaults: defaults).showsInspector)
     }
+
+    func testNoThemeIsChosenAtFirstAndTheChoiceIsRemembered() {
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertNil(prefs.selectedTheme)
+        prefs.selectedTheme = "dusk/Solarized dusk"
+        XCTAssertEqual(AppPreferences(defaults: defaults).selectedTheme, "dusk/Solarized dusk")
+    }
+
+    func testChoosingTheBuiltInThemeForgetsTheSavedOne() {
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.selectedTheme = "dusk/Night"
+        prefs.selectedTheme = nil
+        XCTAssertNil(AppPreferences(defaults: defaults).selectedTheme)
+        XCTAssertNil(defaults.object(forKey: "selectedTheme"))
+    }
 }

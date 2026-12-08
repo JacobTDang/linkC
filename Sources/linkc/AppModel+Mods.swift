@@ -8,6 +8,8 @@ extension AppModel {
     /// Builds the mod host and starts it. A host that cannot start (no JavaScript time limit on this macOS,
     /// no Sucrase in the bundle) leaves mods off and says why, in the hint bar and in Settings > Mods.
     func startMods(coordinator: AppCoordinator, support: URL) {
+        // Before the host exists, so a chosen theme that no mod can define (mods are off) is known to be missing.
+        trackTheme()
         let host: ModHost
         do {
             let directory = ModLoader.defaultUserModsDirectory
@@ -69,6 +71,19 @@ extension AppModel {
         guard let selected, selected != announcedModProject else { return }
         announcedModProject = selected
         host.post(ModEvents.projectSelected(selected))
+    }
+
+    /// Draws with the theme the user chose, now and each time the mods' themes or the choice change: a theme mod
+    /// that reloads with new colors recolors linkC live. A terminal copies its background once, so the open ones
+    /// are repainted here.
+    func trackTheme() {
+        let choice = withObservationTracking {
+            ThemeChoice.resolve(selected: preferences.selectedTheme, themes: modHost?.themes ?? [])
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.trackTheme() }
+        }
+        ThemeState.shared.apply(choice)
+        for session in coordinator?.terminals.sessions ?? [] { TerminalStyle.repaint(session) }
     }
 
     /// A mod's `$.toast`, or a mod's failure. A failure takes the error strip, and a notification when the

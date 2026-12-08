@@ -26,7 +26,7 @@ struct TabChipFace: View {
                 if let status {
                     TUIStatusMark(status: status)
                 } else if showsShellMark {
-                    Text("$ ").foregroundStyle(Theme.textTertiary)
+                    Text(Theme.glyph(.shell) + " ").foregroundStyle(Theme.textTertiary)
                 }
                 Text(label).lineLimit(1).truncationMode(.tail)
                 if isTornOff {

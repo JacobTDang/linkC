@@ -260,6 +260,14 @@ final class StateAgeTests: XCTestCase {
         XCTAssertEqual(run.menuTitle(now: start.addingTimeInterval(30)), "● Search docs · 30s")
     }
 
+    func testMenuTitleMarksARunningRunWithTheGlyphItIsGiven() {
+        let start = Date(timeIntervalSince1970: 1_784_692_800)
+        var run = AgentRun(id: "t", description: "Search docs", type: nil, startedAt: start)
+        XCTAssertEqual(run.menuTitle(now: start.addingTimeInterval(30), runningGlyph: "▶"), "▶ Search docs · 30s")
+        run.endedAt = start.addingTimeInterval(60)
+        XCTAssertEqual(run.menuTitle(now: start.addingTimeInterval(90), runningGlyph: "▶"), "Search docs · 1m", "a finished run has no marker")
+    }
+
     func testMenuTitleCallsARunWithNoTypeAndNoDescriptionASubagent() {
         let start = Date(timeIntervalSince1970: 1_784_692_800)
         var run = AgentRun(id: "t", description: "", type: nil, startedAt: start)

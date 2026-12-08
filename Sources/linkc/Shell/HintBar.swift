@@ -67,7 +67,7 @@ struct HintBarView: View {
                 .fixedSize()
             }
             if needsYou > 0 {
-                Text("◉ \(needsYou) needs you").foregroundStyle(Theme.attention).fixedSize()
+                Text("\(Theme.glyph(.needsYou)) \(needsYou) needs you").foregroundStyle(Theme.attention).fixedSize()
             }
             TUITextButton(label: "▐", tone: inspectorShown ? Theme.ui : Theme.textTertiary,
                           help: inspectorShown ? "Hide the inspector" : "Show the inspector",

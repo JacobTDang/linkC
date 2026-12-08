@@ -142,8 +142,9 @@ struct TUISpinner: View {
 
     var body: some View {
         Group {
-            if reduceMotion || !panelVisible {
-                Text(TUIStatus.working.glyph)
+            // A theme's own glyph for working is drawn still, in the spinner's place: the spinner would hide it.
+            if reduceMotion || !panelVisible || ThemeState.shared.glyphs.working != nil {
+                Text(Theme.glyph(.working))
             } else {
                 TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: TUIGlyph.spinnerInterval)) { context in
                     Text(TUIGlyph.spinner(at: context.date))
@@ -166,7 +167,7 @@ struct TUIStatusGlyph: View {
         if status == .working {
             TUISpinner()
         } else {
-            Text(status.glyph).font(Theme.mono()).foregroundStyle(Theme.tone(status.tone))
+            Text(Theme.glyph(status)).font(Theme.mono()).foregroundStyle(Theme.tone(status.tone))
         }
     }
 }

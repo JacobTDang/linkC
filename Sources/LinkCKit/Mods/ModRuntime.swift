@@ -70,6 +70,7 @@ struct ModRegistrations {
     var commands: [Command] = []
     var watches: [Watch] = []
     var surfaces: [Surface] = []
+    var themes: [ModTheme] = []
     /// The functions given to `$.data.on`.
     var dataHandlers: [JSValue] = []
 }
@@ -103,6 +104,8 @@ final class ModRuntime {
         let sessions: () -> [ModSessionSnapshot]
         /// Delivers `text` to the session with this id, which the host has checked the mod may reach.
         let sendToSession: (_ session: String, _ text: String) throws -> Void
+        /// The mod defined a theme after it had started (in a command or a handler).
+        let themesChanged: () -> Void
     }
 
     static let entryFile = "index.ts"
@@ -110,8 +113,9 @@ final class ModRuntime {
     static let messageLimit = 300
     static let fileLimit = 120
     static let toastLimit = 200
-    static let titleLimit = 80
+    nonisolated static let titleLimit = 80
     static let surfaceLimit = 16
+    static let themeLimit = 16
 
     let id: ModID
     let manifest: ModManifest
@@ -167,6 +171,8 @@ final class ModRuntime {
     var commandInfos: [ModCommandInfo] { registrations.commands.map(\.info) }
 
     var hasSurfaces: Bool { !registrations.surfaces.isEmpty }
+
+    var themes: [ModTheme] { registrations.themes }
 
     /// Whether the mod has a handler for `event`.
     func listens(to event: ModEventName) -> Bool { registrations.listeners.contains { $0.event == event } }
@@ -790,6 +796,18 @@ final class ModRuntime {
         }
         registrations.surfaces.append(surface)
         sinks.refresh()
+    }
+
+    /// Registers a theme: each name once per mod, and at most `themeLimit`.
+    func add(theme: ModTheme) throws {
+        guard !registrations.themes.contains(where: { $0.name == theme.name }) else {
+            throw ModAPIError(message: #"theme "\#(theme.name)" is already defined"#)
+        }
+        guard registrations.themes.count < Self.themeLimit else {
+            throw ModAPIError(message: "$.theme.define: a mod may define at most \(Self.themeLimit) themes")
+        }
+        registrations.themes.append(theme)
+        sinks.themesChanged()
     }
 
     /// `$.ui.refresh()`, or a store write: draw the mod again, soon. Not from inside a render.

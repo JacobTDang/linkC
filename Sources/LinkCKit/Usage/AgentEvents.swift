@@ -19,11 +19,12 @@ public struct AgentRun: Equatable, Sendable, Identifiable {
 
     public var isRunning: Bool { endedAt == nil }
 
-    /// This run as one line of the subagents menu: a `●` while it runs, its type and description (or
-    /// "subagent" when it has neither), and its age, up to `now` while it runs.
-    public func menuTitle(now: Date = Date()) -> String {
+    /// This run as one line of the subagents menu: `runningGlyph` (linkC's working glyph, unless the caller
+    /// draws its own) while it runs, its type and description (or "subagent" when it has neither), and its
+    /// age, up to `now` while it runs.
+    public func menuTitle(now: Date = Date(), runningGlyph: String = TUIStatus.working.glyph) -> String {
         let name = [type, description].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        let marker = isRunning ? TUIStatus.working.glyph + " " : ""
+        let marker = isRunning ? runningGlyph + " " : ""
         return marker + (name.isEmpty ? "subagent" : name) + " · " + AgeFormat.compact(from: startedAt, to: endedAt ?? now)
     }
 }

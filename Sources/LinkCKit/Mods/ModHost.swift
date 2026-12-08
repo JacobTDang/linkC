@@ -201,6 +201,9 @@ public final class ModHost {
     /// What the mods that are on have drawn, in the order of `mods` and then of registration. Changes only
     /// when a mod draws something different.
     public private(set) var surfaces: [ModSurface] = []
+    /// The themes the mods that are on define, by mod name and then theme name. Changes only when a theme
+    /// does.
+    public private(set) var themes: [ModTheme] = []
     /// Set while no mod can run because the saved trust answers cannot be read; `resetTrustData()` ends it.
     public private(set) var trustProblem: String?
 
@@ -238,7 +241,7 @@ public final class ModHost {
         machine = try ModMachine(timeLimit: configuration.timeLimit)
         capabilities = [
             ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(), FSCapability(),
-            DataCapability(), SessionCapability(),
+            DataCapability(), SessionCapability(), ThemeCapability(),
         ]
     }
 
@@ -346,6 +349,11 @@ public final class ModHost {
         case .success(let found):
             manifest = found
         }
+        // Before the owner is asked about the mod: a repo's code does not get to restyle linkC.
+        if id.scope.project != nil, manifest.permissions.contains(.theme) {
+            fail(id, ModFailure(message: #"permission "theme" is for user mods only"#, file: ModManifest.fileName), toast: false)
+            return
+        }
         guard !configuration.trust.isTurnedOff(id) else { return }
 
         let snapshot: ModCodeSnapshot
@@ -420,7 +428,8 @@ public final class ModHost {
                 sendToSession: { [weak self] session, text in
                     guard let self else { throw ModFailure(message: "linkC is shutting down") }
                     try self.send(text, toSession: session, from: id)
-                }))
+                },
+                themesChanged: { [weak self] in self?.publishThemes() }))
         do {
             try runtime.start(capabilities: capabilities)
         } catch {
@@ -745,6 +754,13 @@ public final class ModHost {
         if list != surfaces { surfaces = list }
     }
 
+    private func publishThemes() {
+        let list = entries.values
+            .flatMap { entry -> [ModTheme] in entry.state == .on ? entry.runtime?.themes ?? [] : [] }
+            .sorted { ($0.mod.name, $0.name.lowercased(), $0.name) < ($1.mod.name, $1.name.lowercased(), $1.name) }
+        if list != themes { themes = list }
+    }
+
     // MARK: - Agent posts and sessions
 
     /// Something arrived in a mod's post folder: each new post goes to its handlers, one at a time. A handler
@@ -869,6 +885,7 @@ public final class ModHost {
 
     private func publish() {
         publishSurfaces()
+        publishThemes()
         if trustProblem != configuration.trust.unreadable { trustProblem = configuration.trust.unreadable }
         let list = orderedIDs.compactMap { id -> ModStatus? in
             guard let entry = entries[id] else { return nil }

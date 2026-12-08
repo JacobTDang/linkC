@@ -131,7 +131,7 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
         surface.layer?.cornerRadius = Theme.panelRadius
         surface.layer?.masksToBounds = true
         surface.layer?.borderWidth = 1
-        surface.layer?.borderColor = NSColor(Theme.hairline).cgColor
+        Theme.follow { [weak surface] in surface?.layer?.borderColor = NSColor(Theme.hairline).cgColor }
 
         let hosting = PanelHostingView(rootView: PanelView(model: model))
         hosting.autoresizingMask = [.width, .height]
@@ -483,13 +483,17 @@ final class StatusPanelController: NSObject, NSWindowDelegate {
     }
 }
 
-/// The opaque near-black behind the panel and the torn-off windows.
+/// The opaque surface behind the panel and the torn-off windows: the theme's background, near-black in linkC's
+/// own, and the light or dark look of the system that suits it.
+@MainActor
 final class SolidSurfaceView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        layer?.backgroundColor = Theme.surfaceNS.cgColor
-        appearance = NSAppearance(named: .darkAqua)
+        Theme.follow { [weak self] in
+            self?.layer?.backgroundColor = Theme.surfaceNS.cgColor
+            self?.appearance = NSAppearance(named: Theme.appearanceName)
+        }
     }
 
     required init?(coder: NSCoder) {
