@@ -53,6 +53,12 @@ public struct DshRenderer: Sendable {
             return [DshMarkers.session(id)]
         case "status":
             return renderStatus(object)
+        case "error":
+            // dsh's launcher, not a turn, failed: a bad command line, a session it cannot open.
+            guard failure == nil else { return [] }
+            let message = object["message"] as? String ?? "dsh gave no message"
+            failure = DshFailure(code: "ERROR", message: DshMarkers.oneLine(message))
+            return [DshMarkers.error(code: "ERROR", message: message)]
         case "text":
             guard let text = object["text"] as? String else { return [] }
             return printText(text)
@@ -154,10 +160,10 @@ public struct DshRenderer: Sendable {
         return body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
-    /// The error on dsh's standard error, `dsh: <CODE>: <message>`; nil when it holds none. A run that
-    /// died before it wrote any event leaves only this.
+    /// The error on dsh's standard error, `dsh: <CODE>: <message>`; the last such line, nil when there is
+    /// none. A run that died before it wrote any event leaves only this.
     public static func failure(fromStderr stderr: String) -> DshFailure? {
-        for line in stderr.split(whereSeparator: \.isNewline) {
+        for line in stderr.split(whereSeparator: \.isNewline).reversed() {
             let text = line.trimmingCharacters(in: .whitespaces)
             guard text.hasPrefix("dsh: ") else { continue }
             let rest = text.dropFirst("dsh: ".count)
@@ -167,5 +173,12 @@ public struct DshRenderer: Sendable {
             return DshFailure(code: code, message: DshMarkers.oneLine(String(rest[rest.index(after: colon)...])))
         }
         return nil
+    }
+
+    /// The last line of standard error that holds anything, on one line and cut short; nil when there is
+    /// none. The rest of standard error is MCP server chatter (`[jobs-mcp] ready`) and is not shown.
+    public static func lastLine(ofStderr stderr: String) -> String? {
+        guard let line = stderr.split(whereSeparator: \.isNewline).last(where: { !$0.allSatisfy(\.isWhitespace) }) else { return nil }
+        return shorten(DshMarkers.oneLine(String(line)), to: 300)
     }
 }

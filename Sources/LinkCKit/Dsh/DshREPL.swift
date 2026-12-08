@@ -222,7 +222,8 @@ public final class DshREPL: @unchecked Sendable {
     }
 
     /// What the run's end adds, beyond the events: that it was stopped, or the error that ended it when dsh
-    /// reported none through an event.
+    /// reported none through an event: the last `dsh: <CODE>: <message>` line of its standard error, else
+    /// that stream's last line, else the exit status.
     private func finish(_ process: Process, state: RunState, interrupted: Bool) -> [String] {
         if interrupted { return [DshMarkers.stopped] }
         let snapshot = state.snapshot()
@@ -235,8 +236,8 @@ public final class DshREPL: @unchecked Sendable {
             if let failure = DshRenderer.failure(fromStderr: snapshot.stderr) {
                 return [DshMarkers.error(code: failure.code, message: failure.message)]
             }
-            let text = DshMarkers.oneLine(snapshot.stderr)
-            return [DshMarkers.error(code: "EXIT_\(status)", message: text.isEmpty ? "dsh exited with status \(status)" : text)]
+            let message = DshRenderer.lastLine(ofStderr: snapshot.stderr) ?? "dsh exited with status \(status)"
+            return [DshMarkers.error(code: "EXIT_\(status)", message: message)]
         }
         return snapshot.finished ? [] : [DshMarkers.error(code: "NO_RESULT", message: "dsh finished without a result")]
     }

@@ -59,6 +59,44 @@ final class DshRendererTests: XCTestCase {
                        DshFailure(code: "NO_ADAPTER", message: #"no adapter registered for provider "openrouter""#))
     }
 
+    /// dsh's launcher answers a bad command line with a top-level `error` event, not a turn's error.
+    func testATopLevelErrorEventIsAnErrorMarker() throws {
+        let result = render(try fixture("error-unknown-option"))
+        XCTAssertEqual(result.output, ["dsh error ERROR: unknown option '--patch'"])
+        XCTAssertEqual(result.renderer.failure, DshFailure(code: "ERROR", message: "unknown option '--patch'"))
+        XCTAssertFalse(result.renderer.finished)
+    }
+
+    func testATopLevelErrorIsOneLineAndIsReportedOnce() {
+        let result = render([
+            #"{"type":"error","message":"first\n  second"}"#,
+            #"{"type":"error","message":"again"}"#,
+            #"{"type":"error"}"#,
+        ])
+        XCTAssertEqual(result.output, ["dsh error ERROR: first second"])
+        XCTAssertEqual(render([#"{"type":"error"}"#]).output, ["dsh error ERROR: dsh gave no message"])
+    }
+
+    func testTheLastCodedLineOfStandardErrorIsTheFailureAndOtherLinesAreNot() {
+        let stderr = """
+            [jobs-mcp] ready
+            dsh: AUTH: first
+            [jobs-mcp] still here
+            dsh: TIMEOUT: the last one
+            [jobs-mcp] stopped
+
+            """
+        XCTAssertEqual(DshRenderer.failure(fromStderr: stderr), DshFailure(code: "TIMEOUT", message: "the last one"))
+        XCTAssertNil(DshRenderer.failure(fromStderr: "[jobs-mcp] ready\ndsh: not a code: x\nkaboom"))
+    }
+
+    func testTheLastNonEmptyLineOfStandardError() {
+        XCTAssertEqual(DshRenderer.lastLine(ofStderr: "[jobs-mcp] ready\nboom\n  at x.js:1  \n\n \n"), "at x.js:1")
+        XCTAssertNil(DshRenderer.lastLine(ofStderr: ""))
+        XCTAssertNil(DshRenderer.lastLine(ofStderr: " \n\t\n"))
+        XCTAssertEqual(DshRenderer.lastLine(ofStderr: String(repeating: "x", count: 500))?.count, 301, "cut short, with an ellipsis")
+    }
+
     // MARK: - Steps, text and odd output
 
     func testEveryStepAfterTheFirstGetsAShortLine() {

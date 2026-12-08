@@ -273,11 +273,38 @@ final class DshREPLTests: XCTestCase {
         XCTAssertTrue(output.all.contains("\ndsh error NO_ADAPTER: no adapter registered\n"), output.all)
     }
 
-    func testARunThatCrashedWithTextOnStandardErrorSaysItsStatusAndTheText() throws {
-        try script(run: 1, stderr: "kaboom\n  at x.js:1\n", exit: 3)
+    func testARunThatCrashedWithTextOnStandardErrorSaysItsStatusAndTheLastLine() throws {
+        try script(run: 1, stderr: "[jobs-mcp] ready\nkaboom\n  at x.js:1\n\n", exit: 3)
         let output = Output()
         _ = make(input: ScriptedInput(["a", nil]), output: output).run()
-        XCTAssertTrue(output.all.contains("\ndsh error EXIT_3: kaboom at x.js:1\n"), output.all)
+        XCTAssertTrue(output.all.contains("\ndsh error EXIT_3: at x.js:1\n"), output.all)
+        XCTAssertFalse(output.all.contains("jobs-mcp"), "the rest of standard error is not printed: \(output.all)")
+        XCTAssertFalse(output.all.contains("kaboom"), output.all)
+    }
+
+    func testARunThatCrashedWithNoStandardErrorSaysOnlyItsStatus() throws {
+        try script(run: 1, exit: 1)
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", nil]), output: output).run()
+        XCTAssertTrue(output.all.contains("\ndsh error EXIT_1: dsh exited with status 1\n"), output.all)
+    }
+
+    /// The real failure of a wrong argv order: dsh's launcher answers with an `error` event and exits 1.
+    func testATopLevelErrorEventIsShownNotTheBareExitStatus() throws {
+        try script(run: 1, fixture: "error-unknown-option", stderr: "[jobs-mcp] ready\n", exit: 1)
+        let output = Output()
+        XCTAssertEqual(make(input: ScriptedInput(["a", nil]), output: output).run(), 0)
+        let errors = output.all.split(separator: "\n").filter { $0.hasPrefix("dsh error ") }
+        XCTAssertEqual(errors, ["dsh error ERROR: unknown option '--patch'"], output.all)
+        XCTAssertFalse(output.all.contains("EXIT_1"), output.all)
+    }
+
+    func testTheLastCodedStandardErrorLineWinsOverChatterAfterIt() throws {
+        try script(run: 1, stderr: "[jobs-mcp] ready\ndsh: TIMEOUT: llm-pi-ai: timed out\n[jobs-mcp] stopped\n", exit: 1)
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", nil]), output: output).run()
+        XCTAssertTrue(output.all.contains("\ndsh error TIMEOUT: llm-pi-ai: timed out\n"), output.all)
+        XCTAssertFalse(output.all.contains("jobs-mcp"), output.all)
     }
 
     func testARunThatEndedWithNoResultSaysSo() throws {
