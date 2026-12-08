@@ -121,7 +121,8 @@ public enum ModPosts {
     public static let maxImage = 8 * 1024 * 1024
     /// How many posts of one mod are kept.
     public static let keep = 50
-    /// The biggest post file read: its data, and a little for the rest.
+    /// The biggest post file read, by `read` and by `prune`: the writer's biggest, which is 64 KB of data and
+    /// the envelope around it (who sent it, when, the path of the image), which has room to spare in 16 KB.
     static let maxFile = maxData + 16 * 1024
 
     /// The names of the posts in `folder`, oldest first. A temporary file being written, a hidden file and
@@ -140,18 +141,7 @@ public enum ModPosts {
     /// hold, and one whose image is not a file of the folder's own `images` folder are errors.
     public static func read(_ name: String, in folder: URL) throws -> ModPost {
         func refuse(_ why: String) -> ModPostError { .unreadablePost(name: name, why: why) }
-        let bytes: Data
-        do {
-            bytes = try ModFiles.readRegularFile(folder.appendingPathComponent(name), in: folder, limit: maxFile)
-        } catch let error as ModFiles.ReadError {
-            switch error {
-            case .missing: throw refuse("is not there")
-            case .outside: throw refuse("is outside its folder")
-            case .notRegular: throw refuse("is not a regular file")
-            case .tooLarge(let size): throw refuse("is \((size + 1023) / 1024) KB, over the \(maxFile / 1024) KB a post may be")
-            case .unreadable(let why): throw refuse("could not be read: \(why)")
-            }
-        }
+        let bytes = try bytes(of: name, in: folder)
         let post: ModPost
         do { post = try JSONDecoder().decode(ModPost.self, from: bytes) } catch {
             throw refuse("is not a post: \(error.localizedDescription)")
@@ -165,6 +155,23 @@ public enum ModPosts {
         return post
     }
 
+    /// The bytes of the post file `name`: a regular file of `folder` (a link is not followed, a pipe is never
+    /// read) of at most `maxFile` bytes, the biggest file the writer makes.
+    private static func bytes(of name: String, in folder: URL) throws -> Data {
+        func refuse(_ why: String) -> ModPostError { .unreadablePost(name: name, why: why) }
+        do {
+            return try ModFiles.readRegularFile(folder.appendingPathComponent(name), in: folder, limit: maxFile)
+        } catch let error as ModFiles.ReadError {
+            switch error {
+            case .missing: throw refuse("is not there")
+            case .outside: throw refuse("is outside its folder")
+            case .notRegular: throw refuse("is not a regular file")
+            case .tooLarge(let size): throw refuse("is \((size + 1023) / 1024) KB, over the \(maxFile / 1024) KB a post may be")
+            case .unreadable(let why): throw refuse("could not be read: \(why)")
+            }
+        }
+    }
+
     /// Whether `path` is a file of `folder`'s `images` folder, spelled out in full: no `..`, no link of its own.
     static func isImage(_ path: String, of folder: URL) -> Bool {
         let images = folder.standardizedFileURL.path + "/images/"
@@ -172,21 +179,29 @@ public enum ModPosts {
     }
 
     /// Deletes the oldest posts but the newest `keep`, and the images only they name: an image a kept post
-    /// still names stays. Returns how many posts went. Every deletion is tried; the first that fails is the
-    /// error.
+    /// still names stays. Returns how many posts went. Every deletion is tried; the first thing that goes
+    /// wrong is the error, and that includes a post that cannot be read (so the image it names cannot be
+    /// found): it is deleted if it is old, and said.
     @discardableResult
     public static func prune(in folder: URL, keep: Int = ModPosts.keep) throws -> Int {
         let all = try names(in: folder)
         guard all.count > keep else { return 0 }
+        var problem: String?
         func image(of name: String) -> String? {
-            guard let bytes = try? Data(contentsOf: folder.appendingPathComponent(name)),
-                  let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-                  let path = object["image"] as? String, isImage(path, of: folder) else { return nil }
+            let bytes: Data
+            do { bytes = try Self.bytes(of: name, in: folder) } catch {
+                problem = problem ?? "\((error as? ModPostError)?.errorDescription ?? "\(error)"), so an image it names was not looked for"
+                return nil
+            }
+            guard let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+                problem = problem ?? "the post \(name) is not a post, so an image it names was not looked for"
+                return nil
+            }
+            guard let path = object["image"] as? String, isImage(path, of: folder) else { return nil }
             return path
         }
         let kept = Set(all.suffix(keep).compactMap(image(of:)))
         var removed = 0
-        var problem: String?
         for name in all.dropLast(keep) {
             let own = image(of: name)
             do { try FileManager.default.removeItem(at: folder.appendingPathComponent(name)) } catch {

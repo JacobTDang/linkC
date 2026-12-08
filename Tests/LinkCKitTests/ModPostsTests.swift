@@ -225,14 +225,99 @@ final class ModPostsTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: shared.path), "a kept post still shows it")
     }
 
-    func testAPostThatCannotBeReadIsPrunedLikeAnyOther() throws {
+    func testAPostThatCannotBeReadIsPrunedLikeAnyOtherAndSaidSo() throws {
         let writer = makeWriter()
         let folder = location.folder(for: repoMod)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("garbage".utf8).write(to: folder.appendingPathComponent("000000000000001-0000.json"))
-        for number in 0..<50 { _ = try writer.post(to: repoMod, data: .int(number), image: nil, from: sender) }
+        var receipts: [ModPostWriter.Receipt] = []
+        for number in 0..<50 { receipts.append(try writer.post(to: repoMod, data: .int(number), image: nil, from: sender)) }
         XCTAssertEqual(try ModPosts.names(in: folder).count, 50)
         XCTAssertFalse(try ModPosts.names(in: folder).contains("000000000000001-0000.json"))
+        XCTAssertEqual(receipts.dropLast().compactMap(\.pruneProblem), [], "nothing was pruned before the fiftieth post")
+        XCTAssertTrue(receipts.last?.pruneProblem?.contains("000000000000001-0000.json") == true, receipts.last?.pruneProblem ?? "no problem said")
+    }
+
+    // MARK: - Pruning reads posts as any other file is read
+
+    /// 51 posts, the oldest of which is `oldest`: one more than is kept.
+    private func folderOfPosts(oldest: (URL) throws -> Void) throws -> URL {
+        let folder = location.folder(for: repoMod)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try oldest(folder.appendingPathComponent("000000000000001-aaaa.json"))
+        for number in 2...51 {
+            try Data("{}".utf8).write(to: folder.appendingPathComponent(String(format: "%015d-bbbb.json", number)))
+        }
+        return folder
+    }
+
+    private func pruneProblem(in folder: URL, line: UInt = #line) -> String? {
+        do {
+            try ModPosts.prune(in: folder)
+            XCTFail("the unreadable post was skipped without a word", line: line)
+            return nil
+        } catch let error as ModPostError {
+            return error.errorDescription
+        } catch {
+            XCTFail("\(error)", line: line)
+            return nil
+        }
+    }
+
+    func testAnOldPostThatIsALinkIsNotFollowedAndIsReported() throws {
+        let target = try file("elsewhere/post.json", Data(#"{ "image": "\#(location.folder(for: repoMod).path)/images/kept.png" }"#.utf8))
+        let folder = try folderOfPosts { link in
+            try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        }
+        let images = folder.appendingPathComponent("images")
+        try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+        let image = try { let url = images.appendingPathComponent("kept.png"); try png.write(to: url); return url }()
+
+        let problem = try XCTUnwrap(pruneProblem(in: folder))
+        XCTAssertTrue(problem.contains("000000000000001-aaaa.json"), problem)
+        XCTAssertTrue(problem.contains("not a regular file"), problem)
+        XCTAssertEqual(try ModPosts.names(in: folder).count, 50, "the post went all the same: it was the oldest")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.path), "what the link led to stays")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.path), "the link was not followed, so its image was not taken for the post's")
+    }
+
+    func testAnOldPostOverTheBiggestAPostCanBeIsReported() throws {
+        let folder = try folderOfPosts { try Data(count: ModPosts.maxFile + 1).write(to: $0) }
+        let problem = try XCTUnwrap(pruneProblem(in: folder))
+        XCTAssertTrue(problem.contains("000000000000001-aaaa.json"), problem)
+        XCTAssertTrue(problem.contains("KB"), problem)
+        XCTAssertEqual(try ModPosts.names(in: folder).count, 50)
+    }
+
+    func testAnOldPostThatIsNotJSONIsReported() throws {
+        let folder = try folderOfPosts { try Data("garbage".utf8).write(to: $0) }
+        let problem = try XCTUnwrap(pruneProblem(in: folder))
+        XCTAssertTrue(problem.contains("000000000000001-aaaa.json"), problem)
+        XCTAssertEqual(try ModPosts.names(in: folder).count, 50)
+    }
+
+    func testAKeptPostThatCannotBeReadIsReportedToo() throws {
+        let folder = try folderOfPosts { try Data("{}".utf8).write(to: $0) }
+        let kept = folder.appendingPathComponent("000000000000051-bbbb.json")
+        try FileManager.default.removeItem(at: kept)
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+        let problem = try XCTUnwrap(pruneProblem(in: folder))
+        XCTAssertTrue(problem.contains("000000000000051-bbbb.json"), problem)
+        XCTAssertTrue(problem.contains("not a regular file"), problem)
+    }
+
+    func testThePostsThePruneReadsAreNeverCutShortByItsLimit() throws {
+        let source = try file("sheet.png", png)
+        let biggest = JSONValue.string(String(repeating: "x", count: ModPosts.maxData - 2))
+        let longest = ModPost.Sender(agent: String(repeating: "a", count: 200), sessionId: String(repeating: "s", count: 200))
+        let writer = makeWriter()
+        let first = try writer.post(to: repoMod, data: biggest, image: source, from: longest)
+        let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: first.file.path)[.size] as? Int)
+        XCTAssertLessThanOrEqual(size, ModPosts.maxFile, "the limit is for the biggest post the writer makes")
+        _ = try writer.post(to: repoMod, data: .int(2), image: nil, from: sender)
+        XCTAssertNoThrow(try ModPosts.prune(in: location.folder(for: repoMod), keep: 1))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(first.image).path), "its image went with it: the post was read")
     }
 
     // MARK: - Reading posts
