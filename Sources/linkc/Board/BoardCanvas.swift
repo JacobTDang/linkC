@@ -245,20 +245,33 @@ struct BoardCanvas: View {
         }
     }
 
+    /// The themed colors the `Canvas` draws with. They are read here, in the body, and not in its renderer:
+    /// a read in the renderer is not tracked, so a new theme would leave the old colors on screen.
+    private struct Ink {
+        let accent: Color
+        let textSecondary: Color
+
+        init() {
+            accent = Theme.accent
+            textSecondary = Theme.textSecondary
+        }
+    }
+
     private var drawing: some View {
-        Canvas { context, canvasSize in
+        let ink = Ink()
+        return Canvas { context, canvasSize in
             drawGrid(in: &context, size: canvasSize)
-            drawFrames(in: &context)
-            drawArrows(in: &context)
-            drawForeignKeys(in: &context)
+            drawFrames(ink, in: &context)
+            drawArrows(ink, in: &context)
+            drawForeignKeys(ink, in: &context)
             if let marquee {
                 let path = Path(roundedRect: marquee, cornerRadius: 3)
-                context.fill(path, with: .color(Theme.accent.opacity(0.08)))
-                context.stroke(path, with: .color(Theme.accent.opacity(0.6)), lineWidth: 1)
+                context.fill(path, with: .color(ink.accent.opacity(0.08)))
+                context.stroke(path, with: .color(ink.accent.opacity(0.6)), lineWidth: 1)
             }
             if let frameDraft {
                 let path = Path(roundedRect: frameDraft, cornerRadius: 12 * viewport.zoom)
-                context.stroke(path, with: .color(Theme.accent.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                context.stroke(path, with: .color(ink.accent.opacity(0.7)), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
             }
             if let arrowDraft, let source = board.map.components.first(where: { $0.name == arrowDraft.from }),
                let rect = componentRect(source) {
@@ -266,7 +279,7 @@ struct BoardCanvas: View {
                 var path = Path()
                 path.move(to: start)
                 path.addLine(to: arrowDraft.to)
-                context.stroke(path, with: .color(Theme.accent), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                context.stroke(path, with: .color(ink.accent), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
             }
         }
         .allowsHitTesting(false)
@@ -796,7 +809,7 @@ struct BoardCanvas: View {
         context.fill(dots, with: .color(Theme.boardDot))
     }
 
-    private func drawFrames(in context: inout GraphicsContext) {
+    private func drawFrames(_ ink: Ink, in context: inout GraphicsContext) {
         for frame in board.map.frames {
             guard let rect = frameRect(frame) else { continue }
             let offset = liveOffset(for: .frame(frame.label), place: nil)
@@ -806,7 +819,7 @@ struct BoardCanvas: View {
             let path = Path(roundedRect: screen, cornerRadius: 12 * viewport.zoom)
             context.fill(path, with: .color(Theme.boardFrameFill))
             let selected = board.selection.contains(.frame(frame.label))
-            context.stroke(path, with: .color(selected ? Theme.accent.opacity(0.7) : Theme.boardFrameStroke), lineWidth: 1)
+            context.stroke(path, with: .color(selected ? ink.accent.opacity(0.7) : Theme.boardFrameStroke), lineWidth: 1)
         }
     }
 
@@ -831,7 +844,7 @@ struct BoardCanvas: View {
     /// one into a real part, since planned already shows on the part's own dashed outline. A bus
     /// draws 2.6 pt thick, with a slash mark near the source; its pill, when placed, carries its
     /// width. Focus and hover still override every style with the accent.
-    private func drawArrows(in context: inout GraphicsContext) {
+    private func drawArrows(_ ink: Ink, in context: inout GraphicsContext) {
         let focus = focusedComponent
         let focusFilter = focusVisible
         var drawnBundlePills: Set<String> = []
@@ -851,7 +864,7 @@ struct BoardCanvas: View {
                 let highlighted = isPinned || touchesFocus || isHovered || board.selection.contains(.arrow(key))
                 let dimmed = !isPinned && focus != nil && !touchesFocus && !isHovered
                 let inLens = viewport.lens.includes(arrow.style)
-                let colour = arrowColor(style: arrow.style, highlighted: highlighted).opacity(!inLens ? 0.1 : (dimmed ? 0.12 : 1))
+                let colour = arrowColor(ink, style: arrow.style, highlighted: highlighted).opacity(!inLens ? 0.1 : (dimmed ? 0.12 : 1))
                 let lineWidth: CGFloat = arrow.style == .bus ? 2.6 : (highlighted ? 1.8 : 1.3)
                 let headScale: CGFloat = arrow.style == .bus ? lineWidth / 1.3 : 1
                 // A bus's thick line stops at its arrowhead's base, butt-capped, so no square nub
@@ -867,7 +880,7 @@ struct BoardCanvas: View {
                 }
                 if inLens, arrow.style == .bus, !draw.isPreview, !isMoving(key.from), !isMoving(key.to),
                    let mark = busMarkPoint(canvasPoints) {
-                    drawBusMark(at: mark, highlighted: highlighted, dimmed: dimmed, in: &context)
+                    drawBusMark(ink, at: mark, highlighted: highlighted, dimmed: dimmed, in: &context)
                 }
                 guard inLens, !isMoving(key.from), !isMoving(key.to), let rect = board.labelRects[key] else { continue }
                 if focus != nil, !touchesFocus, !isHovered, !isPinned { continue }
@@ -875,7 +888,7 @@ struct BoardCanvas: View {
                 if let bundleId, drawnBundlePills.contains(bundleId) { continue }
                 if let bundleId { drawnBundlePills.insert(bundleId) }
                 let widthText = bundleId.flatMap { bundleArrows[$0] }.flatMap(BoardLabels.bundleWidths) ?? arrow.bits.map(String.init)
-                drawPill(at: rect.center, arrow: arrow, widthText: widthText, style: arrow.style, highlighted: highlighted, in: &context)
+                drawPill(ink, at: rect.center, arrow: arrow, widthText: widthText, style: arrow.style, highlighted: highlighted, in: &context)
             }
         }
     }
@@ -890,10 +903,10 @@ struct BoardCanvas: View {
     /// — while Focus is on — drawn only when Focus keeps the key's own table visible; a resolved
     /// route additionally needs the referenced table visible too, since a stub's referenced table
     /// is by definition not even on the board for Focus to ever keep visible.
-    private func drawForeignKeys(in context: inout GraphicsContext) {
+    private func drawForeignKeys(_ ink: Ink, in context: inout GraphicsContext) {
         guard viewport.lens != .control else { return }
         let focusFilter = focusVisible
-        let color = Theme.textSecondary.opacity(0.7)
+        let color = ink.textSecondary.opacity(0.7)
         for (key, route) in board.foreignKeyRoutes {
             guard focusFilter?.parts.contains(key.table) ?? true, focusFilter?.parts.contains(key.refTable) ?? true else { continue }
             let screen = route.points.map { viewport.toScreen(CGPoint(x: Double($0.x), y: Double($0.y))) }
@@ -913,7 +926,7 @@ struct BoardCanvas: View {
             path.move(to: from)
             path.addLine(to: to)
             context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
-            let text = Text("→ \(key.refTable).\(key.refColumn)").font(.system(size: 10)).foregroundColor(Theme.textSecondary)
+            let text = Text("→ \(key.refTable).\(key.refColumn)").font(.system(size: 10)).foregroundColor(ink.textSecondary)
             context.draw(context.resolve(text), at: CGPoint(x: to.x + 4, y: to.y), anchor: .leading)
         }
     }
@@ -1134,8 +1147,8 @@ struct BoardCanvas: View {
     /// hover always win — else gold for a conditional or control arrow, the hardware kinds' own
     /// neutral blue-grey for a bus (the mockup reuses that exact colour), or the plain arrow
     /// colour for everything else.
-    private func arrowColor(style: BoardArrowStyle, highlighted: Bool) -> Color {
-        guard !highlighted else { return Theme.accent }
+    private func arrowColor(_ ink: Ink, style: BoardArrowStyle, highlighted: Bool) -> Color {
+        guard !highlighted else { return ink.accent }
         switch style {
         case .conditional, .control: return Theme.boardConditional
         case .bus: return Theme.boardHardwareStroke
@@ -1162,11 +1175,11 @@ struct BoardCanvas: View {
     /// the kind-neutral `Theme.boardBusMark`; it turns the accent with a highlighted arrow and
     /// fades with a dimmed one. Its width no longer draws here — a bus's pill carries it instead,
     /// so no number stacks beside the mark near the source.
-    private func drawBusMark(at center: BoardPoint, highlighted: Bool, dimmed: Bool, in context: inout GraphicsContext) {
+    private func drawBusMark(_ ink: Ink, at center: BoardPoint, highlighted: Bool, dimmed: Bool, in context: inout GraphicsContext) {
         let scale = viewport.zoom
         let screenCenter = viewport.toScreen(CGPoint(x: Double(center.x), y: Double(center.y)))
         let half = 7 * scale * 0.7071
-        let markColor = (highlighted ? Theme.accent : Theme.boardBusMark).opacity(dimmed ? 0.12 : 1)
+        let markColor = (highlighted ? ink.accent : Theme.boardBusMark).opacity(dimmed ? 0.12 : 1)
         var mark = Path()
         mark.move(to: CGPoint(x: screenCenter.x - half, y: screenCenter.y + half))
         mark.addLine(to: CGPoint(x: screenCenter.x + half, y: screenCenter.y - half))
@@ -1190,13 +1203,13 @@ struct BoardCanvas: View {
     /// highlighted. Never drawn for an arrow the placer found no room for — no fallback centre is
     /// ever forced here, whatever focuses or hovers it.
     private func drawPill(
-        at center: BoardPoint, arrow: BoardArrow, widthText: String?, style: BoardArrowStyle, highlighted: Bool,
+        _ ink: Ink, at center: BoardPoint, arrow: BoardArrow, widthText: String?, style: BoardArrowStyle, highlighted: Bool,
         in context: inout GraphicsContext
     ) {
         guard highlighted || viewport.zoom >= Self.pillHiddenBelowZoom else { return }
         let scale = highlighted ? max(viewport.zoom, 1) : viewport.zoom
         let screenCenter = viewport.toScreen(CGPoint(x: Double(center.x), y: Double(center.y)))
-        let textColor = highlighted ? Theme.accent : (style == .conditional || style == .control ? Theme.boardConditional : Theme.textSecondary)
+        let textColor = highlighted ? ink.accent : (style == .conditional || style == .control ? Theme.boardConditional : ink.textSecondary)
         let font = Font.system(size: 10 * scale)
         var text = Text(arrow.label).font(font).foregroundColor(textColor)
         if let widthText {
