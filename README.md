@@ -410,8 +410,8 @@ still running. A tab that fails to start shows the reason and the app's last out
 A linkC mod is a folder with a `mod.json` and an `index.ts` that adds to linkC. So far the mod system has
 the runtime, with commands, events and storage; the UI: tabs, inspector and sidebar sections and bottom-bar
 widgets, drawn from elements; read-only file access; and the agent bridge: data that agents post to a mod,
-and the sessions a mod can see and message. Themes of the
-[design](docs/superpowers/specs/2026-12-06-linkc-mods-design.md) come in a later phase.
+and the sessions a mod can see and message; and themes. The rest of the
+[design](docs/superpowers/specs/2026-12-06-linkc-mods-design.md) comes in later phases.
 
 - **Where they live.** User mods go in `~/Library/Application Support/linkC/mods/<name>/` and run
   everywhere. A project can ship its own in `.linkc/mods/<name>/`: those run only for that project, and
@@ -460,6 +460,14 @@ and the sessions a mod can see and message. Themes of the
   sees only its own project and a user mod only its own folder; a path that leaves it by `..`, an
   absolute path or a link is an error, not an empty answer. A read is at most 2 MB of UTF-8 text.
   `$.fs.list` returns `{ name, isDirectory, size }` for each entry, and `$.fs.watch` watches a folder.
+- **Themes.** `$.theme.define({ name, palette, glyphs? })` (permission `theme`) adds a theme to
+  **Settings > Theme**, where one is chosen at a time; "linkC" is the built-in one. `palette` needs all twelve
+  colors, each `"#rrggbb"`: `background`, `raised`, `hover`, `hairline`, `textPrimary`, `textSecondary`,
+  `textTertiary`, `focus`, `attention`, `working`, `success` and `error`. `glyphs` may replace `working`,
+  `idle`, `needsYou` and `shell`, each with one character. A mod may define several themes, each name once.
+  Only user mods may define themes: a repo mod that asks for `theme` fails to load. The board's colors, the
+  note colors and each agent's color are not themed. The choice is kept; when the mod that defines it is off
+  or has failed, linkC draws its own colors and Settings says so. Saving the mod recolors linkC at once.
 - **TypeScript.** Types are stripped on load. A mod can import only relative `.ts` files inside its own
   folder, none of them hidden or in `node_modules`; a link in the folder that leads out of it fails the
   mod, whichever file it is, `mod.json` and `index.ts` included. A mod's code is read once when it loads,
