@@ -162,6 +162,38 @@ final class ModScaffoldTests: XCTestCase {
         XCTAssertNotNil(refusal(name: "twice", repo: true, in: below))
     }
 
+    func testAFolderThatAppearsWhileItIsBeingMadeIsRefusedAndLeftAlone() throws {
+        let folder = userMods.appendingPathComponent("racing")
+        XCTAssertThrowsError(try ModScaffold.create(
+            name: "racing", repo: false, currentDirectory: plain.path, userMods: userMods,
+            beforeFolder: {
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? Data("mine".utf8).write(to: folder.appendingPathComponent("index.ts"))
+            }, afterFolder: { _ in })
+        ) { error in
+            XCTAssertEqual((error as? ModScaffold.Refusal)?.description, "\(folder.path) already exists")
+        }
+        XCTAssertEqual(try file(folder, "index.ts"), "mine")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["index.ts"])
+    }
+
+    func testAFileThatCannotBeWrittenLeavesNoFolderOfTheOnesItMade() throws {
+        let folder = userMods.appendingPathComponent("broken")
+        XCTAssertThrowsError(try ModScaffold.create(
+            name: "broken", repo: false, currentDirectory: plain.path, userMods: userMods,
+            beforeFolder: {},
+            afterFolder: { made in
+                // Something in the way of the third file.
+                try? FileManager.default.createDirectory(at: made.appendingPathComponent("linkc.d.ts"), withIntermediateDirectories: true)
+            })
+        ) { error in
+            let message = (error as? ModScaffold.Refusal)?.description ?? "\(error)"
+            XCTAssertTrue(message.hasPrefix("could not make \(folder.path): "), message)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "a half-made mod is not left")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: userMods.path), "the mods folder it was made in is not its to remove")
+    }
+
     func testAFolderThatCannotBeMadeIsRefusedNamingIt() throws {
         // A file where the mods folder must be.
         try FileManager.default.createDirectory(at: userMods.deletingLastPathComponent(), withIntermediateDirectories: true)

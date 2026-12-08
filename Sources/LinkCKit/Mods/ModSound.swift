@@ -14,6 +14,7 @@ enum ModSounds {
 struct SoundCapability: ModCapability {
     func install(into api: ModAPI) {
         api.define("sound", on: api.root) { arguments in
+            try arguments.runtime.requireNotRendering(call: "$.sound")
             let name = try arguments.string(0, call: "$.sound", wants: "a sound name")
             guard ModSounds.names.contains(name) else {
                 throw ModAPIError(message: #"$.sound: unknown sound "\#(name)" (use one of: \#(ModSounds.names.joined(separator: ", ")))"#)

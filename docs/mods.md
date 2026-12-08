@@ -161,7 +161,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
   value throws `unknown tone "<x>"`. The `error` tone uses the error strip.
 - The text is one line, at most 200 characters, and always starts with `mod <name>:`.
 - A mod may show 3 messages in 10 seconds. The rest go to the log.
-- Errors: `$.toast needs a text string`.
+- Errors: `$.toast needs a text string`, and `a render must be pure: $.toast is not allowed inside it`.
 
 ### Sounds: `$.sound`
 
@@ -169,9 +169,9 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 `Ping`, `Pop`, `Purr`, `Sosumi`, `Submarine`, `Tink`.
 
 - Anything else throws `$.sound: unknown sound "<x>" (use one of: ...)`. A call with no string throws
-  `$.sound needs a sound name`.
+  `$.sound needs a sound name`. Inside a render it throws `a render must be pure: $.sound is not allowed inside it`.
 - A mod may play 3 sounds in 10 seconds, apart from its messages. The rest go to the log.
-- If macOS cannot play the sound, linkC says so in the error strip and the log.
+- If macOS cannot play the sound, linkC says so in the error strip and the log, as `mod <name>: sound "<x>" ...`.
 
 ### Storage: `$.store`
 
@@ -211,7 +211,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 - A user mod's surfaces show for every project. A repo mod's show only while its project is selected.
 - linkC draws when the mod loads, after `$.ui.refresh()` and after `$.store.set`. Event handlers, data handlers,
   watch callbacks, clicks and commands do not draw by themselves: call `$.ui.refresh()`.
-- A render must be pure. `$.ui.refresh()` and `$.store.set` throw inside it.
+- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast` and `$.sound` throw inside it.
 - Ids are unique per kind, and a mod may add at most 16 surfaces of one kind.
 - A render that returns something that is not an array of elements turns the mod off.
 

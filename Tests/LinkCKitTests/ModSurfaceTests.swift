@@ -193,6 +193,36 @@ final class ModSurfaceTests: XCTestCase {
         XCTAssertEqual(status(host, "impure")?.lastError, "mod impure: a render must be pure: $.ui.refresh is not allowed inside it (index.ts:3)")
     }
 
+    func testAToastInARenderIsAnError() async throws {
+        try harness.writeMod("noisy", permissions: ["tab"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("x", "T", () => {
+            $.toast("again")
+            return []
+          })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "noisy")?.lastError, "mod noisy: a render must be pure: $.toast is not allowed inside it (index.ts:3)")
+        XCTAssertEqual(harness.said, [], "nothing was shown")
+    }
+
+    func testASoundInARenderIsAnError() async throws {
+        try harness.writeMod("loud", permissions: ["tab"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("x", "T", () => {
+            $.sound("Glass")
+            return []
+          })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(status(host, "loud")?.lastError, "mod loud: a render must be pure: $.sound is not allowed inside it (index.ts:3)")
+        XCTAssertEqual(harness.played, [], "nothing was played")
+    }
+
     // MARK: - Refresh
 
     func testRefreshDrawsAgain() async throws {

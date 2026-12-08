@@ -35,6 +35,16 @@ final class ModSoundTests: XCTestCase {
         XCTAssertEqual(harness.played, ["Glass"])
     }
 
+    func testTheHostSaysWhichModAskedForTheSound() async throws {
+        try harness.writeMod("one", index: #"export function register($: LinkC): void { $.sound("Glass") }"#)
+        try harness.writeMod("two", index: #"export function register($: LinkC): void { $.sound("Basso") }"#)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(harness.plays.map(\.sound).sorted(), ["Basso", "Glass"])
+        XCTAssertEqual(harness.plays.first { $0.sound == "Glass" }?.mod, ModID(scope: .user, name: "one"))
+        XCTAssertEqual(harness.plays.first { $0.sound == "Basso" }?.mod, ModID(scope: .user, name: "two"))
+    }
+
     func testEveryMacOSSystemSoundIsAccepted() async throws {
         XCTAssertEqual(ModSounds.names, Self.names)
         // One mod for each: a mod plays three in ten seconds.
@@ -93,6 +103,21 @@ final class ModSoundTests: XCTestCase {
         harness.advanceUptime(by: 2)
         host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.played.count, 6)
+    }
+
+    func testASoundHeldBackIsLoggedWithTheLimitsNumbers() async throws {
+        try harness.writeMod("noisy", permissions: ["events"], index: """
+        export function register($: LinkC): void {
+          $.events.on("session.started", () => { for (let i = 1; i <= 4; i++) $.sound("Ping") })
+        }
+        """)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        host.deliver(event(.sessionStarted))
+        let limit = ModToastLimiter()
+        XCTAssertEqual(harness.logged, [
+            "mod noisy: sound held back (more than \(limit.count) in \(Int(limit.window)) seconds): Ping",
+        ])
     }
 
     func testSoundsAndMessagesHaveAllowancesOfTheirOwn() async throws {

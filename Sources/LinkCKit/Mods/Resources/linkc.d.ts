@@ -280,9 +280,9 @@ interface LinkCThemeSpec {
  * permission. An uncaught throw turns the mod off and shows `mod <name>: <message> (<file>:<line>)`.
  */
 interface LinkC {
-  /** Shows a message in the hint bar, as `mod <name>: <text>`: one line, 200 characters. Three in ten seconds. */
+  /** Shows a message in the hint bar, as `mod <name>: <text>`: one line, 200 characters. Three in ten seconds. Not allowed inside a render. */
   toast(text: string, tone?: LinkCTone): void
-  /** Plays a macOS system sound. Three in ten seconds. */
+  /** Plays a macOS system sound. Three in ten seconds. Not allowed inside a render. */
   sound(name: LinkCSound): void
 
   store: {

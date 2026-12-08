@@ -175,14 +175,16 @@ final class ModCheckTests: XCTestCase {
         XCTAssertTrue(userReport.errors[0].contains(#"no such file "note.txt""#), userReport.errors[0])
     }
 
-    func testARepoModRunsWithNoTrustPromptAndLeavesNoAnswerBehind() async throws {
+    func testARepoModRunsWithNoTrustPromptAndItsAnswerGoesOnlyToTheStoreItIsGiven() async throws {
         let repo = try harness.writeMod("quiet", in: harness.repoMods(harness.projectA), permissions: ["events"], index: """
         export function register($: LinkC): void { $.events.on("session.started", () => {}) }
         """)
-        let report = await ModCheck.run(folder: repo)
+        let given = InMemoryUserDefaults()
+        let report = await ModCheck.run(folder: repo, scratchRoot: scratchRoot, trustDefaults: given)
         XCTAssertEqual(report.errors, [])
-        let saved = UserDefaults.standard.data(forKey: ModTrustStore.key).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        XCTAssertFalse(saved.contains("quiet"), "the answer went to a store of the check's own")
+        let saved = given.data(forKey: ModTrustStore.key).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        XCTAssertTrue(saved.contains("quiet"), "the answer went to the store the check was given: \(saved)")
+        XCTAssertNil(harness.defaults.data(forKey: ModTrustStore.key), "and to no other")
     }
 
     func testARelativePathIsTheCurrentFolders() async throws {
@@ -193,8 +195,8 @@ final class ModCheckTests: XCTestCase {
 
     // MARK: - It touches nothing of the user's
 
-    func testItNeverWritesToTheUsersStoreOrPosts() async throws {
-        let name = "check-isolation-\(UUID().uuidString.prefix(8).lowercased())"
+    func testEverythingItWritesIsUnderTheScratchRootItIsGiven() async throws {
+        let name = "check-isolation"
         let folder = try harness.writeMod(name, permissions: ["data", "tab"], index: """
         export function register($: LinkC): void {
           $.store.set("k", 1)
@@ -202,18 +204,26 @@ final class ModCheckTests: XCTestCase {
           $.tab.add("t", "T", () => [$.ui.Text({ text: "x" })])
         }
         """)
-        let report = await ModCheck.run(folder: folder)
+        let report = await ModCheck.run(folder: folder, scratchRoot: scratchRoot, trustDefaults: InMemoryUserDefaults())
         XCTAssertEqual(report.errors, [])
 
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let id = ModID(scope: .user, name: name)
-        let realStore = ModStore.file(in: support.appendingPathComponent("linkC/mod-store"), for: id)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: realStore.path), "wrote to the user's mod store")
-        let realPosts = ModPostLocation.applicationSupport.folder(for: id)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: realPosts.path), "made a post folder among the user's")
-        if let listed = try? String(contentsOf: ModPostLocation.applicationSupport.modsFile, encoding: .utf8) {
-            XCTAssertFalse(listed.contains(name), "told agents the user's linkC runs this mod")
+        let posts = ModPostLocation(root: scratchRoot.appendingPathComponent("mod-posts"))
+        let written = [
+            ModStore.file(in: scratchRoot.appendingPathComponent("mod-store"), for: id),
+            posts.folder(for: id),
+            posts.modsFile,
+        ]
+        for url in written {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "nothing at \(url.path)")
         }
+        XCTAssertEqual(try contents(of: scratchRoot), ["mod-posts", "mod-store"], "and nothing else, anywhere else, is its doing")
+    }
+
+    func testAScratchRootItIsGivenIsLeftForTheCallerToRemove() async throws {
+        let folder = try harness.writeMod("kept", index: "export function register($: LinkC): void {}")
+        _ = await ModCheck.run(folder: folder, scratchRoot: scratchRoot, trustDefaults: InMemoryUserDefaults())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: scratchRoot.path))
     }
 
     func testItLeavesNoScratchFolderBehind() async throws {
@@ -221,6 +231,12 @@ final class ModCheckTests: XCTestCase {
         let folder = try harness.writeMod("tidy", index: "export function register($: LinkC): void {}")
         _ = await ModCheck.run(folder: folder)
         XCTAssertEqual(scratchFolders().subtracting(before), [])
+    }
+
+    private var scratchRoot: URL { harness.root.appendingPathComponent("scratch", isDirectory: true) }
+
+    private func contents(of folder: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
     }
 
     private func scratchFolders() -> Set<String> {

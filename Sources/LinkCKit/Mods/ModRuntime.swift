@@ -814,9 +814,14 @@ final class ModRuntime {
         sinks.themesChanged()
     }
 
+    /// A call with an effect (a refresh, a store write, a message, a sound) is not allowed inside a render.
+    func requireNotRendering(call: String) throws {
+        guard !rendering else { throw ModAPIError(message: "a render must be pure: \(call) is not allowed inside it") }
+    }
+
     /// `$.ui.refresh()`, or a store write: draw the mod again, soon. Not from inside a render.
     func requestRefresh(call: String) throws {
-        guard !rendering else { throw ModAPIError(message: "a render must be pure: \(call) is not allowed inside it") }
+        try requireNotRendering(call: call)
         sinks.refresh()
     }
 
@@ -825,7 +830,7 @@ final class ModRuntime {
     }
 
     func setStoreValue(_ key: String, _ value: JSONValue) throws {
-        guard !rendering else { throw ModAPIError(message: "a render must be pure: $.store.set is not allowed inside it") }
+        try requireNotRendering(call: "$.store.set")
         try store.set(key, value)
         sinks.refresh()
     }

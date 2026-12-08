@@ -46,6 +46,17 @@ final class ModResourcesTests: XCTestCase {
         XCTAssertEqual(try ModResources.text(of: "sucrase.js", executable: link), "from the build")
     }
 
+    func testTheAppsBundleComesBeforeOneBesideTheLinkThatBundleMainTakesForItsOwn() throws {
+        let cli = try make("linkC.app/Contents/MacOS/linkc-cli")
+        _ = try make("linkC.app/Contents/Resources/linkC_LinkCKit.bundle/sucrase.js", "from the app")
+        let bin = root.appendingPathComponent("home/.local/bin", isDirectory: true)
+        _ = try make("home/.local/bin/linkC_LinkCKit.bundle/sucrase.js", "left beside the link")
+        let link = bin.appendingPathComponent("linkc")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: cli)
+        // Through the link, `Bundle.main` is the folder of the link, for its bundle and its resources.
+        XCTAssertEqual(try ModResources.text(of: "sucrase.js", executable: link, main: [bin, bin]), "from the app")
+    }
+
     func testAMissingFileSaysEveryPlaceItLookedOnce() throws {
         let cli = try make("linkC.app/Contents/MacOS/linkc-cli")
         XCTAssertThrowsError(try ModResources.text(of: "nothing-here.js", executable: cli)) { error in

@@ -97,6 +97,11 @@ enum ModResources {
         }
     }
 
+    /// Where `Bundle.main` says its resources are.
+    static var mainBundleFolders: [URL] {
+        [Bundle.main.resourceURL, Bundle.main.bundleURL].compactMap { $0 }
+    }
+
     /// The file `name` of the resource bundle SwiftPM builds for LinkCKit. In the app that bundle sits in
     /// `Contents/Resources` (`build-app.sh` puts it there). It is looked for by hand because SwiftPM's
     /// own `Bundle.module` checks only the app's root folder and the build machine's path, and
@@ -104,11 +109,10 @@ enum ModResources {
     ///
     /// `executable` is the program that is running. The command line tool is run through a link to the one in
     /// the app (`~/.local/bin/linkc`), and `Bundle.main` then takes the folder of the link for its own: the
-    /// real file is looked for as well.
-    static func text(of name: String, executable: URL? = Bundle.main.executableURL) throws -> String {
+    /// real file's folders are looked in first, and `main` (the folders `Bundle.main` names) after, so a bundle
+    /// left beside the link does not hide the app's.
+    static func text(of name: String, executable: URL? = Bundle.main.executableURL, main: [URL] = mainBundleFolders) throws -> String {
         var folders: [URL] = []
-        if let resources = Bundle.main.resourceURL { folders.append(resources) }
-        folders.append(Bundle.main.bundleURL)
         if let real = executable?.resolvingSymlinksInPath() {
             let beside = real.deletingLastPathComponent()
             // `linkC.app/Contents/MacOS/linkc-cli` has its resources in `linkC.app/Contents/Resources`; a CLI
@@ -116,6 +120,7 @@ enum ModResources {
             folders.append(beside.deletingLastPathComponent().appendingPathComponent("Resources", isDirectory: true))
             folders.append(beside)
         }
+        folders.append(contentsOf: main)
         #if DEBUG
         // A test run, or `swift run`: the bundle sits beside the build products.
         folders.append(Bundle.module.bundleURL.deletingLastPathComponent())

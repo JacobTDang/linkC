@@ -85,6 +85,7 @@ struct ModArguments {
 struct ToastCapability: ModCapability {
     func install(into api: ModAPI) {
         api.define("toast", on: api.root) { arguments in
+            try arguments.runtime.requireNotRendering(call: "$.toast")
             let text = try arguments.string(0, call: "$.toast", wants: "a text string")
             var tone = ModTone.primary
             if let value = arguments[1], !value.isNull {

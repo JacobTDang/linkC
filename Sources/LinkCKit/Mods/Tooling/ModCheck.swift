@@ -38,7 +38,15 @@ public enum ModCheck {
     }
 
     @MainActor
-    public static func run(folder given: URL) async -> Report {
+    public static func run(folder: URL) async -> Report {
+        await run(folder: folder, scratchRoot: nil, trustDefaults: ScratchDefaults())
+    }
+
+    /// `scratchRoot` is the folder the check keeps its user mods, store and posts in: a folder of its own,
+    /// removed afterwards, when nil; one the caller made, and removes, when given. `trustDefaults` is where
+    /// the host records its trust answers.
+    @MainActor
+    static func run(folder given: URL, scratchRoot: URL?, trustDefaults: UserDefaults) async -> Report {
         let folder = given.standardizedFileURL
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder) else {
@@ -48,11 +56,13 @@ public enum ModCheck {
 
         let scope = scope(of: folder)
         let candidate = ModLoader.candidate(of: folder, scope: scope)
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-mod-check-\(UUID().uuidString)", isDirectory: true)
+        let scratch = scratchRoot ?? FileManager.default.temporaryDirectory.appendingPathComponent("linkc-mod-check-\(UUID().uuidString)", isDirectory: true)
         defer {
-            do { try FileManager.default.removeItem(at: scratch) } catch CocoaError.fileNoSuchFile {
-            } catch {
-                NSLog("[linkC] mod check: could not remove %@: %@", scratch.path, error.localizedDescription)
+            if scratchRoot == nil {
+                do { try FileManager.default.removeItem(at: scratch) } catch CocoaError.fileNoSuchFile {
+                } catch {
+                    NSLog("[linkC] mod check: could not remove %@: %@", scratch.path, error.localizedDescription)
+                }
             }
         }
 
@@ -64,12 +74,12 @@ public enum ModCheck {
                 userModsDirectory: scratch.appendingPathComponent("user-mods", isDirectory: true),
                 storeDirectory: scratch.appendingPathComponent("mod-store", isDirectory: true),
                 posts: ModPostLocation(root: scratch.appendingPathComponent("mod-posts", isDirectory: true)),
-                trust: ModTrustStore(defaults: ScratchDefaults()),
+                trust: ModTrustStore(defaults: trustDefaults),
                 transformer: try .bundled(),
                 watch: { _, _, _ in NoWatch() },
                 askTrust: { _ in true },
                 toast: { toast in if toast.mod == nil, toast.tone == .error { hostErrors.append(toast.text) } },
-                playSound: { _ in })
+                playSound: { _, _ in })
         } catch {
             return .failed([(error as? ModFailure)?.message ?? "\(error)"])
         }

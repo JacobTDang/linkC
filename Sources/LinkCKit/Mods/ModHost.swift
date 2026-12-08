@@ -152,9 +152,9 @@ public final class ModHost {
         public var askTrust: @MainActor (ModTrustRequest) async -> Bool
         /// Shows a message: a mod's `$.toast`, or a failure.
         public var toast: @MainActor (ModToast) -> Void
-        /// Plays the macOS system sound with this name (one of `ModSounds.names`): a mod's `$.sound`. A sound
-        /// that cannot be played is said, not ignored.
-        public var playSound: @MainActor (String) -> Void
+        /// Plays the macOS system sound with this name (one of `ModSounds.names`) for this mod: its `$.sound`. A
+        /// sound that cannot be played is said, naming the mod, not ignored.
+        public var playSound: @MainActor (_ sound: String, _ mod: ModID) -> Void
         /// Finds the mod folders: every mod of the user's folder and of each project. Only `ModCheck` changes
         /// it, to load the one folder it was asked about.
         var discover: (_ userMods: URL, _ projects: [String]) -> [ModCandidate] = { ModLoader.discover(userMods: $0, projects: $1) }
@@ -176,7 +176,7 @@ public final class ModHost {
             },
             askTrust: @escaping @MainActor (ModTrustRequest) async -> Bool,
             toast: @escaping @MainActor (ModToast) -> Void,
-            playSound: @escaping @MainActor (String) -> Void
+            playSound: @escaping @MainActor (String, ModID) -> Void
         ) {
             self.userModsDirectory = userModsDirectory
             self.storeDirectory = storeDirectory
@@ -523,10 +523,10 @@ public final class ModHost {
     /// A sound a mod asked for, if it has not asked for too many lately. The ones held back are logged.
     private func relay(sound name: String, from id: ModID) {
         guard soundLimiter.allows(id.id, at: configuration.uptime()) else {
-            NSLog("[linkC] mod %@: sound held back (more than 3 in 10 seconds): %@", id.name, name)
+            configuration.log("mod \(id.name): sound held back (more than \(soundLimiter.count) in \(Int(soundLimiter.window)) seconds): \(name)")
             return
         }
-        configuration.playSound(name)
+        configuration.playSound(name, id)
     }
 
     // MARK: - Turning mods on and off

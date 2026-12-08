@@ -15,6 +15,17 @@ public enum ModScaffold {
     public static func create(
         name: String, repo: Bool, currentDirectory: String, userMods: URL = ModLoader.defaultUserModsDirectory
     ) throws -> URL {
+        try create(name: name, repo: repo, currentDirectory: currentDirectory, userMods: userMods, beforeFolder: {}, afterFolder: { _ in })
+    }
+
+    /// `beforeFolder` runs after the check that the folder is not there and before it is made; `afterFolder`
+    /// runs with the folder once it is made and before any file is written. Tests use them to be the
+    /// something else that makes the folder first, and the something that fails a write.
+    @discardableResult
+    static func create(
+        name: String, repo: Bool, currentDirectory: String, userMods: URL,
+        beforeFolder: () -> Void, afterFolder: (URL) -> Void
+    ) throws -> URL {
         guard ModManifest.isValidName(name) else { throw Refusal(description: ModManifest.invalidNameMessage(name)) }
         let mods: URL
         if repo {
@@ -35,13 +46,25 @@ public enum ModScaffold {
             ("linkc.d.ts", try types()),
             ("tsconfig.json", tsconfig),
         ]
+        // The folder is made on its own, without intermediates, so one that is there by now (made since the
+        // check above) fails the call, and is not removed with the half-made mod below.
+        beforeFolder()
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: mods, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        } catch CocoaError.fileWriteFileExists {
+            throw Refusal(description: "\(folder.path) already exists")
+        } catch {
+            throw Refusal(description: "could not make \(folder.path): \(error.localizedDescription)")
+        }
+        afterFolder(folder)
+        do {
             for file in files {
                 try Data(file.text.utf8).write(to: folder.appendingPathComponent(file.name), options: .withoutOverwriting)
             }
         } catch {
             // Not a half-made mod: a folder with some of its files would fail the next `mod new` and the next check.
+            // It is the folder this call made, and the only one removed.
             do { try FileManager.default.removeItem(at: folder) } catch CocoaError.fileNoSuchFile {
             } catch {
                 NSLog("[linkC] mod new: could not remove %@: %@", folder.path, error.localizedDescription)
