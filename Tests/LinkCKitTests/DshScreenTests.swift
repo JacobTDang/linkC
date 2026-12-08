@@ -16,7 +16,7 @@ final class DshScreenTests: XCTestCase {
         dsh session session-1
         pong
         · tokens 11281 in, 3 out
-        dsh> 
+        dsh>\u{20}
         """
 
     // MARK: - State
@@ -61,7 +61,7 @@ final class DshScreenTests: XCTestCase {
             The prompt row begins with "dsh> " and the working row with dsh working
               dsh working is shown while a run is live
             · tokens 3 in, 4 out
-            dsh> 
+            dsh>\u{20}
             """
         XCTAssertEqual(DshScreen.state(in: rows(quoted)), .idle)
     }
