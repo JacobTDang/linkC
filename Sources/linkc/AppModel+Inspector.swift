@@ -32,7 +32,6 @@ extension AppModel {
         let column = agentsColumn(for: session.id)
         let card = column?.cards.first { $0.id == session.id }
         return .session(facts,
-                        contextFill: contextFill(session.id),
                         cache: card?.cache(at: now)?.text,
                         usage: usageRows(now: now),
                         cap: agentLimit(for: session),

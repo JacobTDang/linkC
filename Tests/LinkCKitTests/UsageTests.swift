@@ -322,7 +322,6 @@ final class UsageTrackerTests: XCTestCase {
         // Totals include the sidechain — its tokens are real spend.
         XCTAssertEqual(s.totalTokens, (50_000 + 100) + (9_999_999 + 30) + (60_000 + 200))
         XCTAssertGreaterThan(s.cost, 0)
-        XCTAssertEqual(s.contextFill, 60_000.0 / 200_000.0, accuracy: 0.0001)
 
         // Incremental: appending another line updates on the next refresh.
         let handle = FileHandle(forWritingAtPath: path)!

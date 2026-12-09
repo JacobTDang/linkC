@@ -1,7 +1,7 @@
 import XCTest
 @testable import LinkCKit
 
-/// What the inspector shows: the selected session's status, context, tasks and repo with every agent's
+/// What the inspector shows: the selected session's status, tasks and repo with every agent's
 /// usage, or with no session, every agent's usage and the open tasks.
 final class InspectorContentTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_790_000_000)
@@ -22,11 +22,11 @@ final class InspectorContentTests: XCTestCase {
                    finishedAt: finishedMinutesAgo.map { now - $0 * 60 })
     }
 
-    private func session(_ facts: InspectorContent.SessionFacts, contextFill: Double? = nil, cache: String? = nil,
-                         usage: [UsageRow] = [], cap: AgentLimitStatus? = nil, tasks: [TaskRecord] = [],
-                         cards: [AgentCard] = [], repoProblem: String? = nil) -> InspectorContent {
-        InspectorContent.session(facts, contextFill: contextFill, cache: cache, usage: usage, cap: cap,
-                                 tasks: tasks, cards: cards, repoProblem: repoProblem, now: now)
+    private func session(_ facts: InspectorContent.SessionFacts, cache: String? = nil, usage: [UsageRow] = [],
+                         cap: AgentLimitStatus? = nil, tasks: [TaskRecord] = [], cards: [AgentCard] = [],
+                         repoProblem: String? = nil) -> InspectorContent {
+        InspectorContent.session(facts, cache: cache, usage: usage, cap: cap, tasks: tasks, cards: cards,
+                                 repoProblem: repoProblem, now: now)
     }
 
     func testTheHeaderNamesTheSessionAndWhereItRuns() throws {
@@ -98,34 +98,14 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(InspectorContent.refreshInterval(followedState: nil, visible: false), 3600)
     }
 
-    func testContextIsAMeterThatTurnsAmberPastThreeQuarters() throws {
-        let calm = try XCTUnwrap(session(facts(), contextFill: 0.2).context)
-        XCTAssertEqual(calm.percent, 20)
-        XCTAssertEqual(calm.text, "20%")
-        XCTAssertEqual(calm.label, "", "the context header already names it")
-        XCTAssertNil(calm.tone)
-        XCTAssertEqual(try XCTUnwrap(session(facts(), contextFill: 0.8).context).tone, .working)
-        XCTAssertNil(session(facts()).context, "no context reported, no section")
-    }
-
-    func testContextIsClampedToTheMeter() throws {
-        let over = try XCTUnwrap(session(facts(), contextFill: 1.3).context)
-        XCTAssertEqual(over.percent, 100)
-        XCTAssertEqual(over.text, "100%")
-        XCTAssertEqual(over.tone, .working)
-        let under = try XCTUnwrap(session(facts(), contextFill: -0.2).context)
-        XCTAssertEqual(under.percent, 0)
-        XCTAssertEqual(under.text, "0%")
-        XCTAssertNil(under.tone)
-    }
-
-    func testANonFiniteContextFillGivesNoSection() {
-        XCTAssertNil(session(facts(), contextFill: .nan).context)
-        XCTAssertNil(session(facts(), contextFill: .infinity).context)
-    }
-
     func testTheCacheClockIsCarriedThrough() {
         XCTAssertEqual(session(facts(), cache: "◷ 3m").cache, "◷ 3m")
+        XCTAssertNil(session(facts()).cache, "no cache time, no clock")
+    }
+
+    /// The overview follows no session, so it has no cache clock.
+    func testTheOverviewHasNoCacheClock() {
+        XCTAssertNil(InspectorContent.overview(usage: [], tasks: [], now: now).cache)
     }
 
     /// The meter lines `rows` make in the overview, which the session's usage must match line for line.
@@ -314,7 +294,6 @@ final class InspectorContentTests: XCTestCase {
             .init(task: task("b", state: .done), project: "linkC"),
         ], now: now)
         XCTAssertNil(content.header)
-        XCTAssertNil(content.context)
         XCTAssertEqual(content.usageTitle, "usage")
         XCTAssertEqual(content.usage.map(\.label), ["claude 5h"])
         XCTAssertEqual(content.usage.map(\.percent), [5])

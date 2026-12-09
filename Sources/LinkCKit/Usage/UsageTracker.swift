@@ -14,8 +14,6 @@ public final class UsageTracker {
         /// Approximate dollars; excludes messages from models missing in the pricing table.
         public let cost: Double
         public let hasUnpricedTokens: Bool
-        /// 0…1 against the model's window (200k, or 1M for "[1m]" models), for the context meter.
-        public let contextFill: Double
     }
 
     private let sessionReader = TranscriptTailReader()
@@ -276,7 +274,6 @@ public final class UsageTracker {
 
     private struct Accumulator: Equatable {
         var contextTokens = 0
-        var contextModel = ""
         var totalTokens = 0
         var cost = 0.0
         var hasUnpricedTokens = false
@@ -290,18 +287,15 @@ public final class UsageTracker {
             }
             if !usage.isSidechain {
                 contextTokens = usage.contextTokens
-                contextModel = usage.model
             }
         }
 
         var snapshot: SessionUsage {
-            let windowSize = contextModel.contains("[1m]") ? 1_000_000.0 : 200_000.0
-            return SessionUsage(
+            SessionUsage(
                 contextTokens: contextTokens,
                 totalTokens: totalTokens,
                 cost: cost,
-                hasUnpricedTokens: hasUnpricedTokens,
-                contextFill: min(1, Double(contextTokens) / windowSize)
+                hasUnpricedTokens: hasUnpricedTokens
             )
         }
     }
