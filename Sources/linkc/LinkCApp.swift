@@ -1376,11 +1376,6 @@ final class AppModel {
                     let executable = AgentDescriptor.resolveExecutable(for: .agy)
                     return await Self.onDispatchThread { AgyUsageReader(executable: executable).read() }
                 }
-            case .openCodeUsage:
-                refreshUsage(of: .opencode) {
-                    let executable = AgentDescriptor.resolveExecutable(for: .opencode)
-                    return await Self.onDispatchThread { OpenCodeUsageReader(executable: executable).read() }
-                }
             case .dshUsage:
                 refreshUsage(of: .dsh) {
                     await OpenRouterUsageReader(

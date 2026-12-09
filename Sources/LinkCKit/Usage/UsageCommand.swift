@@ -7,7 +7,7 @@ public typealias UsageCommandRunner = @Sendable (
 ) throws -> ProcessResult
 
 /// Reads an agent's usage from its own CLI: runs it once, and turns everything that can go wrong into a
-/// failed reading that says why. Shared by the readers that ask a CLI (agy, OpenCode).
+/// failed reading that says why. Shared by the readers that ask a CLI.
 public enum UsageCommand {
     /// A usage command costs no model tokens and answers at once; a stalled one is a failed read.
     static let timeout: TimeInterval = 10
