@@ -26,7 +26,7 @@ struct InspectorView: View {
                 if !content.usage.isEmpty {
                     TUISectionHeader(title: content.usageTitle)
                     // By position: a meter's id is its label, and two meters can share one.
-                    ForEach(Array(content.usage.enumerated()), id: \.offset) { MeterLine(meter: $0.element) }
+                    ForEach(Array(content.usage.enumerated()), id: \.offset) { MeterLine(meter: $0.element, cells: 5, textAtRightEdge: true) }
                 }
                 if !content.tasks.isEmpty {
                     TUISectionHeader(title: content.tasksTitle)
@@ -92,23 +92,35 @@ private struct HeaderBlock: View {
 /// A label, its meter and its words. A stale reading dims.
 private struct MeterLine: View {
     let meter: InspectorMeter
+    /// The meter's width in cells. The usage block's labels are wider than the context's, so its meters are
+    /// shorter, to keep every line on one row of the inspector.
+    var cells = 8
+    /// Usage lines end their text in one right-hand column, so a line with no meter lines up with the rest.
+    /// The context line keeps its figure beside its meter.
+    var textAtRightEdge = false
 
     var body: some View {
         HStack(spacing: 0) {
             if !meter.label.isEmpty {
-                // A column wide enough for "context" with a cell to spare; a longer label keeps one.
+                // A column wide enough for "context" with a cell to spare; a longer label keeps one. It never
+                // wraps: the text on the right gives way first.
                 Text(meter.label.padding(toLength: max(8, meter.label.count + 1), withPad: " ", startingAt: 0))
                     .foregroundStyle(Theme.textSecondary)
+                    .fixedSize()
             }
             if let percent = meter.percent {
-                TUIMeter(percent: percent, fill: meter.tone == .working ? Theme.working : Theme.ui)
+                TUIMeter(percent: percent, cells: cells, fill: meter.tone == .working ? Theme.working : Theme.ui)
+            }
+            if textAtRightEdge {
+                Spacer(minLength: 1)
+            } else if meter.percent != nil {
                 Text(" ")
             }
             Text(meter.text)
                 .foregroundStyle(meter.tone.map(Theme.tone) ?? Theme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-            Spacer(minLength: 0)
+            if !textAtRightEdge { Spacer(minLength: 0) }
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 1)
