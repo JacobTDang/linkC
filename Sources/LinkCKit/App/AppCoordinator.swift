@@ -227,6 +227,10 @@ public final class AppCoordinator {
     /// never moved to another agent, so it carries on with its worker once the limit ends. The worker
     /// is told to when its session recovers; the entry is dropped then, or with the session.
     var limitHeldModelTasks: [String: String] = [:]
+    /// The sessions linkC left in `.error` because their agent hit a usage limit. The reaper closes one of
+    /// these that holds no open task, which an `.error` session otherwise never is. An entry is dropped when
+    /// the session leaves `.error`, or with the session.
+    var limitedWorkers: Set<String> = []
     /// Recent-output signature captured the moment a limit was last recorded for a session, keyed
     /// by session id. A later detection whose recent output hashes the same is the identical old
     /// banner still sitting in the scrollback after a cooldown expired and `sampleAgentStates`
@@ -1147,6 +1151,7 @@ public final class AppCoordinator {
         limitScans.removeValue(forKey: sessionId)
         limitHolds.removeValue(forKey: sessionId)
         limitHeldModelTasks.removeValue(forKey: sessionId)
+        limitedWorkers.remove(sessionId)
         openCodeIdSearches.removeValue(forKey: sessionId)?.lookup?.cancel()
         adoptedStatusWaiting.removeValue(forKey: sessionId)
     }
@@ -1906,6 +1911,8 @@ public final class AppCoordinator {
                 } catch {
                     NSLog("[linkC relay] sampleAgentStates: %@ cooldown check — %@", session.agentKind.displayName, String(describing: error))
                 }
+            } else {
+                limitedWorkers.remove(session.id)
             }
             resumeModelTaskAfterLimit(of: session.id)
 

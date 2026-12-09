@@ -16,9 +16,11 @@ public enum WorkerReaper {
     private static let idleStates: Set<SessionState> = [.ready, .finished, .waitingIdle]
 
     /// Idle: in an idle state with no subagents running. A worker whose own turn ended while its
-    /// subagents still run is at work.
-    private static func isIdle(_ session: Session, subagents: Int) -> Bool {
-        idleStates.contains(session.state) && !SessionWork.of(state: session.state, subagents: subagents).isAtWork
+    /// subagents still run is at work. A `limited` worker (linkC stopped it at its agent's usage limit)
+    /// is idle in `.error` too: it sits at the limit banner, not at work.
+    private static func isIdle(_ session: Session, subagents: Int, limited: Bool = false) -> Bool {
+        if limited, session.state == .error { return true }
+        return idleStates.contains(session.state) && !SessionWork.of(state: session.state, subagents: subagents).isAtWork
     }
 
     /// `tasks` is every task in the workspace. An open task holds the session it is assigned to
@@ -35,9 +37,14 @@ public enum WorkerReaper {
     /// `subagents` is how many a session runs now, and `subagentsEndedAt` when each session's last one
     /// ended. A worker usually resumes its own turn right after its subagents finish, so its idle time
     /// counts from that moment, however long it sat before: both graces start over at the drop.
+    ///
+    /// `limited` is the sessions linkC left in `.error` at a usage limit. Once the task such a worker held
+    /// has moved to another agent or been cancelled, nothing is left for it to do, and it closes on the
+    /// same graces as any idle worker instead of sitting open until the limit ends. A task still open with
+    /// it (one that names a model is never moved) keeps it, as it keeps any worker.
     public static func closable(
         sessions: [Session], tasks: [TaskRecord], lastTypedAt: [String: Date], subagents: (Session) -> Int,
-        subagentsEndedAt: [String: Date], now: Date
+        subagentsEndedAt: [String: Date], limited: Set<String> = [], now: Date
     ) -> [String] {
         let open = tasks.filter { $0.state.isOpen }
         let holders = Set(open.compactMap(\.assigneeSessionId)).union(open.compactMap(\.fromSessionId))
@@ -46,7 +53,7 @@ public enum WorkerReaper {
         return sessions
             .filter { session in
                 guard session.isWorker, !holders.contains(session.id),
-                      isIdle(session, subagents: subagents(session)) else { return false }
+                      isIdle(session, subagents: subagents(session), limited: limited.contains(session.id)) else { return false }
                 let typed = lastTypedAt[session.id]
                 let dropped = subagentsEndedAt[session.id] ?? .distantPast
                 let idleSince = max(session.stateChangedAt, typed ?? .distantPast, dropped)

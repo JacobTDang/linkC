@@ -1703,6 +1703,158 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(notice.prompt.contains("reached usage limit"))
     }
 
+    /// A notice is never typed, so an orchestrator that does not poll its inbox never learned its task had
+    /// left a limited worker. The delegator is also told in a line linkC types, as it is told of an outcome:
+    /// which agent hit its limit, and which task carries the work on.
+    @MainActor
+    func testARerouteTellsItsDelegatorInALineLinkCTypes() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        let source = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Build the streaming proxy", files: [])
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+        try inbox.markTaskStarted(taskId: original.id)
+        coordinator.terminals.sendInput(sessionId: source.id, text: "Rate limit reached. Please try again later.\n")
+        let shown = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(shown)
+
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
+        let line = try XCTUnwrap(inbox.load().messages.first { $0.kind == .completion && $0.taskId == original.id })
+        XCTAssertEqual(line.toAgent, .cursor)
+        XCTAssertTrue(line.prompt.hasPrefix("[linkC task \(original.shortId)]"), line.prompt)
+        XCTAssertTrue(line.prompt.contains("usage limit"), line.prompt)
+        XCTAssertTrue(line.prompt.contains(copy.shortId), "it names the task that carries the work on: \(line.prompt)")
+        XCTAssertTrue(line.prompt.contains(copy.toAgent.displayName), line.prompt)
+    }
+
+    /// The line reaches the delegator's own terminal even though the task it is about is already cancelled.
+    @MainActor
+    func testTheLineAboutAReroutedTaskIsTypedIntoItsDelegatorsTerminal() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        let delegator = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: delegator.id, to: Self.turnOver)
+        let source = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let original = try inbox.createTask(from: .codex, to: .claude, fromSessionId: delegator.id,
+                                            prompt: "Build the streaming proxy", files: [])
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+        try inbox.markTaskStarted(taskId: original.id)
+        coordinator.terminals.sendInput(sessionId: source.id, text: "Rate limit reached. Please try again later.\n")
+        let shown = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(shown)
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        coordinator.dispatchMessages(workspacePath: ws, inboxStore: inbox)
+
+        let typed = try await waitUntil {
+            coordinator.terminals.session(id: delegator.id)?.recentOutput(lines: 30)
+                .contains("[linkC task \(original.shortId)] stopped: \(AgentKind.claude.displayName) reached its usage limit") ?? false
+        }
+        XCTAssertTrue(typed, coordinator.terminals.session(id: delegator.id)?.recentOutput(lines: 30) ?? "")
+    }
+
+    /// A task that finished under the limit is not announced as stopped.
+    @MainActor
+    func testALimitMatchOnAFinishedTaskSendsNoLineToItsDelegator() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        let source = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let finished = try inbox.createTask(from: .cursor, to: .claude, prompt: "Already done", files: [])
+        try inbox.markTaskDelivered(taskId: finished.id, sessionId: source.id)
+        try inbox.markTaskStarted(taskId: finished.id)
+        try inbox.cancelTask(taskId: finished.id, reason: "done elsewhere")
+        coordinator.terminals.sendInput(sessionId: source.id, text: "Rate limit reached. Please try again later.\n")
+        let shown = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(shown)
+
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        XCTAssertFalse(try inbox.load().messages.contains { $0.kind == .completion && $0.taskId == finished.id })
+    }
+
+    /// The worker a limit stopped has nothing left to do once its task has moved to another agent, and it
+    /// would otherwise sit at its banner, open, until the limit ends. It goes after the completion grace.
+    @MainActor
+    func testAWorkerWhoseTaskMovedOffAUsageLimitIsClosedAfterTheGrace() async throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = ControllableClock()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+
+        let source = try coordinator.newSession(cwd: ws, agent: .claude, asWorker: true)
+        // The session on screen is never closed, so the user is looking at a shell, not at the worker.
+        _ = try coordinator.newSession(cwd: ws, agent: .shell)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Build the streaming proxy", files: [])
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+        try inbox.markTaskStarted(taskId: original.id)
+        coordinator.terminals.sendInput(sessionId: source.id, text: "Rate limit reached. Please try again later.\n")
+        let shown = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(shown)
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+        XCTAssertEqual(coordinator.store.session(id: source.id)?.state, .error)
+
+        clock.set(Date().addingTimeInterval(30))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: source.id), "inside the completion grace")
+
+        clock.set(Date().addingTimeInterval(90))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNil(coordinator.store.session(id: source.id), "its task moved on, so nothing keeps it open")
+    }
+
+    /// A session the user opened is never closed for hitting a limit.
+    @MainActor
+    func testASessionTheUserOwnsIsNotClosedForHittingAUsageLimit() async throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = ControllableClock()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+
+        let mine = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: mine.id, to: Self.turnOver)
+        coordinator.terminals.sendInput(sessionId: mine.id, text: "Rate limit reached. Please try again later.\n")
+        let shown = try await waitUntil {
+            coordinator.terminals.session(id: mine.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(shown)
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: mine.id))
+
+        clock.set(Date().addingTimeInterval(3600))
+        coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
+        XCTAssertNotNil(coordinator.store.session(id: mine.id))
+    }
+
     /// The memo a reroute writes holds what the sender gave the task, beside the goal, so the next agent reads
     /// the context and output format whichever way it learns of the work.
     @MainActor

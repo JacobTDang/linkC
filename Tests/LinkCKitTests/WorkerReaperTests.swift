@@ -31,12 +31,62 @@ final class WorkerReaperTests: XCTestCase {
     /// subagent ended, in seconds before `now`.
     private func closable(
         _ sessions: [Session], tasks: [TaskRecord] = [], typed: [String: TimeInterval] = [:],
-        subagents: [String: Int] = [:], subagentsEnded: [String: TimeInterval] = [:]
+        subagents: [String: Int] = [:], subagentsEnded: [String: TimeInterval] = [:],
+        limited: Set<String> = []
     ) -> [String] {
         WorkerReaper.closable(
             sessions: sessions, tasks: tasks, lastTypedAt: typed.mapValues { now.addingTimeInterval(-$0) },
             subagents: { subagents[$0.id] ?? 0 },
-            subagentsEndedAt: subagentsEnded.mapValues { now.addingTimeInterval(-$0) }, now: now)
+            subagentsEndedAt: subagentsEnded.mapValues { now.addingTimeInterval(-$0) }, limited: limited, now: now)
+    }
+
+    // MARK: - A worker a usage limit stopped
+
+    /// linkC leaves a worker in `.error` when its agent hits a usage limit. Once the task it held has
+    /// ended (moved to another agent, or cancelled) nothing is left for it to do, so it closes like an
+    /// idle worker; it would otherwise sit at the limit banner until the limit ends.
+    func testALimitedWorkerWhoseTaskEndedIsClosedAfterTheCompletionGrace() {
+        let tasks = [task(.cancelled, assignee: "W", endedAgo: 61)]
+        XCTAssertEqual(closable([session("W", .error, idleFor: 2)], tasks: tasks, limited: ["W"]), ["W"])
+    }
+
+    func testALimitedWorkerKeepsTheCompletionGrace() {
+        let tasks = [task(.cancelled, assignee: "W", endedAgo: 30)]
+        XCTAssertEqual(closable([session("W", .error, idleFor: 0.5)], tasks: tasks, limited: ["W"]), [])
+    }
+
+    /// With no task at all it waits out the same ten-minute backstop as any idle worker.
+    func testALimitedWorkerWithNoTaskIsClosedAfterTheIdleBackstop() {
+        XCTAssertEqual(closable([session("W", .error, idleFor: 9)], limited: ["W"]), [])
+        XCTAssertEqual(closable([session("W", .error, idleFor: 10)], limited: ["W"]), ["W"])
+    }
+
+    /// A task that stays with its limited worker (it names a model, so it is never moved) is open work:
+    /// the worker carries on when the limit ends.
+    func testALimitedWorkerStillHoldingAnOpenTaskIsKept() {
+        let tasks = [task(.started, assignee: "W")]
+        XCTAssertEqual(closable([session("W", .error, idleFor: 60)], tasks: tasks, limited: ["W"]), [])
+    }
+
+    /// A worker that delegated a task is waiting for its report, limit or not.
+    func testALimitedWorkerWaitingOnATaskItDelegatedIsKept() {
+        let tasks = [task(.started, assignee: "X", from: "W")]
+        XCTAssertEqual(closable([session("W", .error, idleFor: 60)], tasks: tasks, limited: ["W"]), [])
+    }
+
+    /// Only a session linkC itself stopped for a limit counts: an error from anything else is not idle.
+    func testAWorkerInErrorThatNoLimitStoppedIsKept() {
+        let tasks = [task(.cancelled, assignee: "W", endedAgo: 600)]
+        XCTAssertEqual(closable([session("W", .error, idleFor: 60)], tasks: tasks, limited: []), [])
+    }
+
+    func testASessionTheUserOwnsIsKeptEvenAtALimit() {
+        XCTAssertEqual(closable([session("W", .error, idleFor: 60, worker: false)], limited: ["W"]), [])
+    }
+
+    /// The mark is the limit's, not the state's: a worker that carries on working is not closed.
+    func testALimitedWorkerThatIsWorkingAgainIsKept() {
+        XCTAssertEqual(closable([session("W", .working, idleFor: 60)], limited: ["W"]), [])
     }
 
     // MARK: - The idle backstop

@@ -33,15 +33,18 @@ extension AppCoordinator {
             subagents: { [usageTracker, at] in usageTracker?.runningSubagents($0.id, now: at) ?? 0 },
             subagentsEndedAt: Dictionary(uniqueKeysWithValues: workers.compactMap { worker in
                 usageTracker?.subagentsEndedAt(worker.id, now: at).map { (worker.id, $0) }
-            }), now: at)
+            }), limited: limitedWorkers, now: at)
         for id in closable {
             // Only typing into a worker clears `isWorker`, so a worker the user opens or watches
             // stays a worker; the reaper still never closes the one on screen.
             guard id != terminals.selectedId else { continue }
             NSLog("[linkC relay] closing finished worker %@ in %@", id, workspacePath)
             let agent = store.session(id: id)?.agentKind
+            let stoppedAtLimit = limitedWorkers.contains(id)
             stopSession(id)
-            postWorkerClosed(agent, in: norm, because: "It sat idle after its work ended.")
+            postWorkerClosed(agent, in: norm, because: stoppedAtLimit
+                ? "Its agent hit a usage limit, and its task is no longer with it."
+                : "It sat idle after its work ended.")
         }
         return false
     }

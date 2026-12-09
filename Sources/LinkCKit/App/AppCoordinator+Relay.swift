@@ -1638,7 +1638,7 @@ extension AppCoordinator {
         if let currentTask, let model = currentTask.model {
             tellDelegatorModelTaskStays(currentTask, model: model, of: session, inboxStore: inboxStore)
             limitHeldModelTasks[session.id] = currentTask.id
-            store.updateState(id: session.id, to: .error)
+            stopAtLimit(session)
             return true
         }
 
@@ -1747,7 +1747,7 @@ extension AppCoordinator {
                     modelRefusal.reason,
                     notice: "\(session.agentKind.displayName) reached its usage limit, and task \(currentTask.shortId) stays with it: \(modelRefusal.agent.displayName) can't take it — \(modelRefusal.reason)",
                     from: session.agentKind, to: currentTask.fromAgent, taskId: currentTask.id, inboxStore: inboxStore)
-                store.updateState(id: session.id, to: .error)
+                stopAtLimit(session)
                 return true
             }
             if let currentTask, let tier = currentTask.tier {
@@ -1760,11 +1760,11 @@ extension AppCoordinator {
                 // forever. The session's own rate limit may still clear on its own.
                 NSLog("[linkC relay] checkLimitsAndReroute: task %@ tier %@ has no capable peer to reroute to — leaving in place",
                       currentTask.shortId, tier.label)
-                store.updateState(id: session.id, to: .error)
+                stopAtLimit(session)
                 return true
             }
             tellDelegator()
-            store.updateState(id: session.id, to: .error)
+            stopAtLimit(session)
             notifications.post(
                 title: "linkC: Swarm Rate Limited",
                 body: "All candidate agents in \(URL(fileURLWithPath: norm).lastPathComponent) are rate limited or the task has exhausted its reroute hops. Pausing auto-delegation.",
@@ -1805,16 +1805,21 @@ extension AppCoordinator {
             // re-dispatched or announced. A verified copy keeps its verification and the gate it
             // passed, and is not gated again: HEAD has moved and the tree may hold partial work.
             var copyId: String?
+            var cancelled = false
             do {
                 try inboxStore.cancelTask(
                     taskId: currentTask.id, reason: "rerouted to \(target.displayName) after limit — \(evidence)"
                 )
+                cancelled = true
                 NSLog("[linkC relay] checkLimitsAndReroute: task %@ cancelled, rerouted to %@ (hop %d) — limit rule '%@' matched; %@",
                       currentTask.shortId, target.displayName, hop + 1, match.matchedPattern, evidence)
                 tellDelegator()
                 copyId = try createRerouteCopy(of: currentTask, to: target, hop: hop + 1, in: inboxStore)
             } catch {
                 NSLog("[linkC relay] checkLimitsAndReroute: task %@ cancel/hop %d copy — %@", currentTask.shortId, hop + 1, String(describing: error))
+            }
+            if cancelled, currentTask.fromAgent != session.agentKind {
+                tellDelegatorOfReroute(of: currentTask, from: session, to: target, copyId: copyId, limit: match, inboxStore: inboxStore)
             }
             // This project's inbox lock is released: the sending project's pointer follows the copy, so
             // its answer still finds the session that asked. Never both locks at once.
@@ -1831,7 +1836,7 @@ extension AppCoordinator {
                   session.agentKind.displayName, match.matchedPattern)
         }
 
-        store.updateState(id: session.id, to: .error)
+        stopAtLimit(session)
         processPendingMessages(workspacePath: norm)
         return true
     }
@@ -1951,6 +1956,36 @@ extension AppCoordinator {
             }
         } catch {
             NSLog("[linkC relay] checkLimitsAndReroute: record limit — %@", String(describing: error))
+        }
+    }
+
+    /// Leaves `session` in `.error` for the usage limit it hit, and remembers the limit put it there: the
+    /// reaper closes such a worker once it holds no open task, as `.error` is otherwise never idle.
+    fileprivate func stopAtLimit(_ session: Session) {
+        limitedWorkers.insert(session.id)
+        store.updateState(id: session.id, to: .error)
+    }
+
+    /// Tells the delegator of `task`, in a line linkC types, that its worker hit a usage limit and where the
+    /// work went. The notice `checkLimitsAndReroute` also sends is shown in the inbox and never typed, so an
+    /// orchestrator that does not read its inbox would wait on a task that had left. `copyId` is nil when
+    /// the task was cancelled but no copy could be made, which the line says, so the delegator sends it again.
+    private func tellDelegatorOfReroute(
+        of task: TaskRecord, from session: Session, to target: AgentKind, copyId: String?, limit: LimitMatch,
+        inboxStore: InboxStore
+    ) {
+        let worker = session.agentKind.displayName
+        var body = "stopped: \(worker) reached its usage limit ('\(limit.matchedPattern)')."
+        if let copyId {
+            body += " linkC moved the work to \(target.displayName) as task \(copyId.prefix(8)); its result comes back to you as usual, so there is nothing to do."
+        } else {
+            body += " linkC could not move it to another agent, so nothing is running it: delegate it again."
+        }
+        if session.isWorker { body += " The \(worker) worker closes by itself." }
+        do {
+            try inboxStore.tellDelegator(taskId: task.id, body: body, timeout: Self.relayLockTimeout)
+        } catch {
+            NSLog("[linkC relay] checkLimitsAndReroute: task %@ line to its delegator — %@", task.shortId, String(describing: error))
         }
     }
 

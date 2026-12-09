@@ -385,6 +385,31 @@ final class AppCoordinatorWatchdogTests: XCTestCase {
         XCTAssertEqual(sink.deliveries.filter { $0.body.contains("an error or a usage limit") }.count, 1)
     }
 
+    /// A worker linkC stopped at a usage limit is closed once its task is cancelled, so a delegator that
+    /// moves the work to another agent is told to cancel the old task rather than leave the worker open.
+    /// A worker in `.error` for any other reason is not closed that way, and is not told it would be.
+    @MainActor
+    func testTheLineForALimitedWorkersTaskSaysCancellingClosesTheWorker() async throws {
+        let ws = tempDir.path
+        let coordinator = makeCoordinator(sink: RecordingSink(), now: { ControllableClock().now() })
+        defer { coordinator.shutdown() }
+        let inbox = InboxStore(workspaceRoot: ws)
+
+        func stuckLine(limited: Bool) throws -> String {
+            let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true)
+            let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Refactor, limited: \(limited)", files: [])
+            try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+            try inbox.markTaskStarted(taskId: task.id)
+            coordinator.store.updateState(id: worker.id, to: .error)
+            if limited { coordinator.limitedWorkers.insert(worker.id) }
+            coordinator.processPendingMessages(workspacePath: ws)
+            return try XCTUnwrap(inbox.load().messages.first { $0.prompt.contains(task.shortId) }).prompt
+        }
+
+        XCTAssertTrue(try stuckLine(limited: true).contains("linkC then closes its worker"))
+        XCTAssertFalse(try stuckLine(limited: false).contains("closes its worker"))
+    }
+
     @MainActor
     func testAnUndeliverableNoticeSpawnsNothingAndWarnsTheUserOnce() async throws {
         let ws = tempDir.path
