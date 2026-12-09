@@ -8,10 +8,6 @@ import Foundation
 /// The count is `steps`: one step is one model request, and a prompt that calls tools sends several.
 /// `prompts` counts only what the user typed.
 public struct OpenCodeUsageReader: Sendable {
-    /// The day's requests the meter measures against. OpenCode's free models publish no cap; the owner chose
-    /// to read them against 1000 a day, the same as OpenRouter's free tier.
-    public static let assumedDailyRequests = 1000
-
     private let executable: String?
     private let run: UsageCommandRunner
 
@@ -54,10 +50,7 @@ public struct OpenCodeUsageReader: Sendable {
         ) else { throw LinkCError.parse("the next local midnight after \(now) could not be worked out") }
         return AgentUsage(
             agent: .opencode,
-            windows: [UsageWindow(label: "day", usedPercent: Double(steps) / Double(Self.assumedDailyRequests) * 100,
-                                  tokens: nil, resetsAt: midnight, requests: steps,
-                                  requestLimit: Self.assumedDailyRequests)],
-            planType: "\(Self.assumedDailyRequests) requests/day, assumed: OpenCode publishes no quota",
-            observedAt: now, unavailableReason: nil)
+            windows: [UsageWindow(label: "today", usedPercent: nil, tokens: nil, resetsAt: midnight, requests: steps)],
+            planType: "OpenCode publishes no quota", observedAt: now, unavailableReason: nil)
     }
 }

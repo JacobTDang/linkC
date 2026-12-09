@@ -265,12 +265,12 @@ final class CLIUsageReaderTests: XCTestCase {
         XCTAssertNil(usage.unavailableReason)
         XCTAssertEqual(usage.agent, .opencode)
         XCTAssertEqual(usage.observedAt, now)
-        XCTAssertEqual(usage.planType, "1000 requests/day, assumed: OpenCode publishes no quota")
+        XCTAssertEqual(usage.planType, "OpenCode publishes no quota")
         XCTAssertEqual(usage.windows.count, 1)
-        XCTAssertEqual(usage.windows.first?.label, "day")
+        XCTAssertEqual(usage.windows.first?.label, "today")
         XCTAssertEqual(usage.windows.first?.requests, 4, "steps, not prompts: one prompt can send several requests")
-        XCTAssertEqual(usage.windows.first?.requestLimit, 1000)
-        XCTAssertEqual(try XCTUnwrap(usage.windows.first?.usedPercent), 0.4, accuracy: 1e-9, "4 of 1000")
+        XCTAssertNil(usage.windows.first?.usedPercent)
+        XCTAssertNil(usage.windows.first?.requestLimit)
     }
 
     func testOpenCodeIsRunAsStatsForTodayWithoutSelfUpdating() throws {
