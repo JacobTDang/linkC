@@ -43,3 +43,10 @@ extension AppCoordinator {
         await liveDetails.settle()
     }
 }
+
+extension AppCoordinator {
+    /// How full Claude says the session's context is, 0–100, from its status line; nil when it has not said.
+    public func reportedContextPercent(_ sessionId: String) -> Int? {
+        sessionStatuses.status(for: sessionId)?.contextPercent
+    }
+}

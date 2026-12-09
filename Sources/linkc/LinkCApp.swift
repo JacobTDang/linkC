@@ -1337,7 +1337,7 @@ final class AppModel {
 
     /// 0…1 context fill for the inspector's context meter; nil until the session's transcript has data.
     func contextFill(_ id: String) -> Double? {
-        ContextFill.resolve(reportedPercent: coordinator?.sessionStatuses.status(for: id)?.contextPercent,
+        ContextFill.resolve(reportedPercent: coordinator?.reportedContextPercent(id),
                             estimated: usage.sessionUsage(id)?.contextFill)
     }
 
