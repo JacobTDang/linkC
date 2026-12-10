@@ -312,7 +312,10 @@ The task is recorded in the folder you run the command from, so an agent hands w
 folder it started in: that is the folder its `linkc_get_task` reads.
 
 When an agent hits its usage limit, its current task moves to another available agent — never
-back to the one that gave it — and the limited agent rests until it actually recovers. linkC
+back to the one that gave it — and the limited agent rests until it actually recovers. The agent that
+gave the task is told in a line linkC types into its terminal, naming the agent that took the work on,
+and the limited worker closes by itself once it holds no task, so it does not sit open at its limit
+banner. A task that names a model is never moved: it stays with its worker until the limit ends. linkC
 prefers real evidence over a guess: an already-known reset time from the agent's own usage
 window, or a time the limit message itself states ("try again at 3:05 PM", "in 2h 10m"), and
 only falls back to a fixed cooldown when neither is available. Separately, linkC watches for a

@@ -16,9 +16,11 @@ public enum WorkerReaper {
     private static let idleStates: Set<SessionState> = [.ready, .finished, .waitingIdle]
 
     /// Idle: in an idle state with no subagents running. A worker whose own turn ended while its
-    /// subagents still run is at work.
-    private static func isIdle(_ session: Session, subagents: Int) -> Bool {
-        idleStates.contains(session.state) && !SessionWork.of(state: session.state, subagents: subagents).isAtWork
+    /// subagents still run is at work. A `limited` worker (linkC stopped it at its agent's usage limit)
+    /// is idle in `.error` too: it sits at the limit banner, not at work.
+    private static func isIdle(_ session: Session, subagents: Int, limited: Bool = false) -> Bool {
+        if limited, session.state == .error { return true }
+        return idleStates.contains(session.state) && !SessionWork.of(state: session.state, subagents: subagents).isAtWork
     }
 
     /// `tasks` is every task in the workspace. An open task holds the session it is assigned to
@@ -35,18 +37,25 @@ public enum WorkerReaper {
     /// `subagents` is how many a session runs now, and `subagentsEndedAt` when each session's last one
     /// ended. A worker usually resumes its own turn right after its subagents finish, so its idle time
     /// counts from that moment, however long it sat before: both graces start over at the drop.
+    ///
+    /// `limited` is the sessions linkC left in `.error` at a usage limit. Once the task such a worker held
+    /// has moved to another agent or been cancelled, nothing is left for it to do, and it closes on the
+    /// same graces as any idle worker instead of sitting open until the limit ends. A task still open with
+    /// it (one that names a model is never moved) keeps it, as it keeps any worker.
     public static func closable(
         sessions: [Session], tasks: [TaskRecord], lastTypedAt: [String: Date], subagents: (Session) -> Int,
-        subagentsEndedAt: [String: Date], now: Date
+        subagentsEndedAt: [String: Date], limited: Set<String> = [], now: Date
     ) -> [String] {
         let open = tasks.filter { $0.state.isOpen }
+        // A limited worker cannot take a task queued for it until the limit ends, so that task holds it too.
         let holders = Set(open.compactMap(\.assigneeSessionId)).union(open.compactMap(\.fromSessionId))
+            .union(open.compactMap(\.targetSessionId).filter(limited.contains))
         let unassigned = open.filter { $0.assigneeSessionId == nil }
         let lastEnded = latestEnds(in: tasks)
         return sessions
             .filter { session in
                 guard session.isWorker, !holders.contains(session.id),
-                      isIdle(session, subagents: subagents(session)) else { return false }
+                      isIdle(session, subagents: subagents(session), limited: limited.contains(session.id)) else { return false }
                 let typed = lastTypedAt[session.id]
                 let dropped = subagentsEndedAt[session.id] ?? .distantPast
                 let idleSince = max(session.stateChangedAt, typed ?? .distantPast, dropped)
@@ -75,10 +84,11 @@ public enum WorkerReaper {
     /// `lastTypedAt` is when linkC last typed into it. The delegator is answered at once, so a
     /// worker that is busy, or that may be acting on what linkC typed in, is refused; the worker's
     /// own request is made mid-turn by definition, so it waits for the turn to settle. `subagents`
-    /// is how many the session runs now.
+    /// is how many the session runs now. `limited` says linkC stopped it at its agent's usage limit,
+    /// where it is not busy.
     public static func decision(
         for request: CloseRequest, task: TaskRecord, among tasks: [TaskRecord],
-        session: Session?, onScreen: Bool, lastTypedAt: Date?, subagents: Int
+        session: Session?, onScreen: Bool, lastTypedAt: Date?, subagents: Int, limited: Bool = false
     ) -> CloseDecision {
         if task.assigneeSessionId != nil, session == nil { return .alreadyClosed }
         if let reason = CloseRequest.refusal(for: task, among: tasks) { return .refuse(reason) }
@@ -101,7 +111,7 @@ public enum WorkerReaper {
             case .delegator: return .refuse(reason)
             }
         }
-        guard isIdle(session, subagents: subagents) else {
+        guard isIdle(session, subagents: subagents, limited: limited) else {
             // An idle state that only its subagents hold at work: say so, and when it will close.
             if idleStates.contains(session.state) {
                 return hold("it is not idle: it is still running \(SessionWork.words(subagents)), and a worker closes by itself once \(subagents == 1 ? "it ends" : "they end").")

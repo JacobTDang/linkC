@@ -1059,6 +1059,22 @@ public final class InboxStore: Sendable {
         }
     }
 
+    /// Tells the delegator of `taskId` something about it, in the line linkC types into the delegator's
+    /// terminal (the one an outcome is told in). A notice is never typed, so a delegator that does not read
+    /// its inbox would not hear it. The task's state does not change, and it may already have ended: a task
+    /// moved off a limited worker is cancelled, and its delegator is told where the work went.
+    public func tellDelegator(taskId: String, body: String, timeout: TimeInterval = 5.0) throws {
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let task = inbox.tasks.first(where: { $0.id == taskId }) else {
+                throw InboxError.taskNotFound(taskId)
+            }
+            appendCompletion(to: &inbox, task: task, body: body)
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+        }
+    }
+
     private func transition(
         taskId: String,
         to next: TaskState,
