@@ -1727,12 +1727,110 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
 
         let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
-        let line = try XCTUnwrap(inbox.load().messages.first { $0.kind == .completion && $0.taskId == original.id })
+        let line = try XCTUnwrap(inbox.load().messages.first { $0.kind == .completion && $0.taskId == copy.id })
         XCTAssertEqual(line.toAgent, .cursor)
-        XCTAssertTrue(line.prompt.hasPrefix("[linkC task \(original.shortId)]"), line.prompt)
+        XCTAssertTrue(line.prompt.hasPrefix("[linkC task \(copy.shortId)] moved:"),
+                      "it is filed under the task that carries the work on: \(line.prompt)")
         XCTAssertTrue(line.prompt.contains("usage limit"), line.prompt)
-        XCTAssertTrue(line.prompt.contains(copy.shortId), "it names the task that carries the work on: \(line.prompt)")
+        XCTAssertTrue(line.prompt.contains(original.shortId), "it names the task that left: \(line.prompt)")
         XCTAssertTrue(line.prompt.contains(copy.toAgent.displayName), line.prompt)
+        for agent in AgentKind.allCases {
+            XCTAssertNil(LimitDetector.detectLimit(inOutput: line.prompt, agent: agent),
+                         "repeated by \(agent), the line must not read as that agent's own limit: \(line.prompt)")
+        }
+    }
+
+    /// A delegator of the same kind as the worker is a different session, and waits on the task all the same.
+    @MainActor
+    func testADelegatorOfTheSameAgentIsStillToldOfTheMove() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        let delegator = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: delegator.id, to: .ready)
+        let source = try coordinator.newSession(cwd: ws, agent: .claude, asWorker: true)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let original = try inbox.createTask(from: .claude, to: .claude, fromSessionId: delegator.id,
+                                            prompt: "Build the streaming proxy", files: [])
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+        try inbox.markTaskStarted(taskId: original.id)
+        coordinator.terminals.sendInput(sessionId: source.id, text: "Rate limit reached. Please try again later.\n")
+        let shown = try await printed("Rate limit reached", by: source.id, in: coordinator)
+        XCTAssertTrue(shown)
+
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
+        XCTAssertTrue(try inbox.load().messages.contains { $0.kind == .completion && $0.taskId == copy.id })
+    }
+
+    /// The sending project knows the work only by the copy's id once its pointer has followed it, so the line
+    /// about the move has to carry that id to find the session that asked rather than the first of its kind.
+    @MainActor
+    func testTheMovedLineOfACrossProjectTaskReachesTheSessionThatSentIt() async throws {
+        let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        let first = try coordinator.newSession(cwd: home, agent: .codex)
+        coordinator.store.updateState(id: first.id, to: .ready)
+        let asker = try coordinator.newSession(cwd: home, agent: .codex)
+        coordinator.store.updateState(id: asker.id, to: .ready)
+        for session in [first, asker] { try await waitForPasteReady(coordinator, sessionId: session.id) }
+        let worker = try coordinator.newSession(cwd: away, agent: .claude)
+        coordinator.store.updateState(id: worker.id, to: Self.turnOver)
+        let peer = try coordinator.newSession(cwd: away, agent: .cursor)
+        coordinator.store.updateState(id: peer.id, to: .ready)
+
+        let task = try awayInbox.createTask(
+            from: .codex, to: .claude, fromSessionId: asker.id, prompt: "Build the ledger", files: [], fromProject: home
+        )
+        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: asker.id))
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+        try awayInbox.markTaskStarted(taskId: task.id)
+        coordinator.terminals.sendInput(sessionId: worker.id, text: "Rate limit reached\n")
+        let banner = try await printed("Rate limit reached", by: worker.id, in: coordinator)
+        XCTAssertTrue(banner)
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: worker.id))
+        let copy = try XCTUnwrap(awayInbox.openTasks().first { $0.hop == 1 })
+
+        coordinator.processPendingMessages(workspacePath: away)
+        coordinator.processPendingMessages(workspacePath: home)
+
+        let line = "[linkC task \(copy.shortId)] moved:"
+        let atAsker = try await printed(line, by: asker.id, in: coordinator)
+        XCTAssertTrue(atAsker, "the session that sent the task is the one told")
+        XCTAssertFalse(coordinator.terminals.session(id: first.id)?.recentOutput(lines: 20).contains("usage limit") ?? true,
+                       "another session of its kind did not send it")
+    }
+
+    /// A cancel queues a stop notice for the worker. When the worker closes first, there is nothing left to
+    /// stop and nothing to alert the user about.
+    @MainActor
+    func testTheStopNoticeOfAWorkerThatHasClosedIsDroppedQuietly() throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let sink = RecordingSink()
+        let coordinator = makeCoordinator(sink: sink)
+        defer { coordinator.shutdown() }
+
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true)
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "stop me", files: [])
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+        try inbox.markTaskStarted(taskId: task.id)
+        try inbox.cancelTask(taskId: task.id, reason: "no longer needed")
+        let notice = try inbox.enqueue(
+            from: .claude, to: .codex, kind: .completion, taskId: task.id, toSessionId: worker.id,
+            body: "cancelled: no longer needed. Stop work on it.")
+        coordinator.stopSession(worker.id)
+
+        coordinator.dispatchMessages(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertEqual(try inbox.load().messages.first { $0.id == notice.id }?.status, .failed)
+        XCTAssertFalse(sink.deliveries.contains { $0.title.contains("not delivered") },
+                       sink.deliveries.map(\.title).joined(separator: ", "))
     }
 
     /// The line reaches the delegator's own terminal even though the task it is about is already cancelled.
@@ -1762,7 +1860,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
         let typed = try await waitUntil {
             coordinator.terminals.session(id: delegator.id)?.recentOutput(lines: 30)
-                .contains("[linkC task \(original.shortId)] stopped: \(AgentKind.claude.displayName) reached its usage limit") ?? false
+                .contains("moved: \(AgentKind.claude.displayName) reached its usage limit") ?? false
         }
         XCTAssertTrue(typed, coordinator.terminals.session(id: delegator.id)?.recentOutput(lines: 30) ?? "")
     }

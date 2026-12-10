@@ -62,7 +62,8 @@ extension AppCoordinator {
             switch WorkerReaper.decision(
                 for: request, task: task, among: tasks, session: session, onScreen: onScreen,
                 lastTypedAt: session.flatMap { lastInjectionAt[$0.id] },
-                subagents: session.flatMap { usageTracker?.runningSubagents($0.id, now: now()) } ?? 0) {
+                subagents: session.flatMap { usageTracker?.runningSubagents($0.id, now: now()) } ?? 0,
+                limited: session.map { limitedWorkers.contains($0.id) } ?? false) {
             case .wait:
                 continue
             case .close(let sessionId):

@@ -42,6 +42,21 @@ final class WorkerReaperTests: XCTestCase {
 
     // MARK: - A worker a usage limit stopped
 
+    /// A task queued for that one worker is still to be typed into it once the limit ends; closing the
+    /// worker would fail the task.
+    func testALimitedWorkerWithATaskQueuedForItStaysOpen() {
+        let queued = TaskRecord(
+            fromAgent: .claude, toAgent: .codex, prompt: "p", state: .queued,
+            createdAt: now.addingTimeInterval(-3600), targetSessionId: "W")
+        XCTAssertEqual(closable([session("W", .error, idleFor: 60)], tasks: [queued], limited: ["W"]), [])
+    }
+
+    /// Its task over, a limited worker closes when asked: it is stopped at a limit, not busy.
+    func testALimitedWorkerWhoseTaskEndedClosesOnRequest() {
+        XCTAssertEqual(decide(task: task(.done, assignee: "W"), session: session("W", .error, idleFor: 1), limited: true),
+                       .close(sessionId: "W"))
+    }
+
     /// linkC leaves a worker in `.error` when its agent hits a usage limit. Once the task it held has
     /// ended (moved to another agent, or cancelled) nothing is left for it to do, so it closes like an
     /// idle worker; it would otherwise sit at the limit banner until the limit ends.
@@ -341,12 +356,13 @@ final class WorkerReaperTests: XCTestCase {
     /// `typed` is when linkC last typed into the session, in seconds before `now`.
     private func decide(
         _ by: CloseRequest.Requester = .delegator, task: TaskRecord? = nil, among: [TaskRecord] = [],
-        session: Session?, onScreen: Bool = false, typed: TimeInterval? = nil, subagents: Int = 0
+        session: Session?, onScreen: Bool = false, typed: TimeInterval? = nil, subagents: Int = 0,
+        limited: Bool = false
     ) -> CloseDecision {
         let asked = task ?? self.task(.reported, assignee: "W")
         return WorkerReaper.decision(
             for: CloseRequest(by: by), task: asked, among: [asked] + among, session: session, onScreen: onScreen,
-            lastTypedAt: typed.map { now.addingTimeInterval(-$0) }, subagents: subagents)
+            lastTypedAt: typed.map { now.addingTimeInterval(-$0) }, subagents: subagents, limited: limited)
     }
 
     /// A worker busy in its own turn is refused with the old words, which do not mention subagents.

@@ -1120,6 +1120,16 @@ extension AppCoordinator {
     /// Fails `message`, addressed to `addressee`, which has ended or left the workspace, and tells the
     /// user. Returns `true` when the inbox lock timed out.
     private func failMessageForEndedWorker(_ message: PendingMessage, addressee: String, workspacePath: String, inboxStore: InboxStore) -> Bool {
+        // A cancel's stop notice has nothing left to stop once its worker has ended, so the user is not told.
+        var isMootStopNotice = false
+        if message.kind == .completion, let taskId = message.taskId {
+            do {
+                isMootStopNotice = try inboxStore.task(id: taskId, timeout: Self.relayLockTimeout)?.state == .cancelled
+            } catch {
+                if isRelayLockTimeout(error) { return true }
+                NSLog("[linkC relay] dispatchMessages: message %@ task lookup — %@", message.id, String(describing: error))
+            }
+        }
         do {
             try inboxStore.markMessageFailed(id: message.id, timeout: Self.relayLockTimeout)
         } catch {
@@ -1129,6 +1139,7 @@ extension AppCoordinator {
         }
         NSLog("[linkC relay] dispatchMessages: message %@ failed — its %@ worker %@ ended before it was delivered",
               message.id, message.toAgent.displayName, addressee)
+        guard !isMootStopNotice else { return false }
         notifications.post(
             title: "linkC: a message was not delivered",
             body: "The \(message.toAgent.displayName) worker it was for ended before it could be delivered.",
@@ -1818,8 +1829,10 @@ extension AppCoordinator {
             } catch {
                 NSLog("[linkC relay] checkLimitsAndReroute: task %@ cancel/hop %d copy — %@", currentTask.shortId, hop + 1, String(describing: error))
             }
-            if cancelled, currentTask.fromAgent != session.agentKind {
-                tellDelegatorOfReroute(of: currentTask, from: session, to: target, copyId: copyId, limit: match, inboxStore: inboxStore)
+            // Whoever sent the task waits on it, whatever kind of agent it is. With no session named, a sender
+            // of the limited agent's own kind cannot be told apart from the session that hit the limit.
+            if cancelled, currentTask.fromSessionId.map({ $0 != session.id }) ?? (currentTask.fromAgent != session.agentKind) {
+                tellDelegatorOfReroute(of: currentTask, from: session, to: target, copyId: copyId, inboxStore: inboxStore)
             }
             // This project's inbox lock is released: the sending project's pointer follows the copy, so
             // its answer still finds the session that asked. Never both locks at once.
@@ -1968,22 +1981,24 @@ extension AppCoordinator {
 
     /// Tells the delegator of `task`, in a line linkC types, that its worker hit a usage limit and where the
     /// work went. The notice `checkLimitsAndReroute` also sends is shown in the inbox and never typed, so an
-    /// orchestrator that does not read its inbox would wait on a task that had left. `copyId` is nil when
-    /// the task was cancelled but no copy could be made, which the line says, so the delegator sends it again.
+    /// orchestrator that does not read its inbox would wait on a task that had left. The line is filed under
+    /// the copy: a sending project knows the work by that id once its pointer has followed it, and finds the
+    /// session that asked by it. `copyId` is nil when the task was cancelled but no copy could be made, which
+    /// the line says, so the delegator sends it again. The line quotes no limit banner: an agent that
+    /// repeated it would read as limited itself.
     private func tellDelegatorOfReroute(
-        of task: TaskRecord, from session: Session, to target: AgentKind, copyId: String?, limit: LimitMatch,
-        inboxStore: InboxStore
+        of task: TaskRecord, from session: Session, to target: AgentKind, copyId: String?, inboxStore: InboxStore
     ) {
         let worker = session.agentKind.displayName
-        var body = "stopped: \(worker) reached its usage limit ('\(limit.matchedPattern)')."
-        if let copyId {
-            body += " linkC moved the work to \(target.displayName) as task \(copyId.prefix(8)); its result comes back to you as usual, so there is nothing to do."
+        var body: String
+        if copyId != nil {
+            body = "moved: \(worker) reached its usage limit on task \(task.shortId), so linkC gave the work to \(target.displayName) under this id. Its result comes back to you as usual, so there is nothing to do."
         } else {
-            body += " linkC could not move it to another agent, so nothing is running it: delegate it again."
+            body = "stopped: \(worker) reached its usage limit. linkC could not move the work to another agent, so nothing is running it: delegate it again."
         }
         if session.isWorker { body += " The \(worker) worker closes by itself." }
         do {
-            try inboxStore.tellDelegator(taskId: task.id, body: body, timeout: Self.relayLockTimeout)
+            try inboxStore.tellDelegator(taskId: copyId ?? task.id, body: body, timeout: Self.relayLockTimeout)
         } catch {
             NSLog("[linkC relay] checkLimitsAndReroute: task %@ line to its delegator — %@", task.shortId, String(describing: error))
         }

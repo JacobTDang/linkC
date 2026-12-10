@@ -76,7 +76,8 @@ extension AppCoordinator {
                     + "linkc_get_task(\"\(task.id)\") or linkc_cancel_task(\"\(task.id)\")."
                 // Handing the work to another agent without cancelling this task would leave its worker
                 // open at the limit: a cancelled task is what lets linkC close it.
-                if reason == .workerErrored, let worker = task.assigneeSessionId, limitedWorkers.contains(worker) {
+                if reason == .workerErrored, let worker = task.assigneeSessionId, limitedWorkers.contains(worker),
+                   store.session(id: worker)?.isWorker == true {
                     body += " Cancel it before giving the work to another agent: linkC then closes its worker."
                 }
                 try inboxStore.notifyStuck(taskId: task.id, body: body, at: date, timeout: Self.relayLockTimeout)

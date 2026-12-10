@@ -395,9 +395,10 @@ final class AppCoordinatorWatchdogTests: XCTestCase {
         defer { coordinator.shutdown() }
         let inbox = InboxStore(workspaceRoot: ws)
 
-        func stuckLine(limited: Bool) throws -> String {
-            let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true)
-            let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Refactor, limited: \(limited)", files: [])
+        func stuckLine(limited: Bool, asWorker: Bool = true) throws -> String {
+            let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: asWorker)
+            let task = try inbox.createTask(
+                from: .claude, to: .codex, prompt: "Refactor, limited: \(limited), worker: \(asWorker)", files: [])
             try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
             try inbox.markTaskStarted(taskId: task.id)
             coordinator.store.updateState(id: worker.id, to: .error)
@@ -408,6 +409,8 @@ final class AppCoordinatorWatchdogTests: XCTestCase {
 
         XCTAssertTrue(try stuckLine(limited: true).contains("linkC then closes its worker"))
         XCTAssertFalse(try stuckLine(limited: false).contains("closes its worker"))
+        XCTAssertFalse(try stuckLine(limited: true, asWorker: false).contains("closes its worker"),
+                       "linkC never closes a session the user owns")
     }
 
     @MainActor

@@ -47,7 +47,9 @@ public enum WorkerReaper {
         subagentsEndedAt: [String: Date], limited: Set<String> = [], now: Date
     ) -> [String] {
         let open = tasks.filter { $0.state.isOpen }
+        // A limited worker cannot take a task queued for it until the limit ends, so that task holds it too.
         let holders = Set(open.compactMap(\.assigneeSessionId)).union(open.compactMap(\.fromSessionId))
+            .union(open.compactMap(\.targetSessionId).filter(limited.contains))
         let unassigned = open.filter { $0.assigneeSessionId == nil }
         let lastEnded = latestEnds(in: tasks)
         return sessions
@@ -82,10 +84,11 @@ public enum WorkerReaper {
     /// `lastTypedAt` is when linkC last typed into it. The delegator is answered at once, so a
     /// worker that is busy, or that may be acting on what linkC typed in, is refused; the worker's
     /// own request is made mid-turn by definition, so it waits for the turn to settle. `subagents`
-    /// is how many the session runs now.
+    /// is how many the session runs now. `limited` says linkC stopped it at its agent's usage limit,
+    /// where it is not busy.
     public static func decision(
         for request: CloseRequest, task: TaskRecord, among tasks: [TaskRecord],
-        session: Session?, onScreen: Bool, lastTypedAt: Date?, subagents: Int
+        session: Session?, onScreen: Bool, lastTypedAt: Date?, subagents: Int, limited: Bool = false
     ) -> CloseDecision {
         if task.assigneeSessionId != nil, session == nil { return .alreadyClosed }
         if let reason = CloseRequest.refusal(for: task, among: tasks) { return .refuse(reason) }
@@ -108,7 +111,7 @@ public enum WorkerReaper {
             case .delegator: return .refuse(reason)
             }
         }
-        guard isIdle(session, subagents: subagents) else {
+        guard isIdle(session, subagents: subagents, limited: limited) else {
             // An idle state that only its subagents hold at work: say so, and when it will close.
             if idleStates.contains(session.state) {
                 return hold("it is not idle: it is still running \(SessionWork.words(subagents)), and a worker closes by itself once \(subagents == 1 ? "it ends" : "they end").")
