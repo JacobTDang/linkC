@@ -247,17 +247,20 @@ font, a size or a color besides `tone`. A field that is not listed is an error.
 - `Video` plays an MP4, MOV or M4V file (H.264 or HEVC) of at most 256 MB, found the way an `Image`'s `path`
   is, and for a mod with `data` also the `video` of a post it received. linkC reads its first bytes to check
   it is a video, and AVFoundation plays it from the file: it is never read into memory. It plays at once,
-  muted and looping, with a `[❚❚ pause]` line under it; a click on the picture or that line pauses and plays
-  it. A redraw of the same file does not start it again: it is the same video while its path, size, inode
-  and modification time stay the same, and a file that is rewritten starts from the beginning. A file that is
+  muted and looping, with a `[❚❚ pause]  [🔇 sound off]` line under it; a click on the picture or the pause
+  button pauses and plays it. A click on `[🔇 sound off]` turns its sound on (`[🔊 sound on]`) and a second
+  click mutes it again. Its sound is one of linkC's, one at a time: turning it on pauses a playing `Audio` and
+  mutes any other video, and starting an `Audio` mutes it. A redraw of the same file does not start it again
+  and keeps its sound on or off: it is the same video while its path, size, inode and modification time stay
+  the same, and a file that is rewritten starts from the beginning, muted. A file that is
   missing, not a video, too big or unplayable shows `× <reason>` in its place, such as `× no video at
   <name>` or `× <name> is not an MP4, MOV or M4V video`.
 - `Audio` plays an MP3, WAV, M4A, AAC or FLAC file of at most 256 MB, found the way an `Image`'s `path` is,
   and for a mod with `data` also the `audio` of a post it received. linkC reads its first bytes to check it is
   audio (ID3 or an MPEG frame, `RIFF`…`WAVE`, an `M4A ` `ftyp` box, `fLaC`), and AVFoundation plays it from
   the file. It is one line, `[▶] <title>  0:12/1:40  ████░░░░`: the button plays and pauses, and a click on
-  the bar seeks there. It never plays by itself, and one `Audio` plays at a time across linkC: starting one
-  pauses the one that was playing. A redraw of the same file keeps its place, and a file shown again within a
+  the bar seeks there. It never plays by itself, and one sound plays at a time across linkC: starting one
+  pauses the `Audio` that was playing and mutes a `Video` whose sound is on. A redraw of the same file keeps its place, and a file shown again within a
   while starts where it was left; a file that is rewritten starts from the beginning. A file that is missing,
   not audio, too big or unplayable shows `× <reason>` in its place, such as `× no audio at <name>` or
   `× <name> is not an MP3, WAV, M4A, AAC or FLAC file`.

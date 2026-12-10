@@ -468,8 +468,8 @@ and the sessions a mod can see and message; and themes. The rest of the
   12 deep turns the mod off. A builder reports a mistake at the line that made it; a bottom-bar widget may
   hold only `Text`, `Meter`, `Button` and `Row` of those. An `Image`, `Video` or `Audio` path is held to the same scope as
   `$.fs`, and for a mod with `data` also its own post folder. A `Video` (MP4, MOV or M4V, at most 256 MB) plays
-  muted and looping from the file, and a click pauses it. An `Audio` (MP3, WAV, M4A, AAC or FLAC, at most
-  256 MB) is a one-line player that plays only when clicked, one at a time across linkC.
+  muted and looping from the file; a click pauses it, and `[🔇 sound off]` under it turns its sound on. An `Audio` (MP3, WAV, M4A, AAC or FLAC, at most
+  256 MB) is a one-line player that plays only when clicked. One sound plays at a time across linkC, an `Audio` or a video with its sound on.
 - **Files.** `$.fs.read(path)`, `$.fs.list(path)` and `$.fs.watch(path, fn)` need `fs:read`. A repo mod
   sees only its own project and a user mod only its own folder; a path that leaves it by `..`, an
   absolute path or a link is an error, not an empty answer. A read is at most 2 MB of UTF-8 text.

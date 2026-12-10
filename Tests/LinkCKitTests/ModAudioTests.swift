@@ -159,13 +159,13 @@ final class ModAudioPlayerLineTests: XCTestCase {
     }
 
     func testStartingOnePlayerStopsEveryOther() {
-        var solo = ModAudioSolo<String>()
-        XCTAssertEqual(solo.start("a"), [])
-        XCTAssertEqual(solo.start("b"), ["a"])
-        XCTAssertEqual(solo.start("b"), [], "starting the one already playing stops nothing")
-        solo.stopped("b")
-        XCTAssertEqual(solo.start("c"), [], "a paused player is not stopped again")
-        solo.stopped("x")
-        XCTAssertEqual(solo.playing, "c", "a player that was not playing stopping changes nothing")
+        var solo = ModSoundSolo<String>()
+        XCTAssertEqual(solo.start(.audio("a")), [])
+        XCTAssertEqual(solo.start(.audio("b")), [.audio("a")])
+        XCTAssertEqual(solo.start(.audio("b")), [], "starting the one already playing stops nothing")
+        solo.stopped(.audio("b"))
+        XCTAssertEqual(solo.start(.audio("c")), [], "a paused player is not stopped again")
+        solo.stopped(.audio("x"))
+        XCTAssertEqual(solo.playing, .audio("c"), "a player that was not playing stopping changes nothing")
     }
 }

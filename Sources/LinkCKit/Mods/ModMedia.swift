@@ -122,21 +122,34 @@ public enum ModAudioClock {
     }
 }
 
-/// Which audio player is playing: at most one at a time across linkC, so starting one stops the one before.
-public struct ModAudioSolo<ID: Hashable> {
-    public private(set) var playing: ID?
+/// A sound linkC can play: an `Audio` element's, or a `Video`'s once the user turned its sound on.
+public enum ModSound<File: Hashable>: Hashable {
+    case audio(File)
+    case video(File)
+}
+
+/// Which sound is playing: at most one at a time across linkC, so starting one stops the one before. A stopped
+/// `Audio` pauses; a stopped `Video` is muted and goes on playing. A video's sound is held by its file, so a
+/// redraw of the same file keeps it, and a rewritten file starts silent.
+public struct ModSoundSolo<File: Hashable> {
+    public private(set) var playing: ModSound<File>?
 
     public init() {}
 
-    /// Marks `id` playing and returns the players that must stop for it.
-    public mutating func start(_ id: ID) -> [ID] {
-        defer { playing = id }
-        guard let before = playing, before != id else { return [] }
+    /// Marks `sound` playing and returns the sounds that must stop for it.
+    public mutating func start(_ sound: ModSound<File>) -> [ModSound<File>] {
+        defer { playing = sound }
+        guard let before = playing, before != sound else { return [] }
         return [before]
     }
 
-    /// `id` stopped: paused, ended or gone.
-    public mutating func stopped(_ id: ID) {
-        if playing == id { playing = nil }
+    /// `sound` stopped: paused, ended, muted or gone.
+    public mutating func stopped(_ sound: ModSound<File>) {
+        if playing == sound { playing = nil }
+    }
+
+    /// Whether the video of `file` has its sound on.
+    public func soundOn(video file: File) -> Bool {
+        playing == .video(file)
     }
 }

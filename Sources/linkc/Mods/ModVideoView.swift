@@ -4,8 +4,9 @@ import LinkCKit
 import SwiftUI
 
 /// A mod's `Video`: the file plays muted and looping as soon as it shows, at most `maxRows` text rows tall, with
-/// a `[pause]`/`[play]` line under it; a click on the picture does the same. Where there is no video, the reason
-/// is shown in its place, like an image's.
+/// a `[pause]`/`[play]` and a `[sound off]`/`[sound on]` line under it; a click on the picture pauses or plays.
+/// Its sound is one of linkC's, one at a time (`ModSounds`). Where there is no video, the reason is shown in its
+/// place, like an image's.
 ///
 /// A redraw never starts the video again: its player belongs to the file (`ModMediaFile`, its path and the
 /// version of it), not to the view, so a view made again for the same file keeps the same player and its place.
@@ -46,6 +47,11 @@ struct ModVideo: View {
                         HStack(spacing: 0) {
                             TUITextButton(label: playback.paused ? "[▶ play]" : "[❚❚ pause]", tone: Theme.ui,
                                           help: playback.paused ? "Play \(name)" : "Pause \(name)") { playback.toggle() }
+                            Text("  ")
+                            TUITextButton(label: playback.soundOn ? "[🔊 sound on]" : "[🔇 sound off]", tone: Theme.ui,
+                                          help: playback.soundOn ? "Mute \(name)" : "Turn on the sound of \(name)") {
+                                playback.toggleSound()
+                            }
                             Text(" " + name).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.middle)
                         }
                         .font(Theme.mono(Theme.smallSize))
@@ -77,13 +83,15 @@ struct ModVideo: View {
     }
 }
 
-/// One video file playing: muted, looping, started at once. Kept by `ModVideoPlayers` while a view shows it.
+/// One video file playing: looping, started at once, muted until the user turns its sound on. Kept by `ModVideoPlayers` while a view shows it.
 @MainActor @Observable
 final class ModVideoPlayback {
     let file: ModMediaFile
     @ObservationIgnored let player = AVQueuePlayer()
     /// The user paused it.
     private(set) var paused = false
+    /// The user turned its sound on, and no other sound has started since.
+    private(set) var soundOn = false
     /// Why AVFoundation will not play it.
     private(set) var failure: String?
     /// Width over height, once the video track has been read.
@@ -97,7 +105,8 @@ final class ModVideoPlayback {
     init(file: ModMediaFile) {
         self.file = file
         let url = URL(fileURLWithPath: file.path)
-        player.isMuted = true
+        soundOn = ModSounds.shared.soundOn(video: file)
+        player.isMuted = !soundOn
         player.preventsDisplaySleepDuringVideoPlayback = false
         let looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
         self.looper = looper
@@ -122,6 +131,23 @@ final class ModVideoPlayback {
         if paused { player.pause() } else { player.play() }
     }
 
+    func toggleSound() {
+        if soundOn {
+            mute()
+            ModSounds.shared.stopped(.video(file))
+        } else {
+            ModSounds.shared.start(.video(file))
+            soundOn = true
+            player.isMuted = false
+        }
+    }
+
+    /// Silences it and goes on playing: the user muted it, or another sound started.
+    fileprivate func mute() {
+        soundOn = false
+        player.isMuted = true
+    }
+
     fileprivate func stop() {
         watch?.invalidate()
         watch = nil
@@ -134,6 +160,10 @@ final class ModVideoPlayback {
     private func fail(_ why: String) {
         guard failure == nil else { return }
         failure = why
+        if soundOn {
+            mute()
+            ModSounds.shared.stopped(.video(file))
+        }
         stop()
     }
 
@@ -179,6 +209,11 @@ final class ModVideoPlayers {
         playback.ending?.cancel()
         playback.ending = nil
         return playback
+    }
+
+    /// Mutes the video of `file`, if it is on screen: another sound started.
+    func mute(_ file: ModMediaFile) {
+        playing[file]?.mute()
     }
 
     func release(_ playback: ModVideoPlayback) {

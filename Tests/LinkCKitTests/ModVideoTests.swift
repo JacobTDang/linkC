@@ -162,3 +162,52 @@ final class ModVideoTests: XCTestCase {
         XCTAssertNil(ModVideoFormat.fileExtension(forHeader: Data()), "empty")
     }
 }
+
+/// A `Video`'s sound: off until the user turns it on, and then one sound at a time across linkC, with `Audio`.
+final class ModVideoSoundTests: XCTestCase {
+    func testAVideoIsSilentUntilItsSoundIsTurnedOn() {
+        var solo = ModSoundSolo<String>()
+        XCTAssertFalse(solo.soundOn(video: "clip"))
+        XCTAssertEqual(solo.start(.video("clip")), [])
+        XCTAssertTrue(solo.soundOn(video: "clip"))
+        solo.stopped(.video("clip"))
+        XCTAssertFalse(solo.soundOn(video: "clip"), "a second click mutes it again")
+    }
+
+    func testTurningOnAVideosSoundPausesThePlayingAudio() {
+        var solo = ModSoundSolo<String>()
+        _ = solo.start(.audio("song"))
+        XCTAssertEqual(solo.start(.video("clip")), [.audio("song")])
+        XCTAssertTrue(solo.soundOn(video: "clip"))
+    }
+
+    func testTurningOnAVideosSoundMutesTheOtherVideo() {
+        var solo = ModSoundSolo<String>()
+        _ = solo.start(.video("one"))
+        XCTAssertEqual(solo.start(.video("two")), [.video("one")])
+        XCTAssertFalse(solo.soundOn(video: "one"))
+        XCTAssertTrue(solo.soundOn(video: "two"))
+    }
+
+    func testStartingAnAudioMutesTheVideo() {
+        var solo = ModSoundSolo<String>()
+        _ = solo.start(.video("clip"))
+        XCTAssertEqual(solo.start(.audio("song")), [.video("clip")])
+        XCTAssertFalse(solo.soundOn(video: "clip"))
+    }
+
+    func testAVideoKeepsItsSoundWhileItIsTheSameFileAndARewrittenOneStartsSilent() {
+        var solo = ModSoundSolo<ModMediaFile>()
+        let file = ModMediaFile(path: "/p/clip.mp4", size: 10, inode: 7, modified: 100)
+        _ = solo.start(.video(file))
+        let redrawn = ModMediaFile(path: "/p/clip.mp4", size: 10, inode: 7, modified: 100)
+        XCTAssertTrue(solo.soundOn(video: redrawn), "the same path, size, inode and time is the same video")
+        for rewritten in [
+            ModMediaFile(path: "/p/clip.mp4", size: 10, inode: 7, modified: 101),
+            ModMediaFile(path: "/p/clip.mp4", size: 11, inode: 7, modified: 100),
+            ModMediaFile(path: "/p/clip.mp4", size: 10, inode: 8, modified: 100),
+        ] {
+            XCTAssertFalse(solo.soundOn(video: rewritten))
+        }
+    }
+}

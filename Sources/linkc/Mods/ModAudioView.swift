@@ -3,7 +3,8 @@ import LinkCKit
 import SwiftUI
 
 /// A mod's `Audio`: one line, `[▶] title  0:12/1:40  ████░░░░░░`. It plays only when clicked; a click on the
-/// bar seeks there. One audio element plays at a time across linkC: starting one pauses the one before.
+/// bar seeks there. One sound plays at a time across linkC (`ModSounds`): starting one pauses the audio before
+/// and mutes a video whose sound is on.
 ///
 /// A redraw keeps the place: the player belongs to the file (`ModMediaFile`, its path and the version of it),
 /// not to the view. A file that is rewritten is a new file, and starts from the beginning.
@@ -147,7 +148,7 @@ final class ModAudioPlayback {
 
     func play() {
         guard failure == nil, !playing else { return }
-        ModAudioPlayers.shared.started(self)
+        ModSounds.shared.start(.audio(file))
         if let length, elapsed >= length - 0.05 { seek(to: 0) }
         playing = true
         player.play()
@@ -157,7 +158,7 @@ final class ModAudioPlayback {
         guard playing else { return }
         playing = false
         player.pause()
-        ModAudioPlayers.shared.stopped(self)
+        ModSounds.shared.stopped(.audio(file))
     }
 
     func seek(to seconds: Double) {
@@ -208,7 +209,7 @@ final class ModAudioPlayback {
     }
 }
 
-/// The audio players on screen, one per file, and the one rule they share: one plays at a time. A view takes a
+/// The audio players on screen, one per file. A view takes a
 /// player when it shows and gives it back when it goes; the player is let go a few seconds after the last view
 /// gave it back (a redraw that rebuilt the view takes the same one), and where it was is remembered, so the file
 /// shown again starts from there.
@@ -222,7 +223,6 @@ final class ModAudioPlayers {
 
     private var players: [ModMediaFile: ModAudioPlayback] = [:]
     private var places: [ModMediaFile: Double] = [:]
-    private var solo = ModAudioSolo<ModMediaFile>()
 
     func acquire(_ file: ModMediaFile) -> ModAudioPlayback {
         let playback = players[file] ?? ModAudioPlayback(file: file, from: places[file] ?? 0)
@@ -244,12 +244,9 @@ final class ModAudioPlayers {
         }
     }
 
-    fileprivate func started(_ playback: ModAudioPlayback) {
-        for other in solo.start(playback.file) { players[other]?.pause() }
-    }
-
-    fileprivate func stopped(_ playback: ModAudioPlayback) {
-        solo.stopped(playback.file)
+    /// Pauses the audio of `file`, if it is on screen: another sound started.
+    func pause(_ file: ModMediaFile) {
+        players[file]?.pause()
     }
 
     private func letGo(_ playback: ModAudioPlayback) {
