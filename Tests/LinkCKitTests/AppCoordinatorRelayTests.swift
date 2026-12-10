@@ -4747,13 +4747,16 @@ final class AppCoordinatorRelayTests: XCTestCase {
     func testARequestIsRefusedForAWorkerLinkCTypedIntoAfterItsTaskEnded() throws {
         let ws = (tempDir.path as NSString).standardizingPath
         let inbox = InboxStore(workspaceRoot: ws)
-        let coordinator = makeCoordinator()
+        let clock = wholeSecondClock()
+        let start = clock.now()
+        let coordinator = makeCoordinator(now: clock.now)
         defer {
             coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
             coordinator.shutdown()
         }
-        let (worker, _, task) = try workerWithRequest(
-            coordinator, inbox: inbox, by: .delegator, taskState: .cancelled)
+        // A reported task: a cancelled one is closed whatever was typed in, since the stop notice is typed too.
+        let (worker, _, task) = try workerWithRequest(coordinator, inbox: inbox, by: .delegator)
+        clock.set(start.addingTimeInterval(30))
         coordinator.recordInjection(sessionId: worker.id, text: "one more thing")
 
         coordinator.reapIdleWorkers(workspacePath: ws, inboxStore: inbox)
@@ -4935,6 +4938,57 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(res.isError, res.text)
         XCTAssertTrue(res.text.contains("not idle"), res.text)
         XCTAssertNotNil(coordinator.store.session(id: worker.id), "a busy worker stays")
+    }
+
+    /// The user's report: an orchestrator cancelled a worker's task, the worker kept working (the stop
+    /// notice waits for an idle prompt), and the close was refused as "not idle". Cancelling and then
+    /// closing is how an orchestrator replaces a worker, so it must work on a busy one.
+    @MainActor
+    func testTheCloseToolClosesABusyWorkerOnACancelledTask() throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let (worker, mine, task) = try reportedWorker(
+            coordinator, inbox: inbox, workerState: .working, taskState: .cancelled)
+
+        let res = try mcpCall(closeServer(coordinator, workspace: ws), "linkc_close_worker", ["task_id": task.id])
+
+        XCTAssertFalse(res.isError, res.text)
+        XCTAssertNil(coordinator.store.session(id: worker.id), "a cancelled task's worker is closed even while busy")
+        XCTAssertNotNil(coordinator.store.session(id: mine.id))
+    }
+
+    /// The other half of the report: linkC's own stop notice, typed into the worker after the cancel,
+    /// made the close read as "linkC typed into it after its task ended".
+    @MainActor
+    func testTheCloseToolClosesACancelledTasksWorkerAfterLinkCTypedTheStopNotice() throws {
+        let ws = (tempDir.path as NSString).standardizingPath
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = wholeSecondClock()
+        let start = clock.now()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let (worker, _, task) = try reportedWorker(
+            coordinator, inbox: inbox, workerState: .finished, taskState: .delivered)
+        let server = closeServer(coordinator, workspace: ws)
+
+        let cancel = try mcpCall(server, "linkc_cancel_task", ["task_id": task.id, "reason": "replaced"])
+        XCTAssertFalse(cancel.isError, cancel.text)
+        // The relay delivers the queued stop notice once the worker reads as idle.
+        clock.set(start.addingTimeInterval(30))
+        coordinator.recordInjection(sessionId: worker.id, text: "cancelled: replaced. Stop work on it.")
+
+        let res = try mcpCall(server, "linkc_close_worker", ["task_id": task.id])
+
+        XCTAssertFalse(res.isError, res.text)
+        XCTAssertNil(coordinator.store.session(id: worker.id), "the stop notice linkC typed does not keep the worker")
     }
 
     @MainActor

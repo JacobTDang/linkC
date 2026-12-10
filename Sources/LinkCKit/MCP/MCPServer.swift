@@ -805,7 +805,7 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_close_worker",
-                "description": "Close the terminal session of the worker that carried a task you delegated, to free it before it closes by itself about a minute after it goes idle. linkC closes it only if it is a worker linkC launched, the session is idle, and it holds no other open task and waits on none it delegated; a session the user started or took over by typing into it, and the one selected in the panel, are never closed. Otherwise you get the reason.",
+                "description": "Close the terminal session of the worker that carried a task you delegated, to free it before it closes by itself about a minute after it goes idle. linkC closes it only if it is a worker linkC launched, the session is idle, and it holds no other open task and waits on none it delegated. The exception is a task you cancelled (linkc_cancel_task): its worker is closed even while it is still working, so cancelling then closing replaces a worker. A session the user started or took over by typing into it, and the one selected in the panel, are never closed. Otherwise you get the reason.",
                 "inputSchema": [
                     "type": "object",
                     "properties": ["task_id": ["type": "string", "description": "A task you delegated; its reported or ended state is required"]],
@@ -814,7 +814,7 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_cancel_task",
-                "description": "Cancel a task you delegated or were assigned. If it was already delivered, a one-line stop notice is injected into the assignee's terminal.",
+                "description": "Cancel a task you delegated or were assigned. If it was already delivered, a one-line stop notice is injected into the assignee's terminal once it is idle, so a worker busy on the task keeps working until then: to stop it now, follow with linkc_close_worker, which closes a cancelled task's worker even while it is busy.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [

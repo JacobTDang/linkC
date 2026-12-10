@@ -442,6 +442,70 @@ final class WorkerReaperTests: XCTestCase {
         }
     }
 
+    // MARK: - Close requests on a cancelled task
+
+    /// Cancelling only queues a stop notice, and linkC types into a session only once it is idle, so a
+    /// worker busy on the cancelled task never reads it. The delegator who cancelled and then asks to
+    /// close is stopping that work, so a busy worker is closed rather than refused for being busy.
+    func testTheDelegatorsRequestClosesAWorkerStillBusyOnACancelledTask() {
+        let cancelled = task(.cancelled, assignee: "W", endedAgo: 30)
+        for state in [SessionState.starting, .working, .waitingPermission, .error] {
+            XCTAssertEqual(decide(.delegator, task: cancelled, session: session("W", state, idleFor: 0)),
+                           .close(sessionId: "W"), "\(state)")
+        }
+    }
+
+    func testTheDelegatorsRequestClosesACancelledTasksWorkerStillRunningSubagents() {
+        let cancelled = task(.cancelled, assignee: "W", endedAgo: 30)
+        XCTAssertEqual(decide(.delegator, task: cancelled, session: session("W", .finished, idleFor: 0), subagents: 2),
+                       .close(sessionId: "W"))
+    }
+
+    /// The stop notice is itself typed after the task ended, so it must not read as "may still be acting on it".
+    func testTheStopNoticeLinkCTypedDoesNotKeepACancelledTasksWorker() {
+        let cancelled = task(.cancelled, assignee: "W", endedAgo: 120)
+        XCTAssertEqual(decide(.delegator, task: cancelled, session: session("W", .finished, idleFor: 5), typed: 30),
+                       .close(sessionId: "W"))
+    }
+
+    /// The worker's own request is made mid-turn, so it still waits for the turn to settle.
+    func testTheWorkersOwnRequestOnACancelledTaskStillWaitsForItsTurnToEnd() {
+        let cancelled = task(.cancelled, assignee: "W", endedAgo: 30)
+        XCTAssertEqual(decide(.worker, task: cancelled, session: session("W", .working, idleFor: 0)), .wait)
+    }
+
+    /// Only the busy and typed-into holds are lifted for a cancelled task: the other rules stand.
+    func testACancelledTasksWorkerIsStillNeverClosedWhenTheUserOwnsOrWatchesIt() {
+        let cancelled = task(.cancelled, assignee: "W", endedAgo: 30)
+        guard case .refuse = decide(.delegator, task: cancelled, session: session("W", .working, idleFor: 0, worker: false)) else {
+            return XCTFail("a session the user opened is never closed")
+        }
+        guard case .refuse(let reason) = decide(.delegator, task: cancelled, session: session("W", .working, idleFor: 0), onScreen: true) else {
+            return XCTFail("the session on screen is never closed")
+        }
+        XCTAssertTrue(reason.contains("on screen"), reason)
+    }
+
+    /// A worker reused for a later task is not closed out from under it.
+    func testACancelledTasksWorkerHoldingAnotherOpenTaskIsKept() {
+        let cancelled = task(.cancelled, assignee: "W", endedAgo: 30)
+        let later = task(.started, assignee: "W")
+        guard case .refuse(let reason) = decide(.delegator, task: cancelled, among: [later], session: session("W", .working, idleFor: 0)) else {
+            return XCTFail("a worker carrying another open task must be kept")
+        }
+        XCTAssertTrue(reason.contains("open task"), reason)
+    }
+
+    /// Only a cancel is lifted: a task that failed, expired or was reported keeps the busy hold.
+    func testAnEndedTaskThatWasNotCancelledStillRefusesABusyWorker() {
+        for state in [TaskState.failed, .expired, .done, .reported] {
+            guard case .refuse = decide(.delegator, task: task(state, assignee: "W", endedAgo: 30),
+                                        session: session("W", .working, idleFor: 0)) else {
+                return XCTFail("\(state) must keep the busy hold")
+            }
+        }
+    }
+
     // MARK: - Pinned tasks
 
     /// A task pinned to one session can be carried by that session only.
