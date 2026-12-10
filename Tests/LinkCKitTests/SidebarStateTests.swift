@@ -197,10 +197,11 @@ final class SidebarStateTests: XCTestCase {
         XCTAssertEqual(reloaded.projectsWithSplits, [ProjectPath.canonical("/tmp")])
     }
 
-    func testASplitsSizesSurviveARelaunch() {
-        let sizes = SplitSizes.even(for: 2).resizingColumns(inRow: 0, divider: 0, by: 60, rowWidth: 600)
-        SidebarState(defaults: defaults).setSplit(ProjectSplit(members: ["A", "B"], focused: "B").resized(sizes), for: "/tmp")
-        XCTAssertEqual(SidebarState(defaults: defaults).split(for: "/tmp")?.sizes, sizes)
+    func testASplitsLayoutSurvivesARelaunch() {
+        let layout = SplitTree.leaf("A").inserting("B", onto: "A", edge: .bottom).inserting("C", onto: "B", edge: .right)
+            .resizing(at: [], divider: 0, by: 60, length: 606, gap: 6)
+        SidebarState(defaults: defaults).setSplit(ProjectSplit(layout: layout, focused: "B"), for: "/tmp")
+        XCTAssertEqual(SidebarState(defaults: defaults).split(for: "/tmp")?.layout, layout)
     }
 
     func testClearingASplitForgetsIt() {

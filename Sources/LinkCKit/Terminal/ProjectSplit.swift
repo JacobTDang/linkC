@@ -1,11 +1,11 @@
 import Foundation
 
-/// A project's split: the terminals shown together in its Split tab, in grid order, which one has the
-/// keyboard, and the sizes of its panes once the user has resized them. Members are linkC terminal ids
-/// (session ids or shell terminal ids) and are the project's live terminals: one that ends drops out. A
-/// session linkC relaunches at start-up keeps its id and so rejoins; one restored later from `+ new` > Restore earlier is a
-/// new session, not in the split. The sizes belong to positions: a member moving keeps them, and a
-/// terminal joining or leaving evens the grid out. Pure value type.
+/// A project's split: the terminals shown together in its Split tab, laid out as the user built them
+/// (`SplitTree`), and which one has the keyboard. Members are linkC terminal ids (session ids or shell
+/// terminal ids) and are the project's live terminals: one that ends drops out. A session linkC
+/// relaunches at start-up keeps its id and so rejoins; one restored later from `+ new` > Restore earlier
+/// is a new session, not in the split. A terminal joining takes half the pane it was dropped on, and one
+/// leaving gives its room to its siblings; every other pane keeps its size. Pure value type.
 public struct ProjectSplit: Codable, Equatable, Sendable {
     public enum Refusal: Error, Equatable {
         /// The split already holds `SplitLayout.maxPanes` terminals.
@@ -21,23 +21,34 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         case onItself
     }
 
-    public private(set) var members: [String]
+    /// The panes and their sizes; nil when the split holds no terminal.
+    public private(set) var layout: SplitTree?
     public private(set) var focused: String?
-    /// How the grid divides its space; nil is even.
-    public private(set) var sizes: SplitSizes?
 
-    public init(members: [String] = [], focused: String? = nil, sizes: SplitSizes? = nil) {
-        self.members = members
+    /// The terminals, in the order a reader meets the panes.
+    public var members: [String] { layout?.leaves ?? [] }
+
+    public init(layout: SplitTree? = nil, focused: String? = nil) {
+        if let leaves = layout?.leaves {
+            precondition(Set(leaves).count == leaves.count, "a split names a terminal twice: \(leaves)")
+        }
+        self.layout = layout
         self.focused = focused
-        self.sizes = sizes
     }
 
-    private enum CodingKeys: String, CodingKey { case members, focused, sizes }
+    /// `members` laid out as the even grid older builds showed (`SplitTree.grid`).
+    public init(members: [String], focused: String? = nil) {
+        self.init(layout: SplitTree.grid(members), focused: focused)
+    }
 
-    /// A stored split is repaired as it is read: duplicate members would put one terminal in two
-    /// cells, more than `SplitLayout.maxPanes` would not fit the grid, and a focus that names no member
-    /// would leave no pane with the keyboard. Sizes that don't describe a grid, or that were made for
-    /// members the repair changed, are dropped and the grid evens out. Anything repaired is logged.
+    private enum CodingKeys: String, CodingKey { case members, focused, layout, sizes }
+
+    /// A stored split is repaired as it is read: duplicate members would put one terminal in two panes,
+    /// more than `SplitLayout.maxPanes` would not fit, and a focus that names no member would leave no
+    /// pane with the keyboard. The layout is read from `layout`; a split an older build stored has none,
+    /// and shows the grid it showed there, with the `sizes` it stored when they fit. A layout that names
+    /// a pane twice, or a terminal that is not a member, loses that pane; one that is unreadable or
+    /// misses a member is rebuilt as the even grid. Anything repaired is logged.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let stored = try container.decode([String].self, forKey: .members)
@@ -50,41 +61,85 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
             NSLog("[linkC] a stored split had duplicate or surplus members, or a focus outside them — repaired from %@ (focused %@) to %@ (focused %@)",
                   stored.joined(separator: ","), storedFocus ?? "none", members.joined(separator: ","), focused ?? "none")
         }
-        var sizes: SplitSizes?
+        let layout = container.contains(.layout)
+            ? Self.storedLayout(in: container, members: members)
+            : Self.oldGrid(in: container, members: members, repaired: members != stored)
+        self.init(layout: layout, focused: focused)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        // The members as well as the layout, so an older build still reads the split, as its even grid.
+        try container.encode(members, forKey: .members)
+        try container.encodeIfPresent(focused, forKey: .focused)
+        try container.encodeIfPresent(layout, forKey: .layout)
+    }
+
+    /// The stored layout, repaired to hold each of `members` once.
+    private static func storedLayout(in container: KeyedDecodingContainer<CodingKeys>, members: [String]) -> SplitTree? {
+        let tree: SplitTree
         do {
-            sizes = try container.decodeIfPresent(SplitSizes.self, forKey: .sizes)
+            tree = try container.decode(SplitTree.self, forKey: .layout)
+        } catch {
+            NSLog("[linkC] a stored split's layout is unreadable, so it shows as an even grid: %@", "\(error)")
+            return SplitTree.grid(members)
+        }
+        let memberSet = Set(members)
+        var seen: Set<String> = []
+        let kept = tree.filtered { memberSet.contains($0) && seen.insert($0).inserted }
+        if kept?.leaves != tree.leaves {
+            NSLog("[linkC] a stored split's layout named a pane twice or a terminal outside its members — panes %@ repaired to %@",
+                  tree.leaves.joined(separator: ","), kept?.leaves.joined(separator: ",") ?? "none")
+        }
+        guard let kept, Set(kept.leaves) == memberSet else {
+            if !members.isEmpty {
+                NSLog("[linkC] a stored split's layout is missing some of %@, so it shows as an even grid",
+                      members.joined(separator: ","))
+            }
+            return SplitTree.grid(members)
+        }
+        return kept
+    }
+
+    /// The grid an older build showed `members` in, sized by the `sizes` it stored when they fit them.
+    private static func oldGrid(in container: KeyedDecodingContainer<CodingKeys>, members: [String],
+                                repaired: Bool) -> SplitTree? {
+        var sizes: OldGridSizes?
+        do {
+            sizes = try container.decodeIfPresent(OldGridSizes.self, forKey: .sizes)
         } catch {
             NSLog("[linkC] a stored split's pane sizes were unreadable, so its grid evens out: %@", "\(error)")
         }
-        if sizes != nil, members != stored {
+        if sizes != nil, repaired {
             NSLog("[linkC] a stored split's members were repaired, so its pane sizes are dropped and its grid evens out")
             sizes = nil
         }
-        self.members = members
-        self.focused = focused
-        self.sizes = sizes
+        if let made = sizes?.paneCount, made != members.count {
+            NSLog("[linkC] a stored split's pane sizes were made for %ld panes and it holds %ld, so its grid evens out",
+                  made, members.count)
+            sizes = nil
+        }
+        return SplitTree.grid(members, rowShares: sizes?.rows, columnShares: sizes?.columns)
     }
 
-    /// `id` dropped on `edge` of the member `target`. A member already in the split moves; a new one
-    /// joins, unless the split is full. The dropped terminal gets the focus, unless it is dropped on itself,
-    /// which returns the split unchanged. A move keeps the sizes; a join evens the grid out.
+    /// `id` dropped on `edge` of the member `target`. A member already in the split moves: it leaves its
+    /// place first. A new one joins, unless the split is full. Either way it splits `target`
+    /// (`SplitTree.inserting`). The dropped terminal gets the focus, unless it is dropped on itself,
+    /// which returns the split unchanged.
     public func adding(_ id: String, onto target: String, edge: SplitEdge) throws -> ProjectSplit {
-        guard let targetIndex = members.firstIndex(of: target) else { throw Refusal.targetNotInSplit }
+        guard let layout, layout.contains(target) else { throw Refusal.targetNotInSplit }
         guard id != target else { return self }
-        let source = members.firstIndex(of: id)
-        if source == nil, members.count >= SplitLayout.maxPanes { throw Refusal.full }
-        var next = members
-        if let source { next.remove(at: source) }
-        let index = SplitLayout.insertionIndex(droppingOn: targetIndex, edge: edge, movingFrom: source)
-        next.insert(id, at: index)
-        // Sizes belong to positions: a member moving keeps them; one joining reshapes the grid and evens it.
-        return ProjectSplit(members: next, focused: id, sizes: source == nil ? nil : sizes)
+        let moving = layout.contains(id)
+        if !moving, members.count >= SplitLayout.maxPanes { throw Refusal.full }
+        // The target stays, so taking the moved terminal out leaves a tree.
+        let base = moving ? layout.pruned(to: Set(members).subtracting([id]))! : layout
+        return ProjectSplit(layout: base.inserting(id, onto: target, edge: edge), focused: id)
     }
 
     /// The split a drop of `id` on `edge` of `target` leaves. Both terminals must be in `splittable`,
     /// the project's own live ones. The `existing` split counts only its `splittable` members, so the
-    /// cap and the drop's position match the grid the user sees. `target` in it: `id` joins or moves
-    /// there. `target` outside it: a new split from `target` — unless the existing one shows a grid
+    /// cap and the drop's position match the split the user sees. `target` in it: `id` joins or moves
+    /// there. `target` outside it: a new split from `target` — unless the existing one is showing
     /// (two or more live members), which is refused rather than replaced. A terminal dropped on itself
     /// is refused: there is nothing to split.
     public static func dropping(
@@ -104,46 +159,43 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         return try base.adding(id, onto: target, edge: edge)
     }
 
-    /// `id` taken out. A focused member hands the focus to the one that takes its place, or to the
-    /// one before it when it was last. The grid reshapes, so it evens out.
+    /// `id` taken out: its siblings share its room (`SplitTree.pruned(to:)`). A focused member hands the
+    /// focus to the one that takes its place, or to the one before it when it was last.
     public func removing(_ id: String) -> ProjectSplit {
         guard let index = members.firstIndex(of: id) else { return self }
-        var next = members
-        next.remove(at: index)
+        let next = layout?.pruned(to: Set(members).subtracting([id]))
+        let left = next?.leaves ?? []
         var focus = focused
-        if focused == id { focus = next.isEmpty ? nil : next[min(index, next.count - 1)] }
-        return ProjectSplit(members: next, focused: focus, sizes: nil)
+        if focused == id { focus = left.isEmpty ? nil : left[min(index, left.count - 1)] }
+        return ProjectSplit(layout: next, focused: focus)
     }
 
     public func focusing(_ id: String) -> ProjectSplit {
         guard members.contains(id) else { return self }
-        return ProjectSplit(members: members, focused: id, sizes: sizes)
+        return ProjectSplit(layout: layout, focused: id)
     }
 
-    /// Only the members in `ids` — the project's live terminals. The sizes stay only when every member does.
+    /// Only the members in `ids` — the project's live terminals — each pane left keeping its size
+    /// relative to its neighbours.
     public func pruned(keeping ids: Set<String>) -> ProjectSplit {
-        let kept = members.filter { ids.contains($0) }
-        let focus = focused.flatMap { kept.contains($0) ? $0 : nil } ?? kept.first
-        return ProjectSplit(members: kept, focused: focus, sizes: kept == members ? sizes : nil)
+        let kept = layout?.pruned(to: ids)
+        let left = kept?.leaves ?? []
+        let focus = focused.flatMap { left.contains($0) ? $0 : nil } ?? left.first
+        return ProjectSplit(layout: kept, focused: focus)
     }
 
-    /// The split with its panes sized by `sizes`, until a terminal joins or leaves it.
-    public func resized(_ sizes: SplitSizes) -> ProjectSplit {
-        ProjectSplit(members: members, focused: focused, sizes: sizes)
+    /// The layout the Split tab shows: the stored one pruned to the members in `liveIDs`, so a member that
+    /// is not live (still relaunching) leaves no hole. The stored layout keeps it for when it is back.
+    public func liveLayout(in liveIDs: Set<String>) -> SplitTree? {
+        layout?.pruned(to: liveIDs)
     }
 
-    /// The split with its panes sized by `sizes`, when they were made for the grid its `liveIDs` show.
-    /// nil when that grid has changed since (a pane ended mid-drag): those sizes fit no grid on screen.
-    public func resized(_ sizes: SplitSizes, liveIDs: Set<String>) -> ProjectSplit? {
-        guard sizes.fits(paneCount: liveMembers(in: liveIDs).count) else { return nil }
-        return resized(sizes)
-    }
-
-    /// The sizes a grid of `paneCount` live panes shows: the stored ones when they were made for that
-    /// many panes, else even. Sizes that don't fit stay stored for when the missing member is back.
-    public func gridSizes(paneCount: Int) -> SplitSizes {
-        if let sizes, sizes.fits(paneCount: paneCount) { return sizes }
-        return .even(for: paneCount)
+    /// The split with the sizes of `shown`, a resized copy of the layout its `liveIDs` show, carried back
+    /// into the stored layout (`SplitTree.grafting`). nil when the layout on screen has changed shape
+    /// since (a pane ended mid-drag): `shown` fits nothing on screen.
+    public func resized(_ shown: SplitTree, liveIDs: Set<String>) -> ProjectSplit? {
+        guard let layout, let live = layout.pruned(to: liveIDs), live.hasSameShape(as: shown) else { return nil }
+        return ProjectSplit(layout: layout.grafting(shown, keeping: liveIDs), focused: focused)
     }
 
     public func liveMembers(in liveIDs: Set<String>) -> [String] {
@@ -156,7 +208,7 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         return liveMembers(in: liveIDs).first
     }
 
-    /// Whether there is a grid to show: two or more live members.
+    /// Whether there is a split to show: two or more live members.
     public func isActive(liveIDs: Set<String>) -> Bool {
         liveMembers(in: liveIDs).count >= 2
     }
@@ -187,11 +239,11 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         return project(opening: selected, in: splits, liveIDs: liveIDs)
     }
 
-    /// Whether it can still be a grid: two or more members, live or not. Below that there is nothing
+    /// Whether it can still be a split: two or more members, live or not. Below that there is nothing
     /// worth keeping.
     public var isViable: Bool { members.count >= 2 }
 
-    /// What a showing split needs once its members or the selection changed: whether the grid still
+    /// What a showing split needs once its members or the selection changed: whether the split still
     /// has two live panes, and which live member to select when `selected` is not one of them.
     /// A pane that was just taken out is no longer a member, so it never counts as the selection.
     public func repair(selected: String?, liveIDs: Set<String>) -> Repair {
@@ -207,5 +259,31 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         public let keepsGrid: Bool
         /// The live member to select, or nil when the selection can stay (or nothing is live).
         public let select: String?
+    }
+}
+
+/// The sizes an older build stored for its even grid: each row's share of the height, and per row each
+/// pane's share of its width. Read only to carry them into the layout that replaces them, and only when
+/// they describe that grid: a pane count it lays out, share lists of the lengths its rows give, and
+/// positive shares that add up to 1 within `SplitTree.tolerance`.
+private struct OldGridSizes: Decodable {
+    let paneCount: Int
+    let rows: [Double]
+    let columns: [[Double]]
+
+    private enum CodingKeys: String, CodingKey { case paneCount, rows, columns }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        paneCount = try container.decode(Int.self, forKey: .paneCount)
+        rows = try container.decode([Double].self, forKey: .rows)
+        columns = try container.decode([[Double]].self, forKey: .columns)
+        let layout = SplitTree.gridRows(for: paneCount)
+        guard (2...SplitLayout.maxPanes).contains(paneCount), rows.count == layout.count,
+              columns.map(\.count) == layout, ([rows] + columns).allSatisfy(SplitTree.isShareList) else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath,
+                debugDescription: "rows \(rows) and columns \(columns) don't describe a grid of \(paneCount) panes"))
+        }
     }
 }
