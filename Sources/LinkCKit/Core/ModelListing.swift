@@ -120,7 +120,7 @@ public enum ModelListParser {
     public static func fixed(for agent: AgentKind) -> [ListedModel]? {
         switch agent {
         case .claude:
-            return ["haiku", "sonnet", "opus"].map { ListedModel(id: $0, name: $0) }
+            return ["haiku", "sonnet", "opus", "fable"].map { ListedModel(id: $0, name: $0) }
         case .codex:
             return ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-6-astra"].map { ListedModel(id: $0, name: $0) }
         case .dsh:

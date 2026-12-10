@@ -81,7 +81,7 @@ final class ModelListCacheTests: XCTestCase {
 
     func testAvailableUsesFixedListWhenNoCache() {
         let available = ModelListCache.available(for: .claude, lists: [:], settings: .seededOnFlash)
-        XCTAssertEqual(available.map(\.id), ["haiku", "sonnet", "opus"])
+        XCTAssertEqual(available.map(\.id), ["haiku", "sonnet", "opus", "fable"])
     }
 
     func testAvailableDedupesTierIdsCaseInsensitively() {
