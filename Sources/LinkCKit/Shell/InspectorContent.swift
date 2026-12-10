@@ -1,6 +1,6 @@
 import Foundation
 
-/// One line of the inspector with an optional meter: a usage window, an agent's figure, or the context.
+/// One line of the inspector with an optional meter: a usage window or an agent's figure.
 public struct InspectorMeter: Equatable, Sendable, Identifiable {
     public var id: String { label }
     public let label: String
@@ -47,7 +47,7 @@ public struct InspectorHeader: Equatable, Sendable {
 /// The inspector's sections, for the selected session or, with none, for every agent. Pure.
 public struct InspectorContent: Equatable, Sendable {
     public let header: InspectorHeader?
-    public let context: InspectorMeter?
+    /// When the session's prompt cache goes cold, as a short clock text; nil when it has no cache time.
     public let cache: String?
     public let usageTitle: String
     public let usage: [InspectorMeter]
@@ -104,14 +104,13 @@ public struct InspectorContent: Equatable, Sendable {
     /// How long a failed or expired task stays in the selected session's list: a day.
     static let failureWindow: TimeInterval = 86_400
 
-    /// The selected session. `contextFill` is 0–1, clamped; a non-finite fill gives no context. `usage` is
-    /// every agent's rows as the overview has them, and shows with the session's agent first; `cap` a limit
+    /// The selected session. `cache` is its prompt cache's clock text. `usage` is every agent's rows as the overview has them, and shows with the session's agent first; `cap` a limit
     /// linkC watched happen on that agent in the session's repo, which while it holds is the agent's whole
     /// row, as the overview shows a capped agent. `tasks` are its project's inbox tasks (the open ones it
     /// sent or holds, plus failed or expired ones from the last day); `cards` its repo's agent cards,
     /// `repoProblem` what stopped the column from listing them.
-    public static func session(_ facts: SessionFacts, contextFill: Double?, cache: String?, usage: [UsageRow],
-                               cap: AgentLimitStatus?, tasks: [TaskRecord], cards: [AgentCard], repoProblem: String?,
+    public static func session(_ facts: SessionFacts, cache: String?, usage: [UsageRow], cap: AgentLimitStatus?,
+                               tasks: [TaskRecord], cards: [AgentCard], repoProblem: String?,
                                now: Date) -> InspectorContent {
         let status = TUIGlyph.session(state: facts.state, tone: facts.tone, limited: facts.limited)
         let named = facts.model.flatMap { $0.isEmpty ? nil : AgentCard.modelLabel($0) }
@@ -121,18 +120,6 @@ public struct InspectorContent: Equatable, Sendable {
             line: [facts.project, facts.agent.rawValue, named].compactMap { $0 }.joined(separator: " · "),
             doing: ShownActivity(activity: facts.activity, state: facts.state)?.text,
             folder: facts.folder)
-
-        let context = contextFill.flatMap { raw -> InspectorMeter? in
-            guard raw.isFinite else {
-                LogOnce.shared.say("inspector: the context fill \(raw) of session \(facts.id) is not a number — no context shown")
-                return nil
-            }
-            let fill = min(max(raw, 0), 1)
-            let percent = Int((fill * 100).rounded())
-            // No label: the `context` header above the meter names it.
-            return InspectorMeter(label: "", percent: percent, text: "\(percent)%",
-                                  tone: fill > 0.75 ? .working : nil, isStale: false, help: "")
-        }
 
         let capRow = cap.flatMap { $0.cooldownExpiresAt > now ? $0 : nil }
             .map { UsageRow(agent: facts.agent, lines: [UsageRows.capLine($0, now: now)]) }
@@ -165,8 +152,7 @@ public struct InspectorContent: Equatable, Sendable {
                              isSelected: card.isSelected)
         }
 
-        return InspectorContent(header: header, context: context, cache: cache,
-                                usageTitle: "usage", usage: meters,
+        return InspectorContent(header: header, cache: cache, usageTitle: "usage", usage: meters,
                                 tasksTitle: "tasks \(own.count)", tasks: own, repo: repo,
                                 repoProblem: repoProblem)
     }
@@ -180,7 +166,7 @@ public struct InspectorContent: Equatable, Sendable {
                 InspectorTask(id: $0.task.id, status: TUIGlyph.task($0.task.state), title: firstLine($0.task.prompt),
                               detail: "\($0.project) → \($0.task.toAgent.rawValue)", openId: $0.task.assigneeSessionId)
             }
-        return InspectorContent(header: nil, context: nil, cache: nil, usageTitle: "usage", usage: meters,
+        return InspectorContent(header: nil, cache: nil, usageTitle: "usage", usage: meters,
                                 tasksTitle: "tasks \(open.count) open", tasks: open, repo: [],
                                 repoProblem: nil)
     }

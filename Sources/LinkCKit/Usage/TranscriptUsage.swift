@@ -9,7 +9,7 @@ public struct MessageUsage: Equatable, Sendable {
     public let cacheWrite5mTokens: Int
     public let cacheWrite1hTokens: Int
     public let outputTokens: Int
-    /// Subagent traffic: counts toward totals (real tokens) but not context fill (its own window).
+    /// Subagent traffic: its tokens are real spend, so they count toward totals.
     public let isSidechain: Bool
 
     public var cacheWriteTokens: Int { cacheWrite5mTokens + cacheWrite1hTokens }

@@ -302,7 +302,7 @@ final class UsageTrackerTests: XCTestCase {
         """
     }
 
-    func testSessionUsageAccumulatesAndTracksMainChainContext() throws {
+    func testSessionUsageAccumulatesAcrossRefreshes() throws {
         let path = dir.appendingPathComponent("proj-a/session.jsonl").path
         let lines = [
             transcriptLine(at: "2026-07-22T05:00:00Z", output: 100, context: 50_000),
@@ -316,13 +316,9 @@ final class UsageTrackerTests: XCTestCase {
         tracker.refreshSession("L1")
 
         let s = try XCTUnwrap(tracker.sessionUsage("L1"))
-        // Context follows the last MAIN-CHAIN message; the sidechain's giant context is ignored.
-        XCTAssertEqual(s.contextTokens, 60_000 + 200 == s.contextTokens ? s.contextTokens : 60_000)
-        XCTAssertEqual(s.contextTokens, 60_000)
         // Totals include the sidechain — its tokens are real spend.
         XCTAssertEqual(s.totalTokens, (50_000 + 100) + (9_999_999 + 30) + (60_000 + 200))
         XCTAssertGreaterThan(s.cost, 0)
-        XCTAssertEqual(s.contextFill, 60_000.0 / 200_000.0, accuracy: 0.0001)
 
         // Incremental: appending another line updates on the next refresh.
         let handle = FileHandle(forWritingAtPath: path)!
@@ -330,7 +326,7 @@ final class UsageTrackerTests: XCTestCase {
         try handle.write(contentsOf: (transcriptLine(at: "2026-07-22T05:03:00Z", output: 5, context: 70_000) + "\n").data(using: .utf8)!)
         try handle.close()
         tracker.refreshSession("L1")
-        XCTAssertEqual(tracker.sessionUsage("L1")?.contextTokens, 70_000)
+        XCTAssertEqual(tracker.sessionUsage("L1")?.totalTokens, s.totalTokens + 70_000 + 5)
     }
 
     func testSessionAgentsSurfaceFromTranscript() throws {

@@ -1335,12 +1335,6 @@ final class AppModel {
 
     // MARK: - Usage
 
-    /// 0…1 context fill for the inspector's context meter; nil until the session's transcript has data.
-    func contextFill(_ id: String) -> Double? {
-        ContextFill.resolve(reportedPercent: coordinator?.reportedContextPercent(id),
-                            estimated: usage.sessionUsage(id)?.contextFill)
-    }
-
     /// The session's agents worth showing: everything running, plus completions from the
     /// last minute — finished work lingers briefly, then folds away. Swept runs stay hidden
     /// (they are phantoms) unless a later real completion clears the flag and re-surfaces them.

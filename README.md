@@ -65,7 +65,7 @@ either is off, the hint bar says where to turn it on (System Settings › Privac
 ![A Claude Code session in its terminal, next to the project sidebar](docs/images/session.png)
 
 The inspector sits beside the terminal. With a session selected it shows that session's status,
-model and what it is doing; its **context**, how full it is and when the prompt cache goes cold; the
+model and what it is doing; when its prompt cache goes cold; the
 **usage** of every agent that has some to show, the session's own agent first; its **tasks**; and
 **in this repo**, the agent cards of every session in that session's repo, its worktrees included, one
 line each with what needs you first. Click a row to go to that session.

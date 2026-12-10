@@ -1,21 +1,17 @@
 import Foundation
 import Observation
 
-/// Live usage state for the panel, composed from the pure pieces: per-session context fill
-/// and token/dollar totals (from each session's own transcript). Fed by hook events; a timer
-/// while the panel is visible keeps it fresh between events.
+/// Live usage state for the panel, composed from the pure pieces: per-session token and dollar
+/// totals (from each session's own transcript). Fed by hook events; a timer while the panel is
+/// visible keeps it fresh between events.
 @MainActor
 @Observable
 public final class UsageTracker {
     public struct SessionUsage: Equatable, Sendable {
-        /// The last main-chain message's context size — how full this conversation is.
-        public let contextTokens: Int
         public let totalTokens: Int
         /// Approximate dollars; excludes messages from models missing in the pricing table.
         public let cost: Double
         public let hasUnpricedTokens: Bool
-        /// 0…1 against the model's window (200k, or 1M for "[1m]" models), for the context meter.
-        public let contextFill: Double
     }
 
     private let sessionReader = TranscriptTailReader()
@@ -275,8 +271,6 @@ public final class UsageTracker {
     // MARK: - Accumulation
 
     private struct Accumulator: Equatable {
-        var contextTokens = 0
-        var contextModel = ""
         var totalTokens = 0
         var cost = 0.0
         var hasUnpricedTokens = false
@@ -288,20 +282,13 @@ public final class UsageTracker {
             } else {
                 hasUnpricedTokens = true
             }
-            if !usage.isSidechain {
-                contextTokens = usage.contextTokens
-                contextModel = usage.model
-            }
         }
 
         var snapshot: SessionUsage {
-            let windowSize = contextModel.contains("[1m]") ? 1_000_000.0 : 200_000.0
-            return SessionUsage(
-                contextTokens: contextTokens,
+            SessionUsage(
                 totalTokens: totalTokens,
                 cost: cost,
-                hasUnpricedTokens: hasUnpricedTokens,
-                contextFill: min(1, Double(contextTokens) / windowSize)
+                hasUnpricedTokens: hasUnpricedTokens
             )
         }
     }
