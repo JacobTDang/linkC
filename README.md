@@ -103,6 +103,14 @@ it there permanently — a filed terminal stays put regardless of where you `cd`
 each terminal's folder, so restarting one reopens it there. A terminal that exits stays in the
 sidebar, output and all, until you dismiss it.
 
+Drag a terminal from the sidebar onto another terminal to show them together in the project's Split
+tab, up to eight at a time. Drag a pane's title row to move it within the split. Where you drop decides the layout: dropping on a pane's left or right edge puts the
+new terminal beside that pane, and dropping on its top or bottom edge puts it above or below. Each
+drop splits only the pane you dropped on, so you can build any arrangement, such as one large pane
+on top with two under it. Drag the gap between two panes to resize them, or double-click it to make
+them the same size again. When a pane closes, its neighbours take its space and the other panes keep
+their sizes.
+
 Live sessions and terminals draw in SF Mono. When a Nerd Font is installed (a "… Nerd Font" or
 "… NF" family), the icons that prompts and tools draw with it (folders, file types, the git branch)
 come from that font, and only the icons do; without one they draw as boxes, as they still do in the
