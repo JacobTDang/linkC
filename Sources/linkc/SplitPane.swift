@@ -2,32 +2,32 @@ import AppKit
 import LinkCKit
 import SwiftUI
 
-/// A project's Split tab: its live split members in a grid (see `SplitLayout`), each a full live
-/// terminal. A click inside a pane, or on its title row, gives it the keyboard and the focus outline;
-/// the title row's × takes it out of the split (its session keeps running).
+/// A project's Split tab: its live split members laid out as the user built them (`SplitTree`), each a
+/// full live terminal. A click inside a pane, or on its title row, gives it the keyboard and the focus
+/// outline; the title row's × takes it out of the split (its session keeps running).
 ///
-/// The gaps between panes are handles. Dragging one resizes the panes either side of it, or the two
-/// rows; a double-click evens them out again. The split keeps its sizes until a terminal joins or leaves
-/// it, and sizes made for another number of panes show an even grid (`ProjectSplit.gridSizes`).
+/// The gaps between panes are dividers. Dragging one resizes the two panes or groups either side of
+/// it; a double-click evens that row or column out. A member that is not live leaves no hole: the tab
+/// shows the stored layout pruned to the live members (`ProjectSplit.liveLayout`).
 ///
-/// A pane that ends leaves the tab up to a second before the model's repair ends the grid, so fewer
+/// A pane that ends leaves the tab up to a second before the model's repair ends the split, so fewer
 /// than two live members still render: one fills the pane, none shows a placeholder.
 ///
-/// `host` is the torn-off window this grid is drawn in, nil for the panel. A terminal's live view
+/// `host` is the torn-off window this split is drawn in, nil for the panel. A terminal's live view
 /// lives in one host only, so a pane whose terminal is hosted elsewhere (its own window, or another
-/// window's grid) shows a note in place of the terminal and never takes the view.
+/// window's split) shows a note in place of the terminal and never takes the view.
 struct SplitPane: View {
     let model: AppModel
     let project: String
     let host: TornOffItem?
-    /// The handle drag in progress: shown live, and stored in the split once, when the drag ends.
+    /// The divider drag in progress: shown live, and stored in the split once, when the drag ends.
     @State private var drag: SplitDrag?
 
-    /// The space between two panes, and between the rows. Each one is a resize handle.
+    /// The space between two panes. Each one is a divider.
     fileprivate static let gap: CGFloat = 6
-    /// The grid's coordinate space: drags are measured in it, so a handle moving under the pointer
+    /// The split's coordinate space: drags are measured in it, so a divider moving under the pointer
     /// doesn't move the ruler.
-    private static let space = "splitGrid"
+    fileprivate static let space = "splitTree"
 
     var body: some View {
         // Titles and dots read inputs that are not observable (inbox files, the rate-limit clock). They
@@ -36,24 +36,25 @@ struct SplitPane: View {
         let _ = model.sidebarSignal.signal
         let state = model.splitPaneState(in: project)
         let hosts = model.hosts(of: state.members)
-        let panes = state.members.map {
-            SplitPaneItem(id: $0, title: model.splitPaneTitle($0, titles: state.titles), dot: model.splitPaneDot($0),
-                          hostedIn: hosts[$0])
-        }
-        let focused = state.focused
-        // A drag that outlived its grid (a pane ended mid-drag) fits no grid on screen and is not shown.
-        let live = drag?.sizes(forPanes: panes.count)
+        let panes = Dictionary(uniqueKeysWithValues: state.members.map {
+            ($0, SplitPaneItem(id: $0, title: model.splitPaneTitle($0, titles: state.titles), dot: model.splitPaneDot($0),
+                               hostedIn: hosts[$0]))
+        })
         Group {
-            switch panes.count {
-            case 0:
+            if let shown = state.layout {
+                // A drag that outlived its layout (a pane ended mid-drag) fits nothing on screen and is not shown.
+                let tree = drag?.tree(over: shown) ?? shown
+                SplitNode(tree: tree, path: [], context: SplitContext(
+                    model: model, project: project, host: host, panes: panes, focused: state.focused,
+                    dragStep: { resize in drag = SplitDrag.step(drag, over: shown, resize) },
+                    endDrag: endDrag,
+                    even: { path in model.resizeSplit(shown.evening(at: path), in: project) }))
+                    .coordinateSpace(.named(Self.space))
+            } else {
                 Text("Select a session")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.textTertiary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case 1:
-                SplitCell(model: model, project: project, grid: host, pane: panes[0], isFocused: true)
-            default:
-                grid(panes, focused: focused, sizes: live ?? state.sizes)
             }
         }
         .padding(.horizontal, 12)
@@ -61,57 +62,69 @@ struct SplitPane: View {
         .padding(.bottom, 12)
     }
 
-    /// The panes in their rows, each pane and row as large as `sizes` makes it, with a handle in every gap.
-    /// Rows are keyed by position, not by their first member, so a row that widens keeps its cells; a
-    /// cell is rebuilt only when its member moves to another row.
-    private func grid(_ panes: [SplitPaneItem], focused: String?, sizes: SplitSizes) -> some View {
-        GeometryReader { proxy in
-            let ranges = SplitLayout.rowRanges(for: panes.count)
-            let gridHeight = SplitSizes.paneSpace(Double(proxy.size.height), count: ranges.count, gap: Double(Self.gap))
-            VStack(spacing: 0) {
-                ForEach(Array(ranges.enumerated()), id: \.offset) { row, range in
-                    if row > 0 {
-                        ResizeHandle(axis: .vertical, space: Self.space,
-                                     onDrag: { distance in
-                                         dragStep(from: sizes) { $0.resizingRows(by: distance, gridHeight: gridHeight) }
-                                     },
-                                     onEnd: endDrag,
-                                     onDoubleClick: { model.resizeSplit(sizes.evenedRows(), in: project) })
-                    }
-                    let rowWidth = SplitSizes.paneSpace(Double(proxy.size.width), count: range.count, gap: Double(Self.gap))
-                    HStack(spacing: 0) {
-                        ForEach(Array(panes[range].enumerated()), id: \.element.id) { column, pane in
-                            if column > 0 {
-                                ResizeHandle(axis: .horizontal, space: Self.space,
-                                             onDrag: { distance in
-                                                 dragStep(from: sizes) {
-                                                     $0.resizingColumns(inRow: row, divider: column - 1, by: distance, rowWidth: rowWidth)
-                                                 }
-                                             },
-                                             onEnd: endDrag,
-                                             onDoubleClick: { model.resizeSplit(sizes.evenedRow(row), in: project) })
-                            }
-                            SplitCell(model: model, project: project, grid: host, pane: pane, isFocused: pane.id == focused)
-                                .frame(width: CGFloat(sizes.columns[row][column] * rowWidth))
-                        }
-                    }
-                    .frame(height: CGFloat(sizes.rows[row] * gridHeight))
-                }
-            }
-            .coordinateSpace(.named(Self.space))
-        }
-    }
-
-    /// One step of a handle drag over the grid showing `shown` (see `SplitDrag.step`).
-    private func dragStep(from shown: SplitSizes, _ resize: (SplitSizes) -> SplitSizes) {
-        drag = SplitDrag.step(drag, over: shown, resize)
-    }
-
-    /// The drag ended, or its handle went away mid-drag: the split keeps the sizes it made, written once
-    /// rather than on every step. `resizeSplit` refuses, and logs, sizes made for a grid that has changed.
+    /// The drag ended, or its divider went away mid-drag: the split keeps the layout it made, written once
+    /// rather than on every step. `resizeSplit` refuses, and logs, a layout of a shape no longer on screen.
     private func endDrag() {
         if let made = drag?.current { model.resizeSplit(made, in: project) }
         drag = nil
+    }
+}
+
+/// What every node of a split's tree draws with, resolved once per render by `SplitPane`.
+private struct SplitContext {
+    let model: AppModel
+    let project: String
+    /// The window this split is drawn in, nil for the panel.
+    let host: TornOffItem?
+    let panes: [String: SplitPaneItem]
+    let focused: String?
+    /// One step of a divider drag: the resize applied to the layout the drag started from (`SplitDrag.step`).
+    let dragStep: ((SplitTree) -> SplitTree) -> Void
+    let endDrag: () -> Void
+    /// Evens the children of the node at a path, and stores that.
+    let even: ([Int]) -> Void
+}
+
+/// One node of a split's tree at `path` (child indexes from the root): a pane, or a row or column of
+/// children each as large as its share makes it, with a divider in every gap. Children are keyed by
+/// their first pane, so a resize keeps every cell and a terminal's view is rebuilt only when its pane moves.
+private struct SplitNode: View {
+    let tree: SplitTree
+    let path: [Int]
+    let context: SplitContext
+
+    var body: some View {
+        switch tree {
+        case .leaf(let id):
+            if let pane = context.panes[id] {
+                SplitCell(model: context.model, project: context.project, grid: context.host, pane: pane,
+                          isFocused: id == context.focused)
+            }
+        case .node(let axis, let children, let shares):
+            GeometryReader { proxy in
+                let length = Double(axis == .horizontal ? proxy.size.width : proxy.size.height)
+                let space = SplitTree.paneSpace(length, count: children.count, gap: Double(SplitPane.gap))
+                let stack = axis == .horizontal ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+                stack {
+                    ForEach(Array(children.enumerated()), id: \.element.firstLeaf) { index, child in
+                        if index > 0 {
+                            ResizeHandle(axis: axis, space: SplitPane.space,
+                                         onDrag: { distance in
+                                             context.dragStep {
+                                                 $0.resizing(at: path, divider: index - 1, by: distance, length: length,
+                                                             gap: Double(SplitPane.gap))
+                                             }
+                                         },
+                                         onEnd: context.endDrag,
+                                         onDoubleClick: { context.even(path) })
+                        }
+                        let extent = CGFloat(shares[index] * space)
+                        SplitNode(tree: child, path: path + [index], context: context)
+                            .frame(width: axis == .horizontal ? extent : nil, height: axis == .vertical ? extent : nil)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -127,7 +140,7 @@ private struct SplitPaneItem: Identifiable {
 private struct SplitCell: View {
     let model: AppModel
     let project: String
-    /// The window this cell's grid is drawn in, nil for the panel.
+    /// The window this cell's split is drawn in, nil for the panel.
     let grid: TornOffItem?
     let pane: SplitPaneItem
     let isFocused: Bool
@@ -192,13 +205,13 @@ private struct SplitCell: View {
 }
 
 /// A gap between panes that resizes them. Dragged, it reports its translation along `axis` in the
-/// grid's coordinate space `space`; double-clicked, it asks for the even sizes back. The pointer shows the
+/// split's coordinate space `space`; double-clicked, it asks for the even sizes back. The pointer shows the
 /// resize cursor over it and for the whole drag, even once the pointer has run ahead of a boundary that
 /// stopped at a minimum.
 private struct ResizeHandle: View {
-    /// `.horizontal` sits between two panes of a row and moves left and right; `.vertical` sits between
-    /// the rows and moves up and down.
-    let axis: Axis
+    /// `.horizontal` sits between two children of a row and moves left and right; `.vertical` sits
+    /// between two children of a column and moves up and down.
+    let axis: SplitAxis
     let space: String
     let onDrag: (Double) -> Void
     let onEnd: () -> Void

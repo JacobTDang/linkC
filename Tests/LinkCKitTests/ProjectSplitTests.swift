@@ -304,128 +304,200 @@ final class ProjectSplitTests: XCTestCase {
         XCTAssertNil(showing(nil, "A1", "/a", false))
     }
 
-    // MARK: - Pane sizes
+    // MARK: - The layout
 
-    /// `members` with sizes made for them: the first boundary dragged 60 pt to the right.
+    private func shares(_ tree: SplitTree?) -> [Double] {
+        guard case .node(_, _, let shares) = tree else { return [] }
+        return shares
+    }
+
+    /// `members` laid out as the old grid, with the root divider dragged 60 pt.
     private func sized(_ members: [String], focused: String? = nil) -> ProjectSplit {
-        let sizes = SplitSizes.even(for: members.count).resizingColumns(inRow: 0, divider: 0, by: 60, rowWidth: 600)
-        return ProjectSplit(members: members, focused: focused).resized(sizes)
+        let split = ProjectSplit(members: members, focused: focused)
+        let layout = split.layout!.resizing(at: [], divider: 0, by: 60, length: 606, gap: 6)
+        return split.resized(layout, liveIDs: Set(members))!
     }
 
-    func testResizingSetsTheSizesAndNothingElse() {
-        let sizes = SplitSizes.even(for: 2).resizingColumns(inRow: 0, divider: 0, by: 60, rowWidth: 600)
-        let split = ProjectSplit(members: ["A", "B"], focused: "A").resized(sizes)
-        XCTAssertEqual(split.sizes, sizes)
-        XCTAssertEqual(split.members, ["A", "B"])
-        XCTAssertEqual(split.focused, "A")
+    func testMembersAreTheLayoutsPanesInReadingOrder() {
+        let split = ProjectSplit(layout: SplitTree.leaf("A").inserting("B", onto: "A", edge: .top), focused: "A")
+        XCTAssertEqual(split.members, ["B", "A"])
+        XCTAssertNil(ProjectSplit().layout)
+        XCTAssertEqual(ProjectSplit().members, [])
     }
 
-    /// Sizes made for the grid on screen are stored; sizes made before the grid changed (a pane ended
-    /// mid-drag) are refused rather than stored for a grid nobody resized.
-    func testResizingForTheLiveGridTakesOnlySizesThatFitIt() {
-        let sizes = SplitSizes.even(for: 2).resizingColumns(inRow: 0, divider: 0, by: 60, rowWidth: 600)
-        let split = ProjectSplit(members: ["A", "B", "C"], focused: "A")
-        XCTAssertEqual(split.resized(sizes, liveIDs: ["A", "B", "Z"]), split.resized(sizes), "C isn't live and Z isn't a member: the grid shows two panes")
-        XCTAssertNil(split.resized(sizes, liveIDs: ["A", "B", "C"]), "made for two panes, the grid shows three")
+    /// One large pane on top, two side by side below it, built by dropping.
+    func testDropsBuildOneLargePaneOverTwo() throws {
+        var split = try ProjectSplit.dropping("B", onto: "A", edge: .bottom, into: nil, splittable: project)
+        split = try ProjectSplit.dropping("C", onto: "B", edge: .right, into: split, splittable: project)
+        XCTAssertEqual(split.layout, .node(axis: .vertical, children: [
+            .leaf("A"), .node(axis: .horizontal, children: [.leaf("B"), .leaf("C")], shares: [0.5, 0.5]),
+        ], shares: [0.5, 0.5]))
+        XCTAssertEqual(split.focused, "C")
     }
 
-    func testANewSplitIsEven() {
-        XCTAssertNil(ProjectSplit(members: ["A", "B"]).sizes)
+    /// A terminal joining takes its room from the pane it was dropped on; the rest keep their sizes.
+    func testATerminalJoiningKeepsTheOtherPanesSizes() throws {
+        let split = sized(["A", "B"])
+        let joined = try split.adding("C", onto: "B", edge: .bottom)
+        XCTAssertEqual(shares(joined.layout), shares(split.layout))
     }
 
-    func testATerminalJoiningClearsTheSizes() throws {
-        XCTAssertNil(try sized(["A", "B"]).adding("C", onto: "B", edge: .right).sizes)
-    }
-
-    func testAMemberMovingKeepsTheSizes() throws {
-        let split = sized(["A", "B", "C"])
-        XCTAssertEqual(try split.adding("A", onto: "C", edge: .right).sizes, split.sizes)
+    /// A moved member leaves its node, which collapses if one pane is left, and lands by the target.
+    func testAMemberMovingLeavesItsPlaceAndSplitsTheTarget() throws {
+        let split = ProjectSplit(layout: SplitTree.leaf("A").inserting("B", onto: "A", edge: .bottom)
+            .inserting("C", onto: "B", edge: .right), focused: "A")
+        let moved = try split.adding("A", onto: "C", edge: .bottom)
+        XCTAssertEqual(moved.layout, .node(axis: .horizontal, children: [
+            .leaf("B"), .node(axis: .vertical, children: [.leaf("C"), .leaf("A")], shares: [0.5, 0.5]),
+        ], shares: [0.5, 0.5]))
     }
 
     func testAMemberDroppedOnItselfKeepsTheSplit() throws {
-        let split = sized(["A", "B"])
+        let split = sized(["A", "B", "C"])
         XCTAssertEqual(try split.adding("B", onto: "B", edge: .left), split)
     }
 
-    func testANewSplitFromADropHasNoSizes() throws {
-        XCTAssertNil(try ProjectSplit.dropping("B", onto: "A", edge: .left, into: nil, splittable: project).sizes)
+    func testRemovingAMemberCollapsesItsNodeAndKeepsTheRestsSizes() throws {
+        let split = sized(["A", "B", "C"])   // V[H[A, B], C], the rows resized
+        let removed = split.removing("B")
+        XCTAssertEqual(removed.members, ["A", "C"])
+        XCTAssertEqual(removed.layout, .node(axis: .vertical, children: [.leaf("A"), .leaf("C")], shares: shares(split.layout)))
     }
 
-    func testADropThatMovesAMemberKeepsTheSizes() throws {
-        let existing = sized(["A", "B", "C"])
-        let split = try ProjectSplit.dropping("A", onto: "C", edge: .right, into: existing, splittable: project)
-        XCTAssertEqual(split.members, ["B", "C", "A"])
-        XCTAssertEqual(split.sizes, existing.sizes)
+    func testPruningKeepsTheLayoutOfTheMembersLeft() {
+        let split = sized(["A", "B", "C"], focused: "B")
+        XCTAssertEqual(split.pruned(keeping: ["A", "B", "C", "D"]), split)
+        XCTAssertEqual(split.pruned(keeping: ["A", "C"]).layout, split.removing("B").layout)
     }
 
-    func testADropThatAddsATerminalClearsTheSizes() throws {
-        let split = try ProjectSplit.dropping("D", onto: "C", edge: .right, into: sized(["A", "B", "C"]), splittable: project)
-        XCTAssertEqual(split.members, ["A", "B", "C", "D"])
-        XCTAssertNil(split.sizes)
+    func testFocusingKeepsTheLayout() {
+        let split = sized(["A", "B", "C"], focused: "A")
+        XCTAssertEqual(split.focusing("B").layout, split.layout)
     }
 
-    func testRemovingAMemberClearsTheSizes() {
-        XCTAssertNil(sized(["A", "B", "C"]).removing("B").sizes)
-    }
-
-    func testRemovingANonMemberChangesNothing() {
-        let split = sized(["A", "B"])
-        XCTAssertEqual(split.removing("Z"), split)
-    }
-
-    func testPruningThatRemovesAMemberClearsTheSizes() {
-        XCTAssertNil(sized(["A", "B", "C"]).pruned(keeping: ["A", "B"]).sizes)
-    }
-
-    func testPruningThatKeepsEveryMemberKeepsTheSizes() {
+    /// A member that isn't live leaves no hole: the shown layout is pruned to the live members, and the
+    /// stored one keeps it for when it is back.
+    func testTheShownLayoutLeavesOutMembersThatAreNotLive() {
         let split = sized(["A", "B", "C"])
-        XCTAssertEqual(split.pruned(keeping: ["A", "B", "C", "D"]).sizes, split.sizes)
+        XCTAssertEqual(split.liveLayout(in: ["A", "C"]), split.layout?.pruned(to: ["A", "C"]))
+        XCTAssertEqual(split.liveLayout(in: ["A", "B", "C"]), split.layout)
+        XCTAssertNil(split.liveLayout(in: []))
+        XCTAssertEqual(split.members, ["A", "B", "C"])
     }
 
-    func testFocusingKeepsTheSizes() {
-        let split = sized(["A", "B"], focused: "A")
-        XCTAssertEqual(split.focusing("B").sizes, split.sizes)
+    /// A layout resized while a member is not live goes back into the stored one, which keeps that member.
+    func testResizingWhileAMemberIsNotLiveKeepsIt() throws {
+        let split = ProjectSplit(members: ["A", "B", "C"])
+        let live: Set<String> = ["A", "C"]
+        let shown = try XCTUnwrap(split.liveLayout(in: live)).resizing(at: [], divider: 0, by: 60, length: 606, gap: 6)
+        let resized = try XCTUnwrap(split.resized(shown, liveIDs: live))
+        XCTAssertEqual(resized.members, ["A", "B", "C"])
+        XCTAssertEqual(resized.liveLayout(in: live), shown)
     }
 
-    /// Sizes made for three panes don't fit a grid showing two, a member still relaunching for example:
-    /// that grid is even, and the stored sizes stay for when the member is back.
-    func testTheGridShowsStoredSizesOnlyForTheirPaneCount() {
-        let split = sized(["A", "B", "C"])
-        XCTAssertEqual(split.gridSizes(paneCount: 3), split.sizes)
-        XCTAssertEqual(split.gridSizes(paneCount: 2), SplitSizes.even(for: 2))
-        XCTAssertEqual(ProjectSplit(members: ["A", "B"]).gridSizes(paneCount: 2), SplitSizes.even(for: 2))
+    /// A layout made before the shown one changed (a pane ended mid-drag) fits nothing on screen.
+    func testResizingWithALayoutOfAnotherShapeIsRefused() {
+        let split = ProjectSplit(members: ["A", "B", "C"])
+        let stale = SplitTree.grid(["A", "B"])!
+        XCTAssertNil(split.resized(stale, liveIDs: ["A", "B", "C"]))
+        XCTAssertNotNil(split.resized(stale, liveIDs: ["A", "B"]), "with C not live, the screen shows A beside B")
     }
 
-    func testSizesRoundTripWithTheSplit() throws {
+    // MARK: - Storing the layout
+
+    func testTheLayoutRoundTripsWithTheSplit() throws {
         let split = sized(["A", "B", "C"], focused: "B")
         XCTAssertEqual(try JSONDecoder().decode(ProjectSplit.self, from: JSONEncoder().encode(split)), split)
     }
 
-    /// A split with no sizes is stored without the key, so an older build reads the file as before.
-    func testASplitWithoutSizesStoresNoSizesKey() throws {
-        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ProjectSplit(members: ["A", "B"])))
-        XCTAssertNil((object as? [String: Any])?["sizes"])
+    /// The members are stored beside the layout, so an older build still reads the split, as an even grid.
+    func testASplitStoresItsMembersAndLayoutButNoSizes() throws {
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(sized(["A", "B"]))) as? [String: Any]
+        XCTAssertEqual(object?["members"] as? [String], ["A", "B"])
+        XCTAssertNotNil(object?["layout"])
+        XCTAssertNil(object?["sizes"])
     }
 
-    func testASplitStoredBeforeSizesDecodesEven() throws {
-        XCTAssertNil(try decode(#"{"members":["A","B"],"focused":"A"}"#).sizes)
+    /// A split stored by an older build shows the grid it showed there.
+    func testASplitStoredWithoutALayoutDecodesAsItsOldGrid() throws {
+        XCTAssertEqual(try decode(#"{"members":["A","B","C"],"focused":"A"}"#).layout, SplitTree.grid(["A", "B", "C"]))
     }
 
-    func testStoredSizesDecode() throws {
-        let split = try decode(#"{"members":["A","B"],"sizes":{"paneCount":2,"rows":[1],"columns":[[0.4,0.6]]}}"#)
-        XCTAssertEqual(split.sizes?.columns, [[0.4, 0.6]])
+    func testOldGridSizesBecomeTheLayoutsShares() throws {
+        let split = try decode(#"{"members":["A","B","C"],"sizes":{"paneCount":3,"rows":[0.7,0.3],"columns":[[0.4,0.6],[1]]}}"#)
+        XCTAssertEqual(split.layout, .node(axis: .vertical, children: [
+            .node(axis: .horizontal, children: [.leaf("A"), .leaf("B")], shares: [0.4, 0.6]), .leaf("C"),
+        ], shares: [0.7, 0.3]))
     }
 
-    func testUnreadableSizesDecodeEvenAndKeepTheSplit() throws {
-        let split = try decode(#"{"members":["A","B"],"focused":"A","sizes":{"paneCount":2,"rows":[1],"columns":[[0.6,0.6]]}}"#)
+    func testOldSizesMadeForAnotherNumberOfPanesDecodeEven() throws {
+        let split = try decode(#"{"members":["A","B","C"],"sizes":{"paneCount":2,"rows":[1],"columns":[[0.4,0.6]]}}"#)
+        XCTAssertEqual(split.layout, SplitTree.grid(["A", "B", "C"]))
+    }
+
+    func testUnreadableOldSizesDecodeEvenAndKeepTheSplit() throws {
+        let bad = [
+            #"{"paneCount":2,"rows":[1],"columns":[[0.6,0.6]]}"#,                     // adding up to 1.2
+            #"{"paneCount":2,"rows":[1],"columns":[[0,1]]}"#,                          // a share of nothing
+            #"{"paneCount":3,"rows":[1],"columns":[[0.5,0.5]]}"#,                      // one row where three panes make two
+            #"{"paneCount":3,"rows":[0.5,0.5],"columns":[[0.5,0.5],[0.5,0.5]]}"#,      // the second row holds one pane
+        ]
+        for sizes in bad {
+            let members = sizes.contains(#""paneCount":3"#) ? #"["A","B","C"]"# : #"["A","B"]"#
+            let split = try decode(#"{"members":\#(members),"focused":"A","sizes":\#(sizes)}"#)
+            XCTAssertEqual(split.focused, "A", sizes)
+            XCTAssertEqual(split.layout, SplitTree.grid(split.members), sizes)
+        }
+    }
+
+    func testRepairingOldMembersEvensTheGrid() throws {
+        let split = try decode(#"{"members":["A","B","A"],"sizes":{"paneCount":3,"rows":[0.7,0.3],"columns":[[0.5,0.5],[1]]}}"#)
         XCTAssertEqual(split.members, ["A", "B"])
-        XCTAssertEqual(split.focused, "A")
-        XCTAssertNil(split.sizes)
+        XCTAssertEqual(split.layout, SplitTree.grid(["A", "B"]))
     }
 
-    func testRepairingTheMembersClearsTheSizes() throws {
-        let split = try decode(#"{"members":["A","B","A"],"sizes":{"paneCount":3,"rows":[0.5,0.5],"columns":[[0.5,0.5],[1]]}}"#)
-        XCTAssertEqual(split.members, ["A", "B"])
-        XCTAssertNil(split.sizes)
+    /// The layout written by this build, as JSON, for `layout` and `members`.
+    private func stored(_ layout: String, members: String) -> String {
+        #"{"members":\#(members),"focused":"A","layout":\#(layout)}"#
+    }
+
+    private let column = #"{"axis":"vertical","children":[{"leaf":"A"},{"axis":"horizontal","children":[{"leaf":"B"},{"leaf":"C"}],"shares":[0.3,0.7]}],"shares":[0.6,0.4]}"#
+
+    func testAStoredLayoutIsRead() throws {
+        let split = try decode(stored(column, members: #"["A","B","C"]"#))
+        XCTAssertEqual(split.layout, .node(axis: .vertical, children: [
+            .leaf("A"), .node(axis: .horizontal, children: [.leaf("B"), .leaf("C")], shares: [0.3, 0.7]),
+        ], shares: [0.6, 0.4]))
+    }
+
+    func testALayoutNamingAPaneTwiceKeepsTheFirst() throws {
+        let twice = #"{"axis":"horizontal","children":[{"leaf":"A"},{"leaf":"B"},{"leaf":"A"}],"shares":[0.25,0.25,0.5]}"#
+        let split = try decode(stored(twice, members: #"["A","B"]"#))
+        XCTAssertEqual(split.layout, .node(axis: .horizontal, children: [.leaf("A"), .leaf("B")], shares: [0.5, 0.5]))
+    }
+
+    func testALayoutWithPanesThatAreNotMembersLosesThem() throws {
+        let split = try decode(stored(column, members: #"["A","C"]"#))
+        XCTAssertEqual(split.members, ["A", "C"])
+        XCTAssertEqual(split.layout, .node(axis: .vertical, children: [.leaf("A"), .leaf("C")], shares: [0.6, 0.4]))
+    }
+
+    func testALayoutMissingAMemberIsRebuiltAsTheGrid() throws {
+        let split = try decode(stored(column, members: #"["A","B","C","D"]"#))
+        XCTAssertEqual(split.layout, SplitTree.grid(["A", "B", "C", "D"]))
+    }
+
+    func testAnUnreadableLayoutIsRebuiltAsTheGrid() throws {
+        let one = #"{"axis":"vertical","children":[{"leaf":"A"}],"shares":[1]}"#
+        let split = try decode(stored(one, members: #"["A","B"]"#))
+        XCTAssertEqual(split.layout, SplitTree.grid(["A", "B"]))
+    }
+
+    func testALayoutPastTheMostPanesKeepsTheFirstMembers() throws {
+        let ids = (1...10).map { "T\($0)" }
+        let row = #"{"axis":"horizontal","children":["# + ids.map { #"{"leaf":"\#($0)"}"# }.joined(separator: ",")
+            + #"],"shares":["# + ids.map { _ in "0.1" }.joined(separator: ",") + "]}"
+        let split = try decode(#"{"members":\#(members(10)),"layout":\#(row)}"#)
+        XCTAssertEqual(split.members, Array(ids.prefix(SplitLayout.maxPanes)))
     }
 }

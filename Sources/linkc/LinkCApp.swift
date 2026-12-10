@@ -985,15 +985,14 @@ final class AppModel {
         sidebarState.split(for: project)?.liveMembers(in: splittableIDs(in: project)) ?? []
     }
 
-    /// What the Split tab renders: the live members in grid order, the one with the keyboard, the live
-    /// titles, and the sizes the grid shows (even unless the stored ones fit the live panes). One tab-list
-    /// build and one title resolve, however many panes there are.
+    /// What the Split tab renders: the live members in reading order, the one with the keyboard, the live
+    /// titles, and the layout of the live members (the stored one with any member that is not live left
+    /// out). One tab-list build and one title resolve, however many panes there are.
     func splitPaneState(in project: String)
-        -> (members: [String], focused: String?, titles: [String: String], sizes: SplitSizes) {
-        guard let split = sidebarState.split(for: project) else { return ([], nil, [:], SplitSizes.even(for: 0)) }
+        -> (members: [String], focused: String?, titles: [String: String], layout: SplitTree?) {
+        guard let split = sidebarState.split(for: project) else { return ([], nil, [:], nil) }
         let live = splittableIDs(in: project)
-        let members = split.liveMembers(in: live)
-        return (members, split.focusedLive(in: live), sessionTitles, split.gridSizes(paneCount: members.count))
+        return (split.liveMembers(in: live), split.focusedLive(in: live), sessionTitles, split.liveLayout(in: live))
     }
 
     func focusedSplitMember(in project: String) -> String? {
@@ -1082,18 +1081,18 @@ final class AppModel {
         view.window?.makeFirstResponder(view)
     }
 
-    /// The user let go of a resize handle in `project`'s grid: the split keeps `sizes` until a terminal
-    /// joins or leaves it. Sizes made for a grid that changed during the drag (a pane ended) fit no grid
-    /// on screen; they are not stored, and that is logged.
-    func resizeSplit(_ sizes: SplitSizes, in project: String) {
+    /// The user let go of a divider in `project`'s split, or double-clicked one: the split keeps the sizes
+    /// of `shown`, the layout on screen resized. A layout made before the one on screen changed shape (a
+    /// pane ended mid-drag) fits nothing on screen; it is not stored, and that is logged.
+    func resizeSplit(_ shown: SplitTree, in project: String) {
         let key = ProjectTabs.standardized(project)
         guard let split = sidebarState.split(for: key) else {
             NSLog("[linkC] pane sizes not stored: %@ has no split now", key)
             return
         }
-        guard let next = split.resized(sizes, liveIDs: splittableIDs(in: key)) else {
-            NSLog("[linkC] pane sizes for %ld panes not stored: %@'s split shows another number of panes now",
-                  sizes.paneCount, key)
+        guard let next = split.resized(shown, liveIDs: splittableIDs(in: key)) else {
+            NSLog("[linkC] pane sizes for panes %@ not stored: %@'s split shows another layout now",
+                  shown.leaves.joined(separator: ","), key)
             return
         }
         sidebarState.setSplit(next, for: key)
