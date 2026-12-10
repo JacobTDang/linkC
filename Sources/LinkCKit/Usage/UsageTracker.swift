@@ -1,15 +1,13 @@
 import Foundation
 import Observation
 
-/// Live usage state for the panel, composed from the pure pieces: per-session context fill
-/// and token/dollar totals (from each session's own transcript). Fed by hook events; a timer
-/// while the panel is visible keeps it fresh between events.
+/// Live usage state for the panel, composed from the pure pieces: per-session token and dollar
+/// totals (from each session's own transcript). Fed by hook events; a timer while the panel is
+/// visible keeps it fresh between events.
 @MainActor
 @Observable
 public final class UsageTracker {
     public struct SessionUsage: Equatable, Sendable {
-        /// The last main-chain message's context size — how full this conversation is.
-        public let contextTokens: Int
         public let totalTokens: Int
         /// Approximate dollars; excludes messages from models missing in the pricing table.
         public let cost: Double
@@ -273,7 +271,6 @@ public final class UsageTracker {
     // MARK: - Accumulation
 
     private struct Accumulator: Equatable {
-        var contextTokens = 0
         var totalTokens = 0
         var cost = 0.0
         var hasUnpricedTokens = false
@@ -285,14 +282,10 @@ public final class UsageTracker {
             } else {
                 hasUnpricedTokens = true
             }
-            if !usage.isSidechain {
-                contextTokens = usage.contextTokens
-            }
         }
 
         var snapshot: SessionUsage {
             SessionUsage(
-                contextTokens: contextTokens,
                 totalTokens: totalTokens,
                 cost: cost,
                 hasUnpricedTokens: hasUnpricedTokens

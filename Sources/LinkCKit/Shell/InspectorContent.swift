@@ -1,6 +1,6 @@
 import Foundation
 
-/// One line of the inspector with an optional meter: a usage window, an agent's figure, or the context.
+/// One line of the inspector with an optional meter: a usage window or an agent's figure.
 public struct InspectorMeter: Equatable, Sendable, Identifiable {
     public var id: String { label }
     public let label: String

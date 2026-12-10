@@ -93,13 +93,11 @@ private struct MeterLine: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            if !meter.label.isEmpty {
-                // A label column with a cell to spare; a longer label keeps one. It never wraps: the text on
-                // the right gives way first.
-                Text(meter.label.padding(toLength: max(8, meter.label.count + 1), withPad: " ", startingAt: 0))
-                    .foregroundStyle(Theme.textSecondary)
-                    .fixedSize()
-            }
+            // A label column with a cell to spare; a longer label keeps one. It never wraps: the text on
+            // the right gives way first.
+            Text(meter.label.padding(toLength: max(8, meter.label.count + 1), withPad: " ", startingAt: 0))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize()
             if let percent = meter.percent {
                 TUIMeter(percent: percent, cells: 5, fill: meter.tone == .working ? Theme.working : Theme.ui)
             }
