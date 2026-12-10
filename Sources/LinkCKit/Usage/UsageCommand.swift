@@ -1,13 +1,13 @@
 import Foundation
 
-/// How a usage reader starts an agent's CLI: `executable`, its arguments, extra environment and a time
-/// limit. Injected, so a test never runs one.
+/// How a usage reader starts an agent's CLI: `executable`, its arguments and a time limit. Injected,
+/// so a test never runs one.
 public typealias UsageCommandRunner = @Sendable (
-    _ executable: String, _ arguments: [String], _ environment: [String: String], _ timeout: TimeInterval
+    _ executable: String, _ arguments: [String], _ timeout: TimeInterval
 ) throws -> ProcessResult
 
 /// Reads an agent's usage from its own CLI: runs it once, and turns everything that can go wrong into a
-/// failed reading that says why. Shared by the readers that ask a CLI (agy, OpenCode).
+/// failed reading that says why. Shared by the readers that ask a CLI.
 public enum UsageCommand {
     /// A usage command costs no model tokens and answers at once; a stalled one is a failed read.
     static let timeout: TimeInterval = 10
@@ -15,9 +15,9 @@ public enum UsageCommand {
     /// The longest reason shown: a CLI's stderr can run to pages, and the reason goes in a hover.
     private static let reasonLimit = 300
 
-    public static let live: UsageCommandRunner = { executable, arguments, environment, timeout in
+    public static let live: UsageCommandRunner = { executable, arguments, timeout in
         try LiveProcessRunner.runCapturingSync(
-            executable: executable, args: arguments, cwd: nil, env: environment, timeout: timeout,
+            executable: executable, args: arguments, cwd: nil, timeout: timeout,
             inheritsStdin: false)
     }
 
@@ -26,12 +26,12 @@ public enum UsageCommand {
     /// rejects is a failed read, with the reason.
     static func read(
         agent: AgentKind, command: String, executable: String?, arguments: [String],
-        environment: [String: String] = [:], run: UsageCommandRunner, parse: (Data) throws -> AgentUsage
+        run: UsageCommandRunner, parse: (Data) throws -> AgentUsage
     ) -> AgentUsage {
         guard let executable else { return .unavailable(agent, reason: "\(agent.rawValue) is not installed") }
         let result: ProcessResult
         do {
-            result = try run(executable, arguments, environment, timeout)
+            result = try run(executable, arguments, timeout)
         } catch ProcessRunnerError.timedOut(let seconds) {
             return .unavailable(agent, reason: "\(command) did not answer within \(seconds) s", failed: true)
         } catch {

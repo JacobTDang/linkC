@@ -3,7 +3,7 @@ import Foundation
 /// One line of an agent's usage: a window's meter, a cap linkC watched, or a failed read.
 public struct UsageLine: Equatable, Sendable {
     /// The window as shown: `5h`, `wk`, or another provider's label as it is. nil for a line about
-    /// the agent as a whole (a cap, a failed read, a count of requests).
+    /// the agent as a whole (a cap, a failed read).
     public let window: String?
     /// The window's figure as a whole percent; 0 for a window that has reset. nil draws no meter.
     public let percent: Int?
@@ -54,7 +54,6 @@ public enum UsageRows {
         codex: AgentUsage?,
         agy: AgentUsage? = nil,
         dsh: AgentUsage? = nil,
-        opencode: AgentUsage? = nil,
         limits: [AgentKind: AgentLimitStatus],
         isEnabled: (AgentKind) -> Bool = { _ in true },
         now: Date = Date()
@@ -75,29 +74,21 @@ public enum UsageRows {
             case .codex: usage = codex
             case .agy: usage = agy
             case .dsh: usage = dsh
-            case .opencode: usage = opencode
-            case .cursor, .grok, .freebuff, .kilo, .crush, .shell: usage = nil
+            case .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .shell: usage = nil
             }
             guard let usage else { continue }
 
             let isStale = usage.isStale(at: now)
             let readAge = usage.observedAt.map { now.timeIntervalSince($0) }
-            // A window with a percentage is a meter; one with only a request count is a line of words;
-            // one with neither has nothing to draw.
+            // A window with a percentage is a meter; one without has nothing to draw.
             let lines = ordered(usage.windows).compactMap { window -> UsageLine? in
-                if let percent = window.usedPercent {
-                    let used = window.requests.map { count in
-                        window.requestLimit.map { "\(count)/\($0) used" } ?? "\(count) used"
-                    }
-                    return windowLine(label: window.label, percent: percent, resetsAt: window.resetsAt,
-                                      isStale: isStale, readAge: readAge, plan: window.group ?? usage.planType,
-                                      used: used, tag: window.group.map(groupTag), now: now)
+                guard let percent = window.usedPercent else { return nil }
+                let used = window.requests.map { count in
+                    window.requestLimit.map { "\(count)/\($0) used" } ?? "\(count) used"
                 }
-                guard let requests = window.requests else { return nil }
-                // A count of a day that has ended counts nothing now: it shows again when the next read has the new day.
-                if let resetsAt = window.resetsAt, resetsAt <= now { return nil }
-                return requestsLine(label: window.label, requests: requests, isStale: isStale, readAge: readAge,
-                                    plan: usage.planType)
+                return windowLine(label: window.label, percent: percent, resetsAt: window.resetsAt,
+                                  isStale: isStale, readAge: readAge, plan: window.group ?? usage.planType,
+                                  used: used, tag: window.group.map(groupTag), now: now)
             }
             if !lines.isEmpty {
                 rows.append(UsageRow(agent: agent, lines: lines))
@@ -137,19 +128,6 @@ public enum UsageRows {
             text: "\(whole)%" + (resetsAt.map { " · \(span($0.timeIntervalSince(now)))" } ?? ""),
             tone: !isStale && whole >= Int(AgentUsage.warnThreshold) ? .working : nil,
             isStale: isStale, help: help.joined(separator: " · "))
-    }
-
-    /// A window that counts requests and has no limit to measure them against: its words alone, no meter, as
-    /// "today 3 requests". The line is about the agent as a whole, so it names no window beside it.
-    private static func requestsLine(
-        label: String, requests: Int, isStale: Bool, readAge: TimeInterval?, plan: String?
-    ) -> UsageLine {
-        var help: [String] = []
-        if let plan, !plan.isEmpty { help.append(plan) }
-        if let readAge { help.append("read \(span(readAge)) ago") }
-        return UsageLine(
-            window: nil, percent: nil, text: "\(label) \(requests) \(requests == 1 ? "request" : "requests")",
-            tone: nil, isStale: isStale, help: help.joined(separator: " · "))
     }
 
     /// A quota group's short name beside its windows: its first word in lower case, at most six characters

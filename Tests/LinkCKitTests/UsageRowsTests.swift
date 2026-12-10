@@ -26,10 +26,10 @@ final class UsageRowsTests: XCTestCase {
 
     private func build(
         claude: AgentUsage? = nil, codex: AgentUsage? = nil, agy: AgentUsage? = nil, dsh: AgentUsage? = nil,
-        opencode: AgentUsage? = nil, limits: [AgentKind: AgentLimitStatus] = [:],
+        limits: [AgentKind: AgentLimitStatus] = [:],
         isEnabled: (AgentKind) -> Bool = { _ in true }
     ) -> [UsageRow] {
-        UsageRows.build(claude: claude, codex: codex, agy: agy, dsh: dsh, opencode: opencode, limits: limits,
+        UsageRows.build(claude: claude, codex: codex, agy: agy, dsh: dsh, limits: limits,
                         isEnabled: isEnabled, now: now)
     }
 
@@ -243,7 +243,7 @@ final class UsageRowsTests: XCTestCase {
         XCTAssertEqual(result.map(\.agent), [.claude, .agy])
     }
 
-    // MARK: - agy, dsh and OpenCode
+    // MARK: - agy and dsh
 
     /// What the dsh reader reports: one daily window, with the requests it counted against its limit.
     private func dshReading(used: Int = 32, limit: Int = 1000, resetsIn: TimeInterval? = 13 * 3600,
@@ -254,16 +254,6 @@ final class UsageRowsTests: XCTestCase {
                                   resetsAt: resetsIn.map { now.addingTimeInterval($0) },
                                   requests: used, requestLimit: limit)],
             planType: "\(limit) free requests/day", observedAt: now.addingTimeInterval(-observedAgo),
-            unavailableReason: nil)
-    }
-
-    /// What the OpenCode reader reports: a count of today's requests and nothing to measure it against.
-    private func openCodeReading(requests: Int, observedAgo: TimeInterval = 120, resetsIn: TimeInterval? = nil) -> AgentUsage {
-        AgentUsage(
-            agent: .opencode,
-            windows: [UsageWindow(label: "today", usedPercent: nil, tokens: nil,
-                                  resetsAt: resetsIn.map { now.addingTimeInterval($0) }, requests: requests)],
-            planType: "OpenCode publishes no quota", observedAt: now.addingTimeInterval(-observedAgo),
             unavailableReason: nil)
     }
 
@@ -325,36 +315,12 @@ final class UsageRowsTests: XCTestCase {
         XCTAssertEqual(line?.help, "window reset 1h ago; nothing read since")
     }
 
-    func testOpenCodeIsOneInfoLineWithNoMeter() {
-        let line = lines(build(opencode: openCodeReading(requests: 3)), .opencode)
-        XCTAssertEqual(line.count, 1)
-        XCTAssertEqual(line.first?.text, "today 3 requests")
-        XCTAssertNil(line.first?.window)
-        XCTAssertNil(line.first?.percent, "no limit is published, so there is no bar to draw")
-        XCTAssertNil(line.first?.tone)
-        XCTAssertEqual(line.first?.isStale, false)
-        XCTAssertEqual(line.first?.help, "OpenCode publishes no quota · read 2m ago")
-    }
-
-    func testOpenCodeSaysOneRequestInTheSingular() {
-        XCTAssertEqual(lines(build(opencode: openCodeReading(requests: 1)), .opencode).map(\.text), ["today 1 request"])
-        XCTAssertEqual(lines(build(opencode: openCodeReading(requests: 0)), .opencode).map(\.text), ["today 0 requests"])
-    }
-
-    /// The count is of a day that ends at local midnight: once that has passed it is nobody's count of today, and
-    /// nothing is shown until the next poll reads the new day.
-    func testOpenCodesCountIsDroppedOnceItsDayHasEnded() {
-        XCTAssertEqual(lines(build(opencode: openCodeReading(requests: 3, resetsIn: 3600)), .opencode).map(\.text),
-                       ["today 3 requests"])
-        for ended in [-1.0, 0, -3600] {
-            let result = build(opencode: openCodeReading(requests: 3, resetsIn: ended))
-            XCTAssertTrue(result.isEmpty, "a day that ended \(ended) s from now leaves no row")
-        }
-    }
-
-    func testAnOldOpenCodeCountDims() {
-        let result = build(opencode: openCodeReading(requests: 3, observedAgo: AgentUsage.staleAfter + 60))
-        XCTAssertEqual(lines(result, .opencode).map(\.isStale), [true])
+    /// OpenCode's free models publish no quota, so there is nothing of its usage to show: it has a row only
+    /// while a cap linkC watched holds.
+    func testOpenCodeHasARowOnlyWhileACapHolds() {
+        XCTAssertTrue(lines(build(), .opencode).isEmpty)
+        XCTAssertEqual(lines(build(limits: [.opencode: cap(.opencode, clearsIn: 900)]), .opencode).map(\.text),
+                       ["⊘ limit · retry 15m"])
     }
 
     func testTheNewAgentsKeepTheirPlaceInTheOrder() {
@@ -362,15 +328,15 @@ final class UsageRowsTests: XCTestCase {
             claude: reading([window("5h", 1, resetsIn: hour)], agent: .claude),
             codex: reading([window("5h", 2, resetsIn: hour)]),
             agy: reading([window("5h", 3, resetsIn: hour)], agent: .agy),
-            dsh: dshReading(), opencode: openCodeReading(requests: 4))
-        XCTAssertEqual(result.map(\.agent), [.claude, .codex, .opencode, .dsh, .agy])
+            dsh: dshReading())
+        XCTAssertEqual(result.map(\.agent), [.claude, .codex, .dsh, .agy])
     }
 
     /// A cap linkC watched outranks a reading for every agent, the new ones included.
     func testACapOutranksTheNewAgentsReadings() {
         let result = build(
             agy: reading([window("5h", 3, resetsIn: hour)], agent: .agy),
-            dsh: dshReading(), opencode: openCodeReading(requests: 4),
+            dsh: dshReading(),
             limits: [.agy: cap(.agy, clearsIn: 900), .dsh: cap(.dsh, clearsIn: 900), .opencode: cap(.opencode, clearsIn: 900)])
         for agent in [AgentKind.agy, .dsh, .opencode] {
             XCTAssertEqual(lines(result, agent).map(\.text), ["⊘ limit · retry 15m"], "\(agent)")
@@ -380,16 +346,15 @@ final class UsageRowsTests: XCTestCase {
     func testADisabledNewAgentHasNoRow() {
         let result = build(
             agy: reading([window("5h", 3, resetsIn: hour)], agent: .agy),
-            dsh: dshReading(), opencode: openCodeReading(requests: 4),
-            isEnabled: { ![.agy, .opencode].contains($0) })
+            dsh: dshReading(),
+            isEnabled: { $0 != .agy })
         XCTAssertEqual(result.map(\.agent), [.dsh])
     }
 
     func testAFailedReadOfANewAgentIsAnError() {
-        for agent in [AgentKind.agy, .dsh, .opencode] {
+        for agent in [AgentKind.agy, .dsh] {
             let failed = AgentUsage.unavailable(agent, reason: "exited 1: not logged in", failed: true)
-            let result = build(agy: agent == .agy ? failed : nil, dsh: agent == .dsh ? failed : nil,
-                               opencode: agent == .opencode ? failed : nil)
+            let result = build(agy: agent == .agy ? failed : nil, dsh: agent == .dsh ? failed : nil)
             XCTAssertEqual(lines(result, agent).map(\.text), ["× can't read usage"], "\(agent)")
             XCTAssertEqual(lines(result, agent).map(\.help), ["exited 1: not logged in"], "\(agent)")
             XCTAssertEqual(lines(result, agent).map(\.tone), [.error], "\(agent)")
@@ -398,8 +363,7 @@ final class UsageRowsTests: XCTestCase {
 
     func testANewAgentThatIsNotSetUpHasNoRow() {
         let result = build(agy: .unavailable(.agy, reason: "agy is not installed"),
-                           dsh: .unavailable(.dsh, reason: "no OPENROUTER_API_KEY in ~/.dsh/.env"),
-                           opencode: .unavailable(.opencode, reason: "opencode is not installed"))
+                           dsh: .unavailable(.dsh, reason: "no OPENROUTER_API_KEY in ~/.dsh/.env"))
         XCTAssertTrue(result.isEmpty)
     }
 

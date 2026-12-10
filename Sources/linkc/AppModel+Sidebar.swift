@@ -288,7 +288,7 @@ extension AppModel {
     /// watched, or a failed read. An agent with none of those has no row.
     func usageRows(now: Date = Date()) -> [UsageRow] {
         UsageRows.build(claude: coordinator?.claudeUsage, codex: codexUsage, agy: askedUsage[.agy],
-                        dsh: askedUsage[.dsh], opencode: askedUsage[.opencode], limits: agentLimits,
+                        dsh: askedUsage[.dsh], limits: agentLimits,
                         isEnabled: preferences.agentModels.isEnabled, now: now)
     }
 }

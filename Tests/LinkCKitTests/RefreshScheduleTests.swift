@@ -27,7 +27,6 @@ final class RefreshScheduleTests: XCTestCase {
         XCTAssertEqual(runs[.codexUsage], 2, "every 300 s")
         XCTAssertEqual(runs[.agyUsage], 2, "every 300 s")
         XCTAssertEqual(runs[.dshUsage], 2, "every 300 s")
-        XCTAssertEqual(runs[.openCodeUsage], 2, "every 300 s")
     }
 
     func testATimerTickThatFiresALittleEarlyStillRunsWhatIsDue() {
@@ -105,8 +104,7 @@ final class RefreshScheduleTests: XCTestCase {
     func testEachAskedAgentHasItsOwnRefresh() {
         XCTAssertEqual(PanelRefresh.askingUsage(of: .agy), .agyUsage)
         XCTAssertEqual(PanelRefresh.askingUsage(of: .dsh), .dshUsage)
-        XCTAssertEqual(PanelRefresh.askingUsage(of: .opencode), .openCodeUsage)
-        for agent in [AgentKind.claude, .codex, .cursor, .grok, .freebuff, .kilo, .crush, .shell] {
+        for agent in [AgentKind.claude, .codex, .cursor, .grok, .opencode, .freebuff, .kilo, .crush, .shell] {
             XCTAssertNil(PanelRefresh.askingUsage(of: agent), "\(agent)")
         }
     }

@@ -1,14 +1,14 @@
 import XCTest
 @testable import LinkCKit
 
-/// The readers that ask an agent's own CLI how much it has used: agy and OpenCode. The CLI is never run: each
+/// The reader that asks an agent's own CLI how much it has used: agy. The CLI is never run: each
 /// test hands the reader a runner that answers with what the CLI printed, or failed with.
 final class CLIUsageReaderTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_797_000_000)
 
     /// What a reader asked its runner, and what that runner answers.
     private final class Runner: @unchecked Sendable {
-        typealias Call = (executable: String, arguments: [String], environment: [String: String], timeout: TimeInterval)
+        typealias Call = (executable: String, arguments: [String], timeout: TimeInterval)
 
         private let lock = NSLock()
         private var _calls: [Call] = []
@@ -23,8 +23,8 @@ final class CLIUsageReaderTests: XCTestCase {
         var calls: [Call] { lock.withLock { _calls } }
 
         var run: UsageCommandRunner {
-            { [self] executable, arguments, environment, timeout in
-                lock.withLock { _calls.append((executable, arguments, environment, timeout)) }
+            { [self] executable, arguments, timeout in
+                lock.withLock { _calls.append((executable, arguments, timeout)) }
                 return try answer()
             }
         }
@@ -218,113 +218,5 @@ final class CLIUsageReaderTests: XCTestCase {
         let usage = agy(Runner(stdout: "", stderr: String(repeating: "x", count: 3000), status: 1))
         XCTAssertEqual(try XCTUnwrap(usage.unavailableReason).count, "agy usage exited 1: ".count + 300 + 1)
         XCTAssertEqual(usage.unavailableReason?.hasSuffix("…"), true)
-    }
-
-    // MARK: - OpenCode
-
-    private func openCode(
-        _ runner: Runner, executable: String? = "/fake/bin/opencode", now: Date? = nil, calendar: Calendar = .current
-    ) -> AgentUsage {
-        OpenCodeUsageReader(executable: executable, run: runner.run).read(now: now ?? self.now, calendar: calendar)
-    }
-
-    private func losAngeles() throws -> Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
-        return calendar
-    }
-
-    private func utc(_ text: String) throws -> Date {
-        try XCTUnwrap(ISO8601DateFormatter().date(from: text), text)
-    }
-
-    /// OpenCode counts a day from local midnight, so the count starts over at the next one.
-    func testOpenCodeTodayResetsAtTheNextLocalMidnight() throws {
-        let usage = openCode(Runner(stdout: #"{"steps":4}"#), now: try utc("2026-12-11T22:40:00Z"),
-                             calendar: try losAngeles())
-        XCTAssertEqual(usage.windows.first?.resetsAt, try utc("2026-12-12T08:00:00Z"), "00:00 PST on the 12th")
-    }
-
-    /// The day the clocks go back is 25 hours long: a day added to its start would land an hour before midnight.
-    func testOpenCodeTodayResetsAtMidnightOnTheNightTheClocksGoBack() throws {
-        let usage = openCode(Runner(stdout: #"{"steps":4}"#), now: try utc("2026-11-01T18:00:00Z"),
-                             calendar: try losAngeles())
-        XCTAssertEqual(usage.windows.first?.resetsAt, try utc("2026-11-02T08:00:00Z"), "00:00 PST on the 2nd")
-    }
-
-    /// A read made at midnight sharp counts the new day, which ends a day later, never at that same midnight.
-    func testOpenCodeTodayReadAtMidnightResetsAtTheNextOne() throws {
-        let usage = openCode(Runner(stdout: #"{"steps":0}"#), now: try utc("2026-12-12T08:00:00Z"),
-                             calendar: try losAngeles())
-        XCTAssertEqual(usage.windows.first?.resetsAt, try utc("2026-12-13T08:00:00Z"))
-    }
-
-    func testOpenCodeCountsTodaysRequestsAsItsSteps() throws {
-        let usage = openCode(Runner(stdout: try fixture("usage-opencode-stats")))
-        XCTAssertFalse(usage.readFailed)
-        XCTAssertNil(usage.unavailableReason)
-        XCTAssertEqual(usage.agent, .opencode)
-        XCTAssertEqual(usage.observedAt, now)
-        XCTAssertEqual(usage.planType, "OpenCode publishes no quota")
-        XCTAssertEqual(usage.windows.count, 1)
-        XCTAssertEqual(usage.windows.first?.label, "today")
-        XCTAssertEqual(usage.windows.first?.requests, 4, "steps, not prompts: one prompt can send several requests")
-        XCTAssertNil(usage.windows.first?.usedPercent)
-        XCTAssertNil(usage.windows.first?.requestLimit)
-    }
-
-    func testOpenCodeIsRunAsStatsForTodayWithoutSelfUpdating() throws {
-        let runner = Runner(stdout: try fixture("usage-opencode-stats"))
-        _ = openCode(runner)
-        XCTAssertEqual(runner.calls.first?.executable, "/fake/bin/opencode")
-        XCTAssertEqual(runner.calls.first?.arguments, ["stats", "--days", "1", "--json"])
-        XCTAssertEqual(runner.calls.first?.timeout, 10)
-        XCTAssertEqual(runner.calls.first?.environment[AgentDescriptor.openCodeAutoUpdateKey], "1",
-                       "a poll every five minutes must not start OpenCode's own update")
-    }
-
-    func testOpenCodeWithNoRequestsTodayIsZero() {
-        let usage = openCode(Runner(stdout: #"{"sessions":0,"prompts":0,"steps":0}"#))
-        XCTAssertEqual(usage.windows.first?.requests, 0)
-        XCTAssertFalse(usage.readFailed)
-    }
-
-    func testOpenCodeStatsWithNoStepsCountIsAFailedRead() {
-        let usage = openCode(Runner(stdout: #"{"sessions":1,"prompts":1}"#))
-        XCTAssertTrue(usage.readFailed)
-        XCTAssertEqual(usage.unavailableReason, "opencode stats has no steps count")
-    }
-
-    func testOpenCodeStepsThatAreNegativeAreAFailedRead() {
-        let usage = openCode(Runner(stdout: #"{"steps":-3}"#))
-        XCTAssertTrue(usage.readFailed)
-        XCTAssertEqual(usage.unavailableReason, "opencode stats has a steps count of -3")
-    }
-
-    func testOpenCodeOutputThatIsNotJsonIsAFailedRead() {
-        let usage = openCode(Runner(stdout: "no sessions yet"))
-        XCTAssertTrue(usage.readFailed)
-        XCTAssertEqual(usage.unavailableReason?.hasPrefix("opencode stats is not the JSON linkC expects"), true,
-                       usage.unavailableReason ?? "no reason")
-    }
-
-    func testOpenCodeThatExitsNonZeroIsAFailedRead() {
-        let usage = openCode(Runner(stdout: "", stderr: "database is locked", status: 1))
-        XCTAssertTrue(usage.readFailed)
-        XCTAssertEqual(usage.unavailableReason, "opencode stats exited 1: database is locked")
-    }
-
-    func testOpenCodeThatDoesNotAnswerInTimeIsAFailedRead() {
-        let usage = openCode(Runner { throw ProcessRunnerError.timedOut(seconds: 10) })
-        XCTAssertEqual(usage.unavailableReason, "opencode stats did not answer within 10 s")
-        XCTAssertTrue(usage.readFailed)
-    }
-
-    func testOpenCodeThatIsNotInstalledIsNotAFailureAndIsNotRun() {
-        let runner = Runner(stdout: "")
-        let usage = openCode(runner, executable: nil)
-        XCTAssertFalse(usage.readFailed)
-        XCTAssertEqual(usage.unavailableReason, "opencode is not installed")
-        XCTAssertTrue(runner.calls.isEmpty)
     }
 }

@@ -385,9 +385,8 @@ final class InspectorContentTests: XCTestCase {
         XCTAssertEqual(content.usage.map(\.percent), [0, 29, 0, 0, nil])
     }
 
-    /// agy, dsh and OpenCode come through `UsageRows.build` into the overview: dsh and agy as meters, OpenCode as a
-    /// line of words with no meter, its window column blank.
-    func testTheOverviewShowsTheAskedAgentsAndOpenCodesLineHasNoMeter() {
+    /// agy and dsh come through `UsageRows.build` into the overview, each as meters.
+    func testTheOverviewShowsTheAskedAgents() {
         let agy = AgentUsage(
             agent: .agy, windows: [UsageWindow(label: "5h", usedPercent: 0, tokens: nil, resetsAt: now + 5 * 3600),
                                    UsageWindow(label: "7d", usedPercent: 6, tokens: nil, resetsAt: now + 5 * 86_400)],
@@ -396,16 +395,12 @@ final class InspectorContentTests: XCTestCase {
             agent: .dsh, windows: [UsageWindow(label: "day", usedPercent: 3.2, tokens: nil, resetsAt: now + 13 * 3600,
                                                requests: 32, requestLimit: 1000)],
             planType: "1000 free requests/day", observedAt: now - 60, unavailableReason: nil)
-        let opencode = AgentUsage(
-            agent: .opencode, windows: [UsageWindow(label: "today", usedPercent: nil, tokens: nil, resetsAt: nil, requests: 4)],
-            planType: "OpenCode publishes no quota", observedAt: now - 60, unavailableReason: nil)
-        let usage = UsageRows.build(claude: nil, codex: nil, agy: agy, dsh: dsh, opencode: opencode, limits: [:], now: now)
+        let usage = UsageRows.build(claude: nil, codex: nil, agy: agy, dsh: dsh, limits: [:], now: now)
 
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
-        XCTAssertEqual(content.usage.map(\.label), ["opencode    ", "dsh      day", "agy      5h ", "         wk "])
-        XCTAssertEqual(content.usage.map(\.text), ["today 4 requests", "3% · 13h", "0% · 5h", "6% · 5d"])
-        XCTAssertEqual(content.usage.map(\.percent), [nil, 3, 0, 6])
-        XCTAssertEqual(content.usage.first?.help, "OpenCode publishes no quota · read 1m ago")
+        XCTAssertEqual(content.usage.map(\.label), ["dsh day", "agy 5h ", "    wk "])
+        XCTAssertEqual(content.usage.map(\.text), ["3% · 13h", "0% · 5h", "6% · 5d"])
+        XCTAssertEqual(content.usage.map(\.percent), [3, 0, 6])
     }
 
     /// agy with two groups tags its windows with the group, and the window column widens to the longest tag so every

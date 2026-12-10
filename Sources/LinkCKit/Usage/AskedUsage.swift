@@ -1,6 +1,6 @@
 import Foundation
 
-/// What agy, dsh and OpenCode last said of their own usage, and which of them linkC is waiting on. Pure: whether
+/// What agy and dsh last said of their own usage, and which of them linkC is waiting on. Pure: whether
 /// an agent is turned on is passed in, so what happens to a reading when an agent is switched, or when an answer
 /// lands after it was, is tested without the app.
 public struct AskedUsage: Equatable, Sendable {

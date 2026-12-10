@@ -206,7 +206,7 @@ final class AppModel {
     let sidebarState = SidebarState()
     /// Codex's own rate-limit snapshot, re-read off the main thread. nil until the first read lands.
     private(set) var codexUsage: AgentUsage?
-    /// agy's, dsh's and OpenCode's usage, each asked of the agent itself (`refreshUsage`). An agent not yet
+    /// agy's and dsh's usage, each asked of the agent itself (`refreshUsage`). An agent not yet
     /// asked, or turned off, has no entry.
     private(set) var askedUsage = AskedUsage()
     /// The sidebar's non-observable inputs, published by `sampleSidebar()` only when they change.
@@ -1369,11 +1369,6 @@ final class AppModel {
                 refreshUsage(of: .agy) {
                     let executable = AgentDescriptor.resolveExecutable(for: .agy)
                     return await Self.onDispatchThread { AgyUsageReader(executable: executable).read() }
-                }
-            case .openCodeUsage:
-                refreshUsage(of: .opencode) {
-                    let executable = AgentDescriptor.resolveExecutable(for: .opencode)
-                    return await Self.onDispatchThread { OpenCodeUsageReader(executable: executable).read() }
                 }
             case .dshUsage:
                 refreshUsage(of: .dsh) {
