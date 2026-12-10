@@ -206,7 +206,7 @@ final class AppModel {
     let sidebarState = SidebarState()
     /// Codex's own rate-limit snapshot, re-read off the main thread. nil until the first read lands.
     private(set) var codexUsage: AgentUsage?
-    /// agy's, dsh's and OpenCode's usage, each asked of the agent itself (`refreshUsage`). An agent not yet
+    /// agy's and dsh's usage, each asked of the agent itself (`refreshUsage`). An agent not yet
     /// asked, or turned off, has no entry.
     private(set) var askedUsage = AskedUsage()
     /// The sidebar's non-observable inputs, published by `sampleSidebar()` only when they change.

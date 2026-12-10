@@ -8,7 +8,7 @@ final class CLIUsageReaderTests: XCTestCase {
 
     /// What a reader asked its runner, and what that runner answers.
     private final class Runner: @unchecked Sendable {
-        typealias Call = (executable: String, arguments: [String], environment: [String: String], timeout: TimeInterval)
+        typealias Call = (executable: String, arguments: [String], timeout: TimeInterval)
 
         private let lock = NSLock()
         private var _calls: [Call] = []
@@ -23,8 +23,8 @@ final class CLIUsageReaderTests: XCTestCase {
         var calls: [Call] { lock.withLock { _calls } }
 
         var run: UsageCommandRunner {
-            { [self] executable, arguments, environment, timeout in
-                lock.withLock { _calls.append((executable, arguments, environment, timeout)) }
+            { [self] executable, arguments, timeout in
+                lock.withLock { _calls.append((executable, arguments, timeout)) }
                 return try answer()
             }
         }
