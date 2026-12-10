@@ -3,7 +3,7 @@ import LinkCKit
 import SwiftUI
 
 /// A project's Split tab: its live split members in a grid (see `SplitLayout`), each a full live
-/// terminal. A click inside a pane, or on its title row, gives it the keyboard and the focus outline;
+/// terminal or a tab a mod drew. A click inside a pane, or on its title row, gives it the keyboard and the focus outline;
 /// the title row's × takes it out of the split (its session keeps running).
 ///
 /// The gaps between panes are handles. Dragging one resizes the panes either side of it, or the two
@@ -124,7 +124,72 @@ private struct SplitPaneItem: Identifiable {
     let hostedIn: TornOffItem?
 }
 
+/// One pane of the grid: a terminal, or a tab a mod drew.
 private struct SplitCell: View {
+    let model: AppModel
+    let project: String
+    /// The window this cell's grid is drawn in, nil for the panel.
+    let grid: TornOffItem?
+    let pane: SplitPaneItem
+    let isFocused: Bool
+
+    var body: some View {
+        if let surfaceID = ProjectTabs.modSurfaceID(fromTab: pane.id) {
+            ModSplitCell(model: model, project: project, grid: grid, pane: pane, surfaceID: surfaceID, isFocused: isFocused)
+        } else {
+            TerminalSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused)
+        }
+    }
+}
+
+/// A pane's title row: its title, its state dot, and on hover the × that takes it out of the split. A click
+/// gives the pane the focus; dragged, the pane moves within the grid, or leaves it when dropped on the tab strip.
+private struct SplitCellTitleRow: View {
+    let model: AppModel
+    let project: String
+    let grid: TornOffItem?
+    let pane: SplitPaneItem
+    let isFocused: Bool
+    let hovering: Bool
+
+    var body: some View {
+        let id = pane.id
+        HStack(spacing: 6) {
+            Text(pane.title)
+                .font(.system(size: 11))
+                .foregroundStyle(isFocused ? Theme.textPrimary : Theme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+            if let dot = pane.dot {
+                StateDotView(dot: dot)
+            }
+            Button { model.removeFromSplit(id, in: project) } label: { RowGlyph(systemName: "xmark") }
+                .buttonStyle(.plain)
+                .opacity(hovering ? 1 : 0)
+                .animation(Theme.hoverEase, value: hovering)
+                .help(ProjectTabs.isModTab(id) ? "Take out of the split (the tab stays)" : "Take out of the split (keeps it running)")
+        }
+        .padding(.horizontal, 4)
+        .contentShape(Rectangle())
+        .onTapGesture { model.clickSplitPane(id, in: project, grid: grid) }
+        .draggable(LinkCTerminalDrag(id: id, fromPane: true))
+    }
+}
+
+/// The focus outline every pane draws, in the accent colour while it has the split's focus.
+private struct SplitFocusOutline: View {
+    let isFocused: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous)
+            .stroke(Theme.accent.opacity(isFocused ? 0.55 : 0), lineWidth: 1)
+            .animation(Theme.hoverEase, value: isFocused)
+            .allowsHitTesting(false)
+    }
+}
+
+private struct TerminalSplitCell: View {
     let model: AppModel
     let project: String
     /// The window this cell's grid is drawn in, nil for the panel.
@@ -139,26 +204,7 @@ private struct SplitCell: View {
         let hostedHere = pane.hostedIn == grid
         let session = hostedHere ? model.terminalSession(id) : nil
         VStack(spacing: 4) {
-            HStack(spacing: 6) {
-                Text(pane.title)
-                    .font(.system(size: 11))
-                    .foregroundStyle(isFocused ? Theme.textPrimary : Theme.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
-                if let dot = pane.dot {
-                    StateDotView(dot: dot)
-                }
-                Button { model.removeFromSplit(id, in: project) } label: { RowGlyph(systemName: "xmark") }
-                    .buttonStyle(.plain)
-                    .opacity(hovering ? 1 : 0)
-                    .animation(Theme.hoverEase, value: hovering)
-                    .help("Take out of the split (keeps it running)")
-            }
-            .padding(.horizontal, 4)
-            .contentShape(Rectangle())
-            .onTapGesture { model.clickSplitPane(id, in: project, grid: grid) }
-            .draggable(LinkCTerminalDrag(id: id, fromPane: true))
+            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
             // Focus reports from inside AppKit's first-responder change, which can run during a
             // view update: hand it to the main actor instead of writing state from there. The weak
             // model breaks the cycle model -> terminals -> session -> view -> these closures. Any pane
@@ -174,12 +220,7 @@ private struct SplitCell: View {
                         WindowedNote(model: model, item: elsewhere, compact: true)
                     }
                 }
-                .overlay {
-                    RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous)
-                        .stroke(Theme.accent.opacity(isFocused ? 0.55 : 0), lineWidth: 1)
-                        .animation(Theme.hoverEase, value: isFocused)
-                        .allowsHitTesting(false)
-                }
+                .overlay { SplitFocusOutline(isFocused: isFocused) }
                 // The target stays on a note cell on purpose: a drop only rearranges the grid.
                 .terminalDropTarget(model: model, target: id, project: project)
         }
@@ -188,6 +229,45 @@ private struct SplitCell: View {
         .onChange(of: session.map(ObjectIdentifier.init), initial: true) { _, _ in
             TerminalStyle.apply(to: session)
         }
+    }
+}
+
+/// A pane that shows a mod's tab: what its render drew last, the same view the tab draws full-size, redrawn
+/// whenever the mod draws again. A mod draws in every window at once, so unlike a terminal it is never shown
+/// as living elsewhere. A click anywhere in it gives it the split's focus (never the selection, which stays on a
+/// terminal); a terminal dropped on its edge joins the split beside it.
+private struct ModSplitCell: View {
+    let model: AppModel
+    let project: String
+    let grid: TornOffItem?
+    let pane: SplitPaneItem
+    let surfaceID: String
+    let isFocused: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
+            Group {
+                // Read here, so the cell redraws each time the mod draws. A tab its mod no longer draws (it
+                // reloads, is turned off or declined) leaves the grid at the next prune; until then it says so.
+                if let surface = model.modTabSurface(surfaceID: surfaceID, in: project) {
+                    ModSurfaceScroll(surface: surface) { model.modHost?.perform($0, in: surface) }
+                } else {
+                    Text("This mod tab is not drawn now.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
+            .simultaneousGesture(TapGesture().onEnded { model.pickSplitPane(pane.id, in: project) })
+            .overlay { SplitFocusOutline(isFocused: isFocused) }
+            .terminalDropTarget(model: model, target: pane.id, project: project)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onHover { hovering = $0 }
     }
 }
 

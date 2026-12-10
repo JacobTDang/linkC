@@ -53,13 +53,19 @@ public struct ModPost: Codable, Equatable, Sendable {
     public let data: JSONValue
     /// The absolute path of the copy of the posted image, inside the mod's post folder.
     public let image: String?
+    /// The absolute path of the copy of the posted video, inside the mod's post folder.
+    public let video: String?
+    /// The absolute path of the copy of the posted audio, inside the mod's post folder.
+    public let audio: String?
     public let from: Sender
     /// ISO 8601 in UTC, like the times in a mod's events.
     public let at: String
 
-    public init(data: JSONValue, image: String?, from: Sender, at: String) {
+    public init(data: JSONValue, image: String?, video: String? = nil, audio: String? = nil, from: Sender, at: String) {
         self.data = data
         self.image = image
+        self.video = video
+        self.audio = audio
         self.from = from
         self.at = at
     }
@@ -70,6 +76,8 @@ public struct ModPost: Codable, Equatable, Sendable {
         if let sessionId = self.from.sessionId { from["sessionId"] = .string(sessionId) }
         var object: [String: JSONValue] = ["data": data, "from": .object(from), "at": .string(at)]
         if let image { object["image"] = .string(image) }
+        if let video { object["video"] = .string(video) }
+        if let audio { object["audio"] = .string(audio) }
         return .object(object)
     }
 }
@@ -82,6 +90,14 @@ public enum ModPostError: Error, LocalizedError, Equatable {
     case imageNotAFile(String)
     case imageNotAPicture(String)
     case imageTooLarge(String, bytes: Int)
+    case videoMissing(String)
+    case videoNotAFile(String)
+    case videoNotAVideo(String)
+    case videoTooLarge(String, bytes: Int)
+    case audioMissing(String)
+    case audioNotAFile(String)
+    case audioNotAudio(String)
+    case audioTooLarge(String, bytes: Int)
     /// linkC has not written its list of mods: it is not running, or is older than this tool.
     case modsNotPublished
     case modsUnreadable(String)
@@ -101,6 +117,22 @@ public enum ModPostError: Error, LocalizedError, Equatable {
             return #"the image "\#(path)" is not a PNG or JPEG (its first bytes say what a file is, not its name)"#
         case .imageTooLarge(let path, let bytes):
             return #"the image "\#(path)" is \#((bytes + 1_048_575) / 1_048_576) MB, over the \#(ModPosts.maxImage / 1_048_576) MB limit"#
+        case .videoMissing(let path):
+            return #"the video "\#(path)" does not exist"#
+        case .videoNotAFile(let path):
+            return #"the video "\#(path)" is not a regular file"#
+        case .videoNotAVideo(let path):
+            return #"the video "\#(path)" is not an MP4, MOV or M4V (its first bytes say what a file is, not its name)"#
+        case .videoTooLarge(let path, let bytes):
+            return #"the video "\#(path)" is \#((bytes + 1_048_575) / 1_048_576) MB, over the \#(ModPosts.maxVideo / 1_048_576) MB limit"#
+        case .audioMissing(let path):
+            return #"the audio "\#(path)" does not exist"#
+        case .audioNotAFile(let path):
+            return #"the audio "\#(path)" is not a regular file"#
+        case .audioNotAudio(let path):
+            return #"the audio "\#(path)" is not an MP3, WAV, M4A, AAC or FLAC file (its first bytes say what a file is, not its name)"#
+        case .audioTooLarge(let path, let bytes):
+            return #"the audio "\#(path)" is \#((bytes + 1_048_575) / 1_048_576) MB, over the \#(ModPosts.maxAudio / 1_048_576) MB limit"#
         case .modsNotPublished:
             return "linkC has not published its list of mods: linkC may be not running, or older than this tool"
         case .modsUnreadable(let why):
@@ -119,6 +151,11 @@ public enum ModPosts {
     public static let maxData = 64 * 1024
     /// The biggest image of a post: the cap of an `Image` element.
     public static let maxImage = 8 * 1024 * 1024
+    /// The biggest video of a post. A `Video` element shows bigger files of the project, but a post's video is
+    /// copied, and fifty of them are kept.
+    public static let maxVideo = 64 * 1024 * 1024
+    /// The biggest audio file of a post.
+    public static let maxAudio = 64 * 1024 * 1024
     /// How many posts of one mod are kept.
     public static let keep = 50
     /// The biggest post file read, by `read` and by `prune`: the writer's biggest, which is 64 KB of data and
@@ -152,6 +189,12 @@ public enum ModPosts {
         if let image = post.image, !isImage(image, of: folder) {
             throw refuse("names an image outside its own images folder")
         }
+        if let video = post.video, !isVideo(video, of: folder) {
+            throw refuse("names a video outside its own videos folder")
+        }
+        if let audio = post.audio, !isAudio(audio, of: folder) {
+            throw refuse("names audio outside its own audio folder")
+        }
         return post
     }
 
@@ -174,44 +217,63 @@ public enum ModPosts {
 
     /// Whether `path` is a file of `folder`'s `images` folder, spelled out in full: no `..`, no link of its own.
     static func isImage(_ path: String, of folder: URL) -> Bool {
-        let images = folder.standardizedFileURL.path + "/images/"
-        return path.hasPrefix(images) && path.count > images.count && (path as NSString).standardizingPath == path
+        isFile(path, of: folder, in: "images")
     }
 
-    /// Deletes the oldest posts but the newest `keep`, and the images only they name: an image a kept post
-    /// still names stays. Returns how many posts went. Every deletion is tried; the first thing that goes
-    /// wrong is the error, and that includes a post that cannot be read (so the image it names cannot be
+    /// Whether `path` is a file of `folder`'s `videos` folder, spelled out in full.
+    static func isVideo(_ path: String, of folder: URL) -> Bool {
+        isFile(path, of: folder, in: "videos")
+    }
+
+    /// Whether `path` is a file of `folder`'s `audio` folder, spelled out in full.
+    static func isAudio(_ path: String, of folder: URL) -> Bool {
+        isFile(path, of: folder, in: "audio")
+    }
+
+    private static func isFile(_ path: String, of folder: URL, in subfolder: String) -> Bool {
+        let parent = folder.standardizedFileURL.path + "/\(subfolder)/"
+        return path.hasPrefix(parent) && path.count > parent.count && (path as NSString).standardizingPath == path
+    }
+
+    /// Deletes the oldest posts but the newest `keep`, and the images, videos and audio only they name: a file a kept
+    /// post still names stays. Returns how many posts went. Every deletion is tried; the first thing that goes
+    /// wrong is the error, and that includes a post that cannot be read (so the files it names cannot be
     /// found): it is deleted if it is old, and said.
     @discardableResult
     public static func prune(in folder: URL, keep: Int = ModPosts.keep) throws -> Int {
         let all = try names(in: folder)
         guard all.count > keep else { return 0 }
         var problem: String?
-        func image(of name: String) -> String? {
+        func files(of name: String) -> [String] {
             let bytes: Data
             do { bytes = try Self.bytes(of: name, in: folder) } catch {
-                problem = problem ?? "\((error as? ModPostError)?.errorDescription ?? "\(error)"), so an image it names was not looked for"
-                return nil
+                problem = problem ?? "\((error as? ModPostError)?.errorDescription ?? "\(error)"), so a file it names was not looked for"
+                return []
             }
             guard let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
-                problem = problem ?? "the post \(name) is not a post, so an image it names was not looked for"
-                return nil
+                problem = problem ?? "the post \(name) is not a post, so a file it names was not looked for"
+                return []
             }
-            guard let path = object["image"] as? String, isImage(path, of: folder) else { return nil }
-            return path
+            var found: [String] = []
+            if let path = object["image"] as? String, isImage(path, of: folder) { found.append(path) }
+            if let path = object["video"] as? String, isVideo(path, of: folder) { found.append(path) }
+            if let path = object["audio"] as? String, isAudio(path, of: folder) { found.append(path) }
+            return found
         }
-        let kept = Set(all.suffix(keep).compactMap(image(of:)))
+        let kept = Set(all.suffix(keep).flatMap(files(of:)))
         var removed = 0
         for name in all.dropLast(keep) {
-            let own = image(of: name)
+            let own = files(of: name)
             do { try FileManager.default.removeItem(at: folder.appendingPathComponent(name)) } catch {
                 problem = problem ?? "the old post \(name) could not be removed: \(error.localizedDescription)"
                 continue
             }
             removed += 1
-            guard let own, !kept.contains(own), FileManager.default.fileExists(atPath: own) else { continue }
-            do { try FileManager.default.removeItem(atPath: own) } catch {
-                problem = problem ?? "the old image \(own) could not be removed: \(error.localizedDescription)"
+            for file in own where !kept.contains(file) && FileManager.default.fileExists(atPath: file) {
+                do { try FileManager.default.removeItem(atPath: file) } catch {
+                    let kind = isVideo(file, of: folder) ? "video" : isAudio(file, of: folder) ? "audio" : "image"
+                    problem = problem ?? "the old \(kind) \(file) could not be removed: \(error.localizedDescription)"
+                }
             }
         }
         if let problem { throw ModPostError.failed(problem) }
@@ -249,12 +311,70 @@ public enum ModPosts {
     }
 }
 
+extension ModPosts {
+    /// What a post's video or audio file must be, and how each refusal is worded.
+    struct MediaKind: Sendable {
+        let noun: String
+        let limit: Int
+        let folder: String
+        let sniff: @Sendable (Data) -> String?
+        let missing: @Sendable (String) -> ModPostError
+        let notAFile: @Sendable (String) -> ModPostError
+        let wrongKind: @Sendable (String) -> ModPostError
+        let tooLarge: @Sendable (String, Int) -> ModPostError
+
+        static let video = MediaKind(
+            noun: "video", limit: maxVideo, folder: "videos", sniff: { ModVideoFormat.fileExtension(forHeader: $0) },
+            missing: { .videoMissing($0) }, notAFile: { .videoNotAFile($0) }, wrongKind: { .videoNotAVideo($0) },
+            tooLarge: { .videoTooLarge($0, bytes: $1) })
+        static let audio = MediaKind(
+            noun: "audio", limit: maxAudio, folder: "audio", sniff: { ModAudioFormat.fileExtension(forHeader: $0) },
+            missing: { .audioMissing($0) }, notAFile: { .audioNotAFile($0) }, wrongKind: { .audioNotAudio($0) },
+            tooLarge: { .audioTooLarge($0, bytes: $1) })
+    }
+
+    /// The bytes of the video or audio file at `url`, and the extension that fits. Like `readPicture`: opened
+    /// once and checked as it is open, a regular file of at most the kind's limit, of the kind by its first
+    /// bytes (refused as soon as they are read, so a big file of the wrong kind is not read through).
+    static func readMedia(_ url: URL, as kind: MediaKind) throws -> (bytes: Data, fileExtension: String) {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        func unreadable() -> ModPostError {
+            .failed(#"the \#(kind.noun) "\#(url.path)" could not be read: \#(String(cString: strerror(errno)))"#)
+        }
+        guard fd >= 0 else {
+            if errno == ENOENT || errno == ENOTDIR { throw kind.missing(url.path) }
+            throw unreadable()
+        }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw unreadable() }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { throw kind.notAFile(url.path) }
+        guard info.st_size <= kind.limit else { throw kind.tooLarge(url.path, Int(info.st_size)) }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+        while true {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count < 0 { throw unreadable() }
+            if count == 0 { break }
+            data.append(buffer, count: count)
+            if data.count > kind.limit { throw kind.tooLarge(url.path, data.count) }
+            if data.count >= ModVideoFormat.headerLength, kind.sniff(data) == nil { throw kind.wrongKind(url.path) }
+        }
+        guard let fileExtension = kind.sniff(data) else { throw kind.wrongKind(url.path) }
+        return (data, fileExtension)
+    }
+}
+
 /// Writes posts: what `linkc_mod_post` does once it has found the mod.
 public struct ModPostWriter: Sendable {
     public struct Receipt: Sendable {
         public let file: URL
         /// The copy of the posted image.
         public let image: URL?
+        /// The copy of the posted video.
+        public let video: URL?
+        /// The copy of the posted audio.
+        public let audio: URL?
         /// Why the oldest posts could not all be removed, when they could not. The post itself is written.
         public let pruneProblem: String?
     }
@@ -284,10 +404,18 @@ public struct ModPostWriter: Sendable {
     /// is written under a temporary name and put in place with a name that must be free (`publish`), so the
     /// app never reads half of a post and two writers that chose the same name never replace each other's:
     /// the one that finds the name taken tries another.
-    public func post(to mod: ModID, data: JSONValue, image: URL?, from sender: ModPost.Sender) throws -> Receipt {
+    public func post(
+        to mod: ModID, data: JSONValue, image: URL?, video: URL? = nil, audio: URL? = nil, from sender: ModPost.Sender
+    ) throws -> Receipt {
         let encoded = try JSONEncoder().encode(data)
         guard encoded.count <= ModPosts.maxData else { throw ModPostError.dataTooLarge(bytes: encoded.count) }
         let picture = try image.map(ModPosts.readPicture)
+        // Each file is read and checked before anything is written.
+        let media: [(kind: ModPosts.MediaKind, bytes: Data, fileExtension: String)] = try [
+            (ModPosts.MediaKind.video, video), (ModPosts.MediaKind.audio, audio),
+        ].compactMap { kind, url in
+            try url.map { let read = try ModPosts.readMedia($0, as: kind); return (kind, read.bytes, read.fileExtension) }
+        }
 
         let moment = now()
         let folder = location.folder(for: mod)
@@ -300,6 +428,7 @@ public struct ModPostWriter: Sendable {
         try create(folder)
         let images = folder.appendingPathComponent("images")
         if picture != nil { try create(images) }
+        for medium in media { try create(folder.appendingPathComponent(medium.kind.folder)) }
 
         let milliseconds = Int64((moment.timeIntervalSince1970 * 1000).rounded())
         let encoder = JSONEncoder()
@@ -307,25 +436,49 @@ public struct ModPostWriter: Sendable {
         for _ in 0..<Self.attempts {
             let stem = String(format: "%015lld-%@", milliseconds, suffix())
             var copy: URL?
+            var mediaCopies: [String: URL] = [:]
+            func removeCopies() {
+                for made in [copy].compactMap({ $0 }) + mediaCopies.values { try? fileManager.removeItem(at: made) }
+            }
             if let picture {
                 let target = images.appendingPathComponent("\(stem).\(picture.fileExtension)")
                 guard try Self.publish(picture.bytes, as: target, what: "the image") else { continue }
                 copy = target
             }
+            var taken = false
+            for medium in media {
+                let target = folder.appendingPathComponent(medium.kind.folder).appendingPathComponent("\(stem).\(medium.fileExtension)")
+                let placed: Bool
+                do { placed = try Self.publish(medium.bytes, as: target, what: "the \(medium.kind.noun)") } catch {
+                    removeCopies()
+                    throw error
+                }
+                guard placed else {
+                    taken = true
+                    break
+                }
+                mediaCopies[medium.kind.noun] = target
+            }
+            if taken {
+                removeCopies()
+                continue
+            }
             let final = folder.appendingPathComponent("\(stem).json")
             do {
-                let post = ModPost(data: data, image: copy?.path, from: sender, at: ModEvents.iso(moment))
+                let post = ModPost(
+                    data: data, image: copy?.path, video: mediaCopies["video"]?.path, audio: mediaCopies["audio"]?.path,
+                    from: sender, at: ModEvents.iso(moment))
                 if try Self.publish(try encoder.encode(post), as: final, what: "the post") {
                     var problem: String?
                     do { try ModPosts.prune(in: folder) } catch { problem = (error as? ModPostError)?.errorDescription ?? "\(error)" }
-                    return Receipt(file: final, image: copy, pruneProblem: problem)
+                    return Receipt(file: final, image: copy, video: mediaCopies["video"], audio: mediaCopies["audio"], pruneProblem: problem)
                 }
             } catch {
-                if let copy { try? fileManager.removeItem(at: copy) }
+                removeCopies()
                 throw error
             }
-            // The name was taken after the copy was made under it: the copy goes, and the next name is tried.
-            if let copy { try? fileManager.removeItem(at: copy) }
+            // The name was taken after the copies were made under it: they go, and the next name is tried.
+            removeCopies()
         }
         throw ModPostError.failed("no free name for the post was found in \(Self.attempts) tries in \(folder.path)")
     }

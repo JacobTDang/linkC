@@ -52,6 +52,45 @@ final class ModCheckTests: XCTestCase {
         XCTAssertEqual(report.errors, ["mod drawn: render ran (index.ts:2)"])
     }
 
+    func testAVideoIsCheckedLikeAnyElement() async throws {
+        let good = try harness.writeMod("player", permissions: ["tab"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("t", "T", () => [$.ui.Video({ path: "clip.mp4", maxHeight: 12 })])
+        }
+        """)
+        let passed = await ModCheck.run(folder: good)
+        XCTAssertEqual(passed.errors, [], "a missing file shows its reason in place; it is not an error")
+        XCTAssertEqual(passed.summary, "ok player 1.0.0: 1 surface(s), 0 command(s)")
+
+        let bad = try harness.writeMod("looper", permissions: ["tab"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("t", "T", () => [$.ui.Video({ path: "clip.mp4", autoplay: false } as any)])
+        }
+        """)
+        let failed = await ModCheck.run(folder: bad)
+        XCTAssertEqual(failed.errors.count, 1)
+        XCTAssertTrue(failed.errors.first?.contains(#"Video has no field "autoplay" (it has the fields path, maxHeight)"#) == true,
+                      failed.errors.first ?? "")
+    }
+
+    func testAnAudioPlayerIsCheckedLikeAnyElement() async throws {
+        let good = try harness.writeMod("listener", permissions: ["tab"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("t", "T", () => [$.ui.Audio({ path: "line.mp3", title: "line 1" })])
+        }
+        """)
+        let passed = await ModCheck.run(folder: good)
+        XCTAssertEqual(passed.errors, [])
+        let bad = try harness.writeMod("shouter", permissions: ["tab"], index: """
+        export function register($: LinkC): void {
+          $.tab.add("t", "T", () => [$.ui.Audio({ path: "line.mp3", loop: true } as any)])
+        }
+        """)
+        let failed = await ModCheck.run(folder: bad)
+        XCTAssertTrue(failed.errors.first?.contains(#"Audio has no field "loop" (it has the fields path, title)"#) == true,
+                      failed.errors.first ?? "")
+    }
+
     // MARK: - A mod that does not
 
     func testAThrowInRegisterNamesTheFileAndLine() async throws {

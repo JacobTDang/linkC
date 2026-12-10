@@ -188,7 +188,7 @@ hand off work and share context with each other:
 | `linkc_get_project_context` | Show the Board, and the goals and notes of the other agents. With `project`, read another project's: its notes are listed by title, and `note` reads one in full. |
 | `linkc_get_board`, `linkc_edit_board` | Read or edit the Board, or a detail board. The `detail` step creates a component's detail board; the `column` step adds, changes or removes a table column. `linkc_get_board` with `project` reads another project's Board. |
 | `linkc_get_models`, `linkc_switch_model` | List the models each agent offers (with the tier using each, agy's quota pool and the active limits), or change one. With `task_id`, `linkc_switch_model` changes the worker holding that task. |
-| `linkc_mod_post` | Send `data` (any JSON, at most 64 KB) and optionally an `image` (a PNG or JPEG, at most 8 MB) to a [mod](#mods) the owner has, such as a progress tab, by its `mod` name. linkC looks among the calling project's mods first, then the owner's own. The mod must be running and declare the `data` permission; otherwise the call fails and says why. linkC copies the image and keeps the newest 50 posts of each mod. |
+| `linkc_mod_post` | Send `data` (any JSON, at most 64 KB) and optionally an `image` (a PNG or JPEG, at most 8 MB) a `video` (an MP4, MOV or M4V, at most 64 MB) and an `audio` (an MP3, WAV, M4A, AAC or FLAC, at most 64 MB) to a [mod](#mods) the owner has, such as a progress tab, by its `mod` name. linkC looks among the calling project's mods first, then the owner's own. The mod must be running and declare the `data` permission; otherwise the call fails and says why. linkC copies the files and keeps the newest 50 posts of each mod. |
 | `linkc_get_usage_status` | Show the usage each agent has left. |
 | `linkc_code_graph` | Ask a local graph of the project's code where something is defined, what calls it, how two parts connect, or what a change affects. Listed only while **Settings > Code graph (Graphify)** is on and Graphify is installed. |
 
@@ -439,10 +439,11 @@ and the sessions a mod can see and message; and themes. The rest of the
   permission in `mod.json` gates each of them.
 - **Agent data.** A mod with `data` receives what agents send it with `linkc_mod_post` (see
   [Agents that work together](#agents-that-work-together)). `$.data.on(fn)` calls `fn` once with each new
-  post, oldest first, as `{ data, image?, from: { agent, sessionId? }, at }`; posts that were already there when
+  post, oldest first, as `{ data, image?, video?, audio?, from: { agent, sessionId? }, at }`; posts that were already there when
   the mod started are not replayed. `$.data.latest()` is the newest post or `null`, so a mod that starts again
-  can draw at once. `image` is a path an `Image` element can show: linkC copied the picture into the mod's own
-  post folder, and an `Image` may name that folder as well as what `$.fs` reaches. A handler is held to the
+  can draw at once. `image` is a path an `Image` element can show, `video` one a `Video` element can and `audio` one an
+  `Audio` element can: linkC copied the file into the mod's own post folder, and an `Image`, `Video` or `Audio` may name that folder as well as what
+  `$.fs` reaches. A handler is held to the
   same time limit and failure rules as an event handler. A post linkC cannot read is logged, shown as a
   message and skipped. A repo mod takes posts only from agents in its own project; a user mod from any.
   Posts live in `~/Library/Application Support/linkC/mod-posts/`.
@@ -455,18 +456,20 @@ and the sessions a mod can see and message; and themes. The rest of the
 - **Surfaces.** A mod draws with `$.tab.add(id, title, render)` (a tab beside "board"; permission `tab`),
   `$.inspector.section(id, title, render)` (below the built-in inspector sections; `inspector`),
   `$.sidebar.section(id, title, render)` (under the selected project's rows; `sidebar`) and
-  `$.bar.widget(id, render)` (one line in the bottom bar, left of the working count; `bar`). A user mod
+  `$.bar.widget(id, render)` (one line in the bottom bar, left of the working count, in a slot of its own at most 40 characters wide that cuts a longer line with `…`; `bar`). A user mod
   shows for every project, a repo mod only while its own project is selected. `render` is a pure
   function that returns an array of elements; linkC calls it when the mod loads, and again after
   `$.ui.refresh()` or a `$.store.set`. There is no polling, and a render may not call either of them.
-- **Elements.** `$.ui.Text`, `Meter`, `List`, `Image`, `Markdown`, `Row`, `Column`, `Button` and `Divider`
+- **Elements.** `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button` and `Divider`
   each take an object of the fields in the design (`$.ui.Meter({ label: "run", value: 0.4 })`; a `Button`
   and a list item take `onClick`). linkC draws them in its own monospace style: there is no field for a
   font, a frame or a size, and a field an element does not have is an error. A render that returns
   anything else, a bad field, a meter outside 0 to 1, more than 1000 elements or a tree nested more than
   12 deep turns the mod off. A builder reports a mistake at the line that made it; a bottom-bar widget may
-  hold only `Text`, `Meter`, `Button` and `Row` of those. An `Image` path is held to the same scope as
-  `$.fs`, and for a mod with `data` also its own post folder.
+  hold only `Text`, `Meter`, `Button` and `Row` of those. An `Image`, `Video` or `Audio` path is held to the same scope as
+  `$.fs`, and for a mod with `data` also its own post folder. A `Video` (MP4, MOV or M4V, at most 256 MB) plays
+  muted and looping from the file, and a click pauses it. An `Audio` (MP3, WAV, M4A, AAC or FLAC, at most
+  256 MB) is a one-line player that plays only when clicked, one at a time across linkC.
 - **Files.** `$.fs.read(path)`, `$.fs.list(path)` and `$.fs.watch(path, fn)` need `fs:read`. A repo mod
   sees only its own project and a user mod only its own folder; a path that leaves it by `..`, an
   absolute path or a link is an error, not an empty answer. A read is at most 2 MB of UTF-8 text.

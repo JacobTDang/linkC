@@ -67,6 +67,12 @@ public enum KeyHints {
         }
     }
 
+    /// The character cells all of `hints` take, two cells apart: the room the bar gives them before anything
+    /// else that is not built in.
+    public static func columns(_ hints: [KeyHint]) -> Int {
+        hints.map(\.width).reduce(0, +) + 2 * max(hints.count - 1, 0)
+    }
+
     /// The leading hints that fit in `columns` character cells, two cells apart.
     public static func fitting(_ hints: [KeyHint], columns: Int) -> [KeyHint] {
         var used = 0

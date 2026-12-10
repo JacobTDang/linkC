@@ -212,11 +212,17 @@ private struct TabChip: View {
                 .accessibilityAction(.default, onSelect)
                 .accessibilityAction(named: windowActions.toggleTitle, windowActions.toggle)
         } else {
-            face(labelHitTests: true, windowActions: nil)
+            let chip = face(labelHitTests: true, windowActions: nil)
                 .background(fill)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
                 .help(tab.title)
+            if tab.kind == .mod {
+                // A mod tab drops on a terminal's edge to split with it, as a terminal's chip does.
+                chip.draggable(LinkCTerminalDrag(id: tab.id))
+            } else {
+                chip
+            }
         }
     }
 

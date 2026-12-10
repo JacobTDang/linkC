@@ -2,7 +2,9 @@ import Foundation
 
 /// A project's split: the terminals shown together in its Split tab, in grid order, which one has the
 /// keyboard, and the sizes of its panes once the user has resized them. Members are linkC terminal ids
-/// (session ids or shell terminal ids) and are the project's live terminals: one that ends drops out. A
+/// (session ids or shell terminal ids) and mod tab ids (`ProjectTabs.modTabID`), and are the project's live
+/// ones: a terminal that ends, or a tab its mod no longer draws, drops out. Only a terminal is ever the
+/// selection: a mod tab can have the split's focus, but the selection stays on a terminal pane. A
 /// session linkC relaunches at start-up keeps its id and so rejoins; one restored later from `+ new` > Restore earlier is a
 /// new session, not in the split. The sizes belong to positions: a member moving keeps them, and a
 /// terminal joining or leaving evens the grid out. Pure value type.
@@ -120,6 +122,12 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         return ProjectSplit(members: members, focused: id, sizes: sizes)
     }
 
+    /// Only the members in `ids` — the project's live terminals and mod tabs — and, until `modTabsKnown`
+    /// (linkC has loaded its mods), every mod tab too: one whose mod has not drawn yet is not judged gone.
+    public func pruned(keeping ids: Set<String>, modTabsKnown: Bool) -> ProjectSplit {
+        pruned(keeping: modTabsKnown ? ids : ids.union(members.filter(ProjectTabs.isModTab)))
+    }
+
     /// Only the members in `ids` — the project's live terminals. The sizes stay only when every member does.
     public func pruned(keeping ids: Set<String>) -> ProjectSplit {
         let kept = members.filter { ids.contains($0) }
@@ -154,6 +162,14 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
     public func focusedLive(in liveIDs: Set<String>) -> String? {
         if let focused, liveIDs.contains(focused) { return focused }
         return liveMembers(in: liveIDs).first
+    }
+
+    /// The live member to select when the split shows: the focused one when it can be selected (a terminal,
+    /// as `selectable` says), else the first live one that can. nil when no live member can: a split of mod
+    /// tabs alone.
+    public func selectionTarget(in liveIDs: Set<String>, selectable: (String) -> Bool) -> String? {
+        if let focused, liveIDs.contains(focused), selectable(focused) { return focused }
+        return liveMembers(in: liveIDs).first(where: selectable)
     }
 
     /// Whether there is a grid to show: two or more live members.
@@ -192,14 +208,15 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
     public var isViable: Bool { members.count >= 2 }
 
     /// What a showing split needs once its members or the selection changed: whether the grid still
-    /// has two live panes, and which live member to select when `selected` is not one of them.
+    /// has two live panes, and which live member to select when `selected` is not one of them. Only a
+    /// member `selectable` allows (a terminal, not a mod tab) is ever picked.
     /// A pane that was just taken out is no longer a member, so it never counts as the selection.
-    public func repair(selected: String?, liveIDs: Set<String>) -> Repair {
+    public func repair(selected: String?, liveIDs: Set<String>, selectable: (String) -> Bool = { _ in true }) -> Repair {
         let live = liveMembers(in: liveIDs)
         if let selected, live.contains(selected) {
             return Repair(keepsGrid: live.count >= 2, select: nil)
         }
-        return Repair(keepsGrid: live.count >= 2, select: focusedLive(in: liveIDs))
+        return Repair(keepsGrid: live.count >= 2, select: selectionTarget(in: liveIDs, selectable: selectable))
     }
 
     public struct Repair: Equatable, Sendable {
