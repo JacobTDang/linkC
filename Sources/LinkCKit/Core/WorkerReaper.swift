@@ -96,6 +96,12 @@ public enum WorkerReaper {
         guard !onScreen else {
             return .refuse("it is open on screen, and linkC never closes the session on screen.")
         }
+        // A delegator who cancelled the task and now asks to close its worker is stopping that work.
+        // Cancelling only queues a stop notice, which is typed once the worker reads as idle, so a worker
+        // busy on the task never sees it; and the notice, once typed, is itself text typed after the task
+        // ended. Neither the busy hold nor the typed-into hold below applies: nothing the worker is doing
+        // is wanted. The worker's own request still waits for its turn to settle.
+        if request.by == .delegator, task.state == .cancelled { return .close(sessionId: session.id) }
         func hold(_ reason: String) -> CloseDecision {
             switch request.by {
             case .worker: return .wait
