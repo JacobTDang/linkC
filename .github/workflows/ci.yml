@@ -57,6 +57,9 @@ jobs:
 
   thread-sanitizer:
     name: Thread Sanitizer
+    # Main only: the suite runs serially under TSan (10-17 min), and --parallel starts a TSan
+    # process per test, which is slower still. A race shows on main right after it lands.
+    if: github.event_name == 'push'
     runs-on: macos-26
     timeout-minutes: 45
     steps:
