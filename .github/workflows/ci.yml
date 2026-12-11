@@ -69,7 +69,7 @@ jobs:
           cache-name: tsan
 
       - name: Run the test suite under ThreadSanitizer
-        run: ./scripts/tsan.sh
+        run: ./scripts/tsan.sh --parallel
 
   package-app:
     name: Package App Bundle & Signing
