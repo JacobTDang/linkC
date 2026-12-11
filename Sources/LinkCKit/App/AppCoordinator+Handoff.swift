@@ -51,8 +51,9 @@ extension AppCoordinator {
                 throw LinkCError.process("could not read the live model lists — \(error)")
             }
             let choosable = ModelListCache.choosable(for: agent, lists: lists, settings: liveModelSettings())
-            if agent == .opencode, !OpenCodeFreeModels.isFree(model) {
-                let free = choosable.filter { OpenCodeFreeModels.isFree($0.id) }.map { $0.id }.joined(separator: ", ")
+            let goConnected = OpenCodeGo.isConnected(in: lists[.opencode]?.models ?? [])
+            if agent == .opencode, !OpenCodeGo.isUsable(model, goConnected: goConnected) {
+                let free = choosable.filter { OpenCodeGo.isUsable($0.id, goConnected: goConnected) }.map { $0.id }.joined(separator: ", ")
                 throw LinkCError.process("\(model) is not free — OpenCode runs free models only. Free models: \(free)")
             }
             if agent == .kilo, !KiloFreeModels.isFree(model) {

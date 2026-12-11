@@ -53,11 +53,42 @@ final class TierModelChoicesTests: XCTestCase {
     func testTypedNonFreeOpenCodeIdIsRefused() {
         let error = TierModelChoices.validationError(
             forTypedId: "opencode/claude-sonnet-5", agent: .opencode)
-        XCTAssertEqual(error, "opencode/claude-sonnet-5 is not a free OpenCode model")
+        XCTAssertEqual(error, "opencode/claude-sonnet-5 is not a free OpenCode model, and OpenCode Go is not connected")
 
         let choices = TierModelChoices.make(
             agent: .opencode, lists: [:], settings: .seeded, current: "opencode/claude-sonnet-5")
-        XCTAssertEqual(choices.validationError, "opencode/claude-sonnet-5 is not a free OpenCode model")
+        XCTAssertEqual(choices.validationError,
+                       "opencode/claude-sonnet-5 is not a free OpenCode model, and OpenCode Go is not connected")
+    }
+
+    /// Go's pool is pickable once Go is connected: its paid models included, since the subscription
+    /// covers them and their own pool is capped apart from the anonymous free tier.
+    func testGoModelsArePickableOnlyWhileGoIsConnected() {
+        let lists: [AgentKind: AgentModelList] = [
+            .opencode: AgentModelList(
+                models: [
+                    ListedModel(id: "opencode-go/beam-free", name: "opencode-go/beam-free"),
+                    ListedModel(id: "opencode-go/deepseek-v4.1-flash", name: "opencode-go/deepseek-v4.1-flash"),
+                    ListedModel(id: "opencode/big-pickle", name: "opencode/big-pickle"),
+                ],
+                fetchedAt: Date(),
+                error: nil),
+        ]
+        let choices = TierModelChoices.make(
+            agent: .opencode, lists: lists, settings: .seeded, current: "opencode-go/deepseek-v4.1-flash")
+        XCTAssertTrue(choices.optionLabels.contains("opencode-go/beam-free"))
+        XCTAssertTrue(choices.optionLabels.contains("opencode-go/deepseek-v4.1-flash"))
+        XCTAssertEqual(choices.selectedOption, "opencode-go/deepseek-v4.1-flash")
+        XCTAssertNil(choices.validationError)
+
+        XCTAssertNil(TierModelChoices.validationError(
+            forTypedId: "opencode-go/deepseek-v4.1-flash", agent: .opencode, goConnected: true))
+        XCTAssertEqual(TierModelChoices.validationError(
+            forTypedId: "opencode-go/deepseek-v4.1-flash", agent: .opencode, goConnected: false),
+            "opencode-go/deepseek-v4.1-flash is not a free OpenCode model, and OpenCode Go is not connected")
+        XCTAssertEqual(TierModelChoices.validationError(
+            forTypedId: "opencode/claude-sonnet-5", agent: .opencode, goConnected: true),
+            "opencode/claude-sonnet-5 is not a free OpenCode model or a Go model")
     }
 
     func testTypedFreeOpenCodeIdIsAccepted() {
@@ -164,7 +195,8 @@ final class TierModelChoicesTests: XCTestCase {
 
         let paid = TierModelChoices.make(
             agent: .opencode, lists: lists, settings: .seeded, current: "opencode/claude-sonnet-5", now: now)
-        XCTAssertEqual(paid.validationError, "opencode/claude-sonnet-5 is not a free OpenCode model")
+        XCTAssertEqual(paid.validationError,
+                       "opencode/claude-sonnet-5 is not a free OpenCode model, and OpenCode Go is not connected")
         XCTAssertNil(paid.warning)
 
         let free = TierModelChoices.make(

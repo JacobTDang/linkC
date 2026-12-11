@@ -662,7 +662,8 @@ private struct TierModelField: View {
                     .onChange(of: isFocused) { wasFocused, nowFocused in
                         if wasFocused && !nowFocused { commit() }
                     }
-                if let error = TierModelChoices.validationError(forTypedId: text, agent: agent) {
+                if let error = TierModelChoices.validationError(
+                    forTypedId: text, agent: agent, goConnected: goConnected) {
                     Text(error)
                         .font(.system(size: 9))
                         .foregroundStyle(Theme.statusError)
@@ -687,6 +688,11 @@ private struct TierModelField: View {
         preferences.agentModels.model(for: agent, tier: tier) ?? ""
     }
 
+    /// Whether OpenCode Go is connected, read from the same lists the picker shows.
+    private var goConnected: Bool {
+        OpenCodeGo.isConnected(in: lists[.opencode]?.models ?? [])
+    }
+
     private func select(_ label: String) {
         if label == TierModelChoices.otherLabel {
             pickingOther = true
@@ -699,8 +705,10 @@ private struct TierModelField: View {
 
     private func commit(force value: String? = nil) {
         let next = (value ?? text).trimmingCharacters(in: .whitespacesAndNewlines)
-        // A non-free OpenCode, Crush or DeepSeek id is not written; the refusal stays under the field, with the typed text.
-        guard TierModelChoices.validationError(forTypedId: next, agent: agent) == nil else { return }
+        // A model linkC cannot run is not written: a non-free OpenCode (unless it is Go's while Go is
+        // connected), Crush or DeepSeek id. The refusal stays under the field, with the typed text.
+        guard TierModelChoices.validationError(forTypedId: next, agent: agent, goConnected: goConnected) == nil
+        else { return }
         guard next != currentValue else { return }
         var edited = preferences.agentModels
         edited.setModel(next, for: agent, tier: tier)

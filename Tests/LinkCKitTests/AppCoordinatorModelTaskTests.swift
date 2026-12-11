@@ -589,7 +589,7 @@ final class AppCoordinatorModelTaskTests: XCTestCase {
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .queued)
     }
 
-    // MARK: - OpenCode runs free models only, at launch
+    // MARK: - OpenCode runs free models, and Go's while it is connected, at launch
 
     func testLaunchRefusesANonFreeOpenCodeModel() throws {
         let coordinator = makeCoordinator()
@@ -597,7 +597,8 @@ final class AppCoordinatorModelTaskTests: XCTestCase {
 
         XCTAssertThrowsError(try coordinator.newSession(cwd: tempDir.path, agent: .opencode,
                                                         model: "opencode/claude-sonnet-5")) { error in
-            XCTAssertEqual(String(describing: error), "opencode/claude-sonnet-5 is not a free OpenCode model")
+            XCTAssertEqual(String(describing: error),
+                           "opencode/claude-sonnet-5 is not a free OpenCode model, and OpenCode Go is not connected")
         }
         XCTAssertTrue(coordinator.store.sessions.isEmpty)
         XCTAssertTrue(coordinator.terminals.sessions.isEmpty)
@@ -639,6 +640,45 @@ final class AppCoordinatorModelTaskTests: XCTestCase {
         XCTAssertEqual(session.model, "opencode/beam-free")
         let local = try coordinator.newSession(cwd: tempDir.path, agent: .opencode, model: "ollama/qwen3.8:27b-32k")
         XCTAssertEqual(local.model, "ollama/qwen3.8:27b-32k")
+    }
+
+    /// Go's subscription covers its whole pool, so a `-free`-less Go model — `opencode-go/deepseek-v4.1-flash`
+    /// — runs once Go is connected: that is the model an anonymous free tier caps out of.
+    func testAGoModelLaunchesWhileGoIsConnected() throws {
+        let coordinator = makeCoordinator(lists: TestModelLists.goConnected)
+        defer { coordinator.shutdown() }
+
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .opencode,
+                                                 model: "opencode-go/deepseek-v4.1-flash")
+
+        XCTAssertEqual(session.model, "opencode-go/deepseek-v4.1-flash")
+    }
+
+    /// A Go model with Go disconnected is refused: nothing can run it.
+    func testAGoModelIsRefusedWhileGoIsNotConnected() throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+
+        XCTAssertThrowsError(try coordinator.newSession(cwd: tempDir.path, agent: .opencode,
+                                                        model: "opencode-go/deepseek-v4.1-flash")) { error in
+            XCTAssertEqual(String(describing: error),
+                           "opencode-go/deepseek-v4.1-flash is not a free OpenCode model, and OpenCode Go is not connected")
+        }
+        XCTAssertTrue(coordinator.store.sessions.isEmpty)
+    }
+
+    /// Only the lists say whether Go is connected, so a Go model is not launched, and not called
+    /// unfree either, when they cannot be read: the launch fails with the reason.
+    func testAGoModelLaunchFailsWithTheReasonWhenTheListsCannotBeRead() throws {
+        struct Unreadable: Error, CustomStringConvertible { let description = "the cache is corrupt" }
+        let coordinator = makeCoordinator(lists: { throw Unreadable() })
+        defer { coordinator.shutdown() }
+
+        XCTAssertThrowsError(try coordinator.newSession(cwd: tempDir.path, agent: .opencode,
+                                                        model: "opencode-go/deepseek-v4.1-flash")) { error in
+            XCTAssertEqual(String(describing: error), "the cache is corrupt")
+        }
+        XCTAssertTrue(coordinator.store.sessions.isEmpty)
     }
 
     /// A model task for a paid OpenCode model fails at once, with the reason, and its delegator

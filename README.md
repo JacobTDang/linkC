@@ -44,7 +44,7 @@ work and which need you. The agents can hand tasks and messages to each other.
 | Antigravity | `agy` | |
 | Cursor Agent | `cursor` | |
 | Grok | `cursor` | Cursor Agent on a Grok model. Needs a Cursor plan with Grok. |
-| OpenCode | `opencode` | Free models only. |
+| OpenCode | `opencode` | Free models, and OpenCode Go's while Go is connected. |
 | Kilo | `kilo` | Free models only. |
 | Crush | `crush` | OpenRouter free models. |
 | Freebuff | `freebuff` | Long-running work only. linkC never routes to it on its own. |

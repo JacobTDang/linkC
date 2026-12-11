@@ -222,4 +222,36 @@ final class MCPServerTierModelRefusalTests: XCTestCase {
         XCTAssertFalse(result.isError, result.text)
         XCTAssertEqual(reads.value, 1)
     }
+
+    // MARK: - OpenCode Go
+
+    private func refusal(
+        opencodeStandard model: String, lists: @escaping () throws -> [AgentKind: AgentModelList]
+    ) -> TierModelRefusal? {
+        var settings = AgentModelSettings.seeded
+        settings.setModel(model, for: .opencode, tier: .standard)
+        return TierModelRefusal.check(
+            agent: .opencode, tier: .standard, settings: settings,
+            sources: TierModelSources(readLists: lists, listFolder: { _ in [model] }),
+            consultingFolderListing: true)
+    }
+
+    /// A tier on a Go model takes tasks while Go is connected: the subscription covers its pool.
+    func testATierOnAGoModelIsUsableWhileGoIsConnected() throws {
+        XCTAssertNil(refusal(opencodeStandard: "opencode-go/glm-5.3", lists: TestModelLists.goConnected))
+    }
+
+    func testATierOnAGoModelIsRefusedWhileGoIsNotConnected() throws {
+        XCTAssertEqual(
+            refusal(opencodeStandard: "opencode-go/glm-5.3", lists: TestModelLists.none)?.message,
+            "opencode-go/glm-5.3 (opencode tier standard) is not free — OpenCode runs free models only")
+    }
+
+    /// Only the lists say whether Go is connected. When they cannot be read, the refusal says so
+    /// instead of calling the Go model unfree.
+    func testATierOnAGoModelSaysTheListsCannotBeReadWhenTheyCannot() throws {
+        XCTAssertEqual(
+            refusal(opencodeStandard: "opencode-go/glm-5.3", lists: { throw Crashed() })?.message,
+            "could not read the live model lists — the CLI crashed")
+    }
 }

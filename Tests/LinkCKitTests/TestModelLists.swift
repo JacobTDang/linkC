@@ -43,3 +43,18 @@ extension AgentModelSettings {
         return settings
     }()
 }
+
+extension TestModelLists {
+    /// OpenCode Go connected: its ids appear in the list only then, so their presence is the signal.
+    static let goConnected: @Sendable () throws -> [AgentKind: AgentModelList] = {
+        [.opencode: AgentModelList(
+            models: [
+                ListedModel(id: "opencode-go/beam-free", name: "opencode-go/beam-free"),
+                ListedModel(id: "opencode-go/deepseek-v4.1-flash", name: "opencode-go/deepseek-v4.1-flash"),
+                ListedModel(id: "opencode-go/glm-5.3", name: "opencode-go/glm-5.3"),
+                ListedModel(id: "opencode/big-pickle", name: "opencode/big-pickle"),
+            ],
+            fetchedAt: Date(),
+            error: nil)]
+    }
+}

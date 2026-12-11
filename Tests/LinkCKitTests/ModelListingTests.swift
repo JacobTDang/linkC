@@ -119,6 +119,67 @@ final class ModelListingTests: XCTestCase {
         XCTAssertFalse(models.contains { $0.id == "anthropic/claude-opus-5" })
     }
 
+    /// `opencode models` lists Go's pool only while Go is connected. Its ids appear when it is, paid
+    /// or free, because the subscription covers the whole pool; nothing else unpaid gets through.
+    func testOpenCodeParserKeepsGoModelsWhileGoIsConnected() {
+        let output = """
+            opencode-go/beam-free
+            opencode-go/deepseek-v4.1-flash
+            opencode-go/glm-5.3
+            opencode/beam-free
+            opencode/claude-sonnet-5
+            anthropic/claude-opus-5
+            ollama/qwen3.8:27b-32k
+            """
+        let models = ModelListParser.openCode(output)
+        XCTAssertEqual(models.map(\.id), [
+            "opencode-go/beam-free",
+            "opencode-go/deepseek-v4.1-flash",
+            "opencode-go/glm-5.3",
+            "opencode/beam-free",
+            "ollama/qwen3.8:27b-32k",
+        ])
+        XCTAssertEqual(models.map(\.name), models.map(\.id))
+    }
+
+    /// Without a Go id among them, no Go id is kept either: a stale or Go-less listing never passes
+    /// a Go model through as if it were runnable.
+    func testOpenCodeParserDropsGoModelsWhenTheListingShowsNoGo() {
+        let models = ModelListParser.openCode("""
+            opencode/beam-free
+            opencode/claude-sonnet-5
+            """)
+        XCTAssertEqual(models.map(\.id), ["opencode/beam-free"])
+    }
+
+    func testOpenCodeGoRule() {
+        XCTAssertTrue(OpenCodeGo.isUsable("opencode/beam-free", goConnected: false))
+        XCTAssertTrue(OpenCodeGo.isUsable("opencode-go/glm-5.3", goConnected: true))
+        XCTAssertFalse(OpenCodeGo.isUsable("opencode-go/deepseek-v4.1-flash", goConnected: false))
+        XCTAssertFalse(OpenCodeGo.isUsable("opencode/claude-sonnet-5", goConnected: true))
+        XCTAssertFalse(OpenCodeGo.isUsable("anthropic/claude-opus-5", goConnected: true))
+        XCTAssertTrue(OpenCodeGo.isConnected(in: [
+            ListedModel(id: "opencode/big-pickle", name: "opencode/big-pickle"),
+            ListedModel(id: "opencode-go/beam-free", name: "opencode-go/beam-free"),
+        ]))
+        XCTAssertFalse(OpenCodeGo.isConnected(in: [
+            ListedModel(id: "opencode/big-pickle", name: "opencode/big-pickle"),
+        ]))
+    }
+
+    /// The same model on Go's pool drops the `-free` suffix the anonymous copy carries. An id with
+    /// nothing to drop, or that is not the anonymous pool's, has no counterpart.
+    func testOpenCodeGoCounterpartOfAnAnonymousFreeModel() {
+        XCTAssertEqual(OpenCodeGo.counterpart(ofAnonymousFree: "opencode/deepseek-v4.1-flash-free"),
+                       "opencode-go/deepseek-v4.1-flash")
+        XCTAssertEqual(OpenCodeGo.counterpart(ofAnonymousFree: "opencode/hy4-flash-free"),
+                       "opencode-go/hy4-flash")
+        XCTAssertNil(OpenCodeGo.counterpart(ofAnonymousFree: "opencode/big-pickle"))
+        XCTAssertNil(OpenCodeGo.counterpart(ofAnonymousFree: "opencode-go/hy4-flash-free"))
+        XCTAssertNil(OpenCodeGo.counterpart(ofAnonymousFree: "kilo/reflection/beam-free"))
+        XCTAssertNil(OpenCodeGo.counterpart(ofAnonymousFree: "opencode/-free"))
+    }
+
     func testOpenCodeFreeRule() {
         XCTAssertTrue(OpenCodeFreeModels.isFree("opencode/beam-free"))
         XCTAssertTrue(OpenCodeFreeModels.isFree("opencode/big-pickle"))

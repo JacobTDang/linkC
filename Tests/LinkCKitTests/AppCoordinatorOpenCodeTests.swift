@@ -550,7 +550,36 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         XCTAssertEqual(session.model, "opencode/hy4-flash-free")
     }
 
-    func testOpenCodeTierKeepsGoModelAsIs() throws {
+    /// Go has no `-free` copy of DeepSeek — its pool carries the same model without the suffix, which
+    /// the subscription covers. A tier left on the anonymous free spelling runs on Go's copy, whose
+    /// pool is capped apart from the anonymous one. This is the case a linkC session sat in when it
+    /// hit "You've used today's free messages" with Go connected.
+    func testOpenCodeTierSubstitutesWithTheGoModelWhenGoHasNoFreeCopy() throws {
+        let openCodeModels = AgentModelList(
+            models: [
+                ListedModel(id: "opencode-go/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash"),
+                ListedModel(id: "opencode/deepseek-v4.1-flash-free", name: "DeepSeek V4.1 Flash Free")
+            ],
+            fetchedAt: Date(),
+            error: nil
+        )
+        var settings = AgentModelSettings.seeded
+        settings.setModel("opencode/deepseek-v4.1-flash-free", for: .opencode, tier: .light)
+
+        let coordinator = try makeCoordinator(
+            models: settings,
+            modelLists: { [.opencode: openCodeModels] }
+        )
+        defer { coordinator.shutdown() }
+
+        XCTAssertEqual(coordinator.resolvedModel(for: .opencode, tier: .light), "opencode-go/deepseek-v4.1-flash")
+
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .opencode, mode: .new, tier: .light)
+        XCTAssertEqual(session.model, "opencode-go/deepseek-v4.1-flash")
+        XCTAssertEqual(try openCodeConfig(of: session)["model"] as? String, "opencode-go/deepseek-v4.1-flash")
+    }
+
+    func testOpenCodeTierKeepsAGoModelAsIs() throws {
         let openCodeModels = AgentModelList(
             models: [
                 ListedModel(id: "opencode-go/hy4-flash-free", name: "Hy4 Flash Free")
