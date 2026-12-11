@@ -320,7 +320,7 @@ final class UsageRowsTests: XCTestCase {
     func testOpenCodeHasARowOnlyWhileACapHolds() {
         XCTAssertTrue(lines(build(), .opencode).isEmpty)
         XCTAssertEqual(lines(build(limits: [.opencode: cap(.opencode, clearsIn: 900)]), .opencode).map(\.text),
-                       ["⊘ limit · retry 15m"])
+                       ["limit · 15m"])
     }
 
     func testTheNewAgentsKeepTheirPlaceInTheOrder() {
@@ -339,7 +339,7 @@ final class UsageRowsTests: XCTestCase {
             dsh: dshReading(),
             limits: [.agy: cap(.agy, clearsIn: 900), .dsh: cap(.dsh, clearsIn: 900), .opencode: cap(.opencode, clearsIn: 900)])
         for agent in [AgentKind.agy, .dsh, .opencode] {
-            XCTAssertEqual(lines(result, agent).map(\.text), ["⊘ limit · retry 15m"], "\(agent)")
+            XCTAssertEqual(lines(result, agent).map(\.text), ["limit · 15m"], "\(agent)")
         }
     }
 
@@ -374,10 +374,10 @@ final class UsageRowsTests: XCTestCase {
                            limits: [.codex: cap(.codex, clearsIn: 2 * hour)])
         let codex = lines(result, .codex)
         XCTAssertEqual(codex.count, 1)
-        XCTAssertEqual(codex.first?.text, "⊘ limit · retry 2h")
+        XCTAssertEqual(codex.first?.text, "limit · 2h")
         XCTAssertNil(codex.first?.window)
-        XCTAssertNil(codex.first?.percent)
-        XCTAssertEqual(codex.first?.tone, .working)
+        XCTAssertEqual(codex.first?.percent, 100, "a cap draws a full meter")
+        XCTAssertEqual(codex.first?.tone, .error, "a cap is red, text and meter alike")
         XCTAssertEqual(codex.first?.isStale, false)
         XCTAssertEqual(codex.first?.help,
                        "usage cap · seen 1m ago · retry is linkC's own wait, not the provider's reset")
@@ -388,8 +388,8 @@ final class UsageRowsTests: XCTestCase {
         func text(_ clearsIn: TimeInterval) -> String? {
             lines(build(limits: [.cursor: cap(.cursor, clearsIn: clearsIn)]), .cursor).first?.text
         }
-        XCTAssertEqual(text(day - 1), "⊘ limit · retry 23h")
-        XCTAssertEqual(text(3 * day), "⊘ limit · retry 3d")
+        XCTAssertEqual(text(day - 1), "limit · 23h")
+        XCTAssertEqual(text(3 * day), "limit · 3d")
     }
 
     /// How long ago a cap was seen reads in days too.
@@ -403,7 +403,7 @@ final class UsageRowsTests: XCTestCase {
 
     func testACapOnAnAgentWithNoSourceIsItsOnlyLine() {
         let result = build(limits: [.cursor: cap(.cursor, clearsIn: 900)])
-        XCTAssertEqual(lines(result, .cursor).map(\.text), ["⊘ limit · retry 15m"])
+        XCTAssertEqual(lines(result, .cursor).map(\.text), ["limit · 15m"])
     }
 
     /// agy limits one quota pool at a time: its hover says which, and a limit with no pool reads as before.
@@ -412,7 +412,7 @@ final class UsageRowsTests: XCTestCase {
             agent: .agy, reason: "quota exceeded", limitedAt: now.addingTimeInterval(-60),
             cooldownExpiresAt: now.addingTimeInterval(900), pool: "gemini")
         let line = lines(build(limits: [.agy: gemini]), .agy).first
-        XCTAssertEqual(line?.text, "⊘ limit · retry 15m")
+        XCTAssertEqual(line?.text, "limit · 15m")
         XCTAssertEqual(line?.help.hasPrefix("Gemini pool: quota exceeded"), true)
         XCTAssertEqual(lines(build(limits: [.agy: cap(.agy, clearsIn: 900)]), .agy).first?.help.hasPrefix("usage cap"), true)
     }
@@ -420,7 +420,7 @@ final class UsageRowsTests: XCTestCase {
     func testACapOutranksAFailedRead() {
         let failed = AgentUsage.unavailable(.codex, reason: "rate-limit record could not be read", failed: true)
         let result = build(codex: failed, limits: [.codex: cap(.codex, clearsIn: 900)])
-        XCTAssertEqual(lines(result, .codex).map(\.text), ["⊘ limit · retry 15m"])
+        XCTAssertEqual(lines(result, .codex).map(\.text), ["limit · 15m"])
     }
 
     // MARK: - A failed read reaches the screen

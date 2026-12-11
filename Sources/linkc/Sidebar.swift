@@ -406,6 +406,12 @@ private struct SessionTreeRow: View {
                     : "\(row.agentKind.displayName) — \(row.title)",
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
+                if row.isOrchestrator {
+                    Text("orch")
+                        .font(Theme.mono(Theme.smallSize))
+                        .foregroundStyle(Theme.ui)
+                        .help("Labelled orchestrator")
+                }
                 SessionStatusLabel(status: row.status)
                 if hovering {
                     TUITextButton(label: "×", help: row.adopted ? "Close this terminal" : "Stop this session") {
@@ -416,6 +422,9 @@ private struct SessionTreeRow: View {
         }
         .draggable(LinkCTerminalDrag(id: row.id))
         .contextMenu {
+            Button(row.isOrchestrator ? "Remove orchestrator label" : "Label as orchestrator") {
+                model.sidebarState.setOrchestrator(row.id, !row.isOrchestrator)
+            }
             // A terminal the user filed under another project goes back to its folder's.
             if let filed = row.filedUnder {
                 Button("Move out of \(URL(fileURLWithPath: filed).lastPathComponent)") {
