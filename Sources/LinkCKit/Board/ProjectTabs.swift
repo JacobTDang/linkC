@@ -69,7 +69,12 @@ public enum ProjectTabs {
         id.hasPrefix("mod:") ? String(id.dropFirst("mod:".count)) : nil
     }
 
-    /// The Board, then the Split when `split` holds two or more live terminals, then the project's agent sessions, then its terminals, then its open apps, then the tabs mods added — each in the order they were opened. `titles` holds live
+    /// Whether `id` is a mod tab's id: a split member that draws a mod's surface, not a terminal.
+    public static func isModTab(_ id: String) -> Bool {
+        modSurfaceID(fromTab: id) != nil
+    }
+
+    /// The Board, then the Split when `split` holds two or more live members (terminals and mod tabs), then the project's agent sessions, then its terminals, then its open apps, then the tabs mods added — each in the order they were opened. `titles` holds live
     /// session titles, which win over the stored ones. `subagents` is how many a session runs now.
     ///
     /// - Precondition: Each `Session.cwd` is canonicalized upon creation (`Session.init`), so comparing
@@ -100,14 +105,25 @@ public enum ProjectTabs {
         for tab in modTabs {
             tabs.append(ProjectTab(id: tab.id, kind: .mod, title: tab.title, isWorking: false))
         }
-        if let split, split.isActive(liveIDs: Set(terminalIDs(tabs))) {
+        if let split, split.isActive(liveIDs: Set(splittableIDs(tabs))) {
             tabs.insert(ProjectTab(id: splitID(canonical: folder), kind: .split, title: "Split", isWorking: false), at: 1)
         }
         return tabs
     }
 
-    /// The ids of `tabs` that are terminals — the agent sessions and shell terminals — in strip order. These
-    /// are the terminals a project's split may hold; the Board, Split and app tabs are not.
+    /// The ids of `tabs` a project's split may hold, in strip order: its terminals and the tabs its mods drew.
+    /// The Board, Split and app tabs are not.
+    public static func splittableIDs(_ tabs: [ProjectTab]) -> [String] {
+        tabs.compactMap { tab in
+            switch tab.kind {
+            case .agent, .terminal, .mod: return tab.id
+            case .board, .app, .split: return nil
+            }
+        }
+    }
+
+    /// The ids of `tabs` that are terminals — the agent sessions and shell terminals — in strip order: the
+    /// split members that can be the selection.
     public static func terminalIDs(_ tabs: [ProjectTab]) -> [String] {
         tabs.compactMap { tab in
             switch tab.kind {

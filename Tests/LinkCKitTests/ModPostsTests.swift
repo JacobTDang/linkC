@@ -126,6 +126,139 @@ final class ModPostsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(receipt.image)), jpeg)
     }
 
+    // MARK: - Videos
+
+    private let mp4 = Data([0, 0, 0, 0x18]) + Data("ftypisom".utf8) + Data([0, 0, 2, 0]) + Data("isomiso2".utf8)
+    private let mov = Data([0, 0, 0, 0x14]) + Data("ftypqt  ".utf8) + Data([0, 0, 2, 0]) + Data("qt  ".utf8)
+
+    func testAVideoIsCopiedIntoTheVideosFolderAndNamedByAbsolutePath() throws {
+        let source = try file("project/renders/take-01.mp4", mp4 + Data(count: 1000))
+        let receipt = try makeWriter().post(to: repoMod, data: .string("hi"), image: nil, video: source, from: sender)
+        let copy = try XCTUnwrap(receipt.video)
+        XCTAssertEqual(copy.deletingLastPathComponent().path, location.folder(for: repoMod).path + "/videos")
+        XCTAssertEqual(copy.pathExtension, "mp4")
+        XCTAssertEqual(try Data(contentsOf: copy), mp4 + Data(count: 1000))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: receipt.file)) as? [String: Any])
+        XCTAssertEqual(object["video"] as? String, copy.path)
+        XCTAssertNil(object["image"], "no image key without an image")
+        let read = try ModPosts.read(receipt.file.lastPathComponent, in: location.folder(for: repoMod))
+        XCTAssertEqual(read.video, copy.path)
+        guard case .object(let delivered) = read.json else { return XCTFail("a post is an object") }
+        XCTAssertEqual(delivered["video"], .string(copy.path), "the mod gets post.video")
+    }
+
+    func testAMovKeepsItsKindAndAPictureAndAVideoGoTogether() throws {
+        let video = try file("take.bin", mov)
+        let picture = try file("sheet.png", png)
+        let receipt = try makeWriter().post(to: userMod, data: .null, image: picture, video: video, from: sender)
+        XCTAssertEqual(try XCTUnwrap(receipt.video).pathExtension, "mov")
+        XCTAssertNotNil(receipt.image)
+    }
+
+    func testAVideoThatIsNotOneByItsFirstBytesIsRefused() throws {
+        let writer = makeWriter()
+        let named = try file("lies.mp4", png)
+        assertRefused(.videoNotAVideo(named.path), { _ = try writer.post(to: repoMod, data: .null, image: nil, video: named, from: sender) })
+        XCTAssertEqual(ModPostError.videoNotAVideo("/x.mp4").errorDescription,
+                       #"the video "/x.mp4" is not an MP4, MOV or M4V (its first bytes say what a file is, not its name)"#)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: location.folder(for: repoMod).path), "a refused video leaves nothing behind")
+    }
+
+    func testAMissingVideoOrOneThatIsNotAFileIsRefused() throws {
+        let writer = makeWriter()
+        let missing = root.appendingPathComponent("nowhere.mp4")
+        assertRefused(.videoMissing(missing.path), { _ = try writer.post(to: repoMod, data: .null, image: nil, video: missing, from: sender) })
+        let fifo = root.appendingPathComponent("pipe.mp4")
+        XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
+        assertRefused(.videoNotAFile(fifo.path), { _ = try writer.post(to: repoMod, data: .null, image: nil, video: fifo, from: sender) })
+    }
+
+    func testAVideoOverSixtyFourMegabytesIsRefused() throws {
+        let writer = makeWriter()
+        let over = try file("over.mp4", mp4)
+        XCTAssertEqual(truncate(over.path, off_t(ModPosts.maxVideo + 1)), 0)
+        assertRefused(.videoTooLarge(over.path, bytes: ModPosts.maxVideo + 1),
+                      { _ = try writer.post(to: repoMod, data: .null, image: nil, video: over, from: sender) })
+        XCTAssertEqual(ModPosts.maxVideo, 64 * 1024 * 1024)
+    }
+
+    func testAVideoGoesWithTheLastPostThatNamesIt() throws {
+        let writer = makeWriter()
+        let source = try file("take.mp4", mp4)
+        var copies: [URL] = []
+        for _ in 0..<52 { copies.append(try XCTUnwrap(writer.post(to: repoMod, data: .null, image: nil, video: source, from: sender).video)) }
+        let videos = location.folder(for: repoMod).appendingPathComponent("videos")
+        let left = Set(try FileManager.default.contentsOfDirectory(atPath: videos.path))
+        XCTAssertEqual(left, Set(copies.suffix(50).map(\.lastPathComponent)), "the two oldest posts' videos went with them")
+    }
+
+    func testAPostWhoseVideoIsOutsideItsVideosFolderIsRefused() throws {
+        let folder = location.folder(for: repoMod)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let post = ModPost(data: .null, image: nil, video: "/etc/passwd", from: sender, at: "2027-01-15T08:00:00Z")
+        try JSONEncoder().encode(post).write(to: folder.appendingPathComponent("001800000000000-aaaa.json"))
+        XCTAssertThrowsError(try ModPosts.read("001800000000000-aaaa.json", in: folder)) {
+            XCTAssertEqual(($0 as? ModPostError)?.errorDescription, "the post 001800000000000-aaaa.json names a video outside its own videos folder")
+        }
+    }
+
+    // MARK: - Audio
+
+    private let mp3 = Data("ID3".utf8) + Data([4, 0, 0, 0, 0, 0, 0, 0, 0])
+
+    func testAnAudioFileIsCopiedIntoTheAudioFolder() throws {
+        let source = try file("project/narration/line-01.mp3", mp3 + Data(count: 500))
+        let receipt = try makeWriter().post(to: repoMod, data: .null, image: nil, audio: source, from: sender)
+        let copy = try XCTUnwrap(receipt.audio)
+        XCTAssertEqual(copy.deletingLastPathComponent().path, location.folder(for: repoMod).path + "/audio")
+        XCTAssertEqual(copy.pathExtension, "mp3")
+        XCTAssertEqual(try Data(contentsOf: copy), mp3 + Data(count: 500))
+        let read = try ModPosts.read(receipt.file.lastPathComponent, in: location.folder(for: repoMod))
+        XCTAssertEqual(read.audio, copy.path)
+        guard case .object(let delivered) = read.json else { return XCTFail("a post is an object") }
+        XCTAssertEqual(delivered["audio"], .string(copy.path), "the mod gets post.audio")
+    }
+
+    func testAWavKeepsItsKind() throws {
+        let source = try file("take.bin", Data("RIFF".utf8) + Data([0x24, 0, 0, 0]) + Data("WAVE".utf8))
+        XCTAssertEqual(try XCTUnwrap(makeWriter().post(to: userMod, data: .null, image: nil, audio: source, from: sender).audio).pathExtension, "wav")
+    }
+
+    func testAudioThatIsNotAudioMissingOrTooBigIsRefused() throws {
+        let writer = makeWriter()
+        let named = try file("lies.mp3", png)
+        assertRefused(.audioNotAudio(named.path), { _ = try writer.post(to: repoMod, data: .null, image: nil, audio: named, from: sender) })
+        XCTAssertEqual(ModPostError.audioNotAudio("/x.mp3").errorDescription,
+                       #"the audio "/x.mp3" is not an MP3, WAV, M4A, AAC or FLAC file (its first bytes say what a file is, not its name)"#)
+        let missing = root.appendingPathComponent("nowhere.mp3")
+        assertRefused(.audioMissing(missing.path), { _ = try writer.post(to: repoMod, data: .null, image: nil, audio: missing, from: sender) })
+        let over = try file("over.mp3", mp3)
+        XCTAssertEqual(truncate(over.path, off_t(ModPosts.maxAudio + 1)), 0)
+        assertRefused(.audioTooLarge(over.path, bytes: ModPosts.maxAudio + 1),
+                      { _ = try writer.post(to: repoMod, data: .null, image: nil, audio: over, from: sender) })
+        XCTAssertEqual(ModPosts.maxAudio, 64 * 1024 * 1024)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: location.folder(for: repoMod).path), "nothing was left behind")
+    }
+
+    func testAudioGoesWithTheLastPostThatNamesIt() throws {
+        let writer = makeWriter()
+        let source = try file("line.mp3", mp3)
+        var copies: [URL] = []
+        for _ in 0..<52 { copies.append(try XCTUnwrap(writer.post(to: repoMod, data: .null, image: nil, audio: source, from: sender).audio)) }
+        let folder = location.folder(for: repoMod).appendingPathComponent("audio")
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)), Set(copies.suffix(50).map(\.lastPathComponent)))
+    }
+
+    func testAPostWhoseAudioIsOutsideItsAudioFolderIsRefused() throws {
+        let folder = location.folder(for: repoMod)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let post = ModPost(data: .null, image: nil, audio: "/etc/passwd", from: sender, at: "2027-01-15T08:00:00Z")
+        try JSONEncoder().encode(post).write(to: folder.appendingPathComponent("001800000000000-aaaa.json"))
+        XCTAssertThrowsError(try ModPosts.read("001800000000000-aaaa.json", in: folder)) {
+            XCTAssertEqual(($0 as? ModPostError)?.errorDescription, "the post 001800000000000-aaaa.json names audio outside its own audio folder")
+        }
+    }
+
     // MARK: - What is refused
 
     private func assertRefused(_ expected: ModPostError, _ body: () throws -> Void, line: UInt = #line) {

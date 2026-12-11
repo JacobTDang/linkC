@@ -55,4 +55,14 @@ final class KeyHintsTests: XCTestCase {
         XCTAssertEqual(KeyHints.fitting(hints, columns: 19).count, 1)
         XCTAssertEqual(KeyHints.fitting(hints, columns: 8).count, 0)
     }
+
+    func testTheHintsAskForTheColumnsThatHoldThemAllAndNoMore() {
+        for badge in FocusBadge.allCases {
+            let hints = KeyHints.hints(for: badge)
+            let columns = KeyHints.columns(hints)
+            XCTAssertEqual(KeyHints.fitting(hints, columns: columns), hints, "\(badge)")
+            if !hints.isEmpty { XCTAssertEqual(KeyHints.fitting(hints, columns: columns - 1).count, hints.count - 1, "\(badge)") }
+        }
+        XCTAssertEqual(KeyHints.columns([]), 0)
+    }
 }

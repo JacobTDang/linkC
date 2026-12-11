@@ -39,6 +39,39 @@ enum ModFiles {
     /// be a regular file (a pipe or device is never read, so it cannot hang linkC), and is read no further
     /// than `limit` bytes whatever its size says.
     static func readRegularFile(_ url: URL, in root: URL, limit: Int) throws -> Data {
+        try withRegularFile(url, in: root, limit: limit) { fd, _ in
+            var data = Data()
+            var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+            while true {
+                let count = read(fd, &buffer, buffer.count)
+                if count < 0 { throw ReadError.unreadable(String(cString: strerror(errno))) }
+                if count == 0 { return data }
+                data.append(buffer, count: count)
+                if data.count > limit { throw ReadError.tooLarge(data.count) }
+            }
+        }
+    }
+
+    /// The first `header` bytes of the file at `url` (fewer when it is shorter) and what `fstat` says of it, under
+    /// the checks `readRegularFile` makes. The rest of the file is never read: what a video element needs, which
+    /// AVFoundation then reads from the file itself.
+    static func inspectRegularFile(_ url: URL, in root: URL, limit: Int, header: Int) throws -> (info: stat, header: Data) {
+        try withRegularFile(url, in: root, limit: limit) { fd, info in
+            var buffer = [UInt8](repeating: 0, count: header)
+            var filled = 0
+            while filled < header {
+                let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress! + filled, header - filled) }
+                if count < 0 { throw ReadError.unreadable(String(cString: strerror(errno))) }
+                if count == 0 { break }
+                filled += count
+            }
+            return (info, Data(buffer.prefix(filled)))
+        }
+    }
+
+    /// Opens `url` and runs `body` on it once the open file is known to be a regular file inside `root` of at
+    /// most `limit` bytes.
+    private static func withRegularFile<T>(_ url: URL, in root: URL, limit: Int, _ body: (Int32, stat) throws -> T) throws -> T {
         let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
             switch errno {
@@ -58,15 +91,7 @@ enum ModFiles {
         guard fstat(fd, &info) == 0 else { throw ReadError.unreadable(String(cString: strerror(errno))) }
         guard (info.st_mode & S_IFMT) == S_IFREG else { throw ReadError.notRegular }
         guard info.st_size <= limit else { throw ReadError.tooLarge(Int(info.st_size)) }
-        var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
-            let count = read(fd, &buffer, buffer.count)
-            if count < 0 { throw ReadError.unreadable(String(cString: strerror(errno))) }
-            if count == 0 { return data }
-            data.append(buffer, count: count)
-            if data.count > limit { throw ReadError.tooLarge(data.count) }
-        }
+        return try body(fd, info)
     }
 
     /// The entries of `folder`, stopping one past `limit`: `over` says there are more than `limit`, and a folder

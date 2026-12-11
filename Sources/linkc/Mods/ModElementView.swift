@@ -53,6 +53,10 @@ private struct ModNode: View {
             }
         case .image(let path, let maxHeight, let source):
             ModImage(path: path, maxRows: maxHeight, source: source)
+        case .video(let path, let maxHeight, let source):
+            ModVideo(path: path, maxRows: maxHeight, source: source)
+        case .audio(let path, let title, let source):
+            ModAudio(path: path, title: title, source: source)
         case .markdown(let text):
             ModMarkdown(text: text)
         case .row(let children):
@@ -116,6 +120,10 @@ private struct ModListRow: View {
 
 /// An image, at most `maxRows` text rows tall. The host read the file; the picture is decoded here, off the
 /// main thread and no bigger than a thumbnail. Where there is no picture, the reason is shown in its place.
+///
+/// A picture stays drawn across redraws: it is decoded again only when the file's bytes change, and until the
+/// new one is ready the old one stays. A view made again (the element moved in the mod's tree) finds the
+/// picture in `ModImageCache` rather than decoding it again. Before the first picture, a dim `loading` line.
 private struct ModImage: View {
     static let rowHeight: CGFloat = 16
 
@@ -134,9 +142,12 @@ private struct ModImage: View {
     private var name: String { (path as NSString).lastPathComponent }
 
     var body: some View {
-        Group {
-            if let image {
-                Image(nsImage: image)
+        // The task hangs off a view that is always there. On a `Group` whose content is empty (no picture and no
+        // problem yet, which is how every image starts) SwiftUI runs no `.task` at all, so the picture was never
+        // decoded and nothing was drawn.
+        ZStack(alignment: .topLeading) {
+            if let picture = image ?? ModImageCache.shared.image(path: path, source: source) {
+                Image(nsImage: picture)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(maxHeight: maxRows.map { CGFloat($0) * Self.rowHeight })
@@ -144,6 +155,9 @@ private struct ModImage: View {
             } else if let problem {
                 Text("× " + problem)
                     .font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.error)
+            } else {
+                Text("loading " + name)
+                    .font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textTertiary)
             }
         }
         .task(id: source) {
@@ -155,12 +169,21 @@ private struct ModImage: View {
                 image = nil
                 problem = why
             case .bytes(let data):
+                if let cached = ModImageCache.shared.image(path: path, source: source) {
+                    image = cached
+                    problem = nil
+                    return
+                }
+                // The picture already drawn stays until this one is ready.
                 let decoded = await Task.detached(priority: .userInitiated) {
                     Decoded(result: Result { try ModImageDecoder.thumbnail(from: data) }.mapError { $0 as? ModImageDecoder.Failure ?? .unreadable })
                 }.value
+                guard !Task.isCancelled else { return }
                 switch decoded.result {
                 case .success(let cgImage):
-                    image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                    let picture = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                    ModImageCache.shared.store(picture, path: path, bytes: data)
+                    image = picture
                     problem = nil
                 case .failure(.tooManyPixels(let width, let height)):
                     image = nil
@@ -171,6 +194,40 @@ private struct ModImage: View {
                 }
             }
         }
+    }
+}
+
+/// The pictures mods' images were last decoded to, by path, each with the bytes it was decoded from: a view of
+/// the same file with the same bytes shows it at once. Held to a memory budget; what it drops is decoded again.
+@MainActor
+final class ModImageCache {
+    static let shared = ModImageCache()
+
+    private final class Entry {
+        let bytes: Data
+        let image: NSImage
+
+        init(bytes: Data, image: NSImage) {
+            self.bytes = bytes
+            self.image = image
+        }
+    }
+
+    private let cache: NSCache<NSString, Entry> = {
+        let cache = NSCache<NSString, Entry>()
+        cache.totalCostLimit = 256 * 1024 * 1024
+        return cache
+    }()
+
+    /// The picture for `path`, when it was decoded from exactly the bytes `source` holds.
+    func image(path: String, source: ModImageSource) -> NSImage? {
+        guard case .bytes(let bytes) = source, let entry = cache.object(forKey: path as NSString), entry.bytes == bytes else { return nil }
+        return entry.image
+    }
+
+    func store(_ image: NSImage, path: String, bytes: Data) {
+        let pixels = image.representations.first.map { $0.pixelsWide * $0.pixelsHigh } ?? 0
+        cache.setObject(Entry(bytes: bytes, image: image), forKey: path as NSString, cost: pixels * 4 + bytes.count)
     }
 }
 

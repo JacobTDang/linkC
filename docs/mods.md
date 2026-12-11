@@ -112,7 +112,7 @@ A call without its permission throws `permission "<name>" not declared in mod.js
 | `sessions:send` | `$.session.send` (a separate grant: it does not include `sessions`) | send text to your sessions |
 | `theme` | `$.theme.define` | restyle linkC |
 
-No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `Image` element.
+No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `Image`, `Video` and `Audio` elements.
 
 ## Code
 
@@ -149,7 +149,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column. |
 | `$.bar.widget(id, render)` | `bar` | One line in the bottom bar. |
 | `$.ui.refresh()` | none | Draws the mod again soon. |
-| `$.ui.Text`, `Meter`, `List`, `Image`, `Markdown`, `Row`, `Column`, `Button`, `Divider` | none | Build elements. |
+| `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Divider` | none | Build elements. |
 | `$.fs.read(path)` | `fs:read` | UTF-8 text, at most 2 MB. |
 | `$.fs.list(path)` | `fs:read` | `[{ name, isDirectory, size }]`, sorted by name, at most 5000. |
 | `$.fs.watch(path, fn)` | `fs:read` | Calls `fn()` after changes in a folder. At most 8 per mod. |
@@ -213,6 +213,13 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
   watch callbacks, clicks and commands do not draw by themselves: call `$.ui.refresh()`.
 - A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast`, `$.sound` and `$.theme.define` throw inside it.
 - Ids are unique per kind, and a mod may add at most 16 surfaces of one kind.
+- A tab can share the screen with terminals in the project's split. Drag its tab onto the edge of a terminal (or
+  a terminal's tab onto the edge of the mod tab), as you split two terminals. The pane draws the same elements as
+  the tab and redraws with it. A click in it gives it the split's focus, but the selected session stays the
+  terminal you had. The pane's `×` (or dragging its title onto the tab strip) takes it out of the split, and the
+  tab stays. When the mod reloads, is turned off or declined, or no longer shows for the project, its pane
+  leaves the split; a split with one pane left ends. A split holding a mod tab opens in its own window like any
+  split (`Open in Window` on the Split tab). A mod tab alone does not.
 - A render that returns something that is not an array of elements turns the mod off.
 
 ## Elements
@@ -226,15 +233,42 @@ font, a size or a color besides `tone`. A field that is not listed is an error.
 | `Meter` | `label`, `value` (0 to 1, else an error), `detail?` |
 | `List` | `items`: `{ glyph?, title, detail?, onClick? }`. A glyph is at most 4 characters. |
 | `Image` | `path`, `maxHeight?` (whole rows, 1 to 100) |
+| `Video` | `path`, `maxHeight?` (whole rows, 1 to 100) |
+| `Audio` | `path`, `title?` (one line, shown in place of the file's name) |
 | `Markdown` | `text`: headings, `-` or `*` bullets, `code` and emphasis |
 | `Row`, `Column` | `children` |
 | `Button` | `title`, `onClick` |
 | `Divider` | none |
 
 - `Image` reads a file inside what `$.fs` reaches. A mod with `data` may also show the `image` of a post it
-  received. The file is read at each render, so call `$.ui.refresh()` after it changes. A missing file shows
-  `× no image at <name>` in its place.
-- A bottom-bar widget is one line: only `Text`, `Meter`, `Button` and `Row` of those.
+  received. The file is read at each render, so call `$.ui.refresh()` after it changes. The picture is decoded
+  again only when the file's bytes change, and the old one stays drawn until the new one is ready. Until the
+  first one is, a dim `loading <name>` line shows. A missing file shows `× no image at <name>` in its place.
+- `Video` plays an MP4, MOV or M4V file (H.264 or HEVC) of at most 256 MB, found the way an `Image`'s `path`
+  is, and for a mod with `data` also the `video` of a post it received. linkC reads its first bytes to check
+  it is a video, and AVFoundation plays it from the file: it is never read into memory. It plays at once,
+  muted and looping, with a `[❚❚ pause]  [🔇 sound off]` line under it; a click on the picture or the pause
+  button pauses and plays it. A click on `[🔇 sound off]` turns its sound on (`[🔊 sound on]`) and a second
+  click mutes it again. Its sound is one of linkC's, one at a time: turning it on pauses a playing `Audio` and
+  mutes any other video, and starting an `Audio` mutes it. A redraw of the same file does not start it again
+  and keeps its sound on or off: it is the same video while its path, size, inode and modification time stay
+  the same, and a file that is rewritten starts from the beginning, muted. A file that is
+  missing, not a video, too big or unplayable shows `× <reason>` in its place, such as `× no video at
+  <name>` or `× <name> is not an MP4, MOV or M4V video`.
+- `Audio` plays an MP3, WAV, M4A, AAC or FLAC file of at most 256 MB, found the way an `Image`'s `path` is,
+  and for a mod with `data` also the `audio` of a post it received. linkC reads its first bytes to check it is
+  audio (ID3 or an MPEG frame, `RIFF`…`WAVE`, an `M4A ` `ftyp` box, `fLaC`), and AVFoundation plays it from
+  the file. It is one line, `[▶] <title>  0:12/1:40  ████░░░░`: the button plays and pauses, and a click on
+  the bar seeks there. It never plays by itself, and one sound plays at a time across linkC: starting one
+  pauses the `Audio` that was playing and mutes a `Video` whose sound is on. A redraw of the same file keeps its place, and a file shown again within a
+  while starts where it was left; a file that is rewritten starts from the beginning. A file that is missing,
+  not audio, too big or unplayable shows `× <reason>` in its place, such as `× no audio at <name>` or
+  `× <name> is not an MP3, WAV, M4A, AAC or FLAC file`.
+- A bottom-bar widget is one line: only `Text`, `Meter`, `Button` and `Row` of those. Each widget has a slot
+  of its own, left of linkC's counts, at most 40 characters wide; a longer line is cut with `…`, and what
+  cannot be cut (a meter, a button) is clipped at the slot's edge. linkC's own items come first: the focus
+  badge, the counts and the inspector toggle never shrink, and an error or a toast takes its room before
+  widgets do. The key hints take what is left and drop from the end.
 - Limits: 1000 elements a render (each list row counts), nesting at most 12 deep. `Text` is at most 4000
   characters, `Markdown` 20,000. Other strings are one line of at most 200 characters, and longer ones are
   cut with `…`.
@@ -273,12 +307,16 @@ An agent sends data to a mod that declares `data` with the `linkc_mod_post` tool
 - `mod` is the mod's name. linkC looks among the calling project's repo mods first, then among your user mods.
   Another project's repo mod is never reached.
 - `data` is any JSON, at most 64 KB. `image` is optional: a PNG or JPEG, a path in the project or an absolute
-  one, at most 8 MB, checked by its first bytes. linkC copies it into the mod's post folder.
-- The mod gets `{ data, image?, from: { agent, sessionId? }, at }`. `image` is the path of linkC's copy: give it
-  to `$.ui.Image`. `at` is an ISO time, UTC.
-- linkC keeps the newest 50 posts of each mod. An older `image` path can show `× no image at <name>`.
+  one, at most 8 MB, checked by its first bytes. `video` is optional too: an MP4, MOV or M4V, given the same
+  way, at most 64 MB, checked by its `ftyp` box. `audio` is optional as well: an MP3, WAV, M4A, AAC or FLAC,
+  given the same way, at most 64 MB, checked by its first bytes. linkC copies each into the mod's post folder.
+- The mod gets `{ data, image?, video?, audio?, from: { agent, sessionId? }, at }`. `image`, `video` and
+  `audio` are the paths of linkC's copies: give them to `$.ui.Image`, `$.ui.Video` and `$.ui.Audio`. `at` is an
+  ISO time, UTC.
+- linkC keeps the newest 50 posts of each mod, and the pictures, videos and audio those posts name. An older
+  path can show `× no image at <name>`, `× no video at <name>` or `× no audio at <name>`.
 - The tool fails, and says why, when the mod is unknown, not trusted, off, failed, without `data`, or when the
-  data or the image is too big or missing.
+  data, the image, the video or the audio is too big, missing or not what it says.
 - Only a mod that is on gets posts. Posts that were there when the mod started are not replayed: read
   `$.data.latest()` in `register` to draw them.
 - `data` is whatever the agent sent. Check its shape before you use it, because a render that throws turns the

@@ -83,6 +83,27 @@ interface LinkCImageFields {
   maxHeight?: number
 }
 
+interface LinkCVideoFields {
+  /**
+   * An MP4, MOV or M4V file (H.264 or HEVC), at most 256 MB, found like an `Image`'s `path`. A mod with
+   * `data` may also show the `video` of a post it received. It plays muted and looping; a click pauses it.
+   */
+  path: string
+  /** Whole rows, 1 to 100. */
+  maxHeight?: number
+}
+
+interface LinkCAudioFields {
+  /**
+   * An MP3, WAV, M4A, AAC or FLAC file, at most 256 MB, found like an `Image`'s `path`. A mod with `data` may
+   * also play the `audio` of a post it received. One line: play/pause, the time and a bar that seeks on click.
+   * It plays only when clicked, and one audio element plays at a time across linkC.
+   */
+  path: string
+  /** Shown in place of the file's name; one line. */
+  title?: string
+}
+
 interface LinkCMarkdownFields {
   /** Headings, `-` or `*` bullets, `code` and emphasis. */
   text: string
@@ -117,6 +138,14 @@ interface LinkCImage extends LinkCImageFields {
   readonly type: "Image"
 }
 
+interface LinkCVideo extends LinkCVideoFields {
+  readonly type: "Video"
+}
+
+interface LinkCAudio extends LinkCAudioFields {
+  readonly type: "Audio"
+}
+
 interface LinkCMarkdown extends LinkCMarkdownFields {
   readonly type: "Markdown"
 }
@@ -142,6 +171,8 @@ type LinkCElement =
   | LinkCMeter
   | LinkCList
   | LinkCImage
+  | LinkCVideo
+  | LinkCAudio
   | LinkCMarkdown
   | LinkCRow
   | LinkCColumn
@@ -209,6 +240,10 @@ interface LinkCPost {
   data: unknown
   /** The path of linkC's copy of the posted picture: hand it to `$.ui.Image`. */
   image?: string
+  /** The path of linkC's copy of the posted video: hand it to `$.ui.Video`. */
+  video?: string
+  /** The path of linkC's copy of the posted audio: hand it to `$.ui.Audio`. */
+  audio?: string
   from: LinkCPostSender
   /** ISO 8601 time, in UTC, to the second. */
   at: string
@@ -343,6 +378,8 @@ interface LinkC {
     Meter(fields: LinkCMeterFields): LinkCMeter
     List(fields: LinkCListFields): LinkCList
     Image(fields: LinkCImageFields): LinkCImage
+    Video(fields: LinkCVideoFields): LinkCVideo
+    Audio(fields: LinkCAudioFields): LinkCAudio
     Markdown(fields: LinkCMarkdownFields): LinkCMarkdown
     Row(fields: { children: LinkCInlineElement[] }): LinkCInlineRow
     Row(fields: LinkCRowFields): LinkCRow
