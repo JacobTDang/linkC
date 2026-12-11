@@ -10,8 +10,24 @@ public struct SharedBrowserLease: Equatable, Sendable {
     /// The agent's own agent-browser server, which the variables are for.
     public let server: AgentBrowserServer
 
+    private static let cdpEnvironmentKey = "AGENT_BROWSER_CDP"
+    private static let pinTabEnvironmentKey = "AGENT_BROWSER_PIN_TAB"
+    private static let sessionEnvironmentKey = "AGENT_BROWSER_SESSION"
+
+    /// Every environment variable `environment` writes, so `TerminalSession.scrubbedEnvironment(_:)`
+    /// can drop inherited parent leases without duplicating the key list.
+    public static let environmentKeys: Set<String> = [
+        cdpEnvironmentKey,
+        pinTabEnvironmentKey,
+        sessionEnvironmentKey,
+    ]
+
     public var environment: [String: String] {
-        ["AGENT_BROWSER_CDP": String(port), "AGENT_BROWSER_PIN_TAB": "1", "AGENT_BROWSER_SESSION": sessionName]
+        [
+            Self.cdpEnvironmentKey: String(port),
+            Self.pinTabEnvironmentKey: "1",
+            Self.sessionEnvironmentKey: sessionName,
+        ]
     }
 }
 
