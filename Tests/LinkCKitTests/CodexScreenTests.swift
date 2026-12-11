@@ -19,6 +19,17 @@ final class CodexScreenTests: XCTestCase {
         XCTAssertEqual(TerminalPreview.liveActivity(from: try screen("codex-0.163-working-limit-warning"), agent: .codex), "Working")
     }
 
+    /// Codex 0.163 puts its background-terminal note on the status row itself while a turn runs:
+    /// "• Working (7m 08s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close".
+    func testAStatusRowCarryingTheBackgroundTerminalNoteStillReadsAsWorking() throws {
+        let rows = try screen("codex-0.163-working-limit-warning").map {
+            $0.replacingOccurrences(of: "• Working (1m 12s • esc to interrupt)",
+                                    with: "• Working (7m 08s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close")
+        }
+        XCTAssertTrue(rows.contains { $0.contains("1 background terminal running") })
+        XCTAssertEqual(TerminalPreview.liveActivity(from: rows, agent: .codex), "Working")
+    }
+
     /// A status row with both a tip and a limit warning row under it still reads as working.
     func testAStatusRowWithBothATipAndALimitWarningReadsAsWorking() throws {
         var rows = try screen("codex-0.159-working-tip-under-status")
