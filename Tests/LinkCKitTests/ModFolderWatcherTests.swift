@@ -49,11 +49,11 @@ final class ModFolderWatcherTests: XCTestCase {
         let types = folder.appendingPathComponent("claude-mod/.claude-plugin/types")
         try FileManager.default.createDirectory(at: types, withIntermediateDirectories: true)
         // FSEvents can still report the folders made a moment ago to a stream started right after.
-        Thread.sleep(forTimeInterval: 0.6)
+        Thread.sleep(forTimeInterval: 1.2)
         let watcher = try FSEventsFolderWatcher(directory: folder, filter: .mods(in: folder)) { quiet.fulfill() }
         defer { watcher.stop() }
         try Data("x".utf8).write(to: types.appendingPathComponent("api.d.ts"))
-        wait(for: [quiet], timeout: 0.5)
+        wait(for: [quiet], timeout: 1.5)
     }
 
     func testAProjectRootIsWatchedForItsLinkcFolderOnly() throws {
