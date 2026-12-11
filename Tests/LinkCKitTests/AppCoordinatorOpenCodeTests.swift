@@ -107,11 +107,11 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         let session = try coordinator.newSession(cwd: tempDir.path, agent: .opencode, mode: .new)
 
         XCTAssertEqual(session.agentKind, .opencode)
-        XCTAssertEqual(session.model, "opencode/big-pickle")
+        XCTAssertEqual(session.model, "opencode/deepseek-v4.1-flash-free")
         XCTAssertNil(session.modelTier, "a tier the user never asked for must not make their session a task carrier")
         XCTAssertEqual(launchedLines("argv", of: session, count: 2), ["--standalone", "--auto"],
                        "no --model: OpenCode 2.2.5 refuses it; no --session: its free tier refuses a conversation created with one")
-        XCTAssertEqual(try openCodeConfig(of: session)["model"] as? String, "opencode/big-pickle")
+        XCTAssertEqual(try openCodeConfig(of: session)["model"] as? String, "opencode/deepseek-v4.1-flash-free")
     }
 
     /// A user-global `agent.build.model` beats the inline top-level `model` in OpenCode's TUI, so every
@@ -153,12 +153,12 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
 
     func testAnOpenCodeSessionWithNoModelForItsTierIsRefused() throws {
         var models = AgentModelSettings.seeded
-        models.setModel("", for: .opencode, tier: .standard)
+        models.setModel("", for: .opencode, tier: .light)
         let coordinator = try makeCoordinator(models: models)
         defer { coordinator.shutdown() }
 
         XCTAssertThrowsError(try coordinator.newSession(cwd: tempDir.path, agent: .opencode, mode: .new)) { error in
-            XCTAssertTrue(String(describing: error).contains("no model configured for opencode tier standard — set it in linkC settings"),
+            XCTAssertTrue(String(describing: error).contains("no model configured for opencode tier light — set it in linkC settings"),
                           String(describing: error))
         }
         XCTAssertTrue(coordinator.store.sessions.isEmpty, "a refused launch leaves no session behind")
@@ -306,7 +306,7 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         let session = try XCTUnwrap(coordinator.store.session(id: "OC1"))
         XCTAssertNil(openedConversation(session), "a new conversation, not the paid one")
         XCTAssertNil(session.claudeSessionId)
-        XCTAssertEqual(session.model, "opencode/big-pickle")
+        XCTAssertEqual(session.model, "opencode/deepseek-v4.1-flash-free")
         XCTAssertEqual(newConversationNotices(sink),
                        ["proj: its last conversation ran on anthropic/claude-opus-4, which is not free, so OpenCode started a new one."])
     }
@@ -324,7 +324,7 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
         let session = try XCTUnwrap(coordinator.store.session(id: "OC1"))
         XCTAssertNil(openedConversation(session))
         XCTAssertNil(session.claudeSessionId)
-        XCTAssertEqual(session.model, "opencode/big-pickle")
+        XCTAssertEqual(session.model, "opencode/deepseek-v4.1-flash-free")
         XCTAssertEqual(newConversationNotices(sink), [])
     }
 
@@ -437,7 +437,7 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
 
         XCTAssertNil(openedConversation(session))
         XCTAssertNil(session.claudeSessionId)
-        XCTAssertEqual(session.model, "opencode/big-pickle")
+        XCTAssertEqual(session.model, "opencode/deepseek-v4.1-flash-free")
         XCTAssertEqual(newConversationNotices(sink),
                        ["\(tempDir.lastPathComponent): OpenCode has no earlier conversation here, so it started a new one."])
     }
@@ -447,7 +447,7 @@ final class AppCoordinatorOpenCodeTests: XCTestCase {
     func testARestoreWhoseDefaultModelIsNotFreeStaysUnderEarlier() throws {
         seedOpenCodeEntry()
         var models = AgentModelSettings.seeded
-        models.setModel("anthropic/claude-opus-4", for: .opencode, tier: .standard)
+        models.setModel("anthropic/claude-opus-4", for: .opencode, tier: .light)
         let fake = FakeConversations()
         let coordinator = try makeCoordinator(models: models, conversations: fake.reader)
         defer { coordinator.shutdown() }
