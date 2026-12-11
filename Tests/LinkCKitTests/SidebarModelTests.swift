@@ -12,9 +12,17 @@ final class SidebarModelTests: XCTestCase {
     }
 
     private func build(
-        _ inputs: [SidebarModel.Input], shells: [ShellRow] = [], filed: [String: String] = [:], order: [String] = [], overrides: [String: Bool] = [:], selected: String? = nil
+        _ inputs: [SidebarModel.Input], shells: [ShellRow] = [], filed: [String: String] = [:], order: [String] = [], overrides: [String: Bool] = [:], selected: String? = nil,
+        orchestrators: Set<String> = []
     ) -> [SidebarProject] {
-        SidebarModel.projects(inputs: inputs, shells: shells, filed: filed, order: order, expandOverrides: overrides, selectedId: selected).projects
+        SidebarModel.projects(inputs: inputs, shells: shells, filed: filed, order: order, expandOverrides: overrides, selectedId: selected,
+                              orchestrators: orchestrators).projects
+    }
+
+    func testALabelledSessionsRowSaysItOrchestrates() {
+        let projects = build([input("1", cwd: "/p/a"), input("2", cwd: "/p/a"), input("3", cwd: "/p/b")],
+                             orchestrators: ["1", "3"])
+        XCTAssertEqual(projects.flatMap(\.sessions).map(\.isOrchestrator), [true, false, true])
     }
 
     func testProjectsFollowTheStoredOrderAndUnknownOnesComeLastInOpenedOrder() {

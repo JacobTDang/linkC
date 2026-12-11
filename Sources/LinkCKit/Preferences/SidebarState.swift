@@ -22,6 +22,7 @@ public final class SidebarState {
         var openApps: [String: [OpenApp]]?
         var splits: StoredSplits?
         var windows: StoredWindows?
+        var orchestrators: [String]?
     }
 
     /// One project's stored split. An entry that doesn't decode keeps the error instead of failing the
@@ -75,6 +76,8 @@ public final class SidebarState {
     public private(set) var terminalProjects: [String: String] = [:]
     private var openAppsByProject: [String: [OpenApp]] = [:]
     private var splitsByProject: [String: ProjectSplit] = [:]
+    /// The sessions the user labelled orchestrator, by session id. Any number may carry it: nothing routes on it.
+    public private(set) var orchestrators: Set<String> = []
     /// The torn-off windows, in the order they opened.
     public private(set) var tornOff = TornOff()
     private let defaults: UserDefaults
@@ -173,6 +176,7 @@ public final class SidebarState {
         terminalProjects = canonicalTerminals
 
         openAppsByProject = Self.mergeCanonical(stored.openApps ?? [:], canonicalize: ProjectPath.canonical)
+        orchestrators = Set(stored.orchestrators ?? [])
 
         var readableSplits: [String: ProjectSplit] = [:]
         var droppedSplits = false
@@ -258,6 +262,25 @@ public final class SidebarState {
         let kept = terminalProjects.filter { ids.contains($0.key) }
         guard kept != terminalProjects else { return }
         terminalProjects = kept
+        save()
+    }
+
+    public func isOrchestrator(_ session: String) -> Bool {
+        orchestrators.contains(session)
+    }
+
+    /// Labels a session orchestrator, or takes the label off.
+    public func setOrchestrator(_ session: String, _ labelled: Bool) {
+        guard orchestrators.contains(session) != labelled else { return }
+        if labelled { orchestrators.insert(session) } else { orchestrators.remove(session) }
+        save()
+    }
+
+    /// Drops the label of every session not in `ids`: one that is gone for good.
+    public func pruneOrchestrators(keeping ids: Set<String>) {
+        let kept = orchestrators.intersection(ids)
+        guard kept != orchestrators else { return }
+        orchestrators = kept
         save()
     }
 
@@ -349,7 +372,7 @@ public final class SidebarState {
     }
 
     private func save() {
-        let stored = Stored(projectOrder: projectOrder, expandOverrides: expandOverrides, openSections: openSections, boardViewports: boardViewports.isEmpty ? nil : boardViewports, terminalProjects: terminalProjects.isEmpty ? nil : terminalProjects, openApps: openAppsByProject.isEmpty ? nil : openAppsByProject, splits: splitsByProject.isEmpty ? nil : StoredSplits(splitsByProject), windows: tornOff.isEmpty ? nil : StoredWindows(tornOff.windows))
+        let stored = Stored(projectOrder: projectOrder, expandOverrides: expandOverrides, openSections: openSections, boardViewports: boardViewports.isEmpty ? nil : boardViewports, terminalProjects: terminalProjects.isEmpty ? nil : terminalProjects, openApps: openAppsByProject.isEmpty ? nil : openAppsByProject, splits: splitsByProject.isEmpty ? nil : StoredSplits(splitsByProject), windows: tornOff.isEmpty ? nil : StoredWindows(tornOff.windows), orchestrators: orchestrators.isEmpty ? nil : orchestrators.sorted())
         do {
             defaults.set(try JSONEncoder().encode(stored), forKey: Self.key)
         } catch {

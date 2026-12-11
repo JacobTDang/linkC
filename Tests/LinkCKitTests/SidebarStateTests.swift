@@ -130,6 +130,40 @@ final class SidebarStateTests: XCTestCase {
         XCTAssertEqual(reloaded.terminalProjects, ["t2": "/p/linkc"])
     }
 
+    // MARK: - Orchestrator labels
+
+    func testAnOrchestratorLabelSurvivesARelaunchAndCanBeRemoved() {
+        let state = SidebarState(defaults: defaults)
+        XCTAssertFalse(state.isOrchestrator("s1"))
+        state.setOrchestrator("s1", true)
+        state.setOrchestrator("s2", true)
+        XCTAssertEqual(state.orchestrators, ["s1", "s2"], "several sessions may carry the label")
+
+        let reloaded = SidebarState(defaults: defaults)
+        XCTAssertTrue(reloaded.isOrchestrator("s1"))
+        reloaded.setOrchestrator("s1", false)
+        XCTAssertEqual(SidebarState(defaults: defaults).orchestrators, ["s2"])
+    }
+
+    func testOrchestratorLabelsOfGoneSessionsArePruned() {
+        let state = SidebarState(defaults: defaults)
+        state.setOrchestrator("s1", true)
+        state.setOrchestrator("s2", true)
+        state.pruneOrchestrators(keeping: ["s2", "s3"])
+        XCTAssertEqual(state.orchestrators, ["s2"])
+        XCTAssertEqual(SidebarState(defaults: defaults).orchestrators, ["s2"])
+    }
+
+    func testAFileWithoutOrchestratorsLoadsWithNone() {
+        let json = """
+        {"projectOrder":["/a"],"expandOverrides":{},"openSections":[],"terminalProjects":{"t1":"/a"}}
+        """
+        defaults.set(Data(json.utf8), forKey: SidebarState.key)
+        let state = SidebarState(defaults: defaults)
+        XCTAssertEqual(state.orchestrators, [])
+        XCTAssertEqual(state.terminalProjects, ["t1": "/a"], "the rest of the file still loads")
+    }
+
     func testAFilingStandardizesItsPathLikeTheRestOfTheSidebar() {
         let state = SidebarState(defaults: defaults)
         state.file(terminal: "t1", under: "~/june/")

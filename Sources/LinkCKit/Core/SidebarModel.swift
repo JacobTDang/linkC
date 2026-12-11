@@ -18,10 +18,12 @@ public struct SidebarSessionRow: Identifiable, Equatable, Sendable {
     /// The project the row sits under when that is not its folder's: the user filed its terminal there, and
     /// moving it out puts it back. nil for a row at home.
     public let filedUnder: String?
+    /// The user labelled this session orchestrator: its row carries a tag.
+    public let isOrchestrator: Bool
 
     public init(
         id: String, agentKind: AgentKind, title: String, status: SessionRowStatus, state: SessionState = .ready,
-        adopted: Bool = false, filedUnder: String? = nil
+        adopted: Bool = false, filedUnder: String? = nil, isOrchestrator: Bool = false
     ) {
         self.id = id
         self.agentKind = agentKind
@@ -30,6 +32,7 @@ public struct SidebarSessionRow: Identifiable, Equatable, Sendable {
         self.state = state
         self.adopted = adopted
         self.filedUnder = filedUnder
+        self.isOrchestrator = isOrchestrator
     }
 }
 
@@ -71,9 +74,10 @@ public enum SidebarModel {
     /// `unfiled` instead. A project with no live session still shows as long as a live terminal is
     /// filed under it. A project is open when `expandOverrides` says so; with no override it is open
     /// only while it holds the selected session or terminal, so moving into a project opens it and
-    /// collapsing it afterwards sticks.
+    /// collapsing it afterwards sticks. A session in `orchestrators` is marked so on its row.
     public static func projects(
-        inputs: [Input], shells: [ShellRow] = [], filed: [String: String] = [:], order: [String], expandOverrides: [String: Bool], selectedId: String?
+        inputs: [Input], shells: [ShellRow] = [], filed: [String: String] = [:], order: [String], expandOverrides: [String: Bool], selectedId: String?,
+        orchestrators: Set<String> = []
     ) -> (projects: [SidebarProject], unfiled: [ShellRow]) {
         let rank = Dictionary(order.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
 
@@ -130,7 +134,8 @@ public enum SidebarModel {
                     SidebarSessionRow(
                         id: $0.session.id, agentKind: $0.session.agentKind, title: $0.title, status: $0.status,
                         state: $0.session.state, adopted: $0.session.adoptedTerminal,
-                        filedUnder: path == $0.session.cwd ? nil : path)
+                        filedUnder: path == $0.session.cwd ? nil : path,
+                        isOrchestrator: orchestrators.contains($0.session.id))
                 },
                 terminals: terms
             )

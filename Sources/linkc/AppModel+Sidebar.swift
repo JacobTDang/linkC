@@ -94,7 +94,8 @@ extension AppModel {
             filed: sidebarState.terminalProjects,
             order: sidebarState.projectOrder,
             expandOverrides: sidebarState.expandOverrides,
-            selectedId: selectedId
+            selectedId: selectedId,
+            orchestrators: sidebarState.orchestrators
         )
     }
 
