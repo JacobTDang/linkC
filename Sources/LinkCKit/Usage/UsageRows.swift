@@ -7,7 +7,7 @@ public struct UsageLine: Equatable, Sendable {
     public let window: String?
     /// The window's figure as a whole percent; 0 for a window that has reset. nil draws no meter.
     public let percent: Int?
-    /// What the line says on the right: "37% · 2h", "0% · reset", "⊘ limit · retry 15m".
+    /// What the line says on the right: "37% · 2h", "0% · reset", "limit · 15m".
     public let text: String
     /// The text's tone when it is not plain secondary text.
     public let tone: TUITone?
@@ -160,9 +160,9 @@ public enum UsageRows {
         seconds < 86_400 ? AgeFormat.compact(seconds) : AgeFormat.longSpan(seconds)
     }
 
-    /// What a cap line says on the right: "⊘ limit · retry 15m".
+    /// What a cap line says beside its full red meter: "limit · 15m", short enough to fit the row.
     static func capText(retryAt: Date, now: Date) -> String {
-        "⊘ limit · retry \(span(retryAt.timeIntervalSince(now)))"
+        "limit · \(span(retryAt.timeIntervalSince(now)))"
     }
 
     private static func failedReadLine(_ usage: AgentUsage) -> UsageLine {
@@ -170,13 +170,14 @@ public enum UsageRows {
                   help: usage.unavailableReason ?? "no reason given")
     }
 
+    /// A cap reads as a full meter in red, with its wait beside it.
     static func capLine(_ limit: AgentLimitStatus, now: Date) -> UsageLine {
         // agy limits one quota pool at a time: the hover says which.
         let pool = limit.pool.map { ModelPool.displayName($0) }
         return UsageLine(
-            window: nil, percent: nil,
+            window: nil, percent: 100,
             text: capText(retryAt: limit.cooldownExpiresAt, now: now),
-            tone: .working, isStale: false,
+            tone: .error, isStale: false,
             help: (pool.map { "\($0) pool: " } ?? "")
                 + "\(limit.reason) · seen \(span(now.timeIntervalSince(limit.limitedAt))) ago · retry is linkC's own wait, not the provider's reset")
     }

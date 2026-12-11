@@ -126,7 +126,7 @@ final class InspectorContentTests: XCTestCase {
         let rows = [
             row(.claude, line("5h", "38% · 4h", percent: 38, help: "read 2m ago"), line("wk", "12%", percent: 12)),
             row(.codex, line("5h", "0% · reset", percent: 0)),
-            row(.cursor, line(nil, "⊘ limit · retry 15m", tone: .working, help: "usage cap")),
+            row(.cursor, line(nil, "limit · 15m", percent: 100, tone: .error, help: "usage cap")),
         ]
         let content = session(facts(agent: .claude), usage: rows)
         XCTAssertEqual(content.usage, overviewMeters(rows))
@@ -155,7 +155,7 @@ final class InspectorContentTests: XCTestCase {
     func testTheNameColumnIsAsWideAsTheLongestAgentTheSessionShows() {
         let rows = [
             row(.codex, line("5h", "1%", percent: 1)),
-            row(.opencode, line(nil, "⊘ limit · retry 2h", tone: .working)),
+            row(.opencode, line(nil, "limit · 2h", percent: 100, tone: .error)),
         ]
         XCTAssertEqual(session(facts(agent: .opencode), usage: rows).usage.map(\.label), ["opencode   ", "codex    5h"])
     }
@@ -169,9 +169,9 @@ final class InspectorContentTests: XCTestCase {
         ]
         let content = session(facts(agent: .codex), usage: rows, cap: cap)
         XCTAssertEqual(content.usage.map(\.label), ["codex    ", "claude 5h"])
-        XCTAssertEqual(content.usage.first?.text, "⊘ limit · retry 2h")
-        XCTAssertNil(content.usage.first?.percent)
-        XCTAssertEqual(content.usage.first?.tone, .working)
+        XCTAssertEqual(content.usage.first?.text, "limit · 2h")
+        XCTAssertEqual(content.usage.first?.percent, 100, "a cap draws a full meter")
+        XCTAssertEqual(content.usage.first?.tone, .error)
         XCTAssertEqual(content.usage.first?.help,
                        "usage limit · seen 1m ago · retry is linkC's own wait, not the provider's reset")
         XCTAssertEqual(content.usage.last?.text, "1%", "the other agents are as the overview has them")
@@ -180,14 +180,14 @@ final class InspectorContentTests: XCTestCase {
     func testACapAloneIsTheWholeUsageWhenTheSessionsAgentHasNoRow() {
         let cap = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 60,
                                    cooldownExpiresAt: now + 900)
-        XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["⊘ limit · retry 15m"])
+        XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["limit · 15m"])
     }
 
     /// A wait of days reads in days, as in the overview: never "72h".
     func testACapThatClearsInDaysReadsInDays() {
         let cap = AgentLimitStatus(agent: .claude, reason: "usage limit", limitedAt: now - 60,
                                    cooldownExpiresAt: now + 3 * 86_400)
-        XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["⊘ limit · retry 3d"])
+        XCTAssertEqual(session(facts(), cap: cap).usage.map(\.text), ["limit · 3d"])
     }
 
     func testAnExpiredCapIsNotShownAndTheAgentsRowStands() {
@@ -215,7 +215,7 @@ final class InspectorContentTests: XCTestCase {
 
         let content = session(facts(agent: .codex), usage: usage)
         XCTAssertEqual(content.usage.map(\.label), ["codex  5h", "claude 5h", "       wk", "cursor   "])
-        XCTAssertEqual(content.usage.map(\.text), ["12% · 1h", "0%", "29% · 4d", "⊘ limit · retry 15m"])
+        XCTAssertEqual(content.usage.map(\.text), ["12% · 1h", "0%", "29% · 4d", "limit · 15m"])
     }
 
     func testNoUsageRowsAndNoCapIsNoUsage() {
@@ -332,7 +332,7 @@ final class InspectorContentTests: XCTestCase {
     func testTheNameColumnIsAsWideAsTheLongestAgentShown() {
         let usage: [UsageRow] = [
             UsageRow(agent: .codex, lines: [line("5h", "1%", percent: 1)]),
-            UsageRow(agent: .opencode, lines: [line(nil, "⊘ limit · retry 2h", tone: .working)]),
+            UsageRow(agent: .opencode, lines: [line(nil, "limit · 2h", percent: 100, tone: .error)]),
         ]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
         XCTAssertEqual(content.usage.map(\.label), ["codex    5h", "opencode   "],
@@ -381,8 +381,8 @@ final class InspectorContentTests: XCTestCase {
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
         XCTAssertEqual(content.usage.map(\.label), ["claude 5h", "       wk", "codex  5h", "       wk", "cursor   "])
         XCTAssertEqual(content.usage.map(\.text),
-                       ["0%", "29% · 4d", "0% · reset", "0% · reset", "⊘ limit · retry 15m"])
-        XCTAssertEqual(content.usage.map(\.percent), [0, 29, 0, 0, nil])
+                       ["0%", "29% · 4d", "0% · reset", "0% · reset", "limit · 15m"])
+        XCTAssertEqual(content.usage.map(\.percent), [0, 29, 0, 0, 100])
     }
 
     /// agy and dsh come through `UsageRows.build` into the overview, each as meters.

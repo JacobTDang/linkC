@@ -99,7 +99,7 @@ private struct MeterLine: View {
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize()
             if let percent = meter.percent {
-                TUIMeter(percent: percent, cells: 5, fill: meter.tone == .working ? Theme.working : Theme.ui)
+                TUIMeter(percent: percent, cells: 5, fill: fill)
             }
             Spacer(minLength: 1)
             Text(meter.text)
@@ -111,6 +111,15 @@ private struct MeterLine: View {
         .padding(.vertical, 1)
         .opacity(meter.isStale ? 0.5 : 1)
         .help(meter.help)
+    }
+
+    /// A cap fills red, a window near its limit amber, any other the accent.
+    private var fill: Color {
+        switch meter.tone {
+        case .error: Theme.error
+        case .working: Theme.working
+        default: Theme.ui
+        }
     }
 }
 
