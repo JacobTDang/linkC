@@ -50,9 +50,10 @@ public struct TierModelChoices: Equatable, Sendable {
         current: String,
         now: Date = Date()
     ) -> TierModelChoices {
+        let goConnected = OpenCodeGo.isConnected(in: lists[.opencode]?.models ?? [])
         let available = ModelListCache.available(for: agent, lists: lists, settings: settings)
             .filter {
-                if agent == .opencode { return OpenCodeFreeModels.isFree($0.id) }
+                if agent == .opencode { return OpenCodeGo.isUsable($0.id, goConnected: goConnected) }
                 if agent == .kilo { return KiloFreeModels.isFree($0.id) }
                 if agent == .crush { return CrushFreeModels.isFree($0.id) }
                 if agent == .dsh { return DshFreeModels.isFree($0.id) }
@@ -80,19 +81,25 @@ public struct TierModelChoices: Equatable, Sendable {
             selectedOption: selected,
             showsOtherField: selected == otherLabel,
             typedId: trimmed,
-            validationError: validationError(forTypedId: trimmed, agent: agent),
+            validationError: validationError(forTypedId: trimmed, agent: agent, goConnected: goConnected),
             warning: warning(forTypedId: trimmed, agent: agent, lists: lists, now: now),
             listAgeText: age,
             listError: list?.error)
     }
 
-    /// Nil when `id` may be set; otherwise the refusal text shown under the field.
-    public static func validationError(forTypedId id: String, agent: AgentKind) -> String? {
+    /// Nil when `id` may be set; otherwise the refusal text shown under the field. `goConnected` says
+    /// whether OpenCode Go is connected, since its pool is usable then.
+    public static func validationError(
+        forTypedId id: String, agent: AgentKind, goConnected: Bool = false
+    ) -> String? {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         switch agent {
         case .opencode:
-            return OpenCodeFreeModels.isFree(trimmed) ? nil : "\(trimmed) is not a free OpenCode model"
+            guard !OpenCodeGo.isUsable(trimmed, goConnected: goConnected) else { return nil }
+            return goConnected
+                ? "\(trimmed) is not a free OpenCode model or a Go model"
+                : "\(trimmed) is not a free OpenCode model, and OpenCode Go is not connected"
         case .kilo:
             return KiloFreeModels.isFree(trimmed) ? nil : "\(trimmed) is not a free Kilo model"
         case .crush:
@@ -114,7 +121,9 @@ public struct TierModelChoices: Equatable, Sendable {
         now: Date = Date()
     ) -> String? {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, validationError(forTypedId: trimmed, agent: agent) == nil,
+        guard !trimmed.isEmpty,
+              validationError(forTypedId: trimmed, agent: agent,
+                              goConnected: OpenCodeGo.isConnected(in: lists[.opencode]?.models ?? [])) == nil,
               let live = ModelListCache.liveModels(for: agent, lists: lists),
               let fetchedAt = lists[agent]?.fetchedAt else { return nil }
         guard !live.contains(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame }) else { return nil }

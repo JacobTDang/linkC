@@ -74,7 +74,15 @@ extension TierModelRefusal {
         guard let model = settings.model(for: agent, tier: tier) else { return nil }
         let isFree: ((String) -> Bool)?
         switch agent {
-        case .opencode: isFree = OpenCodeFreeModels.isFree
+        case .opencode:
+            // Go's pool is usable while Go is connected, which only the lists can say.
+            guard !OpenCodeFreeModels.isFree(model) else { isFree = nil; break }
+            do {
+                let connected = OpenCodeGo.isConnected(in: try sources.modelLists()[.opencode]?.models ?? [])
+                isFree = { OpenCodeGo.isUsable($0, goConnected: connected) }
+            } catch {
+                return TierModelRefusal(message: "could not read the live model lists — \(error)", remedy: nil)
+            }
         case .kilo: isFree = KiloFreeModels.isFree
         case .crush: isFree = CrushFreeModels.isFree
         case .dsh: isFree = DshFreeModels.isFree

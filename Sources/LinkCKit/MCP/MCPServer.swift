@@ -2417,18 +2417,25 @@ public final class MCPServer: Sendable {
             guard toAgent != .cursor else {
                 return toolResultResponse(id: id, text: "Error: cursor cannot be pinned to a model.", isError: true)
             }
-            let choosable: [ListedModel]
+            let listed: [AgentKind: AgentModelList]
             do {
-                choosable = ModelListCache.choosable(for: toAgent, lists: try lists(), settings: settings)
+                listed = try lists()
             } catch {
                 return toolResultResponse(id: id, text: listsUnreadable(error), isError: true)
             }
-            if toAgent == .opencode, !OpenCodeFreeModels.isFree(modelArg) {
-                let free = choosable.filter { OpenCodeFreeModels.isFree($0.id) }.map(\.id).joined(separator: ", ")
-                return toolResultResponse(
-                    id: id,
-                    text: "Error: \(modelArg) is not free — OpenCode runs free models only. Free models: \(free)",
-                    isError: true)
+            let choosable = ModelListCache.choosable(for: toAgent, lists: listed, settings: settings)
+            if toAgent == .opencode {
+                let goConnected = OpenCodeGo.isConnected(in: listed[.opencode]?.models ?? [])
+                guard OpenCodeGo.isUsable(modelArg, goConnected: goConnected) else {
+                    let usable = choosable.filter { OpenCodeGo.isUsable($0.id, goConnected: goConnected) }
+                        .map(\.id).joined(separator: ", ")
+                    return toolResultResponse(
+                        id: id,
+                        text: goConnected
+                            ? "Error: \(modelArg) is not a free OpenCode model or a Go model. Available: \(usable)"
+                            : "Error: \(modelArg) is not free, and OpenCode Go is not connected — OpenCode runs free models only. Available: \(usable)",
+                        isError: true)
+                }
             }
             if toAgent == .kilo, !KiloFreeModels.isFree(modelArg) {
                 let free = choosable.filter { KiloFreeModels.isFree($0.id) }.map(\.id).joined(separator: ", ")

@@ -39,8 +39,9 @@ extension AppCoordinator {
     /// creates and names: `--session` with an id of linkC's own would create it, and OpenCode's free tier
     /// refuses a conversation created that way. A continue or a restore reopens `conversationId`, or without
     /// one the folder's newest conversation that no session or card holds, but only when that conversation
-    /// last ran on a free model: OpenCode reopens a conversation on its own model, ahead of linkC's pin. Throws
-    /// when OpenCode cannot say which conversations the folder has or which model one ran on.
+    /// last ran on a model linkC runs, a free one or Go's while Go is connected: OpenCode reopens a
+    /// conversation on its own model, ahead of linkC's pin. Throws when OpenCode cannot say which
+    /// conversations the folder has or which model one ran on, or the model lists cannot be read.
     func openCodeConversation(mode: LaunchMode, conversationId: String?, cwd: String) throws -> OpenCodeConversationChoice {
         guard mode != .new else {
             return OpenCodeConversationChoice(id: nil, model: nil, notice: nil)
@@ -61,10 +62,15 @@ extension AppCoordinator {
         guard let model = try openCodeConversations.model(candidate, cwd) else {
             return OpenCodeConversationChoice(id: nil, model: nil, notice: nil)
         }
-        guard OpenCodeFreeModels.isFree(model) else {
-            return OpenCodeConversationChoice(
-                id: nil, model: nil,
-                notice: "its last conversation ran on \(model), which is not free, so OpenCode started a new one.")
+        if !OpenCodeFreeModels.isFree(model) {
+            let goConnected = try openCodeGoConnected()
+            guard OpenCodeGo.isUsable(model, goConnected: goConnected) else {
+                return OpenCodeConversationChoice(
+                    id: nil, model: nil,
+                    notice: goConnected
+                        ? "its last conversation ran on \(model), which linkC does not run, so OpenCode started a new one."
+                        : "its last conversation ran on \(model), which is not free, so OpenCode started a new one.")
+            }
         }
         return OpenCodeConversationChoice(id: candidate, model: model, notice: nil)
     }

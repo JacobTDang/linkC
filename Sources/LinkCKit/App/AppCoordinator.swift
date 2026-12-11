@@ -516,14 +516,24 @@ public final class AppCoordinator {
             checked: "opencode tier \(tier.rawValue)'s model \(model)", remedy: "set the tier in linkC settings")
     }
 
-    /// Whether OpenCode may run `model` in `folder` right now: free, and listed by OpenCode itself.
-    /// `subject` names the model in a refusal, `checked` in the message that it could not be checked;
-    /// `remedy` says what to do about a refusal.
+    /// Whether OpenCode may run `model` in `folder` right now: a free model, or one of Go's while Go
+    /// is connected, and listed by OpenCode itself. `subject` names the model in a refusal, `checked`
+    /// in the message that it could not be checked; `remedy` says what to do about a refusal.
     func openCodeModelAvailability(
         in folder: String, model: String, subject: String, checked: String? = nil, remedy: String
     ) -> OpenCodeModelAvailability {
-        guard OpenCodeFreeModels.isFree(model) else {
-            return .refused("\(subject) is not free — OpenCode runs free models only; \(remedy)")
+        if !OpenCodeFreeModels.isFree(model) {
+            let goConnected: Bool
+            do {
+                goConnected = try openCodeGoConnected()
+            } catch {
+                return .uncheckable("could not check \(checked ?? subject) — could not read the live model lists: \(error)")
+            }
+            guard OpenCodeGo.isUsable(model, goConnected: goConnected) else {
+                return .refused(goConnected
+                    ? "\(subject) is not a free OpenCode model or a Go model; \(remedy)"
+                    : "\(subject) is not free — OpenCode runs free models only, and OpenCode Go is not connected; \(remedy)")
+            }
         }
         let norm = ProjectPath.canonical(folder)
         if let listing = openCodeModelListings[norm] {
@@ -1274,11 +1284,12 @@ public final class AppCoordinator {
         }
     }
 
-    /// Resolves an OpenCode model id to prefer Go's free pool if Go is connected:
-    /// an `opencode/<name>` model resolves to `opencode-go/<name>` if that exact id is listed and free.
-    /// A tier set to an `opencode-go/*` model is used as is.
+    /// Resolves an OpenCode model id to run on Go's pool when Go is connected: an `opencode/<name>`
+    /// model resolves to `opencode-go/<name>`, or to `opencode-go/<name>` without the `-free` suffix
+    /// its anonymous copy carries (the same model, which Go covers), if Go lists that id. A tier set
+    /// to an `opencode-go/*` model is used as is.
     func resolveOpenCodeGoModel(_ model: String, logSubstitution: Bool = false) -> String {
-        guard model.hasPrefix("opencode/") else { return model }
+        guard model.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("opencode/") else { return model }
 
         let openCodeList: [ListedModel]
         do {
@@ -1294,9 +1305,15 @@ public final class AppCoordinator {
         guard candidate != model else { return model }
 
         if logSubstitution {
-            NSLog("[linkC] preferring OpenCode Go free model: substituted %@ with %@", model, candidate)
+            NSLog("[linkC] preferring OpenCode Go model: substituted %@ with %@", model, candidate)
         }
         return candidate
+    }
+
+    /// Whether OpenCode Go is connected, read from linkC's last OpenCode list: OpenCode lists its ids
+    /// only while Go is connected. Throws when the lists cannot be read.
+    func openCodeGoConnected() throws -> Bool {
+        OpenCodeGo.isConnected(in: try modelLists()[.opencode]?.models ?? [])
     }
 
     /// The model configured for `agent` at `tier`, or nil when the mapping has no entry — a
@@ -1440,10 +1457,16 @@ public final class AppCoordinator {
                 argvEffort = nil
             }
         }
-        // OpenCode and Kilo run free models only, whichever way the model was chosen: the New menu,
-        // a teammate, a worker, or a tier that was set to a paid model.
+        // OpenCode runs free models only, plus Go's whole pool while Go is connected, whichever way
+        // the model was chosen: the New menu, a teammate, a worker, or a tier that was set to a model
+        // linkC cannot run. Kilo runs free models only.
         if agent == .opencode, let model, !OpenCodeFreeModels.isFree(model) {
-            throw LinkCError.process("\(model) is not a free OpenCode model")
+            let goConnected = try openCodeGoConnected()
+            guard OpenCodeGo.isUsable(model, goConnected: goConnected) else {
+                throw LinkCError.process(goConnected
+                    ? "\(model) is not a free OpenCode model or a Go model"
+                    : "\(model) is not a free OpenCode model, and OpenCode Go is not connected")
+            }
         }
         if agent == .kilo, let model, !KiloFreeModels.isFree(model) {
             throw LinkCError.process("\(model) is not a free Kilo model")

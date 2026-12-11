@@ -64,11 +64,16 @@ public enum ModelListParser {
         cursor(output).filter { $0.id.hasPrefix("grok-") }
     }
 
-    /// `opencode models --standalone`: one id per line; free only; name = id.
+    /// `opencode models --standalone`: one id per line; name = id. Free models of any provider, and
+    /// every `opencode-go/*` id — OpenCode lists Go's pool only while Go is connected, so a listing
+    /// that holds one says Go is connected.
     public static func openCode(_ output: String) -> [ListedModel] {
-        output.split(whereSeparator: \.isNewline).compactMap { line in
-            let id = clean(String(line))
-            guard !id.isEmpty, OpenCodeFreeModels.isFree(id) else { return nil }
+        let ids = output.split(whereSeparator: \.isNewline)
+            .map { clean(String($0)) }
+            .filter { !$0.isEmpty }
+        let goConnected = ids.contains(where: OpenCodeGo.isGoModel)
+        return ids.compactMap { id in
+            guard OpenCodeGo.isUsable(id, goConnected: goConnected) else { return nil }
             return ListedModel(id: id, name: id)
         }
     }
@@ -151,15 +156,47 @@ public enum OpenCodeFreeModels {
     }
 }
 
-/// OpenCode Go's free pool: OpenCode lists `opencode-go/*` models only while Go is connected.
+/// OpenCode Go's pool: `opencode-go/*`. OpenCode lists these ids only while Go is connected, so a list
+/// that holds one says Go is connected. Go's subscription covers its whole pool, which is capped apart
+/// from the anonymous free tier (`opencode/*`), so a Go model is usable even without a `-free` suffix.
 public enum OpenCodeGo {
-    /// The model an OpenCode session runs for `model`: `opencode-go/<name>` for an `opencode/<name>`
-    /// model when `listed`, OpenCode's cached list, has that exact id and it is free; else `model`.
-    public static func model(for model: String, listed: [ListedModel]) -> String {
-        guard model.hasPrefix("opencode/") else { return model }
-        let candidate = "opencode-go/" + model.dropFirst("opencode/".count)
-        guard listed.contains(where: { $0.id == candidate }), OpenCodeFreeModels.isFree(candidate) else { return model }
-        return candidate
+    public static let prefix = "opencode-go/"
+    private static let anonymous = "opencode/"
+    private static let freeSuffix = "-free"
+
+    public static func isGoModel(_ id: String) -> Bool {
+        id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix(prefix)
+    }
+
+    /// Whether `id` runs on Go's pool, read from the OpenCode ids linkC last listed.
+    public static func isConnected(in models: [ListedModel]) -> Bool {
+        models.contains { isGoModel($0.id) }
+    }
+
+    /// Whether OpenCode may run `id`: a free model, or any Go model while Go is connected.
+    public static func isUsable(_ id: String, goConnected: Bool) -> Bool {
+        OpenCodeFreeModels.isFree(id) || (goConnected && isGoModel(id))
+    }
+
+    public static func model(for id: String, listed: [ListedModel]) -> String {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(anonymous), isConnected(in: listed) else { return id }
+        let exact = prefix + trimmed.dropFirst(anonymous.count)
+        return [String(exact), counterpart(ofAnonymousFree: trimmed)].compactMap { $0 }
+            .first { candidate in listed.contains { $0.id == candidate } } ?? id
+    }
+
+    /// `id`'s spelling on Go's pool without the `-free` suffix its anonymous copy carries:
+    /// `opencode/deepseek-v4.1-flash-free` → `opencode-go/deepseek-v4.1-flash`, the same model, which
+    /// Go covers. Nil for an id that is not the anonymous pool's, or has no suffix to drop
+    /// (`opencode/big-pickle`).
+    public static func counterpart(ofAnonymousFree id: String) -> String? {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        guard lowered.hasPrefix(anonymous), lowered.hasSuffix(freeSuffix),
+              trimmed.count > anonymous.count + freeSuffix.count else { return nil }
+        let name = trimmed.dropFirst(anonymous.count).dropLast(freeSuffix.count)
+        return prefix + String(name)
     }
 }
 
