@@ -792,6 +792,7 @@ final class PromptBarTests: XCTestCase {
             ancestorResolver: { _ in nil },
             modelSettings: { .seededOnFlash },
             sessionResolver: { nil },
+            usageReaders: [:],
             isAgentInstalled: { [.claude, .dsh].contains($0) },
             openCodeModels: { _ in [] },
             kiloModels: { _ in [] },

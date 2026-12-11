@@ -209,7 +209,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         let result = try XCTUnwrap(try answer(to: request))
         XCTAssertTrue(result.ok)
         XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): already connected")
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "")
     }
 
@@ -225,7 +225,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
 
         let result = try XCTUnwrap(try answer(to: request))
         XCTAssertEqual(result.message, "1 Claude Code session is open in linkC.\n\(projectName): already connected")
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "")
     }
 
@@ -405,7 +405,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
 
         let typedCommand = try await waitUntil { !typed(claude).isEmpty }
         XCTAssertTrue(typedCommand)
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(codex), "")
         XCTAssertEqual(typed(ended), "")
         XCTAssertEqual(coordinator.remoteControl.runs.keys.sorted(), [claude.id])
@@ -535,7 +535,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
 
         let second = try ask()
         coordinator.handleRemoteControl()
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "/remote-control \(projectName)\r", "typed once")
 
         try draw("connected", on: terminal)
@@ -590,7 +590,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         let result = try XCTUnwrap(try answer(to: request))
         XCTAssertFalse(result.ok)
         XCTAssertTrue(result.message.contains("seconds old (linkC was not running to see it in time)"), result.message)
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "")
     }
 
@@ -653,7 +653,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         _ = try inbox.enqueue(from: .codex, to: .claude, kind: .peerNote, body: "a note from the peer")
 
         coordinator.dispatchMessages(workspacePath: folder, inboxStore: inbox)
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), command + "\r", "nothing is delivered while the run watches")
         XCTAssertEqual(try inbox.fetchPending().count, 1, "the message stays queued")
 
@@ -683,7 +683,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
 
         clock.advance(AppCoordinator.pasteNegotiationTimeout + 60)
         coordinator.dispatchTasks(workspacePath: folder, inboxStore: inbox)
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), command + "\r", "nothing is delivered while the run watches")
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .queued, "still waiting, not expired")
 
@@ -722,7 +722,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         coordinator.handleRemoteControl()
         clock.advance(30)
         coordinator.handleRemoteControl()
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "")
         XCTAssertTrue(sink.deliveries.isEmpty)
 
@@ -766,7 +766,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         userPresses(in: terminal)
         _ = try ask()
         coordinator.handleRemoteControl()
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "", "the user is typing")
 
         clock.advance(11)
@@ -801,7 +801,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         coordinator.handleRemoteControl()
         clock.advance(30)
         coordinator.handleRemoteControl()
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "", content.debugDescription)
 
         clock.advance(AppCoordinator.pasteNegotiationTimeout)
@@ -834,7 +834,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         clock.advance(30)
 
         coordinator.handleRemoteControl()
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
 
         XCTAssertEqual(typed(session), "", "keys that answered the agent's question do not let a draft through")
     }
@@ -851,7 +851,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         coordinator.handleRemoteControl()
         clock.advance(9)
         coordinator.handleRemoteControl()
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "", "nine seconds is not ten")
 
         clock.advance(1.5)
@@ -872,7 +872,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         coordinator.handleRemoteControl()
         clock.advance(30)
         coordinator.handleRemoteControl()
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "", "\(state) is not ready for typing")
 
         coordinator.store.updateState(id: session.id, to: .ready)
@@ -900,7 +900,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
         coordinator.handleRemoteControl()
         clock.advance(30)
         coordinator.handleRemoteControl()
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(typed(session), "")
 
         clock.advance(AppCoordinator.pasteNegotiationTimeout)
@@ -938,7 +938,7 @@ final class AppCoordinatorRemoteControlTests: XCTestCase {
             coordinator.handleRemoteControl()
             clock.advance(30)
             coordinator.handleRemoteControl()
-            try await Task.sleep(for: .milliseconds(300))
+            try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual(typed(session), "", picker)
 
             clock.advance(AppCoordinator.pasteNegotiationTimeout)

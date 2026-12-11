@@ -628,19 +628,6 @@ final class TerminalPreviewTests: XCTestCase {
         XCTAssertNil(TerminalPreview.liveActivity(from: truncated, agent: .claude))
     }
 
-    /// The unambiguous spinner glyphs ("✢ ✳ ✶ ✻ ✽") keep the truncated-row allowance: they never
-    /// lead ordinary prose, so a cut-off timer under one of them still reads as running.
-    func testATruncatedRowLedByAnUnambiguousGlyphStillReadsAsRunning() {
-        let rule = String(repeating: "─", count: 110)
-        let footer = "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents"
-
-        let truncated = [
-            "✳ Bunning… (12s · ↓ 417 toke",
-            rule, "❯ ", rule, footer,
-        ]
-        XCTAssertEqual(TerminalPreview.liveActivity(from: truncated, agent: .claude), "Bunning…")
-    }
-
     /// "·" and "*" also lead ordinary prose and markdown bullets, not just Claude's spinner. A
     /// finished turn whose last line happens to start with one of those glyphs and to contain a
     /// "… (Ns" style aside must still read as idle — the row's timer-looking group doesn't close

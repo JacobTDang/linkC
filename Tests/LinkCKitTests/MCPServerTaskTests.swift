@@ -41,7 +41,9 @@ final class MCPServerTaskTests: XCTestCase {
     private func server(as agent: AgentKind, session: String) -> MCPServer {
         MCPServer(workspaceRoot: tempDir.path,
                   environment: ["LINKC_AGENT": agent.rawValue, "LINKC_SESSION": session],
-                  ancestorResolver: { _ in nil }, modelSettings: { .seeded }, sessionResolver: { nil }, usageReaders: [:], kiloModels: { _ in [] }, modelLists: TestModelLists.none)
+                  ancestorResolver: { _ in nil }, modelSettings: { .seeded }, sessionResolver: { nil }, usageReaders: [:],
+                  closeAnswerWait: MCPServer.CloseAnswerWait(timeout: 0.05, interval: 0.01, sleep: { _ in }),
+                  kiloModels: { _ in [] }, modelLists: TestModelLists.none)
     }
 
     func testStartTaskMovesDeliveredToStarted() throws {
