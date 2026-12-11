@@ -210,7 +210,7 @@ final class ModelListingTests: XCTestCase {
     }
 
     func testFixedListsForClaudeAndCodex() {
-        XCTAssertEqual(ModelListParser.fixed(for: .claude)?.map(\.id), ["haiku", "sonnet", "opus"])
+        XCTAssertEqual(ModelListParser.fixed(for: .claude)?.map(\.id), ["haiku", "sonnet", "opus", "fable"])
         XCTAssertEqual(ModelListParser.fixed(for: .codex)?.map(\.id), [
             "gpt-5.6-luna", "gpt-5.6-sol", "gpt-6-astra",
         ])
