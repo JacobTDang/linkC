@@ -45,6 +45,28 @@ final class SplitModTabTests: XCTestCase {
         XCTAssertEqual(joined.members, ["B", roblox])
     }
 
+    func testAModTabDroppedOnATerminalsEdgeSplitsOnlyThatPane() throws {
+        let split = ProjectSplit(layout: .node(axis: .horizontal, children: [.leaf("A"), .leaf("B")], shares: [0.3, 0.7]),
+                                 focused: "A")
+        let joined = try ProjectSplit.dropping(roblox, onto: "B", edge: .bottom, into: split, splittable: ["A", "B", roblox])
+        XCTAssertEqual(joined.layout, .node(axis: .horizontal, children: [
+            .leaf("A"),
+            .node(axis: .vertical, children: [.leaf("B"), .leaf(roblox)], shares: [0.5, 0.5]),
+        ], shares: [0.3, 0.7]), "A keeps its size; B gives the mod tab half its pane")
+    }
+
+    func testAModTabLeavingGivesItsRoomToItsSiblingAndKeepsTheOthersSizes() {
+        let split = ProjectSplit(layout: .node(axis: .horizontal, children: [
+            .leaf("A"),
+            .node(axis: .vertical, children: [.leaf("B"), .leaf(roblox)], shares: [0.5, 0.5]),
+        ], shares: [0.3, 0.7]), focused: roblox)
+        XCTAssertEqual(split.pruned(keeping: ["A", "B"], modTabsKnown: false).layout, split.layout,
+                       "the mods have not loaded: the layout stays as built")
+        let pruned = split.pruned(keeping: ["A", "B"], modTabsKnown: true)
+        XCTAssertEqual(pruned.layout, .node(axis: .horizontal, children: [.leaf("A"), .leaf("B")], shares: [0.3, 0.7]))
+        XCTAssertEqual(pruned.focused, "A")
+    }
+
     // MARK: - The selection is a terminal
 
     func testShowingASplitWhoseFocusIsTheModTabSelectsATerminalPane() {
