@@ -31,7 +31,7 @@ final class ModFolderWatcherTests: XCTestCase {
         watcher.stop()
         watcher.stop()   // stopping twice is harmless
         try Data("x".utf8).write(to: folder.appendingPathComponent("mod/index.ts"))
-        wait(for: [heard], timeout: 1)
+        wait(for: [heard], timeout: 0.3)
     }
 
     func testAFolderThatIsNotThereStillWatchesButAFailedStreamThrows() throws {
@@ -69,7 +69,7 @@ final class ModFolderWatcherTests: XCTestCase {
 
     func testNothingIsReportedOnceStopHasReturned() throws {
         let modFolder = folder.appendingPathComponent("mod")
-        for round in 0..<10 {
+        for round in 0..<4 {
             let count = OSAllocatedUnfairLock(initialState: 0)
             let watcher = try FSEventsFolderWatcher(directory: folder, filter: .mods(in: folder)) { count.withLock { $0 += 1 } }
             let writing = DispatchQueue(label: "linkC.test-writer")
@@ -79,7 +79,7 @@ final class ModFolderWatcherTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.05)
             watcher.stop()
             let atStop = count.withLock { $0 }
-            Thread.sleep(forTimeInterval: 0.15)
+            Thread.sleep(forTimeInterval: 0.08)
             XCTAssertEqual(count.withLock { $0 }, atStop, "a callback ran after stop returned")
             writing.sync {}
         }

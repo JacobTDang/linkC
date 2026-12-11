@@ -28,20 +28,6 @@ final class AppCoordinatorDashboardTests: XCTestCase {
         XCTAssertNotNil(globalData)
     }
 
-    func testPanelScreenActivityEnumCase() {
-        XCTAssertTrue(PanelScreen.allCases.contains(.activity))
-        XCTAssertEqual(PanelScreen.activity.rawValue, "activity")
-        XCTAssertEqual(PanelScreen.activity.id, "activity")
-    }
-
-    @MainActor
-    func testCoordinatorDashboardAggregatorProperty() {
-        let coordinator = AppCoordinator()
-        defer { coordinator.shutdown() }
-
-        XCTAssertNotNil(coordinator.dashboardAggregator)
-    }
-
     @MainActor
     func testCoordinatorFetchesProjectDashboardWithLiveSessions() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

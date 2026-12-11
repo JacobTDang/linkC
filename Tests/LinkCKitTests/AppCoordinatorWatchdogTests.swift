@@ -90,21 +90,22 @@ final class AppCoordinatorWatchdogTests: XCTestCase {
         defer { coordinator.shutdown() }
         let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude)
         let term = try XCTUnwrap(coordinator.terminals.session(id: session.id))
-        let started = try await waitUntil { term.isRunning }
-        XCTAssertTrue(started, "the mock agent never started")
+        term.terminalView.getTerminal().resize(cols: 120, rows: 40)
+        let ready = try await waitUntil { term.acceptsPaste }
+        XCTAssertTrue(ready, "the mock agent never negotiated bracketed paste")
 
         coordinator.sampleAgentStates()
         let firstSeen = try XCTUnwrap(coordinator.screenUnchangedSince(session.id))
 
         clock.advance(60)
-        term.sendInput("✻ Percolating… (12s · ↓ 115 tokens)\r")
-        _ = try await waitUntil { term.recentOutput(lines: 5).contains("Percolating") }
+        term.terminalView.feed(text: "✻ Percolating… (12s · ↓ 115 tokens)\r\n")
+        XCTAssertTrue(term.screenSnapshot().rows.contains { $0.contains("Percolating") })
         coordinator.sampleAgentStates()
         XCTAssertEqual(coordinator.screenUnchangedSince(session.id), firstSeen, "a spinner row is not progress")
 
         clock.advance(60)
-        term.sendInput("Ran 1 shell command\r")
-        _ = try await waitUntil { term.recentOutput(lines: 5).contains("Ran 1 shell command") }
+        term.terminalView.feed(text: "Ran 1 shell command\r\n")
+        XCTAssertTrue(term.recentOutput(lines: 5).contains("Ran 1 shell command"))
         coordinator.sampleAgentStates()
         XCTAssertEqual(coordinator.screenUnchangedSince(session.id), clock.now(), "real output restarts the clock")
     }
@@ -276,8 +277,8 @@ final class AppCoordinatorWatchdogTests: XCTestCase {
         XCTAssertTrue(try inbox.load().messages.first { $0.prompt.contains(quietTask.shortId) }?.prompt.contains("screen has not changed") ?? false)
 
         // The screen moves: the mark clears and a later stall is reported again.
-        term.sendInput("Ran 1 shell command\r")
-        _ = try await waitUntil { term.recentOutput(lines: 5).contains("Ran 1 shell command") }
+        term.terminalView.feed(text: "Ran 1 shell command\r\n")
+        XCTAssertTrue(term.recentOutput(lines: 5).contains("Ran 1 shell command"))
         coordinator.sampleAgentStates()
         coordinator.sampleAgentStates()
         coordinator.store.updateState(id: quiet.id, to: .working)

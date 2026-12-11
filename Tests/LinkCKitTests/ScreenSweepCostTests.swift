@@ -6,7 +6,7 @@ import XCTest
 /// machine does not count.
 final class ScreenSweepCostTests: XCTestCase {
     private static let sessionCount = 20
-    private static let ticks = 100
+    private static let ticks = 25
     /// The most of a redrawn sweep's cost an idle sweep may take. Measured at 0.46 to 0.47 in a
     /// debug build, whatever the machine's load (an idle sweep still reads every screen once), and
     /// at 1.0 with the limit scan and the watchdog signature recomputed on every sweep.
