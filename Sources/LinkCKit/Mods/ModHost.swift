@@ -217,6 +217,9 @@ public final class ModHost {
     public private(set) var themes: [ModTheme] = []
     /// Set while no mod can run because the saved trust answers cannot be read; `resetTrustData()` ends it.
     public private(set) var trustProblem: String?
+    /// Whether the first pass over the mod folders has ended: before it, a mod's tab may be missing only because
+    /// its mod has not loaded yet.
+    public private(set) var hasLoaded = false
 
     @ObservationIgnored private let configuration: Configuration
     @ObservationIgnored private let machine: ModMachine
@@ -314,6 +317,7 @@ public final class ModHost {
             rewatch()
             publish()
         } while syncRequested
+        if !hasLoaded { hasLoaded = true }
     }
 
     /// With the trust answers unreadable nothing runs: every mod is listed off with why, and the user is

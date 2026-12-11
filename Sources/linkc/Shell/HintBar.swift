@@ -4,6 +4,11 @@ import SwiftUI
 /// The bottom bar: what has focus, linkC's keys for it, and on the right what is working, what needs
 /// you, and the inspector's toggle. An error takes the hints' place for a few seconds, or until `×`. While
 /// dictation listens the left side is its waveform instead, and an error sits beside it rather than over it.
+///
+/// Room goes to linkC's own items first: the badge, the counts and the toggle never shrink, and an error or a
+/// toast takes what it needs next. Mods' widgets come after them, each in a slot of its own (`ModBarSlot`) at
+/// most 40 cells wide that cuts its line with … and never draws outside it. The hints take what is left, and
+/// drop from the end when it is not enough for all of them.
 struct HintBarView: View {
     let badge: FocusBadge
     let hints: [KeyHint]
@@ -27,7 +32,7 @@ struct HintBarView: View {
                 // The microphone is live: the bar that says so stays, and an error sits beside it.
                 DictationBarView(readout: dictation, showsTranscript: error == nil)
             } else {
-                TUIBadge(text: badge.rawValue)
+                TUIBadge(text: badge.rawValue).fixedSize()
             }
             if let error {
                 Text("× " + error)
@@ -35,7 +40,8 @@ struct HintBarView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
-                TUITextButton(label: "×", help: "Dismiss", action: onDismissError)
+                    .layoutPriority(2)
+                TUITextButton(label: "×", help: "Dismiss", action: onDismissError).fixedSize()
                 Spacer(minLength: 8)
             } else if dictation == nil, let toast {
                 Text("◆ " + toast.text)
@@ -43,6 +49,7 @@ struct HintBarView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
+                    .layoutPriority(2)
                 Spacer(minLength: 8)
             } else if dictation == nil {
                 GeometryReader { geometry in
@@ -53,11 +60,18 @@ struct HintBarView: View {
                     }
                     .frame(maxHeight: .infinity, alignment: .center)
                 }
+                // As wide as all the hints, or narrower when the bar is: they drop from the end then.
+                .frame(minWidth: 0, maxWidth: CGFloat(KeyHints.columns(hints)) * Theme.cellWidth)
+                .clipped()
+                Spacer(minLength: 0)
             }
             ForEach(modWidgets) { widget in
-                ModElementView(elements: widget.elements, inline: true) { onModClick($0, widget) }
-                    .frame(maxWidth: Theme.cellWidth * 40, alignment: .trailing)
-                    .fixedSize()
+                ModBarSlot(cap: Theme.cellWidth * 40) {
+                    ModElementView(elements: widget.elements, inline: true) { onModClick($0, widget) }
+                        .truncationMode(.tail)
+                }
+                .clipped()
+                .layoutPriority(1)
             }
             if working > 0 {
                 HStack(spacing: 0) {
@@ -72,11 +86,30 @@ struct HintBarView: View {
             TUITextButton(label: "▐", tone: inspectorShown ? Theme.ui : Theme.textTertiary,
                           help: inspectorShown ? "Hide the inspector" : "Show the inspector",
                           action: onToggleInspector)
+                .fixedSize()
         }
         .font(Theme.mono())
         .lineLimit(1)
         .padding(.horizontal, 10)
         .frame(height: 26)
+    }
+}
+
+/// A mod's bar widget's own slot: as wide as the widget's line, at most `cap`, and narrower when the bar has
+/// no more room, where the line is cut with …. What cannot be cut (a meter, a button) is clipped by the slot
+/// rather than drawn over its neighbours.
+struct ModBarSlot: Layout {
+    let cap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let line = subviews.first else { return .zero }
+        let width = max(0, min(line.sizeThatFits(.unspecified).width, cap, proposal.width ?? .infinity))
+        return CGSize(width: width, height: line.sizeThatFits(ProposedViewSize(width: width, height: proposal.height)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
 

@@ -268,6 +268,10 @@ final class ModRuntime {
     static let readLimit = 2 * 1024 * 1024
     /// The biggest image file a mod may show.
     static let imageLimit = 8 * 1024 * 1024
+    /// The biggest video file a mod may show. AVFoundation reads it from the file, so it is never in memory.
+    static let videoLimit = 256 * 1024 * 1024
+    /// The biggest audio file a mod may play, read by AVFoundation from the file too.
+    static let audioLimit = 256 * 1024 * 1024
     static let listLimit = 5000
     static let watchLimit = 8
 
@@ -537,7 +541,7 @@ final class ModRuntime {
                 } catch let error as ModElementError {
                     throw ModFailure(message: "\(what): \(error.description)")
                 }
-                elements = try elements.map { try resolvingImages($0, in: what) }
+                elements = try elements.map { try resolvingFiles($0, in: what) }
                 for id in actionsBySurface[key] ?? [] { actions[id] = nil }
                 actionsBySurface[key] = functions.indices.map { nextAction + $0 }
                 for (index, function) in functions.enumerated() { actions[nextAction + index] = function }
@@ -553,20 +557,12 @@ final class ModRuntime {
         return drawn
     }
 
-    /// `element` with each image's path made the file it names. An image outside what `$.fs` may reach fails
-    /// the render: a mod does not get to show files it cannot read.
-    private func resolvingImages(_ element: ModElement, in what: String) throws -> ModElement {
+    /// `element` with each image's and video's path made the file it names. A file outside what `$.fs` may reach
+    /// fails the render: a mod does not get to show files it cannot read.
+    private func resolvingFiles(_ element: ModElement, in what: String) throws -> ModElement {
         switch element {
         case .image(let path, let maxHeight, _):
-            let scope = fsScope
-            // What `$.fs` may reach, and a mod with `data` also its own post folder, where the pictures posted
-            // to it are copied. Nothing else.
-            let roots = [scope.root] + (hasData ? [postFolder] : [])
-            let outside = ModFailure(
-                message: #"\#(what): Image "\#(path)" is outside \#(scope.outside)\#(hasData ? " (or its own posts)" : "")"#)
-            guard let (url, root) = roots.lazy.compactMap({ root in ModFiles.resolve(path, in: root).map { ($0, root) } }).first else {
-                throw outside
-            }
+            let (url, root, outside) = try locate(path, kind: "Image", in: what)
             let name = (path as NSString).lastPathComponent
             let source: ModImageSource
             do {
@@ -583,10 +579,58 @@ final class ModRuntime {
                 source = .problem("\(name) could not be read: \(why)")
             }
             return .image(path: url.path, maxHeight: maxHeight, source: source)
-        case .row(let children): return .row(try children.map { try resolvingImages($0, in: what) })
-        case .column(let children): return .column(try children.map { try resolvingImages($0, in: what) })
+        case .video(let path, let maxHeight, _):
+            let source = try media(path, kind: "Video", noun: "video", limit: Self.videoLimit, in: what) { header in
+                ModVideoFormat.fileExtension(forHeader: header) == nil ? "is not an MP4, MOV or M4V video" : nil
+            }
+            return .video(path: source.path, maxHeight: maxHeight, source: source.source)
+        case .audio(let path, let title, _):
+            let source = try media(path, kind: "Audio", noun: "audio", limit: Self.audioLimit, in: what) { header in
+                ModAudioFormat.fileExtension(forHeader: header) == nil ? "is not an MP3, WAV, M4A, AAC or FLAC file" : nil
+            }
+            return .audio(path: source.path, title: title, source: source.source)
+        case .row(let children): return .row(try children.map { try resolvingFiles($0, in: what) })
+        case .column(let children): return .column(try children.map { try resolvingFiles($0, in: what) })
         default: return element
         }
+    }
+
+    /// The video or audio file `path` names, checked by its first `headerLength` bytes (`refuse` says what is
+    /// wrong with them, or nil) and its size. Only the first bytes are read: AVFoundation plays it from the file.
+    private func media(
+        _ path: String, kind: String, noun: String, limit: Int, in what: String, refuse: (Data) -> String?
+    ) throws -> (path: String, source: ModMediaSource) {
+        let (url, root, outside) = try locate(path, kind: kind, in: what)
+        let name = (path as NSString).lastPathComponent
+        do {
+            let (info, header) = try ModFiles.inspectRegularFile(url, in: root, limit: limit, header: ModVideoFormat.headerLength)
+            if let why = refuse(header) { return (url.path, .problem("\(name) \(why)")) }
+            return (url.path, .file(ModMediaFile(path: url.path, info: info)))
+        } catch ModFiles.ReadError.outside {
+            throw outside
+        } catch ModFiles.ReadError.missing {
+            return (url.path, .problem("no \(noun) at \(name)"))
+        } catch ModFiles.ReadError.notRegular {
+            return (url.path, .problem("\(name) is not a regular file"))
+        } catch ModFiles.ReadError.tooLarge(let size) {
+            return (url.path, .problem("\(name) is \((size + 1_048_575) / 1_048_576) MB, over the \(limit / 1_048_576) MB limit"))
+        } catch ModFiles.ReadError.unreadable(let why) {
+            return (url.path, .problem("\(name) could not be read: \(why)"))
+        }
+    }
+
+    /// The file an element's `path` names and the root it lies in: what `$.fs` may reach, and for a mod with
+    /// `data` also its own post folder, where the files posted to it are copied. Nothing else: a path outside
+    /// both is the failure returned with it, thrown here and by the read when a link leads out.
+    private func locate(_ path: String, kind: String, in what: String) throws -> (url: URL, root: URL, outside: ModFailure) {
+        let scope = fsScope
+        let roots = [scope.root] + (hasData ? [postFolder] : [])
+        let outside = ModFailure(
+            message: #"\#(what): \#(kind) "\#(path)" is outside \#(scope.outside)\#(hasData ? " (or its own posts)" : "")"#)
+        guard let (url, root) = roots.lazy.compactMap({ root in ModFiles.resolve(path, in: root).map { ($0, root) } }).first else {
+            throw outside
+        }
+        return (url, root, outside)
     }
 
     /// Runs what a click on an element asked for. False when the element has been drawn over since.

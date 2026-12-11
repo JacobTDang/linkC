@@ -93,12 +93,15 @@ final class MCPServerModPostTests: XCTestCase {
         let tools = try XCTUnwrap(result["tools"] as? [[String: Any]])
         let tool = try XCTUnwrap(tools.first { ($0["name"] as? String) == "linkc_mod_post" })
         let schema = try XCTUnwrap(tool["inputSchema"] as? [String: Any])
-        XCTAssertEqual(Set(try XCTUnwrap(schema["properties"] as? [String: Any]).keys), ["mod", "data", "image"])
+        XCTAssertEqual(Set(try XCTUnwrap(schema["properties"] as? [String: Any]).keys), ["mod", "data", "image", "video", "audio"])
         XCTAssertEqual(schema["required"] as? [String], ["mod", "data"])
         let description = try XCTUnwrap(tool["description"] as? String)
         XCTAssertTrue(description.contains("64 KB"), description)
         XCTAssertTrue(description.contains("8 MB"), description)
         XCTAssertTrue(description.contains("PNG or JPEG"), description)
+        XCTAssertTrue(description.contains("MP4, MOV or M4V"), description)
+        XCTAssertTrue(description.contains("MP3, WAV, M4A, AAC or FLAC"), description)
+        XCTAssertTrue(description.contains("64 MB"), description)
     }
 
     func testTheToolNeedsAnIdentifiedCaller() throws {
@@ -246,6 +249,54 @@ final class MCPServerModPostTests: XCTestCase {
         XCTAssertEqual(try post(server, ["mod": 3, "data": 1]).text, "Error: mod must be a mod's name.")
         XCTAssertEqual(try post(server, ["mod": "progress", "data": 1, "image": 4]).text, "Error: image must be a path to a PNG or JPEG file.")
         XCTAssertEqual(try post(server, ["mod": "progress", "data": 1, "image": ""]).text, "Error: image must be a path to a PNG or JPEG file.")
+        XCTAssertEqual(try posts(of: repoID).count, 0)
+    }
+
+    // MARK: - Videos
+
+    private let mp4 = Data([0, 0, 0, 0x18]) + Data("ftypisom".utf8) + Data([0, 0, 2, 0]) + Data("isomiso2".utf8)
+
+    func testAVideoGivenRelativeToTheProjectIsCopiedIntoThePostFolder() throws {
+        try publish([repoMod()])
+        _ = try file("captures/take-01.mp4", mp4)
+        let result = try post(makeServer(), ["mod": "progress", "data": ["step": "x"], "video": "captures/take-01.mp4"])
+        XCTAssertFalse(result.isError, result.text)
+        let posted = try XCTUnwrap(try posts(of: repoID).first)
+        let video = try XCTUnwrap(posted.video)
+        XCTAssertEqual(URL(fileURLWithPath: video).deletingLastPathComponent().path, location.folder(for: repoID).path + "/videos")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: video)), mp4)
+    }
+
+    func testAVideoThatIsNotOneOrIsNotAPathIsRefusedAndNothingIsPosted() throws {
+        try publish([repoMod()])
+        _ = try file("notes.mp4", Data("a text file named like a video".utf8))
+        let fake = try post(makeServer(), ["mod": "progress", "data": 1, "video": "notes.mp4"])
+        XCTAssertTrue(fake.isError)
+        XCTAssertTrue(fake.text.contains("is not an MP4, MOV or M4V"), fake.text)
+        let number = try post(makeServer(), ["mod": "progress", "data": 1, "video": 5])
+        XCTAssertEqual(number.text, "Error: video must be a path to an MP4, MOV or M4V file.")
+        XCTAssertEqual(try posts(of: repoID).count, 0)
+    }
+
+    // MARK: - Audio
+
+    func testAnAudioFileGivenRelativeToTheProjectIsCopiedIntoThePostFolder() throws {
+        try publish([repoMod()])
+        let mp3 = Data("ID3".utf8) + Data([4, 0, 0, 0, 0, 0, 0, 0, 0])
+        _ = try file("stories/x/narration.mp3", mp3)
+        let result = try post(makeServer(), ["mod": "progress", "data": 1, "audio": "stories/x/narration.mp3"])
+        XCTAssertFalse(result.isError, result.text)
+        let audio = try XCTUnwrap(try posts(of: repoID).first?.audio)
+        XCTAssertEqual(URL(fileURLWithPath: audio).deletingLastPathComponent().path, location.folder(for: repoID).path + "/audio")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: audio)), mp3)
+    }
+
+    func testAudioThatIsNotAudioOrNotAPathIsRefused() throws {
+        try publish([repoMod()])
+        _ = try file("notes.mp3", Data("text named like a sound".utf8))
+        XCTAssertTrue(try post(makeServer(), ["mod": "progress", "data": 1, "audio": "notes.mp3"]).text.contains("is not an MP3, WAV, M4A, AAC or FLAC"))
+        XCTAssertEqual(try post(makeServer(), ["mod": "progress", "data": 1, "audio": true]).text,
+                       "Error: audio must be a path to an MP3, WAV, M4A, AAC or FLAC file.")
         XCTAssertEqual(try posts(of: repoID).count, 0)
     }
 

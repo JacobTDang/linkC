@@ -31,7 +31,7 @@ extension AppModel {
             return id
         case .split(let project):
             guard let id = sidebarState.split(for: project)?.focusedLive(in: splittableIDs(in: project)),
-                  host(of: id) == item else { return nil }
+                  Self.selectableInSplit(id), host(of: id) == item else { return nil }
             return id
         }
     }

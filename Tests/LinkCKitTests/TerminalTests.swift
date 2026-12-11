@@ -166,6 +166,19 @@ final class TerminalSessionTests: XCTestCase {
         XCTAssertEqual(TerminalSession.scrubbedEnvironment(base), base)
     }
 
+    func testScrubbedEnvironmentDropsSharedBrowserLeaseVariables() {
+        // linkC started from inside another linkC session inherits the parent's browser lease;
+        // passing it through would attach new sessions to another session's Chrome tab or hand
+        // Codex a stale CDP port beside its argv overrides.
+        let base = [
+            "HOME": "/Users/x",
+            "AGENT_BROWSER_CDP": "61452",
+            "AGENT_BROWSER_PIN_TAB": "1",
+            "AGENT_BROWSER_SESSION": "linkc-parent",
+        ]
+        XCTAssertEqual(TerminalSession.scrubbedEnvironment(base), ["HOME": "/Users/x"])
+    }
+
     func testSessionEnvironmentTellsClaudeCodeThisTerminalDrawsPictures() {
         // SwiftTerm speaks kitty graphics, but Claude Code only draws pictures in a terminal
         // that names itself kitty, Ghostty or iTerm2. The flag is set after the scrub, which

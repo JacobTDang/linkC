@@ -154,17 +154,20 @@ public final class TerminalSession {
         return view
     }
 
-    /// The inherited environment minus Claude Code's own session markers. linkC may itself be
-    /// running inside a claude session (launched from a terminal there, or via `open`, which
-    /// forwards the caller's environment) — passing CLAUDECODE/CLAUDE_CODE_* through would make
-    /// every spawned claude treat itself as a child session: transcript saving off, nested-
-    /// session warnings. A Grok terminal's mark and Cursor folder go too, or every Cursor session
-    /// would run as Grok; a Cursor folder the user chose is kept. Sessions get a clean slate; the
-    /// explicit `env` overlay still wins.
+    /// The inherited environment minus Claude Code's own session markers, Grok's terminal/Cursor
+    /// markers, and any inherited shared-browser lease variables. linkC may itself be running inside
+    /// a claude session (launched from a terminal there, or via `open`, which forwards the caller's
+    /// environment) — passing CLAUDECODE/CLAUDE_CODE_* through would make every spawned claude
+    /// treat itself as a child session: transcript saving off, nested-session warnings. A Grok
+    /// terminal's mark and Cursor folder go too, or every Cursor session would run as Grok; a Cursor
+    /// folder the user chose is kept. Inherited `SharedBrowserLease.environmentKeys` go as well, or
+    /// a nested linkC would hand its own Chrome lease to new sessions; its own lease is applied
+    /// after the scrub via `overlay`.
     static func scrubbedEnvironment(_ base: [String: String]) -> [String: String] {
         base.filter { key, value in
             key != "CLAUDECODE" && !key.hasPrefix("CLAUDE_CODE_")
                 && key != AgentKind.workerEnvironmentKey
+                && !SharedBrowserLease.environmentKeys.contains(key)
                 && !(key == "CURSOR_CONFIG_DIR"
                      && URL(fileURLWithPath: value).lastPathComponent == AgentDescriptor.grokConfigFolderName)
         }

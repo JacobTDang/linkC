@@ -826,7 +826,24 @@ final class AppModel {
     /// The mod tab showing: what its mod drew last. Nil when none is selected, or its mod is off or gone.
     var modTab: ModSurface? {
         guard let ref = modTabRef else { return nil }
-        return modHost?.surfaces.first { $0.kind == .tab && $0.id == ref.surfaceID && $0.shows(in: ref.project) }
+        return modTabSurface(surfaceID: ref.surfaceID, in: ref.project)
+    }
+
+    /// What the mod tab with surface id `surfaceID` drew last, as `project` shows it; nil when its mod is off,
+    /// gone, or not one that shows there.
+    func modTabSurface(surfaceID: String, in project: String) -> ModSurface? {
+        modHost?.surfaces.first { $0.kind == .tab && $0.id == surfaceID && $0.shows(in: project) }
+    }
+
+    /// The tabs the mods drew for `project`, as the tab strip and the split list them.
+    func modTabEntries(in project: String) -> [(id: String, title: String)] {
+        (modHost?.surfaces(.tab, project: project) ?? []).map { (ProjectTabs.modTabID(surfaceID: $0.id), $0.title) }
+    }
+
+    /// Whether linkC knows which mod tabs exist: its mods have loaded, or could not start. Until then a split's
+    /// mod tab is not judged gone.
+    var modTabsKnown: Bool {
+        modHost?.hasLoaded ?? (modsError != nil)
     }
     /// Each open app tab's live process, keyed by the tab id — created and torn down by
     /// `AppModel+Apps.swift`.
@@ -878,7 +895,7 @@ final class AppModel {
         return ProjectTabs.tabs(
             project: canonicalProject, sessions: sessions, shells: visibleShellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
             openApps: sidebarState.openApps(in: canonicalProject),
-            modTabs: (modHost?.surfaces(.tab, project: canonicalProject) ?? []).map { (ProjectTabs.modTabID(surfaceID: $0.id), $0.title) },
+            modTabs: modTabEntries(in: canonicalProject),
             split: sidebarState.split(for: canonicalProject),
             subagents: { usage.runningSubagents($0.id) })
     }
@@ -970,12 +987,18 @@ final class AppModel {
         }
     }
 
-    /// The terminals that may sit in `project`'s split: its sessions and the shell terminals filed
-    /// under it — exactly what its tab strip lists.
+    /// What may sit in `project`'s split: its sessions, the shell terminals filed under it and the tabs its
+    /// mods drew — exactly what its tab strip lists, less the Board and apps.
     func splittableIDs(in project: String) -> Set<String> {
         let tabs = ProjectTabs.tabs(project: project, sessions: sessions, shells: visibleShellRows,
-                                    filed: sidebarState.terminalProjects, titles: [:])
-        return Set(ProjectTabs.terminalIDs(tabs))
+                                    filed: sidebarState.terminalProjects, titles: [:],
+                                    modTabs: modTabEntries(in: project))
+        return Set(ProjectTabs.splittableIDs(tabs))
+    }
+
+    /// Whether split member `id` can be the selection: a terminal can, a mod tab cannot.
+    nonisolated static func selectableInSplit(_ id: String) -> Bool {
+        !ProjectTabs.isModTab(id)
     }
 
     /// Every project's stored split, by canonical project path.
@@ -999,8 +1022,10 @@ final class AppModel {
         return (split.liveMembers(in: live), split.focusedLive(in: live), sessionTitles, split.liveLayout(in: live))
     }
 
-    func focusedSplitMember(in project: String) -> String? {
-        sidebarState.split(for: project)?.focusedLive(in: splittableIDs(in: project))
+    /// The member to select when `project`'s split shows: its focused pane, or the first terminal pane when
+    /// the focus is on a mod tab. nil when no terminal pane is live.
+    func splitSelectionTarget(in project: String) -> String? {
+        sidebarState.split(for: project)?.selectionTarget(in: splittableIDs(in: project), selectable: Self.selectableInSplit)
     }
 
     func terminalSession(_ id: String) -> TerminalSession? {
@@ -1008,9 +1033,12 @@ final class AppModel {
     }
 
     /// A split pane's title: the tab strip's own, so the two never disagree. The live title (from
-    /// `titles`, the live titles) first, then the session's stored one, then a shell terminal's, then the id.
+    /// `titles`, the live titles) first, then the session's stored one, then a shell terminal's, then a mod
+    /// tab's, then the id.
     func splitPaneTitle(_ id: String, titles: [String: String]) -> String {
-        titles[id] ?? sessions.first { $0.id == id }?.title ?? shellRows.first { $0.id == id }?.displayTitle ?? id
+        titles[id] ?? sessions.first { $0.id == id }?.title ?? shellRows.first { $0.id == id }?.displayTitle
+            ?? ProjectTabs.modSurfaceID(fromTab: id).flatMap { surfaceID in modHost?.surfaces.first { $0.id == surfaceID }?.title }
+            ?? id
     }
 
     /// The state dot beside the pane's title, by the rule the sidebar's dots follow: a session's, or the
@@ -1023,14 +1051,14 @@ final class AppModel {
         return SidebarModel.dot(terminal: shell)
     }
 
-    /// Shows `project`'s Split tab, its focused live member selected. Does nothing when the project
-    /// has no active split.
+    /// Shows `project`'s Split tab, its focused live terminal selected (`splitSelectionTarget`); a split of mod
+    /// tabs alone leaves the selection where it is. Does nothing when the project has no active split.
     func showSplit(_ project: String) {
         let key = ProjectTabs.standardized(project)
-        guard let target = focusedSplitMember(in: key), liveSplitMembers(in: key).count >= 2 else { return }
+        guard liveSplitMembers(in: key).count >= 2 else { return }
         markOnScreenSeen()   // what was on screen, a non-member perhaps, is about to leave it
         splitProject = key   // before the focus below, so the selection callback keeps it
-        focus(target)
+        if let target = splitSelectionTarget(in: key) { focus(target) }
         boardProject = nil
         appTab = nil
         modTabRef = nil
@@ -1057,7 +1085,8 @@ final class AppModel {
         let next = split.focusing(id)
         // The pane a key window shows is about to change; the panel's own change is marked by the selection.
         if next != split { markOnScreenSeen() }
-        if isPanelGrid(key), selectedId != id { coordinator?.terminals.select(id) }
+        // A mod tab takes the split's focus but never the selection, which stays on a terminal pane.
+        if isPanelGrid(key), selectedId != id, Self.selectableInSplit(id) { coordinator?.terminals.select(id) }
         sidebarState.setSplit(next, for: key)
     }
 
@@ -1068,7 +1097,7 @@ final class AppModel {
     func pickSplitPane(_ id: String, in project: String) {
         let key = ProjectTabs.standardized(project)
         guard sidebarState.split(for: key)?.members.contains(id) == true else { return }
-        if isPanelGrid(key) {
+        if isPanelGrid(key), Self.selectableInSplit(id) {
             focus(id)
         } else {
             focusInSplit(id, in: key)
@@ -1124,7 +1153,7 @@ final class AppModel {
             if splitProject == key, !next.isActive(liveIDs: splittableIDs(in: key)) { splitProject = nil }
             return
         }
-        let repair = next.repair(selected: selectedId, liveIDs: splittableIDs(in: key))
+        let repair = next.repair(selected: selectedId, liveIDs: splittableIDs(in: key), selectable: Self.selectableInSplit)
         // Focus first, while the grid still covers whatever the selection fell back to: cleared first,
         // the fallback would read as on screen and be marked seen as the selection leaves it.
         if let target = repair.select { focus(target) }
@@ -1151,11 +1180,11 @@ final class AppModel {
         } catch ProjectSplit.Refusal.onItself {
             return
         } catch ProjectSplit.Refusal.notSplittable {
-            lastError = "That terminal isn't one of this project's running terminals, so it can't join this split."
+            lastError = "That isn't one of this project's running terminals or mod tabs, so it can't join this split."
         } catch ProjectSplit.Refusal.splitAlreadyShowing {
             lastError = "This project already has a split — drop onto one of its panes, or close the Split tab first."
         } catch ProjectSplit.Refusal.full {
-            lastError = "The split is full — it holds at most \(SplitLayout.maxPanes) terminals."
+            lastError = "The split is full — it holds at most \(SplitLayout.maxPanes) panes."
         } catch {
             lastError = "Couldn't split: \(error)"
         }
@@ -1170,7 +1199,9 @@ final class AppModel {
         pruneTornOff()
         guard splitProject == key else { return }
         // Focus first, while the grid still covers a fallback selection, so it isn't marked seen.
-        if let target = split?.repair(selected: selectedId, liveIDs: splittableIDs(in: key)).select { focus(target) }
+        if let target = split?.repair(selected: selectedId, liveIDs: splittableIDs(in: key), selectable: Self.selectableInSplit).select {
+            focus(target)
+        }
         splitProject = nil
     }
 
@@ -1183,7 +1214,7 @@ final class AppModel {
     func repairSplitSelection() {
         guard let project = splitProject else { return }
         let split = sidebarState.split(for: project) ?? ProjectSplit()
-        let repair = split.repair(selected: selectedId, liveIDs: splittableIDs(in: project))
+        let repair = split.repair(selected: selectedId, liveIDs: splittableIDs(in: project), selectable: Self.selectableInSplit)
         // Select before the grid goes, so the terminal being left is judged as hidden, not seen.
         if let target = repair.select {
             coordinator?.terminals.select(target)

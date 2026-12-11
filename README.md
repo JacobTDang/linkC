@@ -32,8 +32,8 @@ work and which need you. The agents can hand tasks and messages to each other.
 - **Discord.** Post agent events to a Discord channel (Settings > Discord).
 - **App tabs.** Open a local web app as a tab. Add `.linkc/app.json` to the app's folder with its
   `name`, `start` command (use `{port}`) and `health` path.
-- **Mods.** Add tabs, inspector sections, commands and themes in TypeScript. See
-  [docs/mods.md](docs/mods.md).
+- **Mods.** Add tabs, inspector sections, commands and themes in TypeScript. Mod tabs can show
+  pictures, play video and audio, and sit in a Split beside terminals. See [docs/mods.md](docs/mods.md).
 
 ## Supported agents
 

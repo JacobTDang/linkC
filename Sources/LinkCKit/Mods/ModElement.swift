@@ -44,6 +44,10 @@ public indirect enum ModElement: Equatable, Sendable {
     case list([ModListItem])
     /// `path` is where the file is: the host has already checked it is inside what the mod may show.
     case image(path: String, maxHeight: Int?, source: ModImageSource)
+    /// `path` is where the file is, checked like an image's. It plays muted and looping.
+    case video(path: String, maxHeight: Int?, source: ModMediaSource)
+    /// `path` is where the file is, checked like an image's. A one-line player: it plays only when clicked.
+    case audio(path: String, title: String?, source: ModMediaSource)
     case markdown(String)
     case row([ModElement])
     case column([ModElement])
@@ -52,7 +56,7 @@ public indirect enum ModElement: Equatable, Sendable {
 
     /// The names the spec gives the elements: the `type` of the plain object, and the name of `$.ui.<name>`.
     public enum Kind: String, CaseIterable, Sendable {
-        case text = "Text", meter = "Meter", list = "List", image = "Image", markdown = "Markdown"
+        case text = "Text", meter = "Meter", list = "List", image = "Image", video = "Video", audio = "Audio", markdown = "Markdown"
         case row = "Row", column = "Column", button = "Button", divider = "Divider"
 
         /// The fields the element may have: any other is refused, so a misspelled `tone` is an error and
@@ -62,7 +66,8 @@ public indirect enum ModElement: Equatable, Sendable {
             case .text: return ["text", "tone", "bold"]
             case .meter: return ["label", "value", "detail"]
             case .list: return ["items"]
-            case .image: return ["path", "maxHeight"]
+            case .image, .video: return ["path", "maxHeight"]
+            case .audio: return ["path", "title"]
             case .markdown: return ["text"]
             case .row, .column: return ["children"]
             case .button: return ["title", "onClick"]
@@ -88,7 +93,7 @@ public indirect enum ModElement: Equatable, Sendable {
         switch self {
         case .text, .meter, .button: return true
         case .row(let children): return children.allSatisfy(\.isInline)
-        case .list, .image, .markdown, .column, .divider: return false
+        case .list, .image, .video, .audio, .markdown, .column, .divider: return false
         }
     }
 
@@ -171,6 +176,11 @@ public indirect enum ModElement: Equatable, Sendable {
             case .image:
                 let maxHeight = try fields.rows("maxHeight")
                 return .image(path: try fields.string("path", limit: 1024), maxHeight: maxHeight, source: .unloaded)
+            case .video:
+                let maxHeight = try fields.rows("maxHeight")
+                return .video(path: try fields.string("path", limit: 1024), maxHeight: maxHeight, source: .unloaded)
+            case .audio:
+                return .audio(path: try fields.string("path", limit: 1024), title: try fields.optionalLine("title"), source: .unloaded)
             case .markdown:
                 return .markdown(ModText.block(try fields.string("text", limit: ModElement.markdownLimit), limit: ModElement.markdownLimit))
             case .row, .column:

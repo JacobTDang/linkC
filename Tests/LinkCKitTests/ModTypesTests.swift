@@ -187,7 +187,7 @@ final class ModTypesTests: XCTestCase {
         XCTAssertEqual(keys(snapshot.json), try fields(of: "LinkCSession"))
         XCTAssertEqual(try union("LinkCSessionState"), ["working", "waiting", "idle", "ended"])
 
-        let post = ModPost(data: .null, image: "/i.png", from: .init(agent: "a", sessionId: "s"), at: "t")
+        let post = ModPost(data: .null, image: "/i.png", video: "/v.mp4", audio: "/a.mp3", from: .init(agent: "a", sessionId: "s"), at: "t")
         XCTAssertEqual(keys(post.json), try fields(of: "LinkCPost"))
         guard case .object(let object) = post.json, case .object(let from)? = object["from"] else { return XCTFail("no from") }
         XCTAssertEqual(Set(from.keys), try fields(of: "LinkCPostSender"))

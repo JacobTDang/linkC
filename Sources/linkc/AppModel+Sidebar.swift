@@ -182,10 +182,10 @@ extension AppModel {
         guard coordinator != nil, shells != nil else { return }
         for project in sidebarState.projectsWithSplits {
             guard let split = sidebarState.split(for: project) else { continue }
-            let pruned = split.pruned(keeping: splittableIDs(in: project))
+            let pruned = split.pruned(keeping: splittableIDs(in: project), modTabsKnown: modTabsKnown)
             let gone = split.members.filter { !pruned.members.contains($0) }
             if !gone.isEmpty {
-                NSLog("[linkC] split for %@ dropped terminals no longer live there: %@", project, gone.joined(separator: ", "))
+                NSLog("[linkC] split for %@ dropped terminals or mod tabs no longer live there: %@", project, gone.joined(separator: ", "))
             }
             if !pruned.isViable {
                 sidebarState.clearSplit(for: project)
