@@ -311,7 +311,7 @@ private struct ScreensMenu: View {
             Button("Skills") { model.open(.skills) }
             Button("MCP servers") { model.open(.mcpServers) }
             Button("Tool servers") { model.open(.toolServers) }
-            Button("Mods") { model.open(.mods) }
+            Button("Mods") { model.openSettings(.mods) }
             Button("Terminals") { model.open(.terminals) }
             Button("Settings") { model.open(.settings) }
             Divider()

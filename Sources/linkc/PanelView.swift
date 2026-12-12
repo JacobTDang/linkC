@@ -231,7 +231,6 @@ private struct ScreenHost: View {
         case .skills: SkillsScreen(model: model)
         case .terminals: TerminalsScreen(model: model)
         case .toolServers: ToolServersScreen(model: model)
-        case .mods: ModsScreen(model: model)
         case .settings: SettingsScreen(model: model)
         case .activity: ActivityScreen(model: model)
         }
@@ -374,10 +373,10 @@ private struct EmptyStateView: View {
                 }
                 .padding(.top, 10)
             } else {
-                Text("Every provider is off. Turn one on in Settings > Providers.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .padding(.top, 18)
+                QuietLink("Every provider is off. Turn one on in Settings > Providers.") {
+                    model.openSettings(.providers)
+                }
+                .padding(.top, 18)
             }
             if let agent = model.defaultAgent, !model.recentFolders.isEmpty {
                 jumpBackIn(agent).padding(.top, 26)

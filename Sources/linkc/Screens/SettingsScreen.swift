@@ -1,9 +1,9 @@
 import SwiftUI
 import LinkCKit
 
-/// linkC's own settings — the app's open threads made real: launch at login (system-truth via
-/// SMAppService, read fresh on every appearance), a preset global shortcut, and panel
-/// behavior. Claude's config is deliberately not here; the other two screens cover it.
+/// linkC's own settings, one page at a time: the switcher at the top picks the page, and Settings opens on the
+/// page chosen last (`AppPreferences.settingsCategory`). Launch at login is the system's (SMAppService), read
+/// fresh each time the screen appears. Claude's config is deliberately not here; the other screens cover it.
 struct SettingsScreen: View {
     let model: AppModel
 
@@ -20,26 +20,95 @@ struct SettingsScreen: View {
     /// the moment it's created.
     @State private var addedWithDecodeError: [String: String] = [:]
 
-    /// Why `models.json` refused the last change to the model tiers or the Code graph setting; nothing when it took it.
-    @ViewBuilder private var modelsSaveRefusalNote: some View {
-        if let modelsSaveRefusal = model.preferences.modelsSaveRefusal {
-            Text(modelsSaveRefusal)
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.contextWarn)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 4)
+    private var category: SettingsCategory { model.preferences.settingsCategory }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingsTabs(selection: Binding(
+                get: { model.preferences.settingsCategory },
+                set: { model.preferences.settingsCategory = $0 }
+            ), trailing: "linkC \(Self.versionLabel)")
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 2) {
+                    page
+                }
+                .frame(maxWidth: category == .models ? SettingsLayout.wideColumn : Theme.contentMaxWidth,
+                       alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+
+            if let errorText {
+                ErrorBar(message: errorText)
+            }
+        }
+        .onAppear {
+            launchAtLogin = LoginItem.isEnabled
+            graphifyPath = Graphify.resolve()
+            graphifyChecked = true
+            if let refresher = model.coordinator?.modelListRefresher {
+                Task { await refresher.refreshNow() }
+            }
         }
     }
 
-    /// What is wrong with the Code graph value in `models.json`, from the moment the settings loaded.
-    @ViewBuilder private var codeGraphProblemNote: some View {
-        if let problem = model.preferences.codeGraphProblem {
-            Text(problem)
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.contextWarn)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 4)
+    @ViewBuilder private var page: some View {
+        switch category {
+        case .general: generalPage
+        case .providers: providersPage
+        case .models: modelsPage
+        case .mods: ModsPage(model: model)
+        case .apps: appsPage
+        case .discord: discordPage
         }
+    }
+
+    // MARK: - General
+
+    @ViewBuilder private var generalPage: some View {
+        SettingRow(title: "launch at login") {
+            Toggle("", isOn: Binding(
+                get: { launchAtLogin },
+                set: { setLaunchAtLogin($0) }
+            ))
+            .settingsSwitch()
+            .disabled(loginItemBusy)
+        }
+        SettingRow(title: "toggle panel shortcut") {
+            Picker("", selection: Binding(
+                get: { model.preferences.hotKeyPreset },
+                set: { model.preferences.hotKeyPreset = $0 }
+            )) {
+                ForEach(AppPreferences.HotKeyPreset.allCases) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+            .settingsMenu()
+        }
+        .help("A global shortcut that opens and closes the panel from anywhere.")
+        themeRow
+        SettingRow(title: "shared browser",
+                   detail: "One headless Chrome per repository, shared by its agent sessions.") {
+            Toggle("", isOn: Binding(
+                get: { model.preferences.sharedBrowserEnabled },
+                set: { model.preferences.sharedBrowserEnabled = $0 }
+            ))
+            .settingsSwitch()
+        }
+        SettingRow(title: "code graph (Graphify)",
+                   detail: graphifyChecked ? Graphify.settingsDetail(foundAt: graphifyPath) : "") {
+            Toggle("", isOn: Binding(
+                get: { model.preferences.agentModels.codeGraphEnabled },
+                set: { model.preferences.agentModels.setCodeGraphEnabled($0) }
+            ))
+            .settingsSwitch()
+        }
+        if let problem = model.preferences.codeGraphProblem {
+            SettingsNote(problem, tone: Theme.contextWarn)
+        }
+        modelsSaveRefusalNote
     }
 
     /// The theme in use, against what the mods define now.
@@ -47,13 +116,13 @@ struct SettingsScreen: View {
         ThemeChoice.resolve(selected: model.preferences.selectedTheme, themes: model.modHost?.themes ?? [])
     }
 
-    /// THEME: linkC's own, and each theme a mod defines. A saved theme that no mod defines now stays in the menu,
+    /// linkC's own theme, and each theme a mod defines. A saved theme that no mod defines now stays in the menu,
     /// so choosing linkC again is a change the menu can make.
-    @ViewBuilder private var themeSection: some View {
+    @ViewBuilder private var themeRow: some View {
         let themes = model.modHost?.themes ?? []
         let choice = themeChoice
-        SectionHeader(title: "THEME").padding(.top, 6)
-        SettingRow(title: "Theme", detail: "The colors and status glyphs linkC draws with.") {
+        SettingRow(title: "theme",
+                   detail: themes.isEmpty ? "Mods with the \"theme\" permission can add themes." : "") {
             Picker("", selection: Binding(
                 get: { model.preferences.selectedTheme },
                 set: { model.preferences.selectedTheme = $0 }
@@ -66,316 +135,132 @@ struct SettingsScreen: View {
                     Text("\(id) (not loaded)").tag(String?.some(id))
                 }
             }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .fixedSize()
+            .settingsMenu()
         }
         if case .unavailable(let id) = choice {
-            Text("Theme \"\(id)\" is not loaded (its mod is off or failed); showing linkC.")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.contextWarn)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 4)
+            SettingsNote("Theme \"\(id)\" is not loaded (its mod is off or failed); showing linkC.",
+                         tone: Theme.contextWarn)
         }
-        if themes.isEmpty {
-            Text("Mods with the \"theme\" permission can add themes.")
-                .font(.system(size: 11))
+    }
+
+    /// Why `models.json` refused the last change to the model tiers or the Code graph setting; nothing when it took it.
+    @ViewBuilder private var modelsSaveRefusalNote: some View {
+        if let modelsSaveRefusal = model.preferences.modelsSaveRefusal {
+            SettingsNote(modelsSaveRefusal, tone: Theme.contextWarn)
+        }
+    }
+
+    // MARK: - Providers
+
+    @ViewBuilder private var providersPage: some View {
+        let refresher = model.coordinator?.modelListRefresher
+        SettingsNote("Off: never routed, delegated or handed work, and left out of every menu. "
+                     + "Open sessions keep running.")
+        ForEach(AgentKind.peers, id: \.self) { agent in
+            SettingRow(title: agent.displayName) {
+                Toggle(agent.displayName, isOn: Binding(
+                    get: { model.preferences.agentModels.isEnabled(agent) },
+                    set: { isOn in
+                        model.preferences.agentModels.setEnabled(isOn, for: agent)
+                        model.agentSwitched(agent)
+                        // Its CLI was not listed while it was off.
+                        if isOn { Task { await refresher?.refreshNow() } }
+                    }
+                ))
+                .settingsSwitch()
+            }
+        }
+    }
+
+    // MARK: - Models
+
+    @ViewBuilder private var modelsPage: some View {
+        let refresher = model.coordinator?.modelListRefresher
+        let lists = refresher?.lists ?? [:]
+        let tiered: [AgentKind] = [.claude, .codex, .agy, .grok, .opencode, .kilo, .crush, .dsh]
+        let agents = tiered.filter(model.preferences.agentModels.isEnabled)
+        HStack(spacing: 8) {
+            Text("Each tier's model and effort. Pick Other… to type an id.")
+                .font(Theme.mono(Theme.smallSize))
                 .foregroundStyle(Theme.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 4)
-        }
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ScreenHeader(title: "Settings") { EmptyView() }
-
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 6) {
-                    SectionHeader(title: "GENERAL").padding(.top, 4)
-                    SettingRow(
-                        title: "Launch at login",
-                        detail: "Start linkC when you log in to your Mac."
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { launchAtLogin },
-                            set: { setLaunchAtLogin($0) }
-                        ))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .labelsHidden()
-                        .disabled(loginItemBusy)
-                    }
-
-                    SettingRow(
-                        title: "Shared browser",
-                        detail: "Share one headless Chrome between the agent sessions of each repository."
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { model.preferences.sharedBrowserEnabled },
-                            set: { model.preferences.sharedBrowserEnabled = $0 }
-                        ))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .labelsHidden()
-                    }
-
-                    SettingRow(
-                        title: "Code graph (Graphify)",
-                        detail: graphifyChecked ? Graphify.settingsDetail(foundAt: graphifyPath) : ""
-                    ) {
-                        Toggle("", isOn: Binding(
-                            get: { model.preferences.agentModels.codeGraphEnabled },
-                            set: { model.preferences.agentModels.setCodeGraphEnabled($0) }
-                        ))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .labelsHidden()
-                    }
-                    codeGraphProblemNote
-                    modelsSaveRefusalNote
-
-                    SectionHeader(title: "SHORTCUT").padding(.top, 6)
-                    SettingRow(
-                        title: "Toggle panel",
-                        detail: "A global shortcut that opens and closes the panel from anywhere."
-                    ) {
-                        Picker("", selection: Binding(
-                            get: { model.preferences.hotKeyPreset },
-                            set: { model.preferences.hotKeyPreset = $0 }
-                        )) {
-                            ForEach(AppPreferences.HotKeyPreset.allCases) { preset in
-                                Text(preset.label).tag(preset)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .labelsHidden()
-                        .fixedSize()
-                    }
-
-                    let refresher = model.coordinator?.modelListRefresher
-                    SectionHeader(title: "PROVIDERS").padding(.top, 6)
-                    Text("linkC never routes, delegates or hands off work to a provider that is off, and leaves it out of every menu. Sessions already open keep running.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 4)
-                    ForEach(AgentKind.peers, id: \.self) { agent in
-                        SettingRow(title: agent.displayName, detail: "") {
-                            Toggle(agent.displayName, isOn: Binding(
-                                get: { model.preferences.agentModels.isEnabled(agent) },
-                                set: { isOn in
-                                    model.preferences.agentModels.setEnabled(isOn, for: agent)
-                                    model.agentSwitched(agent)
-                                    // Its CLI was not listed while it was off.
-                                    if isOn { Task { await refresher?.refreshNow() } }
-                                }
-                            ))
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                            .labelsHidden()
-                        }
-                    }
-
-                    HStack {
-                        SectionHeader(title: "MODELS")
-                        if refresher?.isRefreshing == true {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Button("Refresh") {
-                                Task { await refresher?.refreshNow() }
-                            }
-                            .buttonStyle(.borderless)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.accent)
-                        }
-                    }
-                    .padding(.top, 6)
-                    // The refresher is observable: this view redraws when a refresh ends, and never reads
-                    // the cache file itself.
-                    if refresher?.isRefreshing == true {
-                        Text("Refreshing the model lists…")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.textTertiary)
-                            .padding(.horizontal, 4)
-                    }
-                    if let cacheProblem = refresher?.cacheProblem {
-                        Text(cacheProblem)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.statusError)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 4)
-                    }
-                    let tiered: [AgentKind] = [.claude, .codex, .agy, .grok, .opencode, .kilo, .crush, .dsh]
-                    ForEach(tiered.filter(model.preferences.agentModels.isEnabled), id: \.self) { agent in
-                        let lists = refresher?.lists ?? [:]
-                        let choices = TierModelChoices.make(
-                            agent: agent, lists: lists, settings: model.preferences.agentModels,
-                            current: model.preferences.agentModels.model(for: agent, tier: .standard) ?? "")
-                        VStack(alignment: .leading, spacing: 4) {
-                            SettingRow(
-                                title: agent.displayName,
-                                detail: "Which model and effort each tier launches. Pick a model, or Other… to type an id."
-                            ) {
-                                HStack(spacing: 6) {
-                                    ForEach(ModelTier.resolutionOrder, id: \.self) { tier in
-                                        HStack(spacing: 4) {
-                                            TierModelField(
-                                                preferences: model.preferences, agent: agent, tier: tier,
-                                                lists: lists)
-                                            TierEffortField(
-                                                preferences: model.preferences, agent: agent, tier: tier,
-                                                lists: lists)
-                                        }
-                                    }
-                                    Picker("", selection: Binding(
-                                        get: { model.preferences.agentModels.defaultTier(for: agent) },
-                                        set: { newValue in
-                                            var edited = model.preferences.agentModels
-                                            edited.setDefaultTier(newValue, for: agent)
-                                            model.preferences.agentModels = edited
-                                        }
-                                    )) {
-                                        ForEach(ModelTier.resolutionOrder, id: \.self) { tier in
-                                            Text(tier.label).tag(tier)
-                                        }
-                                    }
-                                    .pickerStyle(.menu)
-                                    .labelsHidden()
-                                    .fixedSize()
-                                }
-                            }
-                            if choices.listAgeText != nil || choices.listError != nil {
-                                HStack(spacing: 6) {
-                                    if let age = choices.listAgeText {
-                                        Text("Listed \(age)")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(Theme.textTertiary)
-                                    }
-                                    if let error = choices.listError {
-                                        Text(error)
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(Theme.statusError)
-                                            .lineLimit(2)
-                                    }
-                                }
-                                .padding(.horizontal, 4)
-                            }
-                        }
-                    }
-                    modelsSaveRefusalNote
-
-                    SectionHeader(title: "APPS").padding(.top, 6)
-                    Text(
-                        "Apps listed here can open in every project, from the + menu. "
-                            + "A project can also ship its own `.linkc/app.json`."
-                    )
-                    .font(.system(size: 11))
+            Spacer(minLength: 8)
+            // The refresher is observable: this view redraws when a refresh ends, and never reads the cache file itself.
+            if refresher?.isRefreshing == true {
+                Text("refreshing the model lists…")
+                    .font(Theme.mono(Theme.smallSize))
                     .foregroundStyle(Theme.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
-                    ForEach(model.preferences.linkCApps) { setting in
-                        AppSettingRow(
-                            preferences: model.preferences,
-                            folder: setting.folder,
-                            manifest: setting.manifest,
-                            initialError: addedWithDecodeError[setting.folder],
-                            onCommitted: { addedWithDecodeError[setting.folder] = nil },
-                            onRemove: {
-                                model.preferences.linkCApps.removeAll { $0.folder == setting.folder }
-                                addedWithDecodeError[setting.folder] = nil
-                            }
-                        )
-                    }
-                    HStack {
-                        QuietLink("Add app…") { addApp() }
-                        Spacer()
-                    }
-                    .padding(.horizontal, 4)
-                    .padding(.top, 2)
-
-                    SectionHeader(title: "DISCORD").padding(.top, 6)
-                    Text(
-                        "linkC posts its events to Discord: an agent finishing or needing you, tasks, closed "
-                            + "workers and rate limits. A project with its own webhook posts "
-                            + "there, its subfolders and worktrees too; everything else goes to the default. "
-                            + "Webhook URLs stay in your Keychain. "
-                            + "Name each webhook \u{201C}linkC\u{201D} in Discord: its posts show that name."
-                    )
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
-                    if let discord = model.discord {
-                        DiscordWebhookRow(discord: discord, account: DiscordWebhooks.defaultAccount, title: "Default")
-                        ForEach(discord.webhooks.projects, id: \.self) { folder in
-                            DiscordWebhookRow(discord: discord, account: folder,
-                                              title: (folder as NSString).lastPathComponent)
-                        }
-                        if let folder = addingDiscordProject, !discord.webhooks.projects.contains(folder) {
-                            DiscordWebhookRow(discord: discord, account: folder,
-                                              title: (folder as NSString).lastPathComponent,
-                                              opensEditing: true, onDone: { addingDiscordProject = nil })
-                                .id(folder)
-                        }
-                        HStack {
-                            QuietLink("Add project…") { addDiscordProject() }
-                            Spacer()
-                        }
-                        .padding(.horizontal, 4)
-                        .padding(.top, 2)
-                    }
-
-                    themeSection
-
-                    SectionHeader(title: "MODS").padding(.top, 6)
-                    Text(
-                        "A mod is a small TypeScript program that adds to linkC: commands, and reactions to "
-                            + "your sessions. User mods live in linkC's mods folder; a project can ship its own "
-                            + "in `.linkc/mods`, which run only once you trust them."
-                    )
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
-                    HStack {
-                        QuietLink("Manage mods…") { model.open(.mods) }
-                        Spacer()
-                    }
-                    .padding(.horizontal, 4)
-                    .padding(.top, 2)
+            } else {
+                TUITextButton(label: "refresh", tone: Theme.accent, help: "List each agent's models again") {
+                    Task { await refresher?.refreshNow() }
                 }
-                .readingColumn()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
             }
-
-            if let errorText {
-                ErrorBar(message: errorText)
-            }
-
-            // What am I running? Version from the release tag, build from the git commit —
-            // stamped by build-app.sh, so a stale install is identifiable at a glance.
-            HStack {
-                Text("linkC \(Self.versionLabel)")
-                    .font(.system(size: 10))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.textTertiary)
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
         }
-        .onAppear {
-            launchAtLogin = LoginItem.isEnabled
-            graphifyPath = Graphify.resolve()
-            graphifyChecked = true
-            if let refresher = model.coordinator?.modelListRefresher {
-                Task { await refresher.refreshNow() }
+        .padding(.horizontal, SettingsLayout.inset)
+        .padding(.bottom, 4)
+        if let cacheProblem = refresher?.cacheProblem {
+            SettingsNote(cacheProblem, tone: Theme.statusError)
+        }
+        // The column titles only over the one-line rows. (EmptyView would be no candidate at all.)
+        ViewThatFits(in: .horizontal) {
+            ModelTableHeader()
+            Color.clear.frame(width: 0, height: 0)
+        }
+        ForEach(agents, id: \.self) { agent in
+            AgentModelRow(preferences: model.preferences, agent: agent, lists: lists)
+        }
+        modelsSaveRefusalNote
+    }
+
+    // MARK: - Apps
+
+    @ViewBuilder private var appsPage: some View {
+        SettingsNote("These open in every project, from the + menu. A project can also ship its own `.linkc/app.json`.")
+        ForEach(model.preferences.linkCApps) { setting in
+            AppSettingRow(
+                preferences: model.preferences,
+                folder: setting.folder,
+                manifest: setting.manifest,
+                initialError: addedWithDecodeError[setting.folder],
+                onCommitted: { addedWithDecodeError[setting.folder] = nil },
+                onRemove: {
+                    model.preferences.linkCApps.removeAll { $0.folder == setting.folder }
+                    addedWithDecodeError[setting.folder] = nil
+                }
+            )
+        }
+        SettingsActions {
+            TUITextButton(label: "+ add app…", help: "Choose an app's folder") { addApp() }
+        }
+    }
+
+    // MARK: - Discord
+
+    @ViewBuilder private var discordPage: some View {
+        SettingsNote(
+            "Posts agents finishing or needing you, tasks, closed workers and rate limits. A project's own webhook "
+                + "also takes its subfolders and worktrees; the rest go to the default. URLs stay in your Keychain. "
+                + "Name each webhook \u{201C}linkC\u{201D} in Discord: posts show that name.")
+        if let discord = model.discord {
+            DiscordWebhookRow(discord: discord, account: DiscordWebhooks.defaultAccount, title: "default")
+            ForEach(discord.webhooks.projects, id: \.self) { folder in
+                DiscordWebhookRow(discord: discord, account: folder,
+                                  title: (folder as NSString).lastPathComponent)
+            }
+            if let folder = addingDiscordProject, !discord.webhooks.projects.contains(folder) {
+                DiscordWebhookRow(discord: discord, account: folder,
+                                  title: (folder as NSString).lastPathComponent,
+                                  opensEditing: true, onDone: { addingDiscordProject = nil })
+                    .id(folder)
+            }
+            SettingsActions {
+                TUITextButton(label: "+ add project…", help: "Give a project a webhook of its own") {
+                    addDiscordProject()
+                }
             }
         }
     }
+
+    // MARK: - Actions
 
     private static var versionLabel: String {
         let info = Bundle.main.infoDictionary
@@ -449,6 +334,223 @@ struct SettingsScreen: View {
     }
 }
 
+// MARK: - Layout pieces
+
+enum SettingsLayout {
+    /// Every row's text starts this far in from the page's edge.
+    static let inset: CGFloat = 6
+    /// The Models page is a table, wider than the reading column.
+    static let wideColumn: CGFloat = 900
+    static let agentColumn: CGFloat = 136
+    static let tierColumn: CGFloat = 200
+}
+
+/// The page switcher: one word per page, the chosen one raised with the UI accent under it, as the tab
+/// row draws its tabs. `trailing` sits dim at the right end.
+struct SettingsTabs: View {
+    @Binding var selection: SettingsCategory
+    let trailing: String
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(SettingsCategory.allCases) { category in
+                SettingsTab(label: category.label, isSelected: category == selection) { selection = category }
+            }
+            Spacer(minLength: 12)
+            Text(trailing)
+                .font(Theme.mono(Theme.smallSize))
+                .monospacedDigit()
+                .foregroundStyle(Theme.textTertiary)
+                .lineLimit(1)
+                .padding(.trailing, 12)
+        }
+        .padding(.leading, 6)
+        .frame(height: 30)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+    }
+}
+
+private struct SettingsTab: View {
+    let label: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(Theme.mono())
+                .foregroundStyle(isSelected ? Theme.textPrimary : (hovering ? Theme.textPrimary : Theme.textSecondary))
+                .padding(.horizontal, 10)
+                .frame(height: 29)
+                .background(isSelected ? Theme.raised : (hovering ? Theme.raisedHover : Color.clear))
+                .overlay(alignment: .bottom) {
+                    if isSelected { Rectangle().fill(Theme.ui).frame(height: 2) }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+}
+
+/// A dim line of explanation, or in `tone` a warning or error that belongs to the page.
+struct SettingsNote: View {
+    let text: String
+    let tone: Color
+
+    init(_ text: String, tone: Color = Theme.textTertiary) {
+        self.text = text
+        self.tone = tone
+    }
+
+    var body: some View {
+        Text(text)
+            .font(Theme.mono(Theme.smallSize))
+            .foregroundStyle(tone)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, SettingsLayout.inset)
+            .padding(.vertical, 4)
+    }
+}
+
+/// A page's own actions, in a row under its list.
+struct SettingsActions<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(spacing: 8) {
+            content()
+            Spacer()
+        }
+        .padding(.horizontal, SettingsLayout.inset - 3)
+        .padding(.top, 4)
+    }
+}
+
+extension View {
+    /// A Settings on/off switch.
+    func settingsSwitch() -> some View {
+        toggleStyle(.switch).controlSize(.mini).labelsHidden()
+    }
+
+    /// A Settings pop-up menu, as wide as its choice.
+    func settingsMenu() -> some View {
+        pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
+    }
+}
+
+/// The Models table's column titles, over `AgentModelRow`'s wide layout.
+private struct ModelTableHeader: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("").frame(width: SettingsLayout.agentColumn, alignment: .leading)
+            ForEach(ModelTier.resolutionOrder, id: \.self) { tier in
+                Text(tier.label.lowercased()).frame(width: SettingsLayout.tierColumn, alignment: .leading)
+            }
+            Text("default")
+            Spacer(minLength: 0)
+        }
+        .font(Theme.mono(Theme.smallSize))
+        .foregroundStyle(Theme.textTertiary)
+        .padding(.horizontal, SettingsLayout.inset)
+        .padding(.bottom, 2)
+    }
+}
+
+/// One agent on the Models page: its model and effort for each tier, and the tier a session opened without one
+/// gets. One line when the page is wide enough, else the agent over one line per tier. When its list was
+/// fetched is in the name's tooltip; a failed listing shows under the row.
+private struct AgentModelRow: View {
+    let preferences: AppPreferences
+    let agent: AgentKind
+    let lists: [AgentKind: AgentModelList]
+
+    var body: some View {
+        let choices = TierModelChoices.make(
+            agent: agent, lists: lists, settings: preferences.agentModels,
+            current: preferences.agentModels.model(for: agent, tier: .standard) ?? "")
+        VStack(alignment: .leading, spacing: 2) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 8) {
+                    name(choices).frame(width: SettingsLayout.agentColumn, alignment: .leading)
+                    ForEach(ModelTier.resolutionOrder, id: \.self) { tier in
+                        tierFields(tier).frame(width: SettingsLayout.tierColumn, alignment: .leading)
+                    }
+                    defaultTierPicker
+                    Spacer(minLength: 0)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        name(choices)
+                        Spacer(minLength: 8)
+                        Text("default").font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textTertiary)
+                        defaultTierPicker
+                    }
+                    ForEach(ModelTier.resolutionOrder, id: \.self) { tier in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(tier.label.lowercased())
+                                .font(Theme.mono(Theme.smallSize))
+                                .foregroundStyle(Theme.textTertiary)
+                                .frame(width: 64, alignment: .leading)
+                            tierFields(tier)
+                        }
+                        .padding(.leading, 12)
+                    }
+                }
+            }
+            if let error = choices.listError {
+                Text(error)
+                    .font(Theme.mono(10))
+                    .foregroundStyle(Theme.statusError)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, SettingsLayout.inset)
+        .padding(.vertical, 3)
+    }
+
+    private func name(_ choices: TierModelChoices) -> some View {
+        Text(agent.displayName)
+            .font(Theme.mono())
+            .foregroundStyle(Theme.textSecondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.top, 2)
+            .help(choices.listAgeText.map { "Listed \($0)" } ?? agent.displayName)
+    }
+
+    private func tierFields(_ tier: ModelTier) -> some View {
+        HStack(alignment: .top, spacing: 4) {
+            TierModelField(preferences: preferences, agent: agent, tier: tier, lists: lists)
+            TierEffortField(preferences: preferences, agent: agent, tier: tier, lists: lists)
+        }
+    }
+
+    private var defaultTierPicker: some View {
+        Picker("", selection: Binding(
+            get: { preferences.agentModels.defaultTier(for: agent) },
+            set: { newValue in
+                var edited = preferences.agentModels
+                edited.setDefaultTier(newValue, for: agent)
+                preferences.agentModels = edited
+            }
+        )) {
+            ForEach(ModelTier.resolutionOrder, id: \.self) { tier in
+                Text(tier.label).tag(tier)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .controlSize(.mini)
+        .fixedSize()
+        .help("The tier a session opened without one gets")
+    }
+}
+
 /// One Discord webhook in Settings: its name, its webhook's id (never the URL) and status, and
 /// set / test / remove. The URL is typed into a secure field and cleared once stored.
 private struct DiscordWebhookRow: View {
@@ -481,21 +583,22 @@ private struct DiscordWebhookRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.textSecondary)
-                    Text(detail)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 12)
-                if isSet { QuietLink("test") { run { try discord.sendTest(to: account) } } }
-                QuietLink(isSet ? "change" : "set") { editing.toggle() }
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(Theme.mono())
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                Text(detail)
+                    .font(Theme.mono(Theme.smallSize))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(detail)
+                Spacer(minLength: 8)
+                if isSet { TUITextButton(label: "test", help: "Post a test message") { run { try discord.sendTest(to: account) } } }
+                TUITextButton(label: isSet ? "change" : "set", help: "Paste a webhook URL") { editing.toggle() }
                 if state != .notSet || account != DiscordWebhooks.defaultAccount {
-                    QuietLink("remove") {
+                    TUITextButton(label: "remove", help: "Forget this webhook") {
                         run {
                             try discord.remove(account)
                             onDone()
@@ -509,18 +612,18 @@ private struct DiscordWebhookRow: View {
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.mini)
                         .onSubmit { save() }
-                    QuietLink("save") { save() }
+                    TUITextButton(label: "save", help: "Store the webhook in the Keychain") { save() }
                 }
             }
             if let error {
                 Text(error)
-                    .font(.system(size: 11))
+                    .font(Theme.mono(Theme.smallSize))
                     .foregroundStyle(Theme.contextWarn)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, SettingsLayout.inset)
+        .padding(.vertical, 3)
         .onAppear { if opensEditing { editing = true } }
     }
 
@@ -543,33 +646,34 @@ private struct DiscordWebhookRow: View {
     }
 }
 
-/// One settings row: title + explanatory detail on the left, the control on the right.
+/// One settings row: the title, a dim detail under it when there is one, and the control on the right.
 private struct SettingRow<Control: View>: View {
     let title: String
-    let detail: String
+    var detail = ""
     @ViewBuilder let control: () -> Control
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Theme.mono())
                     .foregroundStyle(Theme.textSecondary)
                 if !detail.isEmpty {
                     Text(detail)
-                        .font(.system(size: 11))
+                        .font(Theme.mono(Theme.smallSize))
                         .foregroundStyle(Theme.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 12)
             control()
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, SettingsLayout.inset)
+        .padding(.vertical, 4)
     }
 }
 
-/// Effort picker beside a tier's model, offering only the levels that model takes, or a short note
+/// Effort picker beside a tier's model, offering only the levels that model takes, or a dash
 /// when there are none: the agent's CLI has no effort knob linkC can set (Cursor/Grok bake it into
 /// model ids; OpenCode/Kilo's TUI has no flag), or, for agy, the model lists no level.
 private struct TierEffortField: View {
@@ -592,12 +696,15 @@ private struct TierEffortField: View {
     var body: some View {
         switch AgentEffortSupport.forModel(tierModel, agent: agent, listed: listed) {
         case .unsupported(let reason):
-            Text(AgentEffortSupport.forAgent(agent).isSupported ? "none for this model" : "not supported by \(agent.displayName)")
-                .font(.system(size: 9))
+            // A dash, not the same words in every tier's cell: why is in its tooltip.
+            let summary = AgentEffortSupport.forAgent(agent).isSupported
+                ? "No effort for this model" : "No effort setting in \(agent.displayName)"
+            Text("—")
+                .font(Theme.mono(Theme.smallSize))
                 .foregroundStyle(Theme.textTertiary)
-                .frame(width: 100, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .help(reason)
+                .frame(width: 72, alignment: .leading)
+                .padding(.top, 3)
+                .help("\(summary). \(reason)")
         case .levels(let levels):
             Picker(tier.label + " effort", selection: Binding(
                 get: { shownLevel },
@@ -762,13 +869,13 @@ private struct AppSettingRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text((folder as NSString).abbreviatingWithTildeInPath)
-                    .font(.system(size: 11))
+                    .font(Theme.mono(Theme.smallSize))
                     .foregroundStyle(Theme.textTertiary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                 Spacer(minLength: 8)
-                QuietLink("Remove", size: 11, action: onRemove)
+                TUITextButton(label: "remove", help: "Stop offering this app", action: onRemove)
             }
             HStack(spacing: 6) {
                 CommitField(placeholder: "Name", text: $nameText, width: 90, onCommit: commit)
@@ -778,13 +885,13 @@ private struct AppSettingRow: View {
             }
             if let errorText {
                 Text(errorText)
-                    .font(.system(size: 10))
+                    .font(Theme.mono(10))
                     .foregroundStyle(Theme.statusError)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, SettingsLayout.inset)
+        .padding(.vertical, 4)
     }
 
     private func commit() {

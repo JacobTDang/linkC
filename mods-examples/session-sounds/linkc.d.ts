@@ -398,7 +398,7 @@ interface LinkC {
   }
 
   theme: {
-    /** Needs `theme`, and a user mod: a repo mod that declares `theme` does not load. At most 16 per mod. Listed in Settings > Theme. Not allowed inside a render. */
+    /** Needs `theme`, and a user mod: a repo mod that declares `theme` does not load. At most 16 per mod. Listed in Settings > General, under Theme. Not allowed inside a render. */
     define(spec: LinkCThemeSpec): void
   }
 }

@@ -324,7 +324,7 @@ An agent sends data to a mod that declares `data` with the `linkc_mod_post` tool
 
 ## Themes
 
-`$.theme.define(spec)` needs `theme` and is for user mods only. A defined theme is listed in **Settings > Theme**.
+`$.theme.define(spec)` needs `theme` and is for user mods only. A defined theme is listed in **Settings > General**, under Theme.
 
 ```ts
 $.theme.define({
@@ -347,7 +347,7 @@ Rules, each refused with an error at the call (`$.theme.define: palette.focus mu
 
 One theme is active at a time; the choice is saved. The whole panel, torn-off windows and terminal backgrounds recolor live, also when the theme's mod reloads. Board, note and agent colors keep linkC's own. Window chrome follows the background: dark when white text reads better on it, light otherwise. Terminal text colors are not themed, so a light background suits terminals poorly.
 
-When the chosen theme's mod is off or failed, Settings > Theme says so and linkC draws its own palette until the theme is back.
+When the chosen theme's mod is off or failed, Settings > General says so under Theme and linkC draws its own palette until the theme is back.
 
 ## Hot reload
 

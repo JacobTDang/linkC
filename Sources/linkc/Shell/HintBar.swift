@@ -25,6 +25,18 @@ struct HintBarView: View {
     let inspectorShown: Bool
     let onToggleInspector: () -> Void
     let onDismissError: () -> Void
+    /// Opens the Settings page an error or toast names ("… in Settings > Mods").
+    let onOpenSettings: (SettingsCategory) -> Void
+
+    /// `open` beside a message that names a Settings page.
+    @ViewBuilder private func settingsLink(in text: String) -> some View {
+        if let category = SettingsCategory(referenceIn: text) {
+            TUITextButton(label: "open", tone: Theme.ui, help: "Open Settings > \(category.label.capitalized)") {
+                onOpenSettings(category)
+            }
+            .fixedSize()
+        }
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -41,6 +53,7 @@ struct HintBarView: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                     .layoutPriority(2)
+                settingsLink(in: error)
                 TUITextButton(label: "×", help: "Dismiss", action: onDismissError).fixedSize()
                 Spacer(minLength: 8)
             } else if dictation == nil, let toast {
@@ -50,6 +63,7 @@ struct HintBarView: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                     .layoutPriority(2)
+                settingsLink(in: toast.text)
                 Spacer(minLength: 8)
             } else if dictation == nil {
                 GeometryReader { geometry in
@@ -138,6 +152,7 @@ struct HintBarHost: View {
             onModClick: { model.modHost?.perform($0, in: $1) },
             inspectorShown: columns.inspector != .hidden,
             onToggleInspector: { model.toggleInspector(columns) },
-            onDismissError: { model.dismissError() })
+            onDismissError: { model.dismissError() },
+            onOpenSettings: { model.openSettings($0) })
     }
 }

@@ -61,6 +61,7 @@ public final class AppPreferences {
         static let discordProjectsUnreadable = "discordWebhookProjects.unreadable"
         static let showsInspector = "showsInspector"
         static let selectedTheme = "selectedTheme"
+        static let settingsCategory = "settingsCategory"
     }
 
     public var hotKeyPreset: HotKeyPreset {
@@ -98,7 +99,7 @@ public final class AppPreferences {
     /// it under the row. Nil once a save has written the setting over it.
     public private(set) var codeGraphProblem: String?
 
-    /// Apps registered in Settings > APPS, available in every project. JSON in UserDefaults: only
+    /// Apps registered in Settings > Apps, available in every project. JSON in UserDefaults: only
     /// the app reads them.
     public var linkCApps: [LinkCAppSetting] {
         didSet {
@@ -132,6 +133,11 @@ public final class AppPreferences {
                 defaults.removeObject(forKey: Keys.selectedTheme)
             }
         }
+    }
+
+    /// The Settings page shown last; Settings opens on it again.
+    public var settingsCategory: SettingsCategory {
+        didSet { defaults.set(settingsCategory.rawValue, forKey: Keys.settingsCategory) }
     }
 
     private let defaults: UserDefaults
@@ -169,6 +175,8 @@ public final class AppPreferences {
         self.discordProjects = storedProjects as? [String] ?? []
         self.showsInspector = defaults.object(forKey: Keys.showsInspector) as? Bool ?? true
         self.selectedTheme = defaults.string(forKey: Keys.selectedTheme)
+        self.settingsCategory = defaults.string(forKey: Keys.settingsCategory)
+            .flatMap(SettingsCategory.init(rawValue:)) ?? .general
         self.linkCApps = apps
     }
 }

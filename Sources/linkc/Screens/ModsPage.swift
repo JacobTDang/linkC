@@ -2,59 +2,41 @@ import AppKit
 import LinkCKit
 import SwiftUI
 
-/// Every linkC mod found, with its state, last error and permissions, a toggle for each, and a "trust"
-/// button for a repo mod that was declined. What each word says is `ModStatus`'s; this lays them out.
-struct ModsScreen: View {
+/// Settings > Mods: every linkC mod found, with its state, last error and permissions, a switch for each, and a
+/// "trust" button for a repo mod that was declined. What each word says is `ModStatus`'s; this lays them out.
+struct ModsPage: View {
     let model: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let host = model.modHost {
-                content(host)
+        if let host = model.modHost {
+            content(host)
+        } else {
+            if let modsError = model.modsError {
+                SettingsNote("× " + modsError, tone: Theme.error)
             } else {
-                EmptyHint(
-                    title: "Mods are off",
-                    message: model.modsError ?? "linkC has not started its mods yet.")
+                SettingsNote("linkC has not started its mods yet.")
             }
         }
     }
 
     @ViewBuilder private func content(_ host: ModHost) -> some View {
-        ScreenHeader(title: "Mods") {
-            ChromeButton(systemName: "arrow.clockwise", help: "Look at every mod folder again") {
-                Task { await host.rescan() }
-            }
-        }
-
         if let problem = host.trustProblem {
             TrustProblemBar(problem: problem, host: host)
         }
-
         if host.mods.isEmpty {
-            EmptyHint(
-                title: "No mods",
-                message: "A mod is a folder with a mod.json and an index.ts, in linkC's mods folder or in a "
-                    + "project's .linkc/mods.",
-                actionLabel: "Reveal mods folder", action: revealMods)
-        } else {
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 6) {
-                    ForEach(groups(host.mods), id: \.title) { group in
-                        SectionHeader(title: group.title).padding(.top, 6)
-                        ForEach(group.mods) { status in
-                            ModRow(status: status, host: host)
-                        }
-                    }
-                    HStack {
-                        QuietLink("Reveal mods folder in Finder", action: revealMods)
-                        Spacer()
-                    }
-                    .padding(.top, 8)
-                    .padding(.horizontal, 4)
-                }
-                .readingColumn()
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+            SettingsNote("No mods. A mod is a folder with a mod.json and an index.ts, in linkC's mods folder or in a "
+                         + "project's .linkc/mods.")
+        }
+        ForEach(groups(host.mods), id: \.title) { group in
+            TUISectionHeader(title: group.title, qualifier: "\(group.mods.count)")
+            ForEach(group.mods) { status in
+                ModRow(status: status, host: host)
+            }
+        }
+        SettingsActions {
+            TUITextButton(label: "reveal folder", help: "Show linkC's mods folder in Finder", action: revealMods)
+            TUITextButton(label: "rescan", help: "Look at every mod folder again") {
+                Task { await host.rescan() }
             }
         }
     }
@@ -63,7 +45,7 @@ struct ModsScreen: View {
     private func groups(_ mods: [ModStatus]) -> [(title: String, mods: [ModStatus])] {
         var groups: [(title: String, mods: [ModStatus])] = []
         for status in mods {
-            let title = status.scope.project.map { ($0 as NSString).abbreviatingWithTildeInPath.uppercased() } ?? "USER"
+            let title = status.scope.project.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "user"
             if let index = groups.firstIndex(where: { $0.title == title }) {
                 groups[index].mods.append(status)
             } else {
@@ -94,7 +76,8 @@ private struct TrustProblemBar: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                QuietLink("Set the old answers aside and start fresh") {
+                TUITextButton(label: "set the old answers aside and start fresh",
+                              help: "The old answers are kept under a new name, not deleted") {
                     Task {
                         do { try await host.resetTrustData() } catch { resetFailure = error.localizedDescription }
                     }
@@ -107,8 +90,8 @@ private struct TrustProblemBar: View {
                     .foregroundStyle(Theme.error)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .padding(.horizontal, SettingsLayout.inset)
+        .padding(.vertical, 4)
     }
 }
 
@@ -129,58 +112,46 @@ private struct ModRow: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 8) {
                 Text(status.name)
-                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                     .layoutPriority(1)
                 if let version = status.version {
                     Text(version)
-                        .font(.system(size: 11))
+                        .font(Theme.mono(Theme.smallSize))
                         .foregroundStyle(Theme.textTertiary)
                 }
-                Text(status.scopeLabel)
-                    .font(.system(size: 10))
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(1)
                 Spacer(minLength: 8)
-                HStack(spacing: 5) {
-                    Circle().fill(stateColor).frame(width: 6, height: 6)
-                    Text(status.stateLabel)
-                        .font(.system(size: 10))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .fixedSize()
+                Text("● ").foregroundStyle(stateColor) + Text(status.stateLabel).foregroundStyle(Theme.textSecondary)
                 if status.canTrust {
-                    QuietLink("Trust", size: 11) { Task { await host.trust(status.id) } }
-                        .help("Trust the code as it is now. linkC asks again if it changes.")
-                        .disabled(!host.controlsWork)
+                    TUITextButton(label: "trust", tone: Theme.accent,
+                                  help: "Trust the code as it is now. linkC asks again if it changes.") {
+                        Task { await host.trust(status.id) }
+                    }
+                    .disabled(!host.controlsWork)
                 }
                 if status.canToggle {
                     Toggle("", isOn: Binding(
                         get: { status.isOn },
                         set: { on in Task { await host.setEnabled(status.id, on) } }))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                        .labelsHidden()
+                        .settingsSwitch()
                         .disabled(!host.controlsWork)
                 }
             }
-            if let description = status.description {
-                Text(description)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textTertiary)
-                    .lineLimit(2)
-            }
-            Text(status.permissionsLabel)
-                .font(.system(size: 10))
+            .font(Theme.mono())
+            .help(status.scopeLabel)
+            Text(([status.description].compactMap { $0 } + [status.permissionsLabel]).joined(separator: " · "))
+                .font(Theme.mono(Theme.smallSize))
                 .foregroundStyle(Theme.textTertiary)
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .help(([status.description].compactMap { $0 } + ["Permissions: " + status.permissionsLabel])
+                    .joined(separator: "\n"))
             if let note = status.note {
                 Text(note)
-                    .font(.system(size: 11))
+                    .font(Theme.mono(Theme.smallSize))
                     .foregroundStyle(Theme.contextWarn)
                     .lineLimit(2)
             }
@@ -193,14 +164,10 @@ private struct ModRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, SettingsLayout.inset)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)
-                .fill(hovering ? Theme.hover : Color.clear)
-        )
-        .animation(Theme.hoverEase, value: hovering)
+        .tuiRow(selected: false, hovering: hovering)
         .onHover { hovering = $0 }
     }
 }
