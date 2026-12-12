@@ -3,6 +3,8 @@
 linkC is a macOS menu-bar app that runs your AI coding agents side by side. It shows which agents
 work and which need you. The agents can hand tasks and messages to each other.
 
+![The linkC panel: projects with their sessions on the left, one needing attention, a Claude Code session at work in the middle, and the inspector with usage meters, tasks and the repo's other sessions on the right](docs/images/panel.png)
+
 ## Features
 
 - **One panel for every agent.** Click the menu-bar icon, or set a shortcut in Settings. The panel
@@ -19,8 +21,10 @@ work and which need you. The agents can hand tasks and messages to each other.
   (⌘1–⌘9). Drag a tab out of the panel to open it in its own window.
 - **Split.** Drag a terminal onto another to show them together, up to eight. Drop on a pane's edge
   to put the new one beside, above or below it. Drag the gaps to resize.
+  ![A split of four terminals: Claude Code, Codex, Antigravity waiting on a question, and a dev server](docs/images/split.png)
 - **Prompt bar.** ⌘K. Type a task once. linkC shows which agent and model it picks and why. Enter
   opens a session with the task.
+  ![The ⌘K prompt bar under a session: a typed task, and the agent, model and reason linkC picked for it](docs/images/prompt-bar.png)
 - **Agents work together.** linkC's MCP server (`linkc-multiplier`) lets agents delegate tasks,
   hand off a session, ask questions across projects, and read the Board. When an agent hits its
   limit, its task moves to another agent.
