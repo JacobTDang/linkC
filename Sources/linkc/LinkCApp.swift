@@ -3,7 +3,25 @@ import AppKit
 import WebKit
 import LinkCKit
 
+/// The entry point. It decides, before any of the app exists, whether this copy may run at all: one
+/// started inside a linkC terminal, or beside a linkC already running, exits without restoring a session
+/// or starting anything (`AppInstanceGuard`).
 @main
+enum LinkCMain {
+    static func main() {
+        let ownPid = ProcessInfo.processInfo.processIdentifier
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: AppInstanceGuard.bundleIdentifier)
+            .map(\.processIdentifier)
+        let decision = AppInstanceGuard.decide(
+            environment: ProcessInfo.processInfo.environment, ownPid: ownPid, runningPids: running)
+        if case .exit(let reason) = decision {
+            NSLog("[linkC] not starting: %@", reason)
+            exit(EXIT_FAILURE)
+        }
+        LinkCApp.main()
+    }
+}
+
 struct LinkCApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 

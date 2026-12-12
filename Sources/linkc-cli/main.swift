@@ -29,7 +29,7 @@ guard case .open(let invocation) = parsed else {
     exit(0)
 }
 
-let bundleIdentifier = "com.linkc.app"
+let bundleIdentifier = AppInstanceGuard.bundleIdentifier
 let environment = LinkCCommand.Environment(
     store: .applicationSupport,
     folder: FileManager.default.currentDirectoryPath,
