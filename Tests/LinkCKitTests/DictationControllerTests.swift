@@ -49,11 +49,19 @@ private final class FakeDictationEngine: DictationEngine {
 private final class TypedTextSink: DictationTextSink {
     private(set) var typed: [String] = []
     private(set) var preview = ""
+    /// How many segments had been typed at each submit, so a test sees it came after the words.
+    private(set) var submittedAfter: [Int] = []
     var failure: Error?
+    var submitFailure: Error?
 
     func insert(_ text: String) throws {
         if let failure { throw failure }
         typed.append(text)
+    }
+
+    func submit() throws {
+        if let submitFailure { throw submitFailure }
+        submittedAfter.append(typed.count)
     }
 
     func showPreview(_ text: String) { preview = text }
@@ -587,5 +595,119 @@ final class DictationControllerTests: XCTestCase {
         engine.emit(.failed("recognizer died"))
         XCTAssertEqual(controller.state, .idle)
         XCTAssertEqual(errors.count, 1)
+    }
+
+    // MARK: - Sending
+
+    func testStoppingWithTheToggleSubmitsOnceAfterTheLastWords() async {
+        await listen()
+        engine.emit(.final("hello there"))
+        engine.emit(.partial("how are"))
+        controller.toggle()
+        XCTAssertEqual(sink.submittedAfter, [], "nothing is sent before the engine settles")
+        engine.emit(.final("how are you"))
+        engine.emit(.ended)
+        XCTAssertEqual(sink.typed, ["hello there ", "how are you "])
+        XCTAssertEqual(sink.submittedAfter, [2])
+        XCTAssertEqual(errors, [])
+    }
+
+    func testStoppingWithTheToggleSubmitsTheWordsStillBeingRevised() async {
+        await listen()
+        engine.emit(.partial("just this"))
+        stopAndEnd()
+        XCTAssertEqual(sink.typed, ["just this "])
+        XCTAssertEqual(sink.submittedAfter, [1])
+    }
+
+    func testAnEmptyDictationSendsNothing() async {
+        await listen()
+        engine.emit(.partial("   "))
+        stopAndEnd()
+        XCTAssertEqual(sink.typed, [])
+        XCTAssertEqual(sink.submittedAfter, [])
+        XCTAssertEqual(errors, [])
+    }
+
+    func testEscapeTypesButDoesNotSubmit() async {
+        await listen()
+        engine.emit(.final("review me"))
+        XCTAssertTrue(controller.escape())
+        engine.emit(.ended)
+        XCTAssertEqual(sink.typed, ["review me "])
+        XCTAssertEqual(sink.submittedAfter, [])
+    }
+
+    func testStopIfListeningDoesNotSubmit() async {
+        await listen()
+        engine.emit(.final("not yet"))
+        controller.stopIfListening()
+        engine.emit(.ended)
+        XCTAssertEqual(sink.typed, ["not yet "])
+        XCTAssertEqual(sink.submittedAfter, [])
+    }
+
+    func testAnEngineThatStopsOnItsOwnDoesNotSubmit() async {
+        await listen()
+        engine.emit(.final("halfway"))
+        engine.emit(.ended)
+        XCTAssertEqual(sink.typed, ["halfway "])
+        XCTAssertEqual(sink.submittedAfter, [])
+        XCTAssertEqual(errors.count, 1)
+    }
+
+    func testAFailedEngineDoesNotSubmitEvenAfterTheToggle() async {
+        await listen()
+        engine.emit(.final("some words"))
+        controller.toggle()
+        engine.emit(.failed("no audio", unsettled: ["more"]))
+        XCTAssertEqual(sink.typed, ["some words ", "more "])
+        XCTAssertEqual(sink.submittedAfter, [])
+        XCTAssertEqual(errors.count, 1)
+    }
+
+    func testAWordThatCouldNotBeTypedStopsTheSubmit() async {
+        await listen()
+        sink.failure = DictationError.targetEnded
+        engine.emit(.final("lost words"))
+        sink.failure = nil
+        engine.emit(.final("kept words"))
+        stopAndEnd()
+        XCTAssertEqual(sink.typed, ["kept words "])
+        XCTAssertEqual(sink.submittedAfter, [], "a message missing words is not sent")
+        XCTAssertEqual(errors.count, 1)
+    }
+
+    func testAFailedSubmitIsSurfaced() async {
+        await listen()
+        engine.emit(.final("send me"))
+        sink.submitFailure = DictationError.targetEnded
+        stopAndEnd()
+        XCTAssertEqual(sink.typed, ["send me "])
+        XCTAssertEqual(errors, [DictationError.targetEnded.message()])
+        XCTAssertEqual(controller.state, .idle)
+    }
+
+    func testTheNextDictationStartsClean() async {
+        await listen()
+        sink.failure = DictationError.targetEnded
+        engine.emit(.final("lost"))
+        sink.failure = nil
+        stopAndEnd()
+        await listen()
+        engine.emit(.final("second try"))
+        stopAndEnd()
+        XCTAssertEqual(sink.typed, ["second try "])
+        XCTAssertEqual(sink.submittedAfter, [1])
+    }
+
+    func testAnEmptySecondDictationDoesNotSendTheFirstOneAgain() async {
+        await listen()
+        engine.emit(.final("first"))
+        XCTAssertTrue(controller.escape())
+        engine.emit(.ended)
+        await listen()
+        stopAndEnd()
+        XCTAssertEqual(sink.submittedAfter, [])
     }
 }

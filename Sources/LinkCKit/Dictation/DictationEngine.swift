@@ -53,6 +53,8 @@ public protocol DictationTextSink: AnyObject {
     func insert(_ text: String) throws
     /// Shows or clears provisional recognition at the prompt without sending it to the child.
     func showPreview(_ text: String)
+    /// Submits the prompt, after everything `insert` put in it. Throws as `insert` does.
+    func submit() throws
 }
 
 public extension DictationTextSink {

@@ -313,6 +313,12 @@ public final class TerminalSession {
         return negotiatedPaste ? [.pasteStart, .text(line), .pasteEnd] : [.text(line)]
     }
 
+    /// Return on its own, after the same settle `inputPlan` waits before its Return, so a TUI that has just been
+    /// handed text takes the Return as a submit rather than absorbing it.
+    static func submitPlan() -> [InputStep] {
+        [.wait(milliseconds: pasteSettleMilliseconds), .submit]
+    }
+
     /// Where `keyPlan` pauses between two keys.
     static let keyGapMilliseconds = 50
 
@@ -372,6 +378,19 @@ public final class TerminalSession {
             return false
         }
         queue(Self.pastePlan(for: text, negotiatedPaste: terminalView.getTerminal().bracketedPasteMode))
+        return true
+    }
+
+    /// Submits what is in the child's prompt: Return after a settle — see `submitPlan`. Queued behind whatever this
+    /// session is already sending, so it lands after text an `insertText` queued before it. Returns whether the
+    /// child was alive and the Return was queued to it.
+    @discardableResult
+    public func submitPrompt() -> Bool {
+        guard liveness.withLock({ $0 }) else {
+            NSLog("linkC: session %@ dropped a submit — child process is not running", id)
+            return false
+        }
+        queue(Self.submitPlan())
         return true
     }
 
