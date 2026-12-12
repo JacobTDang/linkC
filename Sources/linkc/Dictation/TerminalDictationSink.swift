@@ -1,7 +1,7 @@
 import LinkCKit
 import Foundation
 
-/// Types dictated words into the terminal that has the keyboard, without submitting them.
+/// Types dictated words into the terminal that has the keyboard, and submits them when asked.
 @MainActor
 final class TerminalDictationSink: DictationTextSink {
     private weak var model: AppModel?
@@ -14,6 +14,11 @@ final class TerminalDictationSink: DictationTextSink {
     func insert(_ text: String) throws {
         guard let id = model?.dictationTargetId else { throw DictationError.noTarget }
         guard let session = model?.terminalSession(id), session.insertText(text) else { throw DictationError.targetEnded }
+    }
+
+    func submit() throws {
+        guard let id = model?.dictationTargetId else { throw DictationError.noTarget }
+        guard let session = model?.terminalSession(id), session.submitPrompt() else { throw DictationError.targetEnded }
     }
 
     func showPreview(_ text: String) {

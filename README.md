@@ -28,7 +28,7 @@ work and which need you. The agents can hand tasks and messages to each other.
 - **Board.** A diagram of the project's system, kept in `system-map.json`. You and your agents edit
   it together.
 - **Restore.** Ended sessions and terminals are listed under **+ new** > **Restore earlier**.
-- **Dictation.** ⌥Q types what you say into the session on screen. Speech stays on this Mac.
+- **Dictation.** ⌥Q types what you say into the session on screen, and ⌥Q again sends it (Esc stops without sending). Speech stays on this Mac.
 - **Discord.** Post agent events to a Discord channel (Settings > Discord).
 - **App tabs.** Open a local web app as a tab. Add `.linkc/app.json` to the app's folder with its
   `name`, `start` command (use `{port}`) and `health` path.

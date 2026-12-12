@@ -1,7 +1,9 @@
 import Foundation
 import Observation
 
-/// ⌥Q dictation: listens through an engine and types what was said into the focused prompt, never submitting it.
+/// ⌥Q dictation: listens through an engine and types what was said into the focused prompt. Stopped with ⌥Q, it
+/// then submits the prompt, so the message goes to the agent; stopped with Esc, it leaves the words to edit.
+/// It never submits a dictation that typed nothing, lost words it could not type, or ended any other way.
 ///
 /// A terminal cannot un-type text and a recognizer revises what it has heard, so only settled words are typed:
 /// each final result as it arrives, and on stop whatever was still being revised. In-progress words are shown
@@ -35,6 +37,11 @@ public final class DictationController {
     /// Bumped by every start and every cancel, so a permission answer that arrives late knows it is stale.
     @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var starting: Task<Void, Never>?
+    /// Whether this dictation was stopped with ⌥Q, so its words are sent once they are all typed.
+    @ObservationIgnored private var sendsOnEnd = false
+    /// Whether this dictation has typed anything, and whether any of its words failed to type.
+    @ObservationIgnored private var typedAny = false
+    @ObservationIgnored private var lostWords = false
 
     /// `surface` shows a message in the hint bar. `hasKeyWindow` says whether linkC has a key window, waiting a moment
     /// for one that is on its way back: once permission comes back and it has none, the system's prompt took the
@@ -59,7 +66,7 @@ public final class DictationController {
         case .requesting:
             attempt += 1
             state = .idle
-        case .listening: stop()
+        case .listening: stop(sending: true)
         case .stopping: break
         }
     }
@@ -112,6 +119,9 @@ public final class DictationController {
             transcript = ""
             meter.reset()
             waveform = meter.text
+            sendsOnEnd = false
+            typedAny = false
+            lostWords = false
             // Listening before the engine starts, so an event it sends from inside `start` is not dropped.
             state = .listening
             do {
@@ -124,8 +134,9 @@ public final class DictationController {
         }
     }
 
-    private func stop() {
+    private func stop(sending: Bool = false) {
         state = .stopping
+        sendsOnEnd = sending
         engine.stop()
     }
 
@@ -144,7 +155,11 @@ public final class DictationController {
         case .ended:
             let alone = state == .listening
             finish()
-            if alone { surface(DictationError.engine("the speech engine stopped on its own").message()) }
+            if alone {
+                surface(DictationError.engine("the speech engine stopped on its own").message())
+            } else if sendsOnEnd, typedAny, !lostWords {
+                send()
+            }
         case .failed(let reason, let unsettled):
             // The words the engine had heard are typed as they stood, and the failure, which comes last and so
             // stays, names them and says whether they went in.
@@ -180,13 +195,24 @@ public final class DictationController {
         guard !words.isEmpty else { return true }
         do {
             try sink.insert(words + " ")
+            typedAny = true
             return true
         } catch let error as DictationError {
             surface(error.message(heard: words))
         } catch {
             surface(DictationError.engine(error.localizedDescription).message(heard: words))
         }
+        lostWords = true
         return false
+    }
+
+    /// Submits the prompt the words went into, surfacing why when it cannot.
+    private func send() {
+        do {
+            try sink.submit()
+        } catch {
+            surface(Self.message(for: error))
+        }
     }
 
     /// An engine failure, with the words it had not settled when there are any, and whether they were typed.

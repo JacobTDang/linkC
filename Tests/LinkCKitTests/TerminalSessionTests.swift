@@ -549,6 +549,11 @@ extension TerminalSessionTests {
         XCTAssertEqual(TerminalSession.pastePlan(for: "", negotiatedPaste: false), [])
     }
 
+    func testSubmitPlanSettlesThenPressesReturnOnItsOwn() {
+        XCTAssertEqual(TerminalSession.submitPlan(),
+                       [.wait(milliseconds: TerminalSession.pasteSettleMilliseconds), .submit])
+    }
+
 
     func testOneLineInputEchoesExactlyOneReturnAfterTheSettle() async throws {
         let session = TerminalSession(id: "return-once", cwd: FileManager.default.currentDirectoryPath, title: "cat")
@@ -564,6 +569,32 @@ extension TerminalSessionTests {
         try await Task.sleep(for: .milliseconds(TerminalSession.pasteSettleMilliseconds + 400))
         XCTAssertTrue(session.recentOutput(lines: 10).contains("one submission"))
         XCTAssertEqual(session.terminalView.getTerminal().getCursorLocation().y - initialRow, 1)
+    }
+
+    func testSubmitPromptSendsOneReturnAfterTextInsertedBeforeIt() async throws {
+        let capture = FileManager.default.temporaryDirectory
+            .appendingPathComponent("terminal-submit-\(UUID().uuidString)")
+        let session = TerminalSession(id: "submit-after-insert", cwd: FileManager.default.currentDirectoryPath, title: "cat")
+        try session.start(executable: "/bin/sh",
+                          args: ["-c", "stty raw -echo; printf '\\033[?2004h'; exec /usr/bin/tee '\(capture.path)'"],
+                          env: [:])
+        defer {
+            session.terminate()
+            try? FileManager.default.removeItem(at: capture)
+        }
+        for _ in 0..<100 {
+            if session.acceptsPaste { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(session.acceptsPaste)
+
+        XCTAssertTrue(session.insertText("hello "))
+        XCTAssertTrue(session.insertText("there "))
+        XCTAssertTrue(session.submitPrompt())
+
+        try await Task.sleep(for: .milliseconds(TerminalSession.pasteSettleMilliseconds + 500))
+        let received = try String(contentsOf: capture, encoding: .utf8)
+        XCTAssertEqual(received, "\u{1b}[200~hello \u{1b}[201~\u{1b}[200~there \u{1b}[201~\r")
     }
 
     func testTwoBackToBackSendInputCallsNeverInterleave() async throws {
