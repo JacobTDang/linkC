@@ -32,7 +32,7 @@ public struct AgentModelSettings: Codable, Sendable, Equatable {
     /// know is kept. Off rather than on, so an agent a later build adds starts out on.
     public private(set) var disabledAgents: Set<String>
 
-    /// Whether linkC offers agents `linkc_code_graph`, the local code graph (Settings > Code graph). Off
+    /// Whether linkC offers agents `linkc_code_graph`, the local code graph (Settings > General, Code graph). Off
     /// until turned on: it runs Graphify over the project and keeps a copy of its graph in the caches.
     public private(set) var codeGraphEnabled: Bool
 

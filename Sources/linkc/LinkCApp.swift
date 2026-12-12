@@ -1512,6 +1512,12 @@ final class AppModel {
         activeScreen = screen
     }
 
+    /// Opens Settings on `category`, as a "Settings > X" link or the menu's Mods does.
+    func openSettings(_ category: SettingsCategory) {
+        preferences.settingsCategory = category
+        activeScreen = .settings
+    }
+
     /// Back peels one layer: closes onto whatever was under it (the open terminal, or the
     /// launcher); the terminal closes onto the launcher, or onto the sidebar in a narrow panel.
     func goBack() {

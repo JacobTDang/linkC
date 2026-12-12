@@ -211,7 +211,6 @@ public enum PanelScreen: String, CaseIterable, Identifiable, Sendable {
     case skills
     case terminals
     case toolServers
-    case mods
     case settings
     case activity
 
