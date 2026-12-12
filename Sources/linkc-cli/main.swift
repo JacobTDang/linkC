@@ -29,7 +29,6 @@ guard case .open(let invocation) = parsed else {
     exit(0)
 }
 
-let bundleIdentifier = AppInstanceGuard.bundleIdentifier
 let environment = LinkCCommand.Environment(
     store: .applicationSupport,
     folder: FileManager.default.currentDirectoryPath,
@@ -39,15 +38,7 @@ let environment = LinkCCommand.Environment(
                             environment: ProcessInfo.processInfo.environment,
                             ancestorSession: { ProcessSnooper.sessionId(inAncestorsOf: getpid()) })
     },
-    isLinkCRunning: { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).isEmpty },
-    launchLinkC: {
-        let open = Process()
-        open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        open.arguments = ["-g", "-b", bundleIdentifier]
-        try open.run()
-        open.waitUntilExit()
-        guard open.terminationStatus == 0 else { throw LinkCCommand.LaunchError(status: open.terminationStatus) }
-    },
+    isLinkCRunning: { !NSRunningApplication.runningApplications(withBundleIdentifier: AppInstanceGuard.bundleIdentifier).isEmpty },
     now: Date.init,
     sleep: { Thread.sleep(forTimeInterval: $0) }
 )

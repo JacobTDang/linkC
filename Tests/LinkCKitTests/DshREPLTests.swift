@@ -301,6 +301,15 @@ final class DshREPLTests: XCTestCase {
         XCTAssertTrue(output.all.hasSuffix("\ndsh> \n"))
     }
 
+    /// A `dsh` that leads to linkC's app is never run: the run fails with a launch error instead.
+    func testADshThatLeadsToLinkCsAppIsNotRun() throws {
+        let app = try FakeLinkCApp(in: dir)
+        let output = Output()
+        _ = make(input: ScriptedInput(["a", nil]), output: output, dsh: try app.caseFoldingLink(in: dir, named: "dsh")).run()
+        XCTAssertTrue(output.all.contains("dsh error LAUNCH: "), output.all)
+        XCTAssertFalse(app.wasStarted)
+    }
+
     func testARateLimitRunIsTheLimitMarker() throws {
         try script(run: 1, fixture: "synthesized-error-rate-limit", exit: 1)
         let output = Output()

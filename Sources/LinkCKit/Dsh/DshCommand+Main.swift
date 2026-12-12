@@ -27,10 +27,11 @@ extension DshCommand {
         var mcpCommand: String?
         if environment["LINKC_SESSION"]?.isEmpty == false {
             let path = MCPRegistrar.defaultBinaryPath()
-            if FileManager.default.isExecutableFile(atPath: path) {
-                mcpCommand = path
-            } else {
-                warning = "dsh: \(path) not found, so linkC's tools are off in this session"
+            // Only linkC's own tool server: a link that leads elsewhere could start the app.
+            do {
+                mcpCommand = try LinkCCLI.validate(path, named: "linkc-mcp", ownExecutable: Bundle.main.executablePath)
+            } catch {
+                warning = "dsh: linkC's tools are off in this session: \(error)"
             }
         }
         let input = DshTerminalInput(write: write)

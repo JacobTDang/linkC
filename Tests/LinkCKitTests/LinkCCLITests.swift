@@ -167,4 +167,28 @@ final class LinkCCLITests: XCTestCase {
         XCTAssertNil(SelfLaunch.refusal(executable: try program("bin/codex"), ownExecutable: own))
         XCTAssertNil(SelfLaunch.refusal(executable: own, ownExecutable: nil))
     }
+
+    /// Any executable of an app with linkC's bundle id is refused, under any name, from any process: the
+    /// CLI and the tool server are not the app, so "the running program" alone would not catch it.
+    func testLinkCsAppIsNeverStartedFromAnyProcess() throws {
+        let app = try FakeLinkCApp(in: dir)
+        let link = try app.caseFoldingLink(in: dir, named: "codex")
+
+        XCTAssertNotNil(SelfLaunch.refusal(executable: link, ownExecutable: nil))
+        XCTAssertNotNil(SelfLaunch.refusal(executable: app.executable.path, ownExecutable: nil))
+    }
+
+    func testAnotherAppsExecutableIsNotRefused() throws {
+        let other = try FakeLinkCApp(in: dir.appendingPathComponent("other"), bundleIdentifier: "com.example.other")
+        XCTAssertNil(SelfLaunch.refusal(executable: other.executable.path, ownExecutable: nil))
+    }
+
+    /// The tool server dsh starts must be linkC's own `linkc-mcp`, by the same rules as the CLI.
+    func testTheToolServerMustBeLinkCMCP() throws {
+        let mcp = try program("linkC.app/Contents/MacOS/linkc-mcp")
+        XCTAssertNoThrow(try LinkCCLI.validate(mcp, named: "linkc-mcp", ownExecutable: nil))
+        let app = try FakeLinkCApp(in: dir.appendingPathComponent("fake"))
+        XCTAssertThrowsError(try LinkCCLI.validate(try app.caseFoldingLink(in: dir, named: "linkc-mcp"),
+                                                   named: "linkc-mcp", ownExecutable: nil))
+    }
 }

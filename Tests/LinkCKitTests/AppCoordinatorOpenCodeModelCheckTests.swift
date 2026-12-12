@@ -145,7 +145,7 @@ final class AppCoordinatorOpenCodeModelCheckTests: XCTestCase {
     func testTheAppGivesUpListingModelsBeforeTheCommandGivesUpWaiting() {
         let command = LinkCCommand.Environment(
             store: OpenRequestStore(directory: tempDir.appendingPathComponent("open-requests")), folder: folder,
-            caller: { nil }, isLinkCRunning: { true }, launchLinkC: {}, now: Date.init, sleep: { _ in })
+            caller: { nil }, isLinkCRunning: { true }, now: Date.init, sleep: { _ in })
 
         XCTAssertLessThan(AppCoordinator.openCodeModelListingTimeout, command.timeout)
     }

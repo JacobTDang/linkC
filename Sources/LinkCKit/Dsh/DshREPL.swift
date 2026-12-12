@@ -210,6 +210,10 @@ public final class DshREPL: @unchecked Sendable {
     private func runOnce(_ text: String, overlay: URL) {
         guard !isClosing else { return }
         say(DshMarkers.working)
+        if let refusal = SelfLaunch.refusal(executable: settings.dshPath) {
+            say(DshMarkers.error(code: "LAUNCH", message: "not running \(settings.dshPath): \(refusal)"))
+            return
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: settings.dshPath)
         let startedWith = currentSessionId()

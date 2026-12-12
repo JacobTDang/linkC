@@ -26,19 +26,20 @@ public enum LinkCCLI {
         return paths
     }
 
-    /// The real file `path` leads to, when it is linkC's CLI; otherwise throws, saying what it leads to.
-    /// `ownExecutable` is the running program, which is never accepted whatever its name.
-    public static func validate(_ path: String, ownExecutable: String?, fileManager: FileManager = .default) throws -> String {
+    /// The real file `path` leads to, when it is linkC's program `named` (its CLI unless said otherwise);
+    /// otherwise throws, saying what it leads to. `ownExecutable` is the running program, which is never
+    /// accepted whatever its name.
+    public static func validate(_ path: String, named name: String = binaryName, ownExecutable: String?,
+                                fileManager: FileManager = .default) throws -> String {
         // `resolvingSymlinksInPath` gives the name as the disk stores it: a link to `MacOS/linkc` comes
         // back as `MacOS/linkC`.
         let real = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         guard fileManager.fileExists(atPath: real) else {
             throw LinkCError.process("\(path) does not exist")
         }
-        let name = (real as NSString).lastPathComponent
-        guard name == binaryName else {
+        guard (real as NSString).lastPathComponent == name else {
             throw LinkCError.process(
-                "\(path) leads to \(real), not \(binaryName): running it would start another copy of linkC")
+                "\(path) leads to \(real), not \(name): running it could start another copy of linkC")
         }
         guard fileManager.isExecutableFile(atPath: real) else {
             throw LinkCError.process("\(path) leads to \(real), which is not executable")
@@ -74,15 +75,35 @@ public enum LinkCCLI {
     }
 }
 
-/// The running program is never started in a terminal: a terminal running linkC would start another
-/// linkC, which restores every session into more terminals.
+/// Neither the running program nor linkC's app is ever started as a subprocess: another linkC would
+/// restore every session into more terminals.
 public enum SelfLaunch {
-    /// Why `executable` must not run, or nil. Links are followed; the check is the file itself (device and
-    /// inode), so a hard link or a link under any name is caught too.
-    public static func refusal(executable: String, ownExecutable: String?) -> String? {
-        guard let ownExecutable, let target = identity(of: executable), let own = identity(of: ownExecutable),
-              target == own else { return nil }
-        return "\(executable) is linkC itself (\(ownExecutable)): starting it in a terminal would start another copy of linkC"
+    /// Why `executable` must not run, or nil: it is `ownExecutable` (the running program), or the executable
+    /// of an app whose bundle id is linkC's. Links are followed; files are compared by device and inode, so
+    /// a hard link, or a link whose name differs only in case, is caught too.
+    public static func refusal(executable: String, ownExecutable: String? = Bundle.main.executablePath) -> String? {
+        guard let target = identity(of: executable) else { return nil }
+        if let ownExecutable, identity(of: ownExecutable) == target {
+            return "\(executable) is linkC itself (\(ownExecutable)): starting it would start another copy of linkC"
+        }
+        if let app = linkCApp(running: executable, target: target) {
+            return "\(executable) is linkC's app (\(app)): starting it would start another copy of linkC"
+        }
+        return nil
+    }
+
+    /// The app folder when `executable`, links followed, is the main executable of an app with linkC's
+    /// bundle id. Its Info.plist is read from disk each time: `Bundle` caches.
+    private static func linkCApp(running executable: String, target: Identity) -> String? {
+        let macOS = URL(fileURLWithPath: executable).resolvingSymlinksInPath().deletingLastPathComponent()
+        let contents = macOS.deletingLastPathComponent()
+        guard macOS.lastPathComponent == "MacOS", contents.lastPathComponent == "Contents",
+              let info = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")),
+              info["CFBundleIdentifier"] as? String == AppInstanceGuard.bundleIdentifier,
+              let main = info["CFBundleExecutable"] as? String,
+              identity(of: macOS.appendingPathComponent(main).path) == target
+        else { return nil }
+        return contents.deletingLastPathComponent().path
     }
 
     private struct Identity: Equatable {
