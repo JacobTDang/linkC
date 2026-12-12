@@ -245,16 +245,13 @@ public struct AgentDescriptor: Sendable {
             )
         case .dsh:
             // dsh has no terminal UI of its own: the terminal runs linkC's REPL, `linkc-cli dsh`
-            // (`DshCommand`), which runs `dsh` once per message. The REPL is the bundled CLI, linked
-            // into `~/.local/bin` as `linkc` (`MCPRegistrar.defaultBinaryPath` finds `linkc-mcp` the
-            // same way); `resolveExecutable` also needs `dsh` itself on the PATH.
+            // (`DshCommand`), which runs `dsh` once per message. The REPL is the bundled CLI: the running
+            // app's own first, then the `~/.local/bin/linkc` link. Each is checked by `LinkCCLI.validate`,
+            // as a link can lead to the app itself; `resolveExecutable` also needs `dsh` on the PATH.
             return AgentDescriptor(
                 kind: .dsh,
-                binaryName: "linkc-cli",
-                defaultCandidatePaths: [
-                    home.appendingPathComponent(".local/bin/linkc"),
-                    "/Applications/linkC.app/Contents/MacOS/linkc-cli"
-                ],
+                binaryName: LinkCCLI.binaryName,
+                defaultCandidatePaths: LinkCCLI.candidates(ownExecutable: Bundle.main.executableURL, home: home as String),
                 yoloFlags: ["dsh"],
                 // linkC reopens a dsh session by the id the REPL recorded (`--resume <id>`, added at
                 // launch); without one it starts a new session.
@@ -384,7 +381,9 @@ public struct AgentDescriptor: Sendable {
     /// Resolve an absolute executable path on disk for the agent.
     public static func resolveExecutable(for kind: AgentKind, fileManager: FileManager = .default) -> String? {
         // dsh runs through linkC's own CLI, which can do nothing without `dsh` itself.
-        if kind == .dsh, DshInstall.resolve(fileManager: fileManager) == nil { return nil }
+        if kind == .dsh {
+            return try? resolveDshREPL(fileManager: fileManager)
+        }
         let desc = descriptor(for: kind)
         for path in desc.defaultCandidatePaths {
             if fileManager.isExecutableFile(atPath: path) {
@@ -392,5 +391,15 @@ public struct AgentDescriptor: Sendable {
             }
         }
         return nil
+    }
+
+    /// The program a dsh terminal runs: linkC's own CLI, as its real file, checked by `LinkCCLI`. Throws,
+    /// saying why, when `dsh` is not installed or no candidate is linkC's CLI; nothing else is ever run.
+    public static func resolveDshREPL(fileManager: FileManager = .default) throws -> String {
+        guard DshInstall.resolve(fileManager: fileManager) != nil else {
+            throw LinkCError.process("dsh was not found; install it with \(DshInstall.installCommand)")
+        }
+        return try LinkCCLI.resolve(candidates: descriptor(for: .dsh).defaultCandidatePaths,
+                                    ownExecutable: Bundle.main.executablePath, fileManager: fileManager)
     }
 }

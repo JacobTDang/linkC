@@ -5,6 +5,19 @@ import XCTest
 /// is the whole point and can't be faked meaningfully.
 final class ProcessRunnerTests: XCTestCase {
 
+    /// Every subprocess linkC, its CLI or its tool server starts goes through here: linkC's app is never one.
+    func testLinkCsAppIsRefusedBeforeAnythingIsSpawned() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("runner-app-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = try FakeLinkCApp(in: dir)
+        let link = try app.caseFoldingLink(in: dir, named: "opencode")
+
+        XCTAssertThrowsError(try LiveProcessRunner.runCapturingSync(executable: link, args: [], cwd: nil, timeout: 5)) { error in
+            XCTAssertTrue("\(error)".contains("linkC"), "\(error)")
+        }
+        XCTAssertFalse(app.wasStarted)
+    }
+
     func testCapturesStdout() async throws {
         let out = try await LiveProcessRunner().run("/bin/echo", args: ["hello"], cwd: nil, timeout: 5)
         XCTAssertEqual(out, "hello\n")

@@ -199,6 +199,10 @@ public final class TerminalSession {
         guard FileManager.default.isExecutableFile(atPath: executable) else {
             throw LinkCError.process("cannot start session: \(executable) is missing or not executable")
         }
+        // Never linkC itself, whichever agent's path led to it: it would restore every session again.
+        if let refusal = SelfLaunch.refusal(executable: executable, ownExecutable: Bundle.main.executablePath) {
+            throw LinkCError.process("cannot start session: \(refusal)")
+        }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw LinkCError.process("cannot start session: folder \(cwd) no longer exists")

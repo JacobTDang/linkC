@@ -51,12 +51,6 @@ public enum LinkCCommand {
         public let description: String
     }
 
-    public struct LaunchError: Error, CustomStringConvertible {
-        public let status: Int32
-        public init(status: Int32) { self.status = status }
-        public var description: String { "`open` exited with status \(status)" }
-    }
-
     public static func parse(_ arguments: [String]) throws -> Parsed {
         let names = agents.map(\.rawValue).joined(separator: ", ")
         var agent: AgentKind?
@@ -141,21 +135,20 @@ public enum LinkCCommand {
         public var folder: String
         /// The agent this command runs under, and its linkC session when it has one.
         public var caller: () -> (agent: AgentKind, sessionId: String?)?
+        /// Whether linkC is running. The command never starts it.
         public var isLinkCRunning: () -> Bool
-        public var launchLinkC: () throws -> Void
         public var now: () -> Date
         public var sleep: (TimeInterval) -> Void
         public var timeout: TimeInterval = LinkCCommand.answerTimeout
         public var pollInterval: TimeInterval = 0.1
 
         public init(store: OpenRequestStore, folder: String, caller: @escaping () -> (agent: AgentKind, sessionId: String?)?,
-                    isLinkCRunning: @escaping () -> Bool, launchLinkC: @escaping () throws -> Void,
+                    isLinkCRunning: @escaping () -> Bool,
                     now: @escaping () -> Date, sleep: @escaping (TimeInterval) -> Void) {
             self.store = store
             self.folder = folder
             self.caller = caller
             self.isLinkCRunning = isLinkCRunning
-            self.launchLinkC = launchLinkC
             self.now = now
             self.sleep = sleep
         }
@@ -164,6 +157,11 @@ public enum LinkCCommand {
     /// Asks linkC to open `invocation` and waits for its answer. Returns the exit status and the line to
     /// print: on standard output for 0, on standard error otherwise.
     public static func run(_ invocation: Invocation, in env: Environment) -> (status: Int32, output: String) {
+        // Only the linkC already running is asked. Nothing is written without one: a request left behind
+        // would open a session whenever linkC next starts.
+        guard env.isLinkCRunning() else {
+            return (1, "linkc: linkC is not running. Open linkC, then run this again.")
+        }
         var origin: OpenRequest.TaskOrigin?
         if invocation.task {
             guard let caller = env.caller() else {
@@ -178,19 +176,6 @@ public enum LinkCCommand {
             try env.store.submit(request)
         } catch {
             return (1, "linkc: the request for linkC could not be written — \(error)")
-        }
-        if !env.isLinkCRunning() {
-            do {
-                try env.launchLinkC()
-            } catch {
-                var message = "linkc: linkC is not running and could not be started — \(error)"
-                do {
-                    try env.store.withdraw(request.id)
-                } catch {
-                    message += " (and the request could not be withdrawn — \(error))"
-                }
-                return (1, message)
-            }
         }
         switch env.store.awaitAnswer(to: request.id, timeout: env.timeout, pollInterval: env.pollInterval,
                                      now: env.now, sleep: env.sleep) {

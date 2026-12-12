@@ -1570,13 +1570,20 @@ public final class AppCoordinator {
                 let resolved: String?
                 if let agentPathResolver {
                     resolved = agentPathResolver(agent)
+                } else if agent == .dsh {
+                    // Says why when no candidate is linkC's own CLI.
+                    resolved = try AgentDescriptor.resolveDshREPL()
                 } else {
                     resolved = AgentDescriptor.resolveExecutable(for: agent)
                 }
                 guard let resolved else {
                     throw LinkCError.process("Executable for \(agent.pillText) not found")
                 }
-                executable = resolved
+                // A dsh terminal runs linkC's CLI and nothing else, whoever found the path: a link that
+                // leads to the app started a whole linkC in each dsh tab, and every restore started more.
+                executable = agent == .dsh
+                    ? try LinkCCLI.validate(resolved, ownExecutable: Bundle.main.executablePath)
+                    : resolved
                 let extra = (argvModel.map { AgentModelCatalog.launchArguments(model: $0, for: agent) } ?? [])
                     + (argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
                     + (openCode.map { OpenCodeConversations.launchArguments(conversationId: $0.id) } ?? [])

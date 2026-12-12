@@ -250,6 +250,9 @@ public struct LiveProcessRunner: ProcessRunner {
                 throw LinkCError.process("\(call) failed for \(executable): \(String(cString: strerror(result)))")
             }
         }
+        if let refusal = SelfLaunch.refusal(executable: executable) {
+            throw LinkCError.process("not running \(executable): \(refusal)")
+        }
         var actions: posix_spawn_file_actions_t?
         try require(posix_spawn_file_actions_init(&actions), "posix_spawn_file_actions_init")
         defer { posix_spawn_file_actions_destroy(&actions) }

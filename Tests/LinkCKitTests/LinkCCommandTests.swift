@@ -117,7 +117,6 @@ final class LinkCCommandTests: XCTestCase {
     private final class World: @unchecked Sendable {
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
         var running = true
-        var launched = false
         var answer: OpenResult?
         var caller: (agent: AgentKind, sessionId: String?)?
         var seen: OpenRequest?
@@ -130,7 +129,6 @@ final class LinkCCommandTests: XCTestCase {
             folder: root.path,
             caller: { world.caller },
             isLinkCRunning: { world.running },
-            launchLinkC: { world.launched = true },
             now: { world.clock },
             sleep: { seconds in
                 world.clock += seconds
@@ -202,17 +200,19 @@ final class LinkCCommandTests: XCTestCase {
         XCTAssertTrue(outcome.output.contains("may still open"), outcome.output)
     }
 
-    func testLinkCIsStartedOnlyWhenItIsNotRunning() throws {
+    /// `linkc` only ever reaches the linkC already running. With none it says so and writes nothing: a
+    /// request left behind would open a session whenever linkC next starts.
+    func testWithLinkCNotRunningItFailsAndWritesNothing() throws {
         let stopped = World()
         stopped.running = false
         stopped.answer = .opened(sessionId: "S1", message: "ok")
-        _ = LinkCCommand.run(try open(["codex"]), in: environment(stopped))
-        XCTAssertTrue(stopped.launched)
 
-        let running = World()
-        running.answer = .opened(sessionId: "S1", message: "ok")
-        _ = LinkCCommand.run(try open(["codex"]), in: environment(running))
-        XCTAssertFalse(running.launched)
+        let outcome = LinkCCommand.run(try open(["codex"]), in: environment(stopped))
+
+        XCTAssertEqual(outcome.status, 1)
+        XCTAssertTrue(outcome.output.hasPrefix("linkc: linkC is not running"), outcome.output)
+        XCTAssertTrue(store.pending().isEmpty)
+        XCTAssertNil(stopped.seen)
     }
 
     func testATaskCarriesTheCallingAgent() throws {
@@ -291,32 +291,6 @@ final class LinkCCommandTests: XCTestCase {
     }
 
     // MARK: - Running, edge cases
-
-    /// linkC finds the request on its first look: it is written before linkC is started.
-    func testTheRequestIsWrittenBeforeLinkCIsStarted() throws {
-        let world = World()
-        world.running = false
-        world.answer = .opened(sessionId: "S1", message: "ok")
-        var env = environment(world)
-        var pendingAtLaunch: [OpenRequest] = []
-        env.launchLinkC = { [store] in pendingAtLaunch = store.pending() }
-        _ = LinkCCommand.run(try open(["codex"]), in: env)
-
-        XCTAssertEqual(pendingAtLaunch.count, 1)
-    }
-
-    /// A linkC that could not be started must never open the window later: the request is withdrawn.
-    func testALaunchFailureWithdrawsTheRequest() throws {
-        let world = World()
-        world.running = false
-        var env = environment(world)
-        env.launchLinkC = { throw LinkCCommand.LaunchError(status: 1) }
-        let outcome = LinkCCommand.run(try open(["codex"]), in: env)
-
-        XCTAssertEqual(outcome.status, 1)
-        XCTAssertTrue(outcome.output.hasPrefix("linkc: linkC is not running and could not be started"), outcome.output)
-        XCTAssertTrue(store.pending().isEmpty)
-    }
 
     /// A clock that never moves (a wall clock stepped back, a broken one) can't keep the command waiting
     /// forever: it gives up after as many polls as the timeout allows.
