@@ -387,6 +387,20 @@ extension TerminalSessionTests {
         XCTAssertEqual(reports, 0)
     }
 
+    /// The running program, here the test runner, reached through a link: refused before anything forks.
+    func testTheRunningProgramIsNeverStartedInATerminal() throws {
+        let own = try XCTUnwrap(Bundle.main.executablePath)
+        let link = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-self-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: own)
+        defer { try? FileManager.default.removeItem(at: link) }
+        let session = TerminalSession(id: "test-self", cwd: "/tmp", title: "self")
+
+        XCTAssertThrowsError(try session.start(executable: link.path, args: [], env: [:])) { error in
+            XCTAssertTrue(String(describing: error).contains("linkC itself"), String(describing: error))
+        }
+        XCTAssertEqual(session.processId, -1, "nothing was spawned")
+    }
+
     func testTextInjectedThroughASessionIsNotUserInputButKeysAre() async throws {
         let session = TerminalSession(id: "test-user-input", cwd: "/tmp", title: "cat")
         try session.start(executable: "/bin/cat", args: [], env: [:])

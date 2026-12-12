@@ -20,9 +20,11 @@ final class AppCoordinatorDshTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    private var stubAgent: URL { tempDir.appendingPathComponent("stub-linkc-cli.sh") }
+    /// Named exactly as the bundled CLI: linkC runs nothing else in a dsh terminal.
+    private var stubAgent: URL { tempDir.appendingPathComponent("linkc-cli") }
 
-    private func makeCoordinator(models: AgentModelSettings = .seeded) throws -> AppCoordinator {
+    /// The stand-in records its argv and the session-file variable beside itself, then waits.
+    private func writeStub() throws {
         let script = "#!/bin/sh\n"
             + "d=\"$(dirname \"$0\")\"\n"
             + "printf '%s\\n' \"$@\" > \"$d/argv-$LINKC_SESSION\"\n"
@@ -30,8 +32,13 @@ final class AppCoordinatorDshTests: XCTestCase {
             + "stty -echo 2>/dev/null\nexec /bin/cat\n"
         try script.write(to: stubAgent, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stubAgent.path)
+    }
+
+    /// `agentPath`, when given, is what the coordinator finds for every agent instead of the stand-in.
+    private func makeCoordinator(models: AgentModelSettings = .seeded, agentPath: String? = nil) throws -> AppCoordinator {
+        try writeStub()
         let settingsDir = tempDir.appendingPathComponent("settings")
-        let agent = stubAgent.path
+        let agent = agentPath ?? stubAgent.path
         return AppCoordinator(
             terminals: TerminalSessionManager(),
             hookServer: HookServer(port: 0, statusLineCacheURL: tempDir.appendingPathComponent("status-line.json")),
@@ -139,6 +146,70 @@ final class AppCoordinatorDshTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: tempDir.appendingPathComponent("env-\(session.id)"), encoding: .utf8), "\n",
                        "the variable is unset")
         XCTAssertFalse(FileManager.default.fileExists(atPath: sessionFiles.path))
+    }
+
+    // MARK: - Never linkC itself
+
+    /// A copy of the stand-in at `linkC.app/Contents/MacOS/linkC`, and a link to `.../MacOS/linkc`: on a
+    /// disk that ignores case the link opens `linkC`, which is how each dsh tab started a whole linkC.
+    private func linkThatFoldsOntoTheApp() throws -> String {
+        try writeStub()
+        let macOS = tempDir.appendingPathComponent("linkC.app/Contents/MacOS")
+        try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: stubAgent, to: macOS.appendingPathComponent("linkC"))
+        let bin = tempDir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let link = bin.appendingPathComponent("linkc")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: macOS.appendingPathComponent("linkc").path)
+        return link.path
+    }
+
+    /// Nothing the stand-in or its copy wrote: neither ran.
+    private func nothingRan() -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: tempDir.path)) ?? []
+        let macOS = (try? FileManager.default.contentsOfDirectory(atPath: tempDir.appendingPathComponent("linkC.app/Contents/MacOS").path)) ?? []
+        return !(names + macOS).contains { $0.hasPrefix("argv-") }
+    }
+
+    func testANewDshSessionRefusesALinkThatLeadsToTheApp() throws {
+        let link = try linkThatFoldsOntoTheApp()
+        let coordinator = try makeCoordinator(agentPath: link)
+        defer { coordinator.shutdown() }
+
+        XCTAssertThrowsError(try coordinator.newSession(cwd: tempDir.path, agent: .dsh, mode: .new)) { error in
+            XCTAssertTrue(String(describing: error).contains("linkc-cli"), String(describing: error))
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(coordinator.store.sessions.isEmpty)
+        XCTAssertTrue(nothingRan())
+    }
+
+    /// A relaunch restores every live session at start-up: a dsh one must not start linkC either.
+    func testARelaunchRefusesALinkThatLeadsToTheApp() throws {
+        seedEntry(conversation: "session-abc")
+        let link = try linkThatFoldsOntoTheApp()
+        let coordinator = try makeCoordinator(agentPath: link)
+        defer { coordinator.shutdown() }
+
+        coordinator.restoreActiveSessions()
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertNil(coordinator.store.session(id: "D1"))
+        XCTAssertTrue(nothingRan())
+    }
+
+    func testRestoringACardRefusesALinkThatLeadsToTheApp() throws {
+        let link = try linkThatFoldsOntoTheApp()
+        let coordinator = try makeCoordinator(agentPath: link)
+        defer { coordinator.shutdown() }
+        let card = RestorableSession(linkcId: "D-old", claudeSessionId: "session-card", cwd: tempDir.path, title: "proj",
+                                     agentKind: .dsh, wasActiveOnQuit: false, endedAt: Date())
+
+        XCTAssertThrowsError(try coordinator.restore(card))
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertTrue(coordinator.store.sessions.isEmpty)
+        XCTAssertTrue(nothingRan())
     }
 
     // MARK: - Restore and Continue

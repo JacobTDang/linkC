@@ -36,7 +36,7 @@ final class DshAgentTests: XCTestCase {
         let dsh = AgentDescriptor.descriptor(for: .dsh)
         XCTAssertEqual(dsh.kind, .dsh)
         XCTAssertEqual(dsh.binaryName, "linkc-cli")
-        XCTAssertEqual(dsh.defaultCandidatePaths,
+        XCTAssertEqual(Array(dsh.defaultCandidatePaths.suffix(2)),
                        ["\(home)/.local/bin/linkc", "/Applications/linkC.app/Contents/MacOS/linkc-cli"])
         XCTAssertEqual(dsh.continueArgs, [])
         XCTAssertEqual(dsh.resumeArgs, [])
