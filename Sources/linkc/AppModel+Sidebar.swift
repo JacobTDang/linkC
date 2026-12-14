@@ -162,7 +162,8 @@ extension AppModel {
         sidebarSignal.publish(SidebarSignal(
             sessions: sessions,
             heldTitle: { heldTask(for: $0).map(SessionTitles.taskTitle) },
-            isRateLimited: { agentLimit(for: $0) != nil }))
+            isRateLimited: { agentLimit(for: $0) != nil },
+            contextPercent: { [coordinator] in coordinator?.contextPercent(ofSession: $0.id) }))
         // A project is coral while any of its sessions, or an agent in a terminal filed under it, is: the same
         // test its row's dot uses.
         let projects = knownProjectPaths

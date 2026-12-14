@@ -13,12 +13,14 @@ final class SidebarSignalTests: XCTestCase {
     /// A signal built the way the app builds it, with the inputs the test controls. `limit` is a
     /// cooldown's end: a session that errored while it runs is rate limited, judged at `now`.
     private func signal(
-        _ sessions: [Session], now: Date, held: [String: String] = [:], limit: Date? = nil
+        _ sessions: [Session], now: Date, held: [String: String] = [:], limit: Date? = nil,
+        context: [String: Int] = [:]
     ) -> SidebarSignal {
         SidebarSignal(
             sessions: sessions,
             heldTitle: { held[$0.id] },
-            isRateLimited: { _ in limit.map { $0 > now } ?? false })
+            isRateLimited: { _ in limit.map { $0 > now } ?? false },
+            contextPercent: { context[$0.id] })
     }
 
     private var quietSessions: [Session] {
@@ -52,6 +54,18 @@ final class SidebarSignalTests: XCTestCase {
         XCTAssertEqual(held.heldTitles, ["idle": "Task ab12: fix"])
     }
 
+    /// A split pane's context bar reads its percent from no observable state: a new figure must
+    /// change the signal, so the pane redraws.
+    func testAContextPercentAppearingOrChangingChangesTheSignal() {
+        let none = signal(quietSessions, now: t0)
+        let reported = signal(quietSessions, now: t0, context: ["idle": 41])
+        let grown = signal(quietSessions, now: t0, context: ["idle": 58])
+        XCTAssertNotEqual(none, reported)
+        XCTAssertNotEqual(reported, grown)
+        XCTAssertEqual(grown.contextPercents, ["idle": 58])
+        XCTAssertEqual(reported, signal(quietSessions, now: t0.addingTimeInterval(1), context: ["idle": 41]))
+    }
+
     func testRateLimitIsOnlyAskedOfAnErroredSession() {
         let asked = OSAllocatedUnfairLock(initialState: [String]())
         _ = SidebarSignal(
@@ -59,7 +73,8 @@ final class SidebarSignalTests: XCTestCase {
             isRateLimited: { session in
                 asked.withLock { $0.append(session.id) }
                 return true
-            })
+            },
+            contextPercent: { _ in nil })
         XCTAssertEqual(asked.withLock { $0 }, ["boom"])
     }
 

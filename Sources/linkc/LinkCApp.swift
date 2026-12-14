@@ -1069,6 +1069,13 @@ final class AppModel {
         return SidebarModel.dot(terminal: shell)
     }
 
+    /// The context bar beside the pane's title: how full its session's context is, as its agent reports it,
+    /// read from the once-a-second sample (`SidebarSignal`) whose change redraws the pane. nil for a shell
+    /// terminal or mod tab, and for a session whose agent has not said.
+    func splitPaneContext(_ id: String) -> ContextGauge? {
+        ContextGauge(percent: sidebarSignal.signal.contextPercents[id])
+    }
+
     /// Shows `project`'s Split tab, its focused live terminal selected (`splitSelectionTarget`); a split of mod
     /// tabs alone leaves the selection where it is. Does nothing when the project has no active split.
     func showSplit(_ project: String) {

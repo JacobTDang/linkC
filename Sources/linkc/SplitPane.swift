@@ -38,7 +38,7 @@ struct SplitPane: View {
         let hosts = model.hosts(of: state.members)
         let panes = Dictionary(uniqueKeysWithValues: state.members.map {
             ($0, SplitPaneItem(id: $0, title: model.splitPaneTitle($0, titles: state.titles), dot: model.splitPaneDot($0),
-                               hostedIn: hosts[$0]))
+                               context: model.splitPaneContext($0), hostedIn: hosts[$0]))
         })
         Group {
             if let shown = state.layout {
@@ -133,6 +133,8 @@ private struct SplitPaneItem: Identifiable {
     let id: String
     let title: String
     let dot: ProjectDot?
+    /// How full its session's context is; nil when there is no figure to show.
+    let context: ContextGauge?
     /// The window that holds this terminal's live view, nil for the panel.
     let hostedIn: TornOffItem?
 }
@@ -174,6 +176,9 @@ private struct SplitCellTitleRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
+            if let context = pane.context {
+                ContextGaugeView(gauge: context)
+            }
             if let dot = pane.dot {
                 StateDotView(dot: dot)
             }

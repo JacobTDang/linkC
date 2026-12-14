@@ -43,3 +43,12 @@ extension AppCoordinator {
         await liveDetails.settle()
     }
 }
+
+extension AppCoordinator {
+    /// How full the session's context window is, 0–100, as its agent last reported it; nil for a session
+    /// linkC does not hold or whose agent has not said.
+    public func contextPercent(ofSession id: String) -> Int? {
+        guard let session = store.session(id: id) else { return nil }
+        return liveDetail(for: session).contextPercent
+    }
+}
