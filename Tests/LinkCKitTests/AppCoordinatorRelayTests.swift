@@ -5924,6 +5924,41 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(open.step, "$ make")
     }
 
+    /// A split pane's context bar reads the percent Claude's status line reports for its session.
+    @MainActor
+    func testContextPercentIsWhatClaudesStatusLineReports() {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let session = coordinator.store.create(cwd: tempDir.path, title: "long", id: "L1", agentKind: .claude)
+        coordinator.store.updateState(id: session.id, to: .ready)
+        XCTAssertNil(coordinator.contextPercent(ofSession: "L1"))
+
+        coordinator.sessionStatuses.accept(
+            sessionId: "L1", body: Data(#"{"context_window":{"context_window_size":200000,"used_percentage":72}}"#.utf8))
+
+        XCTAssertEqual(coordinator.contextPercent(ofSession: "L1"), 72)
+        XCTAssertNil(coordinator.contextPercent(ofSession: "no-such-session"))
+    }
+
+    /// Another agent's context bar reads what its own files say.
+    @MainActor
+    func testContextPercentIsWhatTheAgentsReaderReads() async {
+        struct Fixed: SessionLiveReader {
+            func read(_ target: LiveSessionTarget) throws -> SessionLiveDetail {
+                SessionLiveDetail(contextPercent: 37)
+            }
+        }
+        let coordinator = makeCoordinator(liveReaders: [.codex: Fixed()])
+        defer { coordinator.shutdown() }
+        let session = coordinator.store.create(cwd: tempDir.path, title: "busy", id: "L1", agentKind: .codex)
+        coordinator.store.updateState(id: session.id, to: .working)
+
+        await coordinator.runSweepTickForTests()
+        await coordinator.settleLiveDetailsForTests()
+
+        XCTAssertEqual(coordinator.contextPercent(ofSession: "L1"), 37)
+    }
+
     /// Every agent whose own records linkC can read has its reader; the rest have none, and publish
     /// nothing first-hand.
     @MainActor
