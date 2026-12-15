@@ -67,9 +67,12 @@ A repo mod is code that the repo ships, so it runs only after you trust it.
 
 - linkC asks once: `Trust mod "progress" from roblox-automation?` The prompt lists what the mod can do.
 - The answer is kept for exactly one version, permission set and code hash. User mods are never asked.
-- The permission set includes the hosts in `"net"` and the programs in `"exec"`. The prompt lists each one,
-  and a program named without a path shows the path linkC found for it: `run these programs: gh
-  (/opt/homebrew/bin/gh)`. A new host or program, or the same name found at another path, asks again.
+- The permission set includes the hosts in `"net"` and the programs in `"exec"` with their argument rules.
+  The prompt lists each one. A program named without a path shows the path linkC found for it, then the
+  arguments it may have: `run these programs: gh (/opt/homebrew/bin/gh) only as: pr list <one argument>`, or
+  `gh (/opt/homebrew/bin/gh) — any arguments` for a bare entry. A new host, program or argument rule asks
+  again. So does a program found at another path, or one whose bytes changed: linkC keeps the SHA-256 of each
+  program's file with the answer.
 - The code hash covers `mod.json` and every `.ts` file in the folder, at any depth, except paths with a name
   that starts with `.` and `node_modules`. `linkc.d.ts` counts. Any change to any of them, a comment
   included, asks again.
@@ -97,7 +100,11 @@ A mod with connectors lists what they reach:
   "version": "1.0.0",
   "permissions": ["tab", "open", "net", "exec"],
   "net": ["api.github.com"],
-  "exec": ["gh", "/Users/me/bin/sync.sh"]
+  "exec": [
+    { "command": "gh", "args": ["pr", "list", "--json", "*"] },
+    { "command": "gh", "args": ["pr", "view", "**"] },
+    "/Users/me/bin/sync.sh"
+  ]
 }
 ```
 
@@ -108,7 +115,7 @@ A mod with connectors lists what they reach:
 | `description` | Optional string. |
 | `permissions` | Optional array of the strings below. An unknown string is an error. |
 | `net` | Required with `net`, refused without it. The hosts `$.http.fetch` may reach: exact names in lowercase, such as `api.github.com`. No wildcard, scheme, port or path. At most 32. |
-| `exec` | Required with `exec`, refused without it. The programs `$.exec` may run: a name such as `gh`, found on your login shell's `PATH`, or an absolute path. At most 32. |
+| `exec` | Required with `exec`, refused without it. What `$.exec` may run, at most 32 entries. An entry is `{ "command", "args" }`, or a bare command, which allows any arguments. `command` is a name such as `gh`, found on your login shell's `PATH`, or an absolute path, in printable text. `args` holds one rule for each argument: `"*"` matches exactly one argument, a last `"**"` matches all the arguments left (none too), and any other string matches that argument exactly. Several entries may name one command. At most 64 rules in an entry, each printable and at most 1024 characters. |
 
 Other keys are ignored. Declare only what the mod uses: you read the list in the trust prompt.
 
@@ -130,8 +137,8 @@ A call without its permission throws `permission "<name>" not declared in mod.js
 | `sessions:send` | `$.session.send` (a separate grant: it does not include `sessions`) | send text to your sessions |
 | `theme` | `$.theme.define` | restyle linkC |
 | `open` | `$.open` | open links, files in this repo and apps |
-| `net` | `$.http.fetch`, to the hosts in `"net"` | reach these hosts over https: `<hosts>` |
-| `exec` | `$.exec`, of the programs in `"exec"` | run these programs: `<programs>` |
+| `net` | `$.http.fetch`, to the hosts in `"net"` | reach these hosts over https (port 443): `<hosts>` |
+| `exec` | `$.exec`, of the entries in `"exec"` | run these programs: `<programs and their arguments>` |
 
 No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `Image`, `Video` and `Audio` elements.
 
@@ -233,6 +240,9 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 
 ### Links, files and apps: `$.open`
 
+- `$.open` works only while a click or a command runs: it opens what you asked for. Anywhere else (in
+  `register`, an event or data handler, a watch callback, a promise callback) it throws
+  `$.open works only while a click or a command runs: it opens what the user asked for`.
 - `target` is one of these:
   - an `https://` or `http://` link, opened in your browser;
   - a file or folder that `$.fs` would reach (a repo mod's project, a user mod's own folder), opened by its
@@ -244,6 +254,12 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
   and any file you may execute. A file that is not text, a picture, sound, video or a document throws too.
 - A missing file throws `$.open: no such file "<x>"`. A path outside what `$.fs` reaches throws as `$.fs` does.
 - An app that is not installed throws `$.open: no app has the bundle id "<x>"`.
+- linkC finds the app that will open the target (the app itself, or the app that opens the link or file) and
+  opens with that app only. It must be in `/Applications`, `/System/Applications`, `~/Applications` or
+  `/System/Library/CoreServices`, links followed. Safari, whose real folder is on the sealed system volume,
+  counts. An app anywhere else, such as inside a repo, throws `$.open: the app "<x>" is not opened: it is not
+  in /Applications, …`, and a link or file it would open throws `$.open: not opened: the app that opens it is
+  not in /Applications, …`.
 
 ### The network: `$.http.fetch`
 
@@ -254,8 +270,9 @@ $.http.fetch("https://api.github.com/user/repos", { headers: { Authorization: `t
   .catch((e) => $.toast(e.message, "error"))
 ```
 
-- Only `https`. The URL's host must be in `"net"` exactly: `api.github.com` does not allow
-  `uploads.github.com`. A redirect to a host that is not in the list, or to `http`, fails the request.
+- Only `https`, on port 443. The URL's host must be in `"net"` exactly: `api.github.com` does not allow
+  `uploads.github.com`. A redirect to a host that is not in the list, to another port, or to `http`, fails
+  the request.
 - `options` is `{ method?, headers?, body? }`. `method` is `GET` (the default), `HEAD`, `POST`, `PUT`,
   `PATCH` or `DELETE`. `headers` is an object of strings. `body` is a string, at most 5 MB, and a `GET` or
   `HEAD` has none. linkC sets `Host`, `Content-Length`, `Connection` and the like; a mod that sets them throws.
@@ -266,7 +283,8 @@ $.http.fetch("https://api.github.com/user/repos", { headers: { Authorization: `t
 - linkC sends no cookie, cache or credential of its own or of macOS. A token the mod needs is the mod's: keep
   it with `$.store`. linkC holds no credential.
 - Turning the mod off, or a reload, cancels what it has in flight.
-- Errors at the call: `only https is fetched`, `"<host>" is not in mod.json's "net" list`, and bad options.
+- Errors at the call: `only https is fetched`, `only port 443 is fetched`, `"<host>" is not in mod.json's
+  "net" list`, and bad options.
 
 ### Programs: `$.exec`
 
@@ -275,17 +293,27 @@ $.exec("gh", ["pr", "list", "--json", "number,title"])
   .then((r) => { if (r.code === 0) pulls = JSON.parse(r.stdout); $.ui.refresh() })
 ```
 
-- `command` is one entry of `"exec"`, written the same way. A name such as `gh` is looked up once, when the
+- `command` is a command of `"exec"`, written the same way. A name such as `gh` is looked up once, when the
   mod loads, in the absolute folders of your login shell's `PATH`. The path found is shown in the trust prompt,
-  and only that file runs. A program that is not found turns the mod off:
-  `exec command "gh" is not on your login shell's PATH (mod.json)`.
+  and only that file runs, with the bytes it had when the mod loaded. A program that is not found, or cannot be
+  read, turns the mod off: `exec command "gh" is not on your login shell's PATH (mod.json)`. A program changed
+  since the mod loaded is not run: the call rejects, and turning the mod off and on pins the new one (a repo
+  mod asks for trust again).
+- The arguments must match an entry for that command: with
+  `{ "command": "gh", "args": ["pr", "list", "*"] }`, `$.exec("gh", ["pr", "list", "--web"])` runs and
+  `$.exec("gh", ["auth", "token"])` throws `$.exec: mod.json's "exec" list does not allow "gh" with these
+  arguments`. A bare entry allows any arguments: list a program bare only if any use of it is safe, since many
+  programs (`gh`, `git`) can read your tokens or run other code with the right arguments.
 - `args` is an array of strings, passed to the program as they are. There is no shell: `$(…)`, `;`, `|`,
   `*` and `~` are plain text. To use a shell, list a script by its absolute path.
 - The program runs in the mod's project (a repo mod) or your home folder (a user mod). Its input is empty. Its
-  environment is linkC's, with your login shell's `PATH`. A mod cannot add to it.
+  environment holds only `PATH` (your login shell's), `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`,
+  the `LC_*` variables, and `TERM=dumb`. Nothing else of linkC's reaches it, and a mod cannot add to it.
 - The promise resolves with `{ code, stdout, stderr }`, whatever the exit code. It rejects when the program
   cannot start, is ended by a signal, writes more than 2 MB to either stream, writes text that is not UTF-8, or
-  runs longer than 60 s. linkC kills the program, and what it started, in those cases.
+  runs longer than 60 s. linkC kills the program, and what it started, in those cases. It also rejects when
+  the program exited but something it started keeps its output open for 2 s more: the call does not wait for
+  it.
 - A mod may run 2 programs at once. A third throws `$.exec: a mod may have at most 2 programs at once`.
 - Turning the mod off, or a reload, kills what it runs.
 
