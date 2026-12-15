@@ -366,12 +366,18 @@ final class ExclusiveCommandTests: XCTestCase {
         let held = await eventually { self.exists(pidFile) }
         XCTAssertTrue(held, "the run started: \(holder.stderr)")
 
+        let orphan = try XCTUnwrap(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)),
+                                   "the command wrote its pid")
         kill(holder.pid, SIGKILL)
-        _ = await holder.status()
+        // Only its end is waited for: the command it started lives on with the output pipes, so they never close.
+        let ended = await eventually { !holder.process.isRunning }
+        XCTAssertTrue(ended, "the killed run is gone")
 
         let waiter = try start(["--", "/usr/bin/true"], in: repo.folder)
         let status = await waiter.status(within: 15)
         XCTAssertEqual(status, 0, "the second run took the lock the killed one held: \(waiter.stderr)")
+        XCTAssertEqual(kill(orphan, 0), 0, "the command the killed run started is still running: the lock went with its holder")
+        kill(orphan, SIGKILL)
     }
 
     func testASignalSentToItReachesTheCommand() async throws {
