@@ -796,6 +796,28 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertNotNil(coordinator.lastInjectionAt[id])
     }
 
+    /// A silent turn's nudge is typed the way a task is: not while the user is at the adopted terminal. The turn
+    /// end that comes after they stop nudges.
+    func testANudgeWaitsForTheUserToStopTypingInAnAdoptedTerminal() async throws {
+        let world = try makeWorld(shellPath: try pasteEnabledShell())
+        let coordinator = world.coordinator
+        let (id, terminal) = try await adoptedAgent(world, .codex)
+        let inbox = InboxStore(workspaceRoot: world.folder)
+        let task = try inbox.createTask(from: .claude, to: .codex, targetSessionId: id, prompt: "carry on", files: [])
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: id)
+        try inbox.markTaskStarted(taskId: task.id)
+        terminal.onUserInput?()
+
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: id, workspacePath: world.folder), 0)
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing is typed within moments of the user's key")
+        XCTAssertNil(try inbox.task(id: task.id)?.unreportedTurnEndNudgedAt, "the task was not marked nudged")
+
+        coordinator.remoteControl.lastUserInput[id] = Date().addingTimeInterval(-RemoteControl.userQuiet - 1)
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: id, workspacePath: world.folder), 1)
+        XCTAssertNotNil(coordinator.lastInjectionAt[id])
+        XCTAssertNotNil(try inbox.task(id: task.id)?.unreportedTurnEndNudgedAt)
+    }
+
     /// Text the user has typed in the agent's prompt is not run over, however long ago their last key was: what is
     /// typed would be appended to it and sent with it.
     func testNothingIsTypedAfterADraftInAnAdoptedAgentsPrompt() async throws {

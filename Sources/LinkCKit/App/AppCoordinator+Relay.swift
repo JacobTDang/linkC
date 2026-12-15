@@ -402,6 +402,15 @@ extension AppCoordinator {
         )
     }
 
+    /// Types `text` into `sessionId`'s terminal as the start of its next stretch of work, the way a task is
+    /// delivered. False when the text never reached the terminal.
+    func typeWork(_ text: String, into sessionId: String) -> Bool {
+        guard terminals.sendInput(sessionId: sessionId, text: text) else { return false }
+        recordInjection(sessionId: sessionId, text: text, startsWork: true)
+        store.updateState(id: sessionId, to: .working)
+        return true
+    }
+
     func injectionGapElapsed(sessionId: String) -> Bool {
         guard let last = lastInjectionAt[sessionId] else { return true }
         return now().timeIntervalSince(last) >= injectionGap
@@ -597,10 +606,7 @@ extension AppCoordinator {
             // else moves it until its 4h lease lapses. Fail it loud and immediately instead —
             // `.delivered → .failed` is always a legal transition, so the delegator is told now,
             // with the real reason, rather than after a very long silence.
-            if terminals.sendInput(sessionId: assignee, text: frame) {
-                recordInjection(sessionId: assignee, text: frame, startsWork: true)
-                store.updateState(id: assignee, to: .working)
-            } else {
+            if !typeWork(frame, into: assignee) {
                 let reason = "delivery marked done but the text never reached \(task.toAgent.displayName)'s terminal"
                 NSLog("[linkC relay] dispatchTasks: task %@ — %@", task.shortId, reason)
                 do {
@@ -1461,8 +1467,10 @@ extension AppCoordinator {
 
     // MARK: - Turn end
 
-    /// For each open task assigned to `sessionId`, sends one short "ended without report" line
-    /// to the delegator — once per task. Reads no terminal output. Returns the number notified.
+    /// For each open task assigned to `sessionId`, the first turn that ends without a report types one line into
+    /// the worker, the way a task is delivered (`UnreportedTurnEnd.nudge`); the next one sends the delegator one
+    /// short line with the commits made since the task started. Once per task each. Reads no terminal output.
+    /// Returns the number of tasks nudged or told.
     /// A task whose reroute is held back for a limit match is skipped: it is about to move, and the
     /// line would be stale by the time the delegator reads it. `checkLimitsAndReroute` sends it if
     /// the banner leaves the screen and the task stays. A task a limit keeps with its worker (one
@@ -1480,24 +1488,29 @@ extension AppCoordinator {
             return 0
         }
 
+        var nudged = 0
         var notified = 0
         for task in open where task.assigneeSessionId == sessionId
-            && (task.state == .delivered || task.state == .started)
-            && !task.unreportedTurnEndNotified
             && limitHolds[sessionId]?.taskId != task.id
             && limitHeldModelTasks[sessionId] != task.id {
-            do {
-                try echo(
-                    // The line is read when the delegator is next idle, so it names the state at turn
-                    // end and leaves the current one to `linkc_get_task`.
-                    "\(session.agentKind.displayName) turn ended without a report; the task was \(task.state.rawValue) at that point. linkc_get_task(\"\(task.id)\") shows where it stands now, or linkc_cancel_task(\"\(task.id)\").",
-                    for: task,
-                    inboxStore: inboxStore
-                )
-                try inboxStore.markUnreportedTurnEndNotified(taskId: task.id)
-                notified += 1
-            } catch {
-                NSLog("[linkC relay] relayTurnEnd: task %@ — %@", task.shortId, String(describing: error))
+            switch UnreportedTurnEnd.step(for: task) {
+            case .nothing:
+                continue
+            case .nudgeWorker:
+                if nudge(task, in: session, inboxStore: inboxStore) { nudged += 1 }
+            case .tellDelegator:
+                do {
+                    try echo(
+                        UnreportedTurnEnd.delegatorLine(
+                            worker: session.agentKind, task: task, commits: commitSummary(for: task, in: session)),
+                        for: task,
+                        inboxStore: inboxStore
+                    )
+                    try inboxStore.markUnreportedTurnEndNotified(taskId: task.id)
+                    notified += 1
+                } catch {
+                    NSLog("[linkC relay] relayTurnEnd: task %@ — %@", task.shortId, String(describing: error))
+                }
             }
         }
         if notified > 0 {
@@ -1508,7 +1521,45 @@ extension AppCoordinator {
             )
             processPendingMessages(workspacePath: norm)
         }
-        return notified
+        return nudged + notified
+    }
+
+    /// Types the nudge into the worker's session, under the same rules as a delivery: never while nothing runs in
+    /// an adopted terminal, the user is at it, or a Remote Control run reads it. A nudge held back is tried again
+    /// at the next turn end. True when the line was typed and the task records it.
+    private func nudge(_ task: TaskRecord, in session: Session, inboxStore: InboxStore) -> Bool {
+        let purpose = "the turn-end nudge for task \(task.shortId)"
+        guard agentRunsInTerminal(session, purpose: purpose) else { return false }
+        guard !userIsAtTerminal(of: session), !remoteControl.holds(session.id) else {
+            NSLog("[linkC relay] relayTurnEnd: %@ waits — the user or a Remote Control run is at session %@", purpose, session.id)
+            return false
+        }
+        guard typeWork(UnreportedTurnEnd.nudge(for: task), into: session.id) else {
+            // The child is not running: the session ends, and `expireTasks` fails the task and tells the delegator.
+            NSLog("[linkC relay] relayTurnEnd: %@ never reached %@'s terminal", purpose, session.agentKind.displayName)
+            return false
+        }
+        do {
+            try inboxStore.markUnreportedTurnEndNudged(taskId: task.id, at: now())
+        } catch {
+            NSLog("[linkC relay] relayTurnEnd: task %@ nudged but not recorded — %@", task.shortId, String(describing: error))
+            return false
+        }
+        return true
+    }
+
+    /// The commits made in the worker's folder since its task started (since delivery for one never started).
+    private func commitSummary(for task: TaskRecord, in session: Session) -> String {
+        let result: Result<[GitCommit], any Error>
+        if let since = task.startedAt ?? task.deliveredAt {
+            result = Result { try git.commits(since: since, in: URL(fileURLWithPath: session.cwd)) }
+        } else {
+            result = .failure(LinkCError.process("the task has no start or delivery time"))
+        }
+        if case .failure(let error) = result {
+            NSLog("[linkC relay] relayTurnEnd: task %@ commits — %@", task.shortId, String(describing: error))
+        }
+        return UnreportedTurnEnd.commitSummary(result)
     }
 
     // MARK: - Handoff goal
