@@ -27,6 +27,7 @@ extension AppModel {
             removeFromSplit(id, in: member)
         }
         browsers.close(root: root)
+        pruneTornOff()
         if browserProject == canonical { showBoard(canonical) }
     }
 }

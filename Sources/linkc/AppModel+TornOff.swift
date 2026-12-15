@@ -29,6 +29,8 @@ extension AppModel {
         switch item {
         case .terminal(let id):
             return id
+        case .browser:
+            return nil
         case .split(let project):
             guard let id = sidebarState.split(for: project)?.focusedLive(in: splittableIDs(in: project)),
                   Self.selectableInSplit(id), host(of: id) == item else { return nil }
@@ -70,6 +72,11 @@ extension AppModel {
         case .split(let project):
             guard splitIsActive(project) else {
                 surface(error: "This split needs two running terminals to open in a window.")
+                return
+            }
+        case .browser(let project):
+            guard browsers.isAdded(in: project) else {
+                surface(error: "This project has no browser to open in a window.")
                 return
             }
         }
@@ -114,6 +121,7 @@ extension AppModel {
         switch item {
         case .terminal(let id): splitPaneTitle(id, titles: titles)
         case .split(let project): TornOffItem.splitTitle(project: project)
+        case .browser(let project): TornOffItem.browserTitle(project: project)
         }
     }
 
@@ -125,8 +133,11 @@ extension AppModel {
 
     /// Windows are keyed by canonical project path, the form `host(of:)` and `pruneTornOff()` compare.
     private func standardized(_ item: TornOffItem) -> TornOffItem {
-        guard case .split(let project) = item else { return item }
-        return .split(ProjectTabs.standardized(project))
+        switch item {
+        case .terminal: return item
+        case .split(let project): return .split(ProjectTabs.standardized(project))
+        case .browser(let project): return .browser(ProjectTabs.standardized(project))
+        }
     }
 
     /// Where a new window for `item` opens, on the screen holding `point` — or holding the panel when

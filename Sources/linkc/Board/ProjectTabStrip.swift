@@ -132,7 +132,10 @@ struct ProjectTabStrip: View {
         case .split:
             guard let project = model.currentProject else { return nil }
             item = .split(ProjectTabs.standardized(project))
-        case .board, .app, .mod, .browser:
+        case .browser:
+            guard let project = model.currentProject else { return nil }
+            item = .browser(ProjectTabs.standardized(project))
+        case .board, .app, .mod:
             return nil
         }
         return TabChip.WindowActions(

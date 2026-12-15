@@ -72,6 +72,11 @@ public enum ProjectTabs {
         "browser:" + path
     }
 
+    /// The project whose Browser tab `id` is; nil for any other tab.
+    public static func browserProject(_ id: String) -> String? {
+        id.hasPrefix("browser:") ? String(id.dropFirst("browser:".count)) : nil
+    }
+
     public static func isBrowserTab(_ id: String) -> Bool {
         id.hasPrefix("browser:")
     }

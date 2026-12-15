@@ -1,18 +1,26 @@
 import LinkCKit
 import SwiftUI
 
-/// The Browser tab: the repository's Chrome. A terminal's tab dropped on its edge splits the project with it.
+/// The Browser tab: the repository's Chrome, or a note where it lives in a window. A terminal's tab dropped
+/// on its edge splits the project with it.
 struct BrowserTabPane: View {
     let model: AppModel
     let project: String
 
     var body: some View {
-        BrowserView(model: model, project: project)
-            .terminalDropTarget(model: model, target: ProjectTabs.browserID(canonical: project), project: project)
+        let id = ProjectTabs.browserID(canonical: project)
+        Group {
+            if let host = model.host(of: id) {
+                WindowedNote(model: model, item: host)
+            } else {
+                BrowserView(model: model, project: project)
+            }
+        }
+        .terminalDropTarget(model: model, target: id, project: project)
     }
 }
 
-/// One project's browser, as the tab and a split pane draw it.
+/// One project's browser, as the tab, a split pane and a window draw it.
 struct BrowserView: View {
     let model: AppModel
     let project: String
@@ -22,23 +30,25 @@ struct BrowserView: View {
         Group {
             switch root.flatMap({ model.browsers.status[$0] }) {
             case .running(let port)?:
-                BrowserMessage(text: "Chrome is running on port \(port).", root: nil, model: model)
+                if let root { BrowserScreen(model: model, root: root, port: port) }
             case .failed(let reason)?:
-                BrowserMessage(text: reason, root: root, model: model)
+                BrowserMessage(text: reason, retry: root.map { root in { Task { await model.browsers.reconnect(root) } } })
             case .starting?, nil:
-                BrowserMessage(text: "Starting Chrome…", root: nil, model: model)
+                BrowserMessage(text: "Starting Chrome…")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // A window restored at launch shows before its project is: its Chrome is started from here too.
+        .task(id: project) { await model.browsers.projectShown(project) { model.surface(error: $0) } }
     }
 }
 
-/// A line in place of the page: what is happening, or why there is no page, with `reconnect` when Chrome stopped.
+/// A line in place of the page: what is happening, or why there is no page, with `reconnect` when it can
+/// be tried again.
 struct BrowserMessage: View {
     let text: String
-    /// The repository to start again; nil draws no `reconnect`.
-    let root: String?
-    let model: AppModel
+    /// Draws `reconnect` when given.
+    var retry: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 8) {
@@ -46,10 +56,8 @@ struct BrowserMessage: View {
                 .font(Theme.mono())
                 .foregroundStyle(Theme.textSecondary)
                 .multilineTextAlignment(.center)
-            if let root {
-                TUITextButton(label: "reconnect", help: "Start the browser again") {
-                    Task { await model.browsers.reconnect(root) }
-                }
+            if let retry {
+                TUITextButton(label: "reconnect", help: "Connect to the browser again", action: retry)
             }
         }
         .padding(16)

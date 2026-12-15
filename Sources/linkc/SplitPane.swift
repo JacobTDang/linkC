@@ -267,7 +267,16 @@ private struct BrowserSplitCell: View {
     var body: some View {
         VStack(spacing: 4) {
             SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
-            BrowserView(model: model, project: project)
+            // Only the grid that is the Browser's host shows it; any other shows where it lives.
+            Group {
+                if pane.hostedIn == grid {
+                    BrowserView(model: model, project: project)
+                } else if let elsewhere = pane.hostedIn {
+                    WindowedNote(model: model, item: elsewhere, compact: true)
+                } else {
+                    Color.clear
+                }
+            }
                 .background(Theme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
                 .simultaneousGesture(TapGesture().onEnded { model.pickSplitPane(pane.id, in: project) })

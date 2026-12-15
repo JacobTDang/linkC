@@ -1,10 +1,11 @@
 import Foundation
 
-/// What a torn-off window shows: one terminal (a session or shell terminal id), or a project's split
-/// grid (by canonical project path).
+/// What a torn-off window shows: one terminal (a session or shell terminal id), a project's split
+/// grid, or a project's Browser (both by canonical project path).
 public enum TornOffItem: Hashable, Codable, Sendable {
     case terminal(String)
     case split(String)
+    case browser(String)
 }
 
 /// A window's frame in screen points (AppKit's bottom-left origin).
@@ -32,7 +33,13 @@ extension TornOffItem {
         switch self {
         case .terminal: CGSize(width: 720, height: 460)
         case .split: CGSize(width: 960, height: 600)
+        case .browser: CGSize(width: 1024, height: 720)
         }
+    }
+
+    /// A browser window's title: its project's folder name and "Browser".
+    public static func browserTitle(project: String) -> String {
+        "\(URL(fileURLWithPath: project).lastPathComponent) \u{2014} Browser"
     }
 
     /// A split window's title: its project's folder name and "Split". A terminal's window is titled with
@@ -160,7 +167,13 @@ public struct TornOff: Equatable, Sendable {
         var result: [String: TornOffItem] = [:]
         var remaining: [String] = []
         for id in ids {
-            if contains(.terminal(id)) { result[id] = .terminal(id) } else { remaining.append(id) }
+            if contains(.terminal(id)) {
+                result[id] = .terminal(id)
+            } else if let project = ProjectTabs.browserProject(id), contains(.browser(project)) {
+                result[id] = .browser(project)
+            } else {
+                remaining.append(id)
+            }
         }
         guard !remaining.isEmpty, windows.contains(where: { $0.item.isSplit }) else { return result }
         let splits = splits()
@@ -188,8 +201,10 @@ public struct TornOff: Equatable, Sendable {
         return (windows.filter { !open.contains($0.item) }, open.subtracting(wanted))
     }
 
-    /// What stays open: terminals still live, splits still active. `closed` is what went, in order.
-    public func pruned(liveTerminals: Set<String>, activeSplits: Set<String>) -> (kept: TornOff, closed: [TornOffItem]) {
+    /// What stays open: terminals still live, splits still active, browsers still added (by canonical
+    /// project path). `closed` is what went, in order.
+    public func pruned(liveTerminals: Set<String>, activeSplits: Set<String>,
+                       openBrowsers: Set<String>) -> (kept: TornOff, closed: [TornOffItem]) {
         var kept: [TornOffWindow] = []
         var closed: [TornOffItem] = []
         for window in windows {
@@ -197,6 +212,7 @@ public struct TornOff: Equatable, Sendable {
             switch window.item {
             case .terminal(let id): stays = liveTerminals.contains(id)
             case .split(let project): stays = activeSplits.contains(project)
+            case .browser(let project): stays = openBrowsers.contains(project)
             }
             if stays { kept.append(window) } else { closed.append(window.item) }
         }

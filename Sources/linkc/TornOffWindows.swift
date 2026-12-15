@@ -23,6 +23,7 @@ struct TornOffView: View {
         switch item {
         case .terminal(let id): TornOffTerminal(model: model, item: item, id: id, pane: pane)
         case .split(let project): SplitPane(model: model, project: project, host: item)
+        case .browser(let project): BrowserView(model: model, project: project)
         }
     }
 }

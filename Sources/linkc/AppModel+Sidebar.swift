@@ -207,12 +207,19 @@ extension AppModel {
             if case .split(let project) = window.item { project } else { nil }
         }
         let activeSplits = Set(splitWindows.filter(splitIsActive))
-        let result = tornOff.pruned(liveTerminals: liveTerminalIDs, activeSplits: activeSplits)
+        // A browser whose repository is not known yet is not judged: it is still being looked up.
+        let openBrowsers = Set(tornOff.windows.compactMap { window -> String? in
+            guard case .browser(let project) = window.item,
+                  browsers.root(of: project) == nil || browsers.isAdded(in: project) else { return nil }
+            return project
+        })
+        let result = tornOff.pruned(liveTerminals: liveTerminalIDs, activeSplits: activeSplits, openBrowsers: openBrowsers)
         guard !result.closed.isEmpty else { return }
         for item in result.closed {
             switch item {
             case .terminal(let id): NSLog("[linkC] window closed: its terminal %@ is no longer live", id)
             case .split(let project): NSLog("[linkC] window closed: the split for %@ has fewer than two live terminals", project)
+            case .browser(let project): NSLog("[linkC] window closed: the browser for %@ was closed", project)
             }
         }
         sidebarState.setTornOff(result.kept)
