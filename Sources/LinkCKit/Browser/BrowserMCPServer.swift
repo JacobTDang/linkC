@@ -189,6 +189,9 @@ public enum BrowserMCPServer {
                         .filter { !$0.isEmpty }.joined(separator: " ")
                     throw LinkCError.process("status \(result.status): \(said.isEmpty ? "it said nothing" : String(said.prefix(600)))")
                 }
+                // agent-browser keeps the session's pinned tab in this file after `close`.
+                let pin = agentBrowserHome.appendingPathComponent("\(name).target")
+                if FileManager.default.fileExists(atPath: pin.path) { try FileManager.default.removeItem(at: pin) }
             },
             closeTarget: { id, port in try wait { try await LiveSharedBrowserDevTools().closeTarget(id, port: port) } })
     }
