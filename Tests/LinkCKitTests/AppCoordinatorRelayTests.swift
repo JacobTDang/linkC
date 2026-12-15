@@ -6379,7 +6379,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
             from: .codex, to: .claude, fromSessionId: asker.id, prompt: "What is the ledger?", files: [],
             fromProject: home, isQuestion: true
         )
-        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: asker.id))
+        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: asker.id, fromAgent: .codex, toAgent: .claude))
         try awayInbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
         try awayInbox.markTaskStarted(taskId: task.id)
 
@@ -6398,6 +6398,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(pointers.map(\.taskId), [copy.id], "the sender's pointer names the copy, not the cancelled original")
         XCTAssertEqual(pointers.first?.project, away)
         XCTAssertEqual(pointers.first?.fromSessionId, asker.id)
+        XCTAssertEqual(pointers.first?.fromAgent, .codex, "still the agent that asked")
+        XCTAssertEqual(pointers.first?.toAgent, .cursor, "now the agent the copy is for")
 
         // The copy's worker answers; the answer goes home to the asking session.
         let delivered = try await waitUntil {

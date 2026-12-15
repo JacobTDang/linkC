@@ -93,6 +93,8 @@ final class DelegateWorktreeTests: XCTestCase {
         let sent = try XCTUnwrap(inbox.sentTasks().first)
         XCTAssertEqual(sent.taskId, task.id)
         XCTAssertEqual(sent.project, ProjectPath.canonical(placed.path))
+        XCTAssertEqual(sent.fromAgent, .claude)
+        XCTAssertEqual(sent.toAgent, .codex)
         XCTAssertTrue(result.text.contains(task.shortId) && result.text.contains(placed.path), result.text)
         XCTAssertTrue(result.text.contains("new worktree"), result.text)
     }

@@ -154,6 +154,8 @@ final class CrossProjectTasksTests: XCTestCase {
         XCTAssertEqual(pointer.taskId, task.id)
         XCTAssertEqual(pointer.project, ProjectPath.canonical(away.path))
         XCTAssertEqual(pointer.fromSessionId, "home-claude")
+        XCTAssertEqual(pointer.fromAgent, .claude, "who a notice about it is to")
+        XCTAssertEqual(pointer.toAgent, .codex, "who a notice about it is from")
         XCTAssertTrue(result.text.contains(task.shortId), result.text)
     }
 

@@ -1837,7 +1837,7 @@ extension AppCoordinator {
             // This project's inbox lock is released: the sending project's pointer follows the copy, so
             // its answer still finds the session that asked. Never both locks at once.
             if let copyId, let fromProject = currentTask.fromProject {
-                followReroute(from: currentTask, toCopy: copyId, inProject: fromProject)
+                followReroute(from: currentTask, toCopy: copyId, to: target, inProject: fromProject)
             }
         } else {
             // Nothing is in flight, so there is nothing to move. linkC does NOT invent work
@@ -1887,7 +1887,7 @@ extension AppCoordinator {
 
     /// Points the sending project's record of `task` at its reroute copy, `copyId`. A failure leaves the
     /// record on the cancelled original, so it is logged with both ids.
-    fileprivate func followReroute(from task: TaskRecord, toCopy copyId: String, inProject home: String) {
+    fileprivate func followReroute(from task: TaskRecord, toCopy copyId: String, to target: AgentKind, inProject home: String) {
         let copyShortId = String(copyId.prefix(8))
         guard workspaceExists(home) else {
             NSLog("[linkC relay] checkLimitsAndReroute: task %@ rerouted to %@, but its sending project is gone — %@",
@@ -1895,7 +1895,7 @@ extension AppCoordinator {
             return
         }
         do {
-            if try InboxStore(workspaceRoot: home).replaceSent(taskId: task.id, with: copyId) == false {
+            if try InboxStore(workspaceRoot: home).replaceSent(taskId: task.id, with: copyId, toAgent: target) == false {
                 NSLog("[linkC relay] checkLimitsAndReroute: task %@ rerouted to %@, but %@ holds no record of having sent it",
                       task.shortId, copyShortId, home)
             }

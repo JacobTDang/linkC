@@ -2700,7 +2700,7 @@ public final class MCPServer: Sendable {
             do {
                 try inboxStore.recordSent(SentTask(
                     taskId: task.id, project: ProjectPath.canonical(sentTo.path),
-                    fromSessionId: callerSessionId()
+                    fromSessionId: callerSessionId(), fromAgent: caller.agent, toAgent: toAgent
                 ))
             } catch {
                 return toolResultResponse(
