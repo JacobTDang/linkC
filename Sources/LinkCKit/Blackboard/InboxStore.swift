@@ -663,7 +663,8 @@ public final class InboxStore: Sendable {
             // A copy is a new task, open again: what was seen of the old one does not carry over.
             inbox.sentTasks[index] = SentTask(
                 taskId: newTaskId, project: old.project, fromSessionId: old.fromSessionId, createdAt: old.createdAt,
-                fromAgent: old.fromAgent, toAgent: toAgent ?? old.toAgent, open: true
+                fromAgent: old.fromAgent, toAgent: toAgent ?? old.toAgent, open: true,
+                replaced: (old.replaced ?? []) + [old.taskId]
             )
             inbox.updatedAt = Date()
             try saveUnlocked(inbox)
@@ -745,6 +746,22 @@ public final class InboxStore: Sendable {
         let matches = sent.filter { $0.taskId.lowercased().hasPrefix(lower) }
         guard matches.count <= 1 else {
             throw InboxError.ambiguousTaskId(prefix: prefix, matches: matches.map(\.taskId))
+        }
+        return matches.first
+    }
+
+    /// The record that once stood for the task `idOrPrefix` names, and that task's full id, when a reroute made the
+    /// record follow its copy.
+    public func sentTaskReplaced(matching idOrPrefix: String, timeout: TimeInterval = 5.0) throws -> (pointer: SentTask, originalId: String)? {
+        let pairs = try snapshot(timeout: timeout).sentTasks.flatMap { record in
+            (record.replaced ?? []).map { (pointer: record, originalId: $0) }
+        }
+        if let exact = pairs.first(where: { $0.originalId == idOrPrefix }) { return exact }
+        guard idOrPrefix.count >= Self.minimumTaskIdPrefix else { return nil }
+        let lower = idOrPrefix.lowercased()
+        let matches = pairs.filter { $0.originalId.lowercased().hasPrefix(lower) }
+        guard matches.count <= 1 else {
+            throw InboxError.ambiguousTaskId(prefix: idOrPrefix, matches: matches.map(\.originalId))
         }
         return matches.first
     }

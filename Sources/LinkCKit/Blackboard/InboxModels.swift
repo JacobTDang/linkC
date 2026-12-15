@@ -665,13 +665,17 @@ public struct SentTask: Codable, Equatable, Sendable {
     /// True while the task may still be working: set when it is sent, and cleared when its report or end has gone
     /// home. nil in a record written before this was kept, which is read as closed.
     public var open: Bool?
+    /// The ids this record stood for before a reroute made it follow a copy, oldest first. The id the delegator was
+    /// given for the original still names a task in the folder, so it is looked up through here. nil when none.
+    public var replaced: [String]?
     /// When the sweep found the folder gone with the task not known to have ended: the task is lost, and
     /// its delegator was told then. nil while it is not.
     public var lostAt: Date?
 
     public init(
         taskId: String, project: String, fromSessionId: String? = nil, createdAt: Date = Date(),
-        fromAgent: AgentKind? = nil, toAgent: AgentKind? = nil, open: Bool? = nil, lostAt: Date? = nil
+        fromAgent: AgentKind? = nil, toAgent: AgentKind? = nil, open: Bool? = nil, lostAt: Date? = nil,
+        replaced: [String]? = nil
     ) {
         self.taskId = taskId
         self.project = project
@@ -681,6 +685,7 @@ public struct SentTask: Codable, Equatable, Sendable {
         self.toAgent = toAgent
         self.open = open
         self.lostAt = lostAt
+        self.replaced = replaced
     }
 
     /// Whether the task may still be working. A record that does not say is closed, so an old one raises no alarm.

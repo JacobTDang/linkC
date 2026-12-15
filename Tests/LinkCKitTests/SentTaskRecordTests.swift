@@ -33,7 +33,7 @@ final class SentTaskRecordTests: XCTestCase {
         let path = tempDir.appendingPathComponent(".linkc/inbox.json")
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
         var sent = try XCTUnwrap(json["sentTasks"] as? [[String: Any]])
-        for key in ["fromAgent", "toAgent", "open", "lostAt"] { sent[0].removeValue(forKey: key) }
+        for key in ["fromAgent", "toAgent", "open", "lostAt", "replaced"] { sent[0].removeValue(forKey: key) }
         json["sentTasks"] = sent
         try JSONSerialization.data(withJSONObject: json).write(to: path)
 
@@ -45,13 +45,14 @@ final class SentTaskRecordTests: XCTestCase {
         XCTAssertNil(read.open)
         XCTAssertFalse(read.isOpen, "a record that does not say is closed: it raises no alarm")
         XCTAssertNil(read.lostAt)
+        XCTAssertNil(read.replaced)
     }
 
     func testAFreshRecordWritesNoKeyForWhatIsNotKnownYet() throws {
         try recordSent(from: nil, to: nil, open: nil)
         let raw = try String(contentsOf: tempDir.appendingPathComponent(".linkc/inbox.json"), encoding: .utf8)
 
-        for key in ["fromAgent", "toAgent", "\"open\"", "lostAt"] {
+        for key in ["fromAgent", "toAgent", "\"open\"", "lostAt", "replaced"] {
             XCTAssertFalse(raw.contains(key), "\(key) is written only once known")
         }
     }

@@ -1924,6 +1924,15 @@ public final class MCPServer: Sendable {
             return (task, inboxStore, workspaceRoot)
         }
         guard let pointer = try inboxStore.sentTask(matching: taskId) else {
+            // A task a reroute replaced: the record follows its copy, but the original is still in that folder,
+            // cancelled and pointing at the copy, so asking about it is answered rather than "not found".
+            if let replaced = try inboxStore.sentTaskReplaced(matching: taskId) {
+                if replaced.pointer.folderIsGone { throw LinkCError.server(replaced.pointer.goneNotice) }
+                let remote = InboxStore(workspaceRoot: replaced.pointer.project)
+                if let task = try remote.task(id: replaced.originalId) {
+                    return (task, remote, ProjectPath.canonical(replaced.pointer.project))
+                }
+            }
             throw InboxError.taskNotFound(taskId)
         }
         // The record stays: a lookup must not forget where the task was, and must not bring the folder back.
