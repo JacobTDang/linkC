@@ -1,7 +1,8 @@
 # linkC mods
 
 A mod adds to linkC. It can draw a tab or a panel, play a sound, react to what agents do, add a command,
-take data that an agent posts, and restyle linkC.
+take data that an agent posts, and restyle linkC. With connectors it can open links and apps, reach the web
+hosts it names, and run the programs it names.
 
 A mod is a folder with two files: `mod.json` and `index.ts`. linkC runs the TypeScript in JavaScriptCore and
 hands it one object, `$`. Everything a mod does goes through `$`.
@@ -66,6 +67,9 @@ A repo mod is code that the repo ships, so it runs only after you trust it.
 
 - linkC asks once: `Trust mod "progress" from roblox-automation?` The prompt lists what the mod can do.
 - The answer is kept for exactly one version, permission set and code hash. User mods are never asked.
+- The permission set includes the hosts in `"net"` and the programs in `"exec"`. The prompt lists each one,
+  and a program named without a path shows the path linkC found for it: `run these programs: gh
+  (/opt/homebrew/bin/gh)`. A new host or program, or the same name found at another path, asks again.
 - The code hash covers `mod.json` and every `.ts` file in the folder, at any depth, except paths with a name
   that starts with `.` and `node_modules`. `linkc.d.ts` counts. Any change to any of them, a comment
   included, asks again.
@@ -85,12 +89,26 @@ A repo mod is code that the repo ships, so it runs only after you trust it.
 }
 ```
 
+A mod with connectors lists what they reach:
+
+```json
+{
+  "name": "pulls",
+  "version": "1.0.0",
+  "permissions": ["tab", "open", "net", "exec"],
+  "net": ["api.github.com"],
+  "exec": ["gh", "/Users/me/bin/sync.sh"]
+}
+```
+
 | Field | Rule |
 |---|---|
 | `name` | Required. Lowercase letters, digits and `-`, not starting with `-`. Must equal the folder name. |
 | `version` | Required. `1`, `1.2` or `1.2.3`, with an optional `-suffix` or `+suffix`. At most 32 characters. |
 | `description` | Optional string. |
 | `permissions` | Optional array of the strings below. An unknown string is an error. |
+| `net` | Required with `net`, refused without it. The hosts `$.http.fetch` may reach: exact names in lowercase, such as `api.github.com`. No wildcard, scheme, port or path. At most 32. |
+| `exec` | Required with `exec`, refused without it. The programs `$.exec` may run: a name such as `gh`, found on your login shell's `PATH`, or an absolute path. At most 32. |
 
 Other keys are ignored. Declare only what the mod uses: you read the list in the trust prompt.
 
@@ -113,6 +131,9 @@ A call without its permission throws `permission "<name>" not declared in mod.js
 | `sessions:send` | `$.session.send` (a separate grant: it does not include `sessions`) | send text to your sessions |
 | `sessions:label` | `$.session.label`, `$.session.unlabel` (a separate grant: it does not include `sessions`) | label your sessions in the project tree |
 | `theme` | `$.theme.define` | restyle linkC |
+| `open` | `$.open` | open links, files in this repo and apps |
+| `net` | `$.http.fetch`, to the hosts in `"net"` | reach these hosts over https: `<hosts>` |
+| `exec` | `$.exec`, of the programs in `"exec"` | run these programs: `<programs>` |
 
 No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `Image`, `Video` and `Audio` elements.
 
@@ -125,8 +146,11 @@ No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `I
 - A mod may import relative `.ts` files in its own folder: `./x` finds `x.ts` or `x/index.ts`. linkC refuses bare
   names (`lodash`, `node:fs`), absolute paths, `.json` and `.js` files, hidden paths, `node_modules` and a
   link that leads out of the folder.
-- The runtime is plain JavaScriptCore. There is no DOM, no Node, no network and no processes. There is no
-  `setTimeout`, `setInterval`, `fetch`, `TextEncoder` or `URL`. Write synchronous code.
+- The runtime is plain JavaScriptCore. There is no DOM and no Node. The network and other programs are
+  reached only through `$.http.fetch` and `$.exec`. There is no `setTimeout`, `setInterval`, `fetch`,
+  `TextEncoder` or `URL`.
+- Promises and `async` functions work. A promise's callbacks run before the call that settled it returns,
+  under that call's 250 ms. A rejection that nothing catches turns the mod off, as a throw does.
 - `console.log`, `info`, `warn`, `error` and `debug` write to the system log, tagged with the mod.
 - Code limits: 16 MB a file, 64 MB in all.
 
@@ -159,6 +183,9 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.fs.list(path)` | `fs:read` | `[{ name, isDirectory, size }]`, sorted by name, at most 5000. |
 | `$.fs.watch(path, fn)` | `fs:read` | Calls `fn()` after changes in a folder. At most 8 per mod. |
 | `$.theme.define(spec)` | `theme` | Adds a theme. See Themes. |
+| `$.open(target)` | `open` | Opens a link, a file or folder, or an app. |
+| `$.http.fetch(url, options?)` | `net` | A Promise of `{ status, headers, text }`. |
+| `$.exec(command, args?)` | `exec` | A Promise of `{ code, stdout, stderr }`. |
 
 ### Messages: `$.toast`
 
@@ -233,6 +260,64 @@ export function register($: LinkC): void {
   `no such folder "<x>"`. `$.fs.watch` takes a folder only.
 - A folder that is missing makes `list` and `watch` throw, so check with `$.fs.list` on the parent first.
 
+### Links, files and apps: `$.open`
+
+- `target` is one of these:
+  - an `https://` or `http://` link, opened in your browser;
+  - a file or folder that `$.fs` would reach (a repo mod's project, a user mod's own folder), opened by its
+    app or in the Finder;
+  - `app:<bundle id>`, such as `app:com.apple.iCal`, which opens that app.
+- Any other scheme throws: `file:`, `javascript:`, `mailto:` and the rest.
+- A file that could run code when opened throws `$.open: "<x>" could run code when opened, so it is not
+  opened`. That is an app or other bundle, a script, a program, an installer, a `.webloc` or other link file,
+  and any file you may execute. A file that is not text, a picture, sound, video or a document throws too.
+- A missing file throws `$.open: no such file "<x>"`. A path outside what `$.fs` reaches throws as `$.fs` does.
+- An app that is not installed throws `$.open: no app has the bundle id "<x>"`.
+
+### The network: `$.http.fetch`
+
+```ts
+const token = $.store.get<string>("token")
+$.http.fetch("https://api.github.com/user/repos", { headers: { Authorization: `token ${token}` } })
+  .then((r) => { repos = JSON.parse(r.text); $.ui.refresh() })
+  .catch((e) => $.toast(e.message, "error"))
+```
+
+- Only `https`. The URL's host must be in `"net"` exactly: `api.github.com` does not allow
+  `uploads.github.com`. A redirect to a host that is not in the list, or to `http`, fails the request.
+- `options` is `{ method?, headers?, body? }`. `method` is `GET` (the default), `HEAD`, `POST`, `PUT`,
+  `PATCH` or `DELETE`. `headers` is an object of strings. `body` is a string, at most 5 MB, and a `GET` or
+  `HEAD` has none. linkC sets `Host`, `Content-Length`, `Connection` and the like; a mod that sets them throws.
+- The promise resolves with `{ status, headers, text }` for any status, `404` included. Header names are in
+  lowercase. It rejects when there is no answer, the answer is over 5 MB or not UTF-8 text, a redirect leaves
+  the list, or 30 s pass.
+- A mod may have 4 requests in flight. A fifth throws `$.http.fetch: a mod may have at most 4 requests at once`.
+- linkC sends no cookie, cache or credential of its own or of macOS. A token the mod needs is the mod's: keep
+  it with `$.store`. linkC holds no credential.
+- Turning the mod off, or a reload, cancels what it has in flight.
+- Errors at the call: `only https is fetched`, `"<host>" is not in mod.json's "net" list`, and bad options.
+
+### Programs: `$.exec`
+
+```ts
+$.exec("gh", ["pr", "list", "--json", "number,title"])
+  .then((r) => { if (r.code === 0) pulls = JSON.parse(r.stdout); $.ui.refresh() })
+```
+
+- `command` is one entry of `"exec"`, written the same way. A name such as `gh` is looked up once, when the
+  mod loads, in the absolute folders of your login shell's `PATH`. The path found is shown in the trust prompt,
+  and only that file runs. A program that is not found turns the mod off:
+  `exec command "gh" is not on your login shell's PATH (mod.json)`.
+- `args` is an array of strings, passed to the program as they are. There is no shell: `$(…)`, `;`, `|`,
+  `*` and `~` are plain text. To use a shell, list a script by its absolute path.
+- The program runs in the mod's project (a repo mod) or your home folder (a user mod). Its input is empty. Its
+  environment is linkC's, with your login shell's `PATH`. A mod cannot add to it.
+- The promise resolves with `{ code, stdout, stderr }`, whatever the exit code. It rejects when the program
+  cannot start, is ended by a signal, writes more than 2 MB to either stream, writes text that is not UTF-8, or
+  runs longer than 60 s. linkC kills the program, and what it started, in those cases.
+- A mod may run 2 programs at once. A third throws `$.exec: a mod may have at most 2 programs at once`.
+- Turning the mod off, or a reload, kills what it runs.
+
 ### Drawing: surfaces and `render`
 
 - A surface is a tab, an inspector section, a sidebar section, a canvas section or a bottom-bar widget. Its
@@ -247,8 +332,8 @@ export function register($: LinkC): void {
 - A user mod's surfaces show for every project. A repo mod's show only while its project is selected.
 - linkC draws when the mod loads, after `$.ui.refresh()` and after `$.store.set`. Event handlers, data handlers,
   watch callbacks, clicks and commands do not draw by themselves: call `$.ui.refresh()`.
-- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast`, `$.sound`, `$.theme.define`, `$.session.label`
-  and `$.session.unlabel` throw inside it.
+- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast`, `$.sound`, `$.theme.define`, `$.session.label`,
+  `$.session.unlabel`, `$.open`, `$.http.fetch` and `$.exec` throw inside it.
 - Ids are unique per kind, and a mod may add at most 16 surfaces of one kind.
 - A tab can share the screen with terminals in the project's split. Drag its tab onto the edge of a terminal (or
   a terminal's tab onto the edge of the mod tab), as you split two terminals. The pane draws the same elements as
@@ -411,10 +496,11 @@ reload nothing. A repo mod asks to be trusted again after each reload.
 A mod turns off, and linkC says why, when any of these happens:
 
 - it fails to load or to transform;
-- `register`, a handler, a command, a click or a render throws;
+- `register`, a handler, a command, a click, a render or a promise callback throws;
+- a promise is rejected and nothing catches it. The message is `uncaught (in promise): <message>`;
 - a render returns something that is not an array of elements;
-- a call runs longer than 250 ms (a load, `register`, a handler, a command, a click, a watch callback; all the
-  renders of one pass share one 250 ms).
+- a call runs longer than 250 ms (a load, `register`, a handler, a command, a click, a watch callback, the
+  callbacks of a settled promise; all the renders of one pass share one 250 ms).
 
 The message is `mod <name>: <message> (<file>:<line>)`. It shows in the error strip (and as a macOS
 notification when the panel is hidden), goes to the system log, and stays in **Settings > Mods** as the last

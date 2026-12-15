@@ -23,6 +23,9 @@ type LinkCPermission =
   | "sessions:label"
   | "theme"
   | "canvas"
+  | "open"
+  | "net"
+  | "exec"
 
 /** How a message or an element reads. */
 type LinkCTone = "primary" | "secondary" | "tertiary" | "attention" | "error" | "success" | "working"
@@ -300,6 +303,30 @@ interface LinkCFsEntry {
   size: number
 }
 
+// ---- Connectors ----
+
+/** What `$.http.fetch` sends. `body` is text: JSON.stringify an object first. A GET or HEAD has no body. */
+interface LinkCFetchOptions {
+  method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
+  headers?: { [name: string]: string }
+  body?: string
+}
+
+/** What came back. Any status settles the promise; only a failure to get an answer rejects it. */
+interface LinkCFetchResponse {
+  status: number
+  /** Names in lowercase. */
+  headers: { [name: string]: string }
+  text: string
+}
+
+/** How a program `$.exec` ran ended. */
+interface LinkCExecResult {
+  code: number
+  stdout: string
+  stderr: string
+}
+
 // ---- Commands and themes ----
 
 interface LinkCCommand {
@@ -352,6 +379,15 @@ interface LinkC {
   toast(text: string, tone?: LinkCTone): void
   /** Plays a macOS system sound. Three in ten seconds. Not allowed inside a render. */
   sound(name: LinkCSound): void
+  /** Needs `open`. An http(s) link, a file or folder `$.fs` reaches that opening cannot run, or `app:<bundle id>`. Not allowed inside a render. */
+  open(target: string): void
+  /** Needs `exec`, and `command` in mod.json's "exec" list. `args` is the argument array; no shell. 60 s, 2 MB of output a stream, 2 at once. Not allowed inside a render. */
+  exec(command: string, args?: string[]): Promise<LinkCExecResult>
+
+  http: {
+    /** Needs `net`, and the host in mod.json's "net" list, exactly. https only, redirects too. 30 s, 5 MB, 4 at once. Not allowed inside a render. */
+    fetch(url: string, options?: LinkCFetchOptions): Promise<LinkCFetchResponse>
+  }
 
   store: {
     /** `undefined` for a key never set. */
