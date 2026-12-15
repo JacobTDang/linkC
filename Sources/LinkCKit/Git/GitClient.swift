@@ -18,6 +18,19 @@ public protocol GitInspecting: Sendable {
     /// The checkout that has `branch` (a name or a full `refs/heads/` ref) checked out, or nil when none
     /// does. Throws when the only checkout holding it is missing its folder.
     func worktree(holding branch: String, in workspace: URL) throws -> URL?
+    /// The commits on HEAD whose commit time is at or after `since`, newest first.
+    func commits(since: Date, in workspace: URL) throws -> [GitCommit]
+}
+
+/// One commit as `git log` names it.
+public struct GitCommit: Equatable, Sendable {
+    public let sha: String
+    public let subject: String
+
+    public init(sha: String, subject: String) {
+        self.sha = sha
+        self.subject = subject
+    }
 }
 
 extension GitInspecting {
@@ -185,6 +198,20 @@ public struct GitClient: GitInspecting {
                 "the worktree for \(branch) at \(missing) is missing — restore its folder, or run git worktree prune if it was deleted")
         }
         return nil
+    }
+
+    public func commits(since: Date, in workspace: URL) throws -> [GitCommit] {
+        // `@<seconds>` is git's own form for a moment in time, read the same in every time zone. Each commit is
+        // one line, its sha and subject split by a unit separator, which a subject cannot hold.
+        let seconds = Int(since.timeIntervalSince1970.rounded(.down))
+        let text = try output(["log", "--since=@\(seconds)", "--format=%H%x1f%s", "HEAD"], in: workspace)
+        return try text.split(separator: "\n").map { line in
+            let parts = line.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else {
+                throw LinkCError.parse("git log printed a line with no subject: \(line)")
+            }
+            return GitCommit(sha: String(parts[0]), subject: String(parts[1]))
+        }
     }
 
     private func git(_ args: [String], in workspace: URL) throws -> ProcessResult {

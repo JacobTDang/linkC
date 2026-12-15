@@ -65,6 +65,16 @@ final class ScriptedGit: GitInspecting, @unchecked Sendable {
         if let worktreeError { throw worktreeError }
         return worktrees[branch]
     }
+    /// What `commits(since:in:)` answers, newest first, or the error it throws.
+    var commitLog: [GitCommit] = []
+    var commitsError: Error?
+    /// The moment and checkout of each `commits(since:in:)` call, in order.
+    private(set) var commitQueries: [(since: Date, workspace: URL)] = []
+    func commits(since: Date, in workspace: URL) throws -> [GitCommit] {
+        lock.withLock { commitQueries.append((since, workspace)) }
+        if let commitsError { throw commitsError }
+        return commitLog
+    }
 }
 
 /// Records each command and returns one scripted result.

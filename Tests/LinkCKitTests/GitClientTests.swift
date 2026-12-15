@@ -222,4 +222,43 @@ final class GitClientTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("git worktree prune"), error.localizedDescription)
         }
     }
+    /// Commits made since a moment, newest first, read by their commit time: what a worker did since its task
+    /// started.
+    func testCommitsSinceAMomentAreListedNewestFirstWithTheirSubjects() throws {
+        try commitDated(4_000_000_000, "before the task")
+        let first = try commitDated(4_000_000_100, "feat: first")
+        let second = try commitDated(4_000_000_200, "fix: second; with a semicolon")
+
+        let commits = try git.commits(since: Date(timeIntervalSince1970: 4_000_000_050), in: repo)
+
+        XCTAssertEqual(commits, [
+            GitCommit(sha: second, subject: "fix: second; with a semicolon"),
+            GitCommit(sha: first, subject: "feat: first"),
+        ])
+        XCTAssertEqual(try git.commits(since: Date(timeIntervalSince1970: 4_000_000_300), in: repo), [])
+    }
+
+    func testCommitsOutsideARepositoryThrowGitsOwnError() throws {
+        let plain = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-nogit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: plain) }
+        XCTAssertThrowsError(try git.commits(since: Date(), in: plain)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("not a git repository"), error.localizedDescription)
+        }
+    }
+
+    /// An empty commit whose author and committer time is `seconds` since 1970. Returns its full sha.
+    @discardableResult
+    private func commitDated(_ seconds: Int, _ subject: String) throws -> String {
+        let date = "@\(seconds) +0000"
+        var env = ProcessInfo.processInfo.environment
+        env["GIT_COMMITTER_DATE"] = date
+        env["GIT_AUTHOR_DATE"] = date
+        let result = try LiveProcessRunner.runCapturingSync(
+            executable: try XCTUnwrap(GitClient.resolveGit()),
+            args: ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", subject],
+            cwd: repo, env: env, timeout: 10)
+        XCTAssertEqual(result.status, 0, result.stderr)
+        return try git.headSha(in: repo)
+    }
 }
