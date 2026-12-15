@@ -108,6 +108,9 @@ final class ModRuntime {
         let sendToSession: (_ session: String, _ text: String) throws -> Void
         /// The mod defined a theme after it had started (in a command or a handler).
         let themesChanged: () -> Void
+        /// The mod failed outside any call into it: a promise rejected with nothing to catch it, seen after
+        /// the call that rejected it had ended.
+        let failedLater: (ModFailure) -> Void
     }
 
     static let entryFile = "index.ts"
@@ -141,6 +144,8 @@ final class ModRuntime {
     private var flatten: JSValue?
     private var assign: JSValue?
     private var running = 0
+    /// The first promise rejection nothing caught during the call in progress: it fails the call.
+    private var uncaughtRejection: ModFailure?
     /// True while a render runs: a render is pure, so it may not ask to be drawn again.
     private(set) var rendering = false
     /// The functions the drawn elements hold, by `ModActionID`. The ids never repeat, so a click on an
@@ -222,6 +227,7 @@ final class ModRuntime {
         })()
         """)
         installConsole(in: context)
+        try trackRejections(in: context)
         if hasData { try beginPosts() }
         try enter {
             guard let exports = loadModule(Self.entryFile) else { return }
@@ -653,6 +659,7 @@ final class ModRuntime {
         }
         machine.beginRun()
         context.exception = nil
+        uncaughtRejection = nil
         running += 1
         defer { running -= 1 }
         do {
@@ -660,9 +667,12 @@ final class ModRuntime {
         } catch {
             _ = machine.endRun()
             context.exception = nil
+            uncaughtRejection = nil
             throw error
         }
         let cutOff = machine.endRun()
+        let rejection = uncaughtRejection
+        uncaughtRejection = nil
         if let exception = context.exception {
             context.exception = nil
             throw failure(from: exception, cutOff: cutOff)
@@ -672,6 +682,29 @@ final class ModRuntime {
             throw ModFailure(
                 message: "ran longer than \(Int((machine.timeLimit * 1000).rounded())) ms and was stopped", file: cutOff.file, line: cutOff.line)
         }
+        if let rejection { throw rejection }
+    }
+
+    /// Has JavaScriptCore say which promises were rejected with nothing to catch them. It says so once the
+    /// callbacks waiting to run have run, which is before the call that rejected them returns: the call fails
+    /// with it, the way it would with a throw.
+    private func trackRejections(in context: JSContext) throws {
+        let tracker: @convention(block) @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            let arguments = JSContext.currentArguments() as? [JSValue] ?? []
+            guard let reason = arguments.dropFirst().first ?? arguments.first else { return }
+            let thrown = self.failure(from: reason, cutOff: nil)
+            let failure = ModFailure(message: "uncaught (in promise): \(thrown.message)", file: thrown.file, line: thrown.line)
+            if self.running > 0 {
+                if self.uncaughtRejection == nil { self.uncaughtRejection = failure }
+            } else {
+                self.sinks.failedLater(failure)
+            }
+        }
+        guard let handler = JSValue(object: unsafeBitCast(tracker, to: AnyObject.self), in: context) else {
+            throw ModFailure(message: "uncaught promise rejections cannot be watched in this mod's context")
+        }
+        try machine.trackRejections(in: context, handler: handler)
     }
 
     /// What a thrown value says went wrong, and where. An `Error` carries its file and line; so does an

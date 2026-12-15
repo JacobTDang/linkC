@@ -421,6 +421,9 @@ public final class ModHost {
         guard let candidate = entries[id]?.candidate else { return }
         toastLimiter.forget(id.id)
         soundLimiter.forget(id.id)
+        /// The runtime its own sinks name: made before it, filled in after.
+        final class Made { weak var runtime: ModRuntime? }
+        let made = Made()
         let runtime = ModRuntime(
             id: id, manifest: manifest, folder: candidate.folder, snapshot: code, machine: machine, transformer: configuration.transformer,
             store: ModStore(file: ModStore.file(in: configuration.storeDirectory, for: id)),
@@ -448,7 +451,12 @@ public final class ModHost {
                     guard let self else { throw ModFailure(message: "linkC is shutting down") }
                     try self.send(text, toSession: session, from: id)
                 },
-                themesChanged: { [weak self] in self?.publishThemes() }))
+                themesChanged: { [weak self] in self?.publishThemes() },
+                failedLater: { [weak self] failure in
+                    // Not in the middle of whatever JavaScriptCore was doing when it said so.
+                    Task { @MainActor in self?.failLater(id, runtime: made.runtime, failure) }
+                }))
+        made.runtime = runtime
         do {
             try runtime.start(capabilities: capabilities)
         } catch {
@@ -505,6 +513,13 @@ public final class ModHost {
         entries[id]?.lastError = failure
         report(failure, for: id, toast: toast)
         publish()
+    }
+
+    /// A failure the runtime saw outside any call into the mod: it turns the mod off, if that runtime is still
+    /// the one running.
+    private func failLater(_ id: ModID, runtime: ModRuntime?, _ failure: ModFailure) {
+        guard let runtime, entries[id]?.runtime === runtime else { return }
+        fail(id, failure)
     }
 
     /// A failure is never held back by the limit on messages: a mod that has failed is off, so it cannot

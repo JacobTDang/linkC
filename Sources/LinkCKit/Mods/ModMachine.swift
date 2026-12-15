@@ -15,6 +15,9 @@ final class ModMachine {
         OpaquePointer?, Double, (@convention(c) (OpaquePointer?, UnsafeMutableRawPointer?) -> Bool)?, UnsafeMutableRawPointer?
     ) -> Void
     private typealias CreateBacktrace = @convention(c) (OpaquePointer?, UInt32) -> OpaquePointer?
+    private typealias SetUnhandledRejectionCallback = @convention(c) (
+        OpaquePointer?, OpaquePointer?, UnsafeMutablePointer<OpaquePointer?>?
+    ) -> Void
 
     /// A run the watchdog stopped, and where the script was: the file (as the mod names it) and line of
     /// its innermost frame. Nil parts when JavaScriptCore would not say.
@@ -50,6 +53,7 @@ final class ModMachine {
 
     let virtualMachine: JSVirtualMachine
     private let tripped: Tripped
+    private let setRejectionCallback: SetUnhandledRejectionCallback
     /// How long one entry into JavaScript may take.
     let timeLimit: TimeInterval
 
@@ -66,6 +70,12 @@ final class ModMachine {
             throw ModFailure(message: "this macOS does not offer JSContextGroupSetExecutionTimeLimit: mods cannot be time-limited, so none will run")
         }
         let setLimit = unsafeBitCast(symbol, to: SetExecutionTimeLimit.self)
+        // Private too, and as needed: a promise rejection nothing catches would otherwise vanish, and a mod that
+        // fails must say so.
+        guard let rejections = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSGlobalContextSetUnhandledRejectionCallback") else {
+            throw ModFailure(message: "this macOS does not offer JSGlobalContextSetUnhandledRejectionCallback: a mod's uncaught promise rejections could not be reported, so no mod will run")
+        }
+        setRejectionCallback = unsafeBitCast(rejections, to: SetUnhandledRejectionCallback.self)
         // Also private, and only for saying where a script was: without it a cut-off names no place.
         let backtrace = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextCreateBacktrace")
             .map { unsafeBitCast($0, to: CreateBacktrace.self) }
@@ -88,6 +98,14 @@ final class ModMachine {
     func makeContext() -> JSContext {
         // `JSContext(virtualMachine:)` fails only when the machine is gone, and this object holds it.
         JSContext(virtualMachine: virtualMachine)!
+    }
+
+    /// Has `handler(promise, reason)` called for each promise of `context` that is rejected with nothing to
+    /// catch it, once the callbacks waiting to run have run.
+    func trackRejections(in context: JSContext, handler: JSValue) throws {
+        var exception: OpaquePointer?
+        setRejectionCallback(context.jsGlobalContextRef, handler.jsValueRef, &exception)
+        if exception != nil { throw ModFailure(message: "uncaught promise rejections cannot be watched in this mod's context") }
     }
 
     /// Call before entering JavaScript: forgets an earlier cut-off.
