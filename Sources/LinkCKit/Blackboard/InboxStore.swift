@@ -1025,6 +1025,20 @@ public final class InboxStore: Sendable {
         }
     }
 
+    /// Records who holds the repository while this task's verification waits for it, or clears it (`nil`)
+    /// when the run starts. One locked read-modify-write, like the marks above.
+    public func setVerificationHeldBy(taskId: String, _ holder: String?, timeout: TimeInterval = 5.0) throws {
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let idx = inbox.tasks.firstIndex(where: { $0.id == taskId }) else {
+                throw InboxError.taskNotFound(taskId)
+            }
+            inbox.tasks[idx].verificationHeldBy = holder
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+        }
+    }
+
     /// Records that the delegator was told this task looks stuck, or clears it (`at: nil`) when
     /// the task moves again. One locked read-modify-write, like the turn-end mark above.
     public func setStuckNotified(taskId: String, at date: Date?, timeout: TimeInterval = 5.0) throws {

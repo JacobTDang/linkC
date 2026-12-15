@@ -815,6 +815,30 @@ final class InboxStoreTests: XCTestCase {
         XCTAssertTrue(completions.isEmpty, "and the outcome line must not persist either")
     }
 
+    func testTheHeldByNoteIsSetClearedAndOptionalOnOldRows() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        let task = try store.createTask(from: .claude, to: .codex, prompt: "Refactor migrations", files: [])
+        XCTAssertNil(try store.task(id: task.id)?.verificationHeldBy)
+
+        try store.setVerificationHeldBy(taskId: task.id, "4242 (swift test)")
+        XCTAssertEqual(try store.task(id: task.id)?.verificationHeldBy, "4242 (swift test)")
+
+        try store.setVerificationHeldBy(taskId: task.id, nil)
+        XCTAssertNil(try store.task(id: task.id)?.verificationHeldBy)
+
+        XCTAssertThrowsError(try store.setVerificationHeldBy(taskId: "no-such-task", "x"))
+
+        // A row written before this field existed must still load: a store-level decode failure takes the inbox down.
+        try store.setVerificationHeldBy(taskId: task.id, "4242 (swift test)")
+        let inboxPath = tempDir.appendingPathComponent(".linkc/inbox.json")
+        var inboxJson = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: inboxPath)) as? [String: Any])
+        var tasks = try XCTUnwrap(inboxJson["tasks"] as? [[String: Any]])
+        for i in 0..<tasks.count { tasks[i].removeValue(forKey: "verificationHeldBy") }
+        inboxJson["tasks"] = tasks
+        try JSONSerialization.data(withJSONObject: inboxJson).write(to: inboxPath)
+        XCTAssertNil(try store.task(id: task.id)?.verificationHeldBy)
+    }
+
     func testTheStuckMarkIsSetClearedAndOptionalOnOldRows() throws {
         let store = InboxStore(workspaceRoot: tempDir.path)
         let task = try store.createTask(from: .claude, to: .codex, prompt: "Refactor migrations", files: [])
