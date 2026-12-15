@@ -70,8 +70,7 @@ extension AppModel {
         return openAppRef(forTab: id, in: project)
     }
 
-    /// The open app tab for `id` in an explicit project, usable after terminal selection has already
-    /// fallen through to a different project while a close is being repaired.
+    /// The open app tab for `id` in an explicit project, whichever project is current.
     func openAppRef(forTab id: String, in project: String) -> AppTabRef? {
         let project = ProjectTabs.standardized(project)
         guard let open = sidebarState.openApps(in: project)

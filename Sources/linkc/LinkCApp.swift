@@ -1290,8 +1290,7 @@ final class AppModel {
         select(tab, in: project)
     }
 
-    /// Selects `tab` as part of `project` even if closing another tab already made the terminal manager
-    /// fall through to a session in another project.
+    /// Selects `tab` as part of `project`, the one it belongs to, without asking which project is current.
     private func select(_ tab: ProjectTab, in project: String) {
         recordNavigationVisit()
         readingAgent = nil
@@ -1318,33 +1317,43 @@ final class AppModel {
     /// Closes the tab. Closing the Board only removes it from the strip; its file stays on disk.
     func close(_ tab: ProjectTab) {
         let project = currentProject
-        let preferred = selectedId
         switch tab.kind {
         case .board:
             guard let project else { return }
-            let wasShowing = boardProject == ProjectTabs.standardized(project)
+            moveOff(tab, in: project)
             preferences.setBoardAdded(false, to: project)
-            if wasShowing {
-                if let replacement = ProjectTabs.fallback(in: projectTabs(in: project), preferring: preferred) {
-                    select(replacement, in: project)
-                } else {
-                    boardProject = nil
-                }
-            }
+            // Nothing was left to move to: the Board no longer has a tab to show in.
+            if boardProject == ProjectTabs.standardized(project) { boardProject = nil }
         case .split: if let project { dissolveSplit(project) }
-        case .agent: stop(tab.id)
-        case .terminal: stopShell(tab.id)
-        case .app: closeApp(tab)
+        case .agent:
+            if let project { moveOff(tab, in: project) }
+            stop(tab.id)
+        case .terminal:
+            if let project { moveOff(tab, in: project) }
+            stopShell(tab.id)
+        case .app:
+            if let project { moveOff(tab, in: project) }
+            closeApp(tab)
         case .mod: return
         }
         repairSplitSelection()
-        // Removing a terminal can make TerminalSessionManager select the last terminal globally. Keep
-        // the panel in this project by restoring its prior tab, or its first remaining tab.
-        if let project, currentProject != project,
-           let replacement = ProjectTabs.fallback(in: projectTabs(in: project), preferring: preferred) {
-            select(replacement, in: project)
-        }
-        // With no tabs left in the project there is deliberately nowhere here to keep the panel.
+    }
+
+    /// Moves the panel off `tab`, about to close, to the project's replacement tab while `tab` still exists.
+    /// Removing the terminal the manager has selected would make it select its last session, in whichever
+    /// project that is: never drawn, but `select(_:in:)` would then record it in the navigation history and
+    /// the selection change would mark its unseen attention seen. The split code selects first for the same
+    /// reason ("so it isn't marked seen").
+    private func moveOff(_ tab: ProjectTab, in project: String) {
+        let showing = selectedTabID == tab.id
+        guard showing || selectedId == tab.id else { return }
+        // With no other tab in the project there is deliberately nowhere to keep the panel.
+        guard let replacement = ProjectTabs.replacement(
+            afterClosing: tab.id, in: projectTabs(in: project), selected: selectedId) else { return }
+        if showing { select(replacement, in: project) }
+        // A replacement that is not a terminal (the Board, an app) leaves the closing terminal selected
+        // underneath it: clear that, or removing it still falls through to another project's session.
+        if selectedId == tab.id { coordinator?.terminals.deselect() }
     }
 
     /// Keep the Tool servers screen and the Board's discovered things honest while the panel

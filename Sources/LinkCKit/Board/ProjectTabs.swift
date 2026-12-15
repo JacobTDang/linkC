@@ -145,6 +145,14 @@ public enum ProjectTabs {
         tabs.first { $0.id == id } ?? tabs.first
     }
 
+    /// The tab to move to before the tab `closing` goes, so nothing outside the project is ever selected on the
+    /// way: the tab `selected` when it is still one of the project's, otherwise the project's first remaining
+    /// tab. `tabs` is the project's strip as it is now, the closing tab included. Nil when `closing` is the
+    /// project's only tab.
+    public static func replacement(afterClosing closing: String, in tabs: [ProjectTab], selected: String?) -> ProjectTab? {
+        fallback(in: tabs.filter { $0.id != closing }, preferring: selected)
+    }
+
     /// ⌘1–⌘9 pick the tabs in strip order.
     public static func tab(forDigit digit: Int, in tabs: [ProjectTab]) -> ProjectTab? {
         guard (1...9).contains(digit), digit <= tabs.count else { return nil }

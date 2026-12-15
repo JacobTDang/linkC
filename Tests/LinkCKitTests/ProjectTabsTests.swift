@@ -48,6 +48,91 @@ final class ProjectTabsTests: XCTestCase {
         XCTAssertEqual(ProjectTabs.fallback(in: [], preferring: "b"), nil)
     }
 
+    private func agentTab(_ id: String) -> ProjectTab {
+        ProjectTab(id: id, kind: .agent(.claude), title: id, isWorking: false)
+    }
+
+    func testClosingTheSelectedTabPicksTheProjectsFirstRemainingTab() {
+        let tabs = [agentTab("a"), agentTab("b"), agentTab("c")]
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "a")?.id, "b",
+                       "the rule's first remaining tab, not the last one the terminal manager would fall to")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "b", in: tabs, selected: "b")?.id, "a")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "c", in: tabs, selected: "c")?.id, "a")
+    }
+
+    func testTheReplacementIsAlwaysATabOfTheProjectNeverOneFromElsewhere() {
+        let tabs = ProjectTabs.tabs(
+            project: "/p", sessions: [session("a", "/p"), session("b", "/p"), session("z", "/other")], shells: [],
+            titles: [:], boardAdded: false)
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "b", in: tabs, selected: "b")?.id, "a")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "a")?.id, "b",
+                       "z is the manager's last session, but it is not one of this project's tabs")
+    }
+
+    func testClosingATabThatIsNotSelectedKeepsTheSelection() {
+        let tabs = [agentTab("a"), agentTab("b"), agentTab("c")]
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "c")?.id, "c")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "c", in: tabs, selected: "b")?.id, "b")
+    }
+
+    func testASelectionOutsideTheProjectFallsToTheFirstRemainingTab() {
+        let tabs = [agentTab("a"), agentTab("b")]
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "elsewhere")?.id, "b")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: nil)?.id, "b")
+    }
+
+    func testClosingTheOnlyTabHasNoReplacement() {
+        XCTAssertNil(ProjectTabs.replacement(afterClosing: "a", in: [agentTab("a")], selected: "a"))
+        XCTAssertNil(ProjectTabs.replacement(afterClosing: "a", in: [], selected: nil))
+    }
+
+    func testTheClosingTabIsNeverTheReplacement() {
+        let tabs = [agentTab("a"), agentTab("b")]
+
+        for closing in ["a", "b"] {
+            for selected in [nil, "a", "b", "gone"] {
+                XCTAssertNotEqual(ProjectTabs.replacement(afterClosing: closing, in: tabs, selected: selected)?.id, closing)
+            }
+        }
+    }
+
+    func testTheBoardIsTheReplacementWhenItIsTheFirstTabLeft() {
+        let tabs = ProjectTabs.tabs(
+            project: "/p", sessions: [session("a", "/p"), session("b", "/p")], shells: [shell("s", "/p")], titles: [:],
+            boardAdded: true)
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "a")?.kind, .board)
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: ProjectTabs.boardID("/p"), in: tabs,
+                                               selected: ProjectTabs.boardID("/p"))?.id, "a")
+    }
+
+    /// The order close() follows: the replacement is selected while the closing session still exists, so removing it
+    /// leaves the selection alone and the manager's own fall-through to its last session never runs.
+    @MainActor
+    func testSelectingTheReplacementFirstLeavesNothingElseSelectedWhenTheSessionIsRemoved() {
+        let manager = TerminalSessionManager()
+        for (id, cwd) in [("a", "/p"), ("b", "/p"), ("c", "/p"), ("z", "/other")] {
+            manager.makeSession(id: id, cwd: cwd, title: id, agentKind: .claude)
+        }
+        manager.select("a")
+        var selectionsLeft: [String?] = []
+        manager.onSelectionWillChange = { selectionsLeft.append(manager.selectedId) }
+        let tabs = ProjectTabs.tabs(
+            project: "/p", sessions: [session("a", "/p"), session("b", "/p"), session("c", "/p"), session("z", "/other")],
+            shells: [], titles: [:], boardAdded: false)
+
+        let replacement = ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: manager.selectedId)
+        if let replacement { manager.select(replacement.id) }
+        manager.remove("a")
+
+        XCTAssertEqual(manager.selectedId, "b")
+        XCTAssertEqual(selectionsLeft, ["a"], "only the closing session was ever left: the other project's z was never selected")
+    }
+
     func testTheBoardComesFirstThenAgentsThenTerminals() {
         let tabs = ProjectTabs.tabs(
             project: "/p/june",
