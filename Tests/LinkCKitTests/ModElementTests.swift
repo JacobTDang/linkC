@@ -61,7 +61,7 @@ final class ModElementTests: XCTestCase {
         XCTAssertEqual(refusal(#"[{"type":"Text"}]"#), "[0]: Text needs text, a string")
         XCTAssertEqual(refusal(#"[{"type":"Text","text":5}]"#), "[0]: Text needs text, a string")
         XCTAssertEqual(refusal(#"[{"type":"Text","text":"x","tone":"purple"}]"#),
-                       "[0]: Text tone must be one of primary, secondary, tertiary, attention, error, success")
+                       "[0]: Text tone must be one of primary, secondary, tertiary, attention, error, success, working")
         XCTAssertEqual(refusal(#"[{"type":"Text","text":"x","bold":"yes"}]"#), "[0]: Text bold must be true or false")
         XCTAssertEqual(refusal(#"[{"type":"Column","children":[{"type":"Row","children":[{"type":"Text"}]}]}]"#),
                        "[0].children[0].children[0]: Text needs text, a string")
@@ -69,10 +69,10 @@ final class ModElementTests: XCTestCase {
 
     func testAFieldTheElementDoesNotHaveIsRefused() {
         XCTAssertEqual(refusal(#"[{"type":"Text","text":"x","font":"serif"}]"#),
-                       #"[0]: Text has no field "font" (it has the fields text, tone, bold)"#)
+                       #"[0]: Text has no field "font" (it has the fields text, tone, bold, color)"#)
         XCTAssertEqual(refusal(#"[{"type":"Divider","width":4}]"#), #"[0]: Divider has no field "width" (it has no fields)"#)
         XCTAssertEqual(refusal(#"[{"type":"List","items":[{"title":"a","size":3}]}]"#),
-                       #"[0].items[0]: a list item has no field "size" (it has glyph, title, detail, onClick)"#)
+                       #"[0].items[0]: a list item has no field "size" (it has glyph, title, detail, tone, color, onClick)"#)
     }
 
     func testMetersNeedAValueFromZeroToOne() {
@@ -108,7 +108,7 @@ final class ModElementTests: XCTestCase {
         XCTAssertEqual(elements[0], .text("ab c\nd", tone: .primary, bold: false), "bidi overrides go, controls become spaces, lines stay")
         XCTAssertEqual(elements[1], .meter(label: "x y", value: 0.5, detail: nil), "a one-line field is one line")
         let long = String(repeating: "x", count: ModElement.textLimit + 50)
-        guard case .text(let shown, _, _) = try decode(#"[{"type":"Text","text":"\#(long)"}]"#)[0] else { return XCTFail("not text") }
+        guard case .text(let shown, _, _, _) = try decode(#"[{"type":"Text","text":"\#(long)"}]"#)[0] else { return XCTFail("not text") }
         XCTAssertEqual(shown.count, ModElement.textLimit)
         XCTAssertTrue(shown.hasSuffix("…"))
     }
@@ -125,9 +125,9 @@ final class ModElementTests: XCTestCase {
     func testABottomBarWidgetIsOneLine() throws {
         XCTAssertNoThrow(try decode(#"[{"type":"Row","children":[{"type":"Text","text":"a"},{"type":"Meter","label":"b","value":0.1}]}]"#, inline: true))
         XCTAssertEqual(refusal(#"[{"type":"Text","text":"a"},{"type":"Column","children":[]}]"#, inline: true),
-                       "[1]: a bottom-bar widget is one line: only Text, Meter, Button and Row of those")
+                       "[1]: a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those")
         XCTAssertEqual(refusal(#"[{"type":"Row","children":[{"type":"Divider"}]}]"#, inline: true),
-                       "[0]: a bottom-bar widget is one line: only Text, Meter, Button and Row of those")
+                       "[0]: a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those")
         XCTAssertNoThrow(try decode(#"[{"type":"Column","children":[]}]"#), "other surfaces take columns")
     }
 }

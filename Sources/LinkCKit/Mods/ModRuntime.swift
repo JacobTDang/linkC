@@ -15,9 +15,9 @@ public struct ModToast: Equatable, Sendable {
     }
 }
 
-/// How a toast reads: the tones of the spec.
+/// How a toast or an element reads: the tones of the spec.
 public enum ModTone: String, CaseIterable, Sendable {
-    case primary, secondary, tertiary, attention, error, success
+    case primary, secondary, tertiary, attention, error, success, working
 }
 
 /// A command a mod added with `$.command.add`.

@@ -239,7 +239,7 @@ extension ModThemePalette {
         success: ModColor(r: 94, g: 181, b: 156), error: ModColor(r: 217, g: 83, b: 79))
 }
 
-private extension ModColor {
+extension ModColor {
     var color: Color { Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255) }
     var nsColor: NSColor { NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1) }
 }
