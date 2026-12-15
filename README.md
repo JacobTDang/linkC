@@ -33,6 +33,7 @@ work and which need you. The agents can hand tasks and messages to each other.
   it together.
 - **Restore.** Ended sessions and terminals are listed under **+ new** > **Restore earlier**.
 - **Dictation.** ⌥Q types what you say into the prompt of the session on screen; ⌥Q again (or Esc) stops, and you send it with Return. Speech stays on this Mac.
+- **Navigation keys.** ⌥S cycles attention; ⌥A goes back and ⌥D goes forward through screen history.
 - **Discord.** Post agent events to a Discord channel (Settings > Discord).
 - **App tabs.** Open a local web app as a tab. Add `.linkc/app.json` to the app's folder with its
   `name`, `start` command (use `{port}`) and `health` path.

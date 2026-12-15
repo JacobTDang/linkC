@@ -138,16 +138,17 @@ struct HintBarHost: View {
         let _ = model.sidebarSignal.signal
         let badge = FocusBadge.of(promptFocused: model.promptBarFocused, screenOpen: model.activeScreen != nil,
                                   boardShowing: model.boardProject != nil, hasProject: model.currentProject != nil)
+        let navigationToast = model.navigationMessage.text.map { ($0, Theme.textSecondary) }
         HintBarView(
             badge: badge,
-            hints: KeyHints.hints(for: badge),
+            hints: NavigationShortcut.hints + KeyHints.hints(for: badge),
             working: model.workingCount,
             needsYou: model.needsYouCount,
             error: model.lastError,
             dictation: model.dictation.flatMap {
                 $0.state == .listening ? DictationReadout(waveform: $0.waveform, transcript: $0.transcript) : nil
             },
-            toast: model.modToast.text.map { ($0, model.modToastTone.color) },
+            toast: navigationToast ?? model.modToast.text.map { ($0, model.modToastTone.color) },
             modWidgets: model.modHost?.surfaces(.bar, project: model.currentProject) ?? [],
             onModClick: { model.modHost?.perform($0, in: $1) },
             inspectorShown: columns.inspector != .hidden,

@@ -245,6 +245,12 @@ final class AppModel {
     var dictation: DictationController?
     /// The local key monitor for ⌥Q and Esc, installed by `startDictation()`.
     let dictationKey = DictationKey()
+    /// ⌥A/⌥S/⌥D while a linkC window is key.
+    @ObservationIgnored let navigationKey = NavigationKey()
+    @ObservationIgnored var navigationHistory = NavigationHistory<NavigationDestination>()
+    @ObservationIgnored var isNavigatingHistory = false
+    /// A non-error status from an app-wide navigation key.
+    let navigationMessage = FlashMessage()
     /// The inspector shows as an overlay over the center, when it does not fit beside it.
     var inspectorOverlayOpen = false
     /// `▐`: flips the saved preference where the inspector fits beside the center, else the overlay.
@@ -379,7 +385,10 @@ final class AppModel {
             let terminals = TerminalSessionManager()
             // Whatever moves the selection — a click, a restore, a notification, a terminal
             // exiting — the session leaving the screen is marked seen first.
-            terminals.onSelectionWillChange = { [weak self] in self?.markOnScreenSeen() }
+            terminals.onSelectionWillChange = { [weak self] in
+                self?.recordNavigationVisit()
+                self?.markOnScreenSeen()
+            }
             let prefs = preferences
             let coordinator = AppCoordinator(
                 claudePath: preflight.claudePath,
@@ -487,6 +496,7 @@ final class AppModel {
             self.toolServers = ToolServerService()
             self.recents = RecentFoldersStore(directory: linkCSupport)
             startDictation()
+            navigationKey.start(for: self)
             // Ship each bundled mod into Application Support before the rest of start continues;
             // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)
@@ -946,30 +956,36 @@ final class AppModel {
     }
 
     func showBoard(_ path: String) {
+        recordNavigationVisit()
         boardProject = ProjectTabs.standardized(path)
         splitProject = nil
         appTab = nil
         modTabRef = nil
         activeScreen = nil
+        recordNavigationVisit()
     }
 
     /// Shows an app tab: picked from the strip's + menu, or a restored tab the user selected.
     /// Never starts it — starting only ever happens from a menu pick or a Start/Retry button.
     func showApp(_ ref: AppTabRef) {
+        recordNavigationVisit()
         appTab = ref
         boardProject = nil
         splitProject = nil
         modTabRef = nil
         activeScreen = nil
+        recordNavigationVisit()
     }
 
     /// Shows a tab a mod added, in `project`.
     func showModTab(surfaceID: String, in project: String) {
+        recordNavigationVisit()
         modTabRef = ModTabRef(surfaceID: surfaceID, project: ProjectTabs.standardized(project))
         appTab = nil
         boardProject = nil
         splitProject = nil
         activeScreen = nil
+        recordNavigationVisit()
     }
 
     /// `closeApp` (AppModel+Apps.swift) can't write `appTab` itself — its setter is private to
@@ -984,6 +1000,7 @@ final class AppModel {
     /// screen's Open): a live member of an active split shows in that split, focused, unless its own
     /// tab chip asked for it full-size (`fullSizeRequest`). See `ProjectSplit.showing`.
     private func showSelection(opening opened: String? = nil) {
+        recordNavigationVisit()
         let splits = storedSplits()
         let showing = ProjectSplit.showing(
             selected: selectedId, opened: opened, current: splitProject,
@@ -999,6 +1016,7 @@ final class AppModel {
         appTab = nil
         modTabRef = nil
         activeScreen = nil
+        recordNavigationVisit()
         // What was opened lives in a window: the panel shows its note, and the window comes forward.
         if let opened, opened == selectedId, let window = host(of: opened) {
             raise(window, focusing: opened)
@@ -1081,6 +1099,7 @@ final class AppModel {
     func showSplit(_ project: String) {
         let key = ProjectTabs.standardized(project)
         guard liveSplitMembers(in: key).count >= 2 else { return }
+        recordNavigationVisit()
         markOnScreenSeen()   // what was on screen, a non-member perhaps, is about to leave it
         splitProject = key   // before the focus below, so the selection callback keeps it
         if let target = splitSelectionTarget(in: key) { focus(target) }
@@ -1088,6 +1107,7 @@ final class AppModel {
         appTab = nil
         modTabRef = nil
         activeScreen = nil
+        recordNavigationVisit()
     }
 
     /// Whether `key` (a standardized project path) is the grid the panel itself shows. A split in a torn-off
@@ -1249,6 +1269,7 @@ final class AppModel {
     }
 
     func select(_ tab: ProjectTab) {
+        recordNavigationVisit()
         readingAgent = nil
         switch tab.kind {
         case .board:
@@ -1457,6 +1478,7 @@ final class AppModel {
 
     func shutdown() {
         discord?.shutdown()
+        navigationKey.stop()
         modHost?.stop()
         LinkCAppProcess.stopAll(Array(appProcesses.values))
         appProcesses = [:]
@@ -1509,7 +1531,13 @@ final class AppModel {
     var activeScreen: PanelScreen? {
         willSet {
             // A screen opening over the terminal (or closing) moves what is on screen.
-            if newValue != activeScreen { markOnScreenSeen() }
+            if newValue != activeScreen {
+                recordNavigationVisit()
+                markOnScreenSeen()
+            }
+        }
+        didSet {
+            if oldValue != activeScreen { recordNavigationVisit() }
         }
     }
 
@@ -1528,6 +1556,7 @@ final class AppModel {
     /// Back peels one layer: closes onto whatever was under it (the open terminal, or the
     /// launcher); the terminal closes onto the launcher, or onto the sidebar in a narrow panel.
     func goBack() {
+        recordNavigationVisit()
         if activeScreen != nil {
             activeScreen = nil
         } else if boardProject != nil {
@@ -1545,6 +1574,7 @@ final class AppModel {
         } else {
             coordinator?.terminals.deselect()
         }
+        recordNavigationVisit()
     }
 
     /// Focusing a session always wins over an open screen. Select first, then close the screen:
@@ -1555,6 +1585,16 @@ final class AppModel {
     func focus(_ id: String) {
         readingAgent = nil
         coordinator?.focusSession(id)
+    }
+
+    /// Shows a session as its own tab even when it belongs to a saved split.
+    func showSessionFullSize(_ id: String) {
+        recordNavigationVisit()
+        splitProject = nil
+        fullSizeRequest = id
+        defer { fullSizeRequest = nil }
+        focus(id)
+        recordNavigationVisit()
     }
 
     /// A `linkc://session/<id>` link followed from outside (`open linkc://session/<id>`): select that
