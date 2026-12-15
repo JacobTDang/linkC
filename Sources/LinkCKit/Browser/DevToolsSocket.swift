@@ -132,3 +132,81 @@ enum DevToolsSocket {
         }
     }
 }
+
+/// The Browser tab's DevTools socket, open for as long as the tab shows.
+///
+/// On Network.framework for the reason `DevToolsSocket` gives: a URLSession WebSocket is never freed.
+public final class DevToolsConnection: DevToolsTransport, @unchecked Sendable {
+    /// Screencast frames are JPEGs in base64, larger than Network.framework's default message limit.
+    static let maximumMessageSize = 64 * 1024 * 1024
+
+    private let url: URL
+    private let connection: NWConnection
+    private let queue = DispatchQueue(label: "com.linkc.devtools-connection")
+    /// Cleared on close, so nothing is reported after it.
+    private let handlers = OSAllocatedUnfairLock<(message: @Sendable (Data) -> Void, close: @Sendable (String) -> Void)?>(
+        uncheckedState: nil)
+
+    public init(url: URL) {
+        self.url = url
+        let parameters = NWParameters.tcp
+        parameters.preferNoProxies = true
+        let socket = NWProtocolWebSocket.Options()
+        socket.maximumMessageSize = Self.maximumMessageSize
+        parameters.defaultProtocolStack.applicationProtocols.insert(socket, at: 0)
+        connection = NWConnection(to: .url(url), using: parameters)
+    }
+
+    public func start(onMessage: @escaping @Sendable (Data) -> Void, onClose: @escaping @Sendable (String) -> Void) {
+        handlers.withLockUnchecked { $0 = (onMessage, onClose) }
+        let address = "\(url.host ?? "?"):\(url.port.map(String.init) ?? "?")"
+        connection.stateUpdateHandler = { [weak self] update in
+            switch update {
+            case .ready: self?.receive()
+            // A local port nothing listens on is reported as waiting for one to appear.
+            case .waiting(let error), .failed(let error):
+                self?.ended("Chrome's DevTools socket at \(address) cannot be reached — \(error.localizedDescription)")
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    public func send(_ text: Data) {
+        let context = NWConnection.ContentContext(identifier: "devtools", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+        connection.send(content: text, contentContext: context, completion: .contentProcessed { [weak self] error in
+            if let error { self?.ended("Chrome's DevTools socket refused a message — \(error.localizedDescription)") }
+        })
+    }
+
+    public func close() {
+        handlers.withLockUnchecked { $0 = nil }
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+    }
+
+    private func receive() {
+        connection.receiveMessage { [weak self] data, _, _, error in
+            guard let self else { return }
+            if let error {
+                return self.ended("Chrome's DevTools socket failed — \(error.localizedDescription)")
+            }
+            guard let data, !data.isEmpty else { return self.ended("Chrome closed the DevTools socket") }
+            if let onMessage = self.handlers.withLockUnchecked({ $0?.message }) {
+                DispatchQueue.main.async { onMessage(data) }
+            }
+            self.receive()
+        }
+    }
+
+    /// The first end is reported; the connection is closed with it.
+    private func ended(_ reason: String) {
+        guard let onClose = handlers.withLockUnchecked({ state -> (@Sendable (String) -> Void)? in
+            defer { state = nil }
+            return state?.close
+        }) else { return }
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        DispatchQueue.main.async { onClose(reason) }
+    }
+}

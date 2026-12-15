@@ -126,6 +126,13 @@ public struct LiveSharedBrowserDevTools: SharedBrowserDevTools {
         return try Self.pages(inTargets: reply)
     }
 
+    /// The browser's DevTools socket on `port`.
+    public func browserSocket(port: Int) async throws -> URL {
+        let (data, status) = try await get("/json/version", port: port)
+        guard status == 200 else { throw LinkCError.process("Chrome answered /json/version with HTTP \(status)") }
+        return try Self.browserSocket(in: data)
+    }
+
     public func answers(port: Int) async -> Bool {
         do {
             return try await get("/json/version", port: port).1 == 200
