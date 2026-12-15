@@ -318,6 +318,23 @@ final class BrowserViewerTests: XCTestCase {
         XCTAssertEqual(transport.last("Page.navigateToHistoryEntry")?["params"] as? [String: Int], ["entryId": 12])
     }
 
+    /// The tab disconnects while it is hidden: shown again, it goes back to the page that was picked.
+    func testReconnectingShowsThePagePickedBefore() throws {
+        showT1()
+        page("T2")
+        viewer.select("T2")
+        answer(transport.last("Target.attachToTarget"), ["sessionId": "SESSION-2"])
+        viewer.disconnect()
+
+        transport = FakeDevToolsTransport()
+        viewer.connect(transport: transport, screencast: BrowserGeometry.ScreencastSize(width: 1280, height: 960))
+        page("T1")
+        page("T2")
+
+        XCTAssertEqual(viewer.selected, "T2")
+        XCTAssertEqual((transport.last("Target.attachToTarget")?["params"] as? [String: Any])?["targetId"] as? String, "T2")
+    }
+
     func testDisconnectingClosesTheSocket() {
         showT1()
         viewer.disconnect()

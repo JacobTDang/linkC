@@ -109,6 +109,8 @@ public final class BrowserViewer {
     @ObservationIgnored private var screencast = BrowserGeometry.ScreencastSize(width: 1280, height: 800)
     /// The CDP session attached to the shown page.
     @ObservationIgnored private var session: String?
+    /// The page shown before the socket closed: shown again once it is seen on the next connect.
+    @ObservationIgnored private var wanted: String?
     @ObservationIgnored private var nextID = 1
     @ObservationIgnored private var pending: [Int: (method: String, onResult: ([String: Any]) -> Void)] = [:]
 
@@ -165,6 +167,7 @@ public final class BrowserViewer {
     }
 
     private func reset() {
+        if let selected { wanted = selected }
         targets = []
         selected = nil
         frame = nil
@@ -255,12 +258,13 @@ public final class BrowserViewer {
             targets[index].url = url
         } else {
             targets.append(Target(id: id, title: title, url: url))
-            if selected == nil { select(id) }
+            if selected == nil || (id == wanted && selected != wanted) { select(id) }
         }
     }
 
     private func targetGone(_ id: String) {
         targets.removeAll { $0.id == id }
+        if wanted == id { wanted = nil }
         guard selected == id else { return }
         selected = nil
         session = nil

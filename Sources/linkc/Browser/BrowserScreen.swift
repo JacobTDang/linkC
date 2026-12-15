@@ -3,7 +3,8 @@ import LinkCKit
 import SwiftUI
 
 /// A running browser: the picker and the bar over the shown page's screencast, which takes the user's
-/// mouse and keys. The DevTools socket is open only while this shows.
+/// mouse and keys. The DevTools socket is open only while this shows: the panel hides without taking its
+/// views away, so a hidden panel, or a window that cannot be seen, closes it too.
 struct BrowserScreen: View {
     let model: AppModel
     let root: String
@@ -14,7 +15,13 @@ struct BrowserScreen: View {
     @State private var socketError: String?
     /// Bumped by `reconnect`, to connect again.
     @State private var attempt = 0
+    /// Whether the window this is in can be seen; false until it says.
+    @State private var windowVisible = false
     @Environment(\.displayScale) private var displayScale
+    /// The panel's own visibility; true outside the panel, where the window's decides.
+    @Environment(\.panelVisible) private var panelVisible
+
+    private var shown: Bool { panelVisible && windowVisible }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,12 +38,19 @@ struct BrowserScreen: View {
             }
             GeometryReader { geometry in
                 page
-                    .task(id: "\(port)#\(attempt)") { await connect(size: geometry.size) }
+                    .task(id: "\(port)#\(attempt)#\(shown)") {
+                        if shown {
+                            await connect(size: geometry.size)
+                        } else {
+                            viewer.disconnect()
+                        }
+                    }
                     .onChange(of: geometry.size) { _, size in
                         viewer.resize(screencast: BrowserGeometry.screencastSize(pane: size, scale: displayScale))
                     }
             }
         }
+        .background(WindowVisibilityReader { windowVisible = $0 })
         .onDisappear { viewer.disconnect() }
     }
 
@@ -255,5 +269,44 @@ final class BrowserCanvasView: NSView {
         let flags = event.modifierFlags
         return (flags.contains(.option) ? 1 : 0) | (flags.contains(.control) ? 2 : 0)
             | (flags.contains(.command) ? 4 : 0) | (flags.contains(.shift) ? 8 : 0)
+    }
+}
+
+/// Reports whether the window it sits in can be seen: AppKit's occlusion state, which goes off when the
+/// window is ordered out, minimised or fully covered, and false while it is in no window.
+private struct WindowVisibilityReader: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> VisibilityView {
+        let view = VisibilityView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ view: VisibilityView, context: Context) {
+        view.onChange = onChange
+    }
+
+    final class VisibilityView: NSView {
+        var onChange: (Bool) -> Void = { _ in }
+        private var observer: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = window.map { window in
+                NotificationCenter.default.addObserver(
+                    forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.report() }
+                }
+            }
+            // Not from inside AppKit's view-hierarchy change: the report writes SwiftUI state.
+            DispatchQueue.main.async { [weak self] in self?.report() }
+        }
+
+        private func report() {
+            onChange(window?.occlusionState.contains(.visible) ?? false)
+        }
     }
 }
