@@ -689,4 +689,12 @@ public enum BrowserState: Equatable, Sendable {
     case running(port: Int)
     /// Not running: it failed to start, or stopped by itself. The text says why.
     case failed(String)
+
+    /// What a Browser pane shows: its repository's Chrome once the repository is known and has one; why
+    /// the repository could not be found, when it could not; else that Chrome is starting.
+    public static func shown(root: String?, status: BrowserState?, rootFailure: String?) -> BrowserState {
+        if root != nil, let status { return status }
+        if root == nil, let rootFailure { return .failed(rootFailure) }
+        return .starting
+    }
 }

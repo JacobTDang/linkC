@@ -21,12 +21,11 @@ extension AppModel {
     /// out of the split.
     func closeBrowser(in project: String) {
         let canonical = ProjectTabs.standardized(project)
-        guard let root = browsers.root(of: canonical) else { return }
         let id = ProjectTabs.browserID(canonical: canonical)
         for member in sidebarState.projectsWithSplits where sidebarState.split(for: member)?.members.contains(id) == true {
             removeFromSplit(id, in: member)
         }
-        browsers.close(root: root)
+        browsers.close(project: canonical)
         pruneTornOff()
     }
 }

@@ -26,14 +26,15 @@ struct BrowserView: View {
     let project: String
 
     var body: some View {
-        let root = model.browsers.root(of: project)
         Group {
-            switch root.flatMap({ model.browsers.status[$0] }) {
-            case .running(let port)?:
-                if let root { BrowserScreen(model: model, root: root, port: port) }
-            case .failed(let reason)?:
-                BrowserMessage(text: reason, retry: root.map { root in { Task { await model.browsers.reconnect(root) } } })
-            case .starting?, nil:
+            switch model.browsers.shown(in: project) {
+            case .running(let port):
+                if let root = model.browsers.root(of: project) { BrowserScreen(model: model, root: root, port: port) }
+            case .failed(let reason):
+                BrowserMessage(text: reason, retry: {
+                    Task { await model.browsers.reconnect(in: project) { model.surface(error: $0) } }
+                })
+            case .starting:
                 BrowserMessage(text: "Starting Chrome…")
             }
         }

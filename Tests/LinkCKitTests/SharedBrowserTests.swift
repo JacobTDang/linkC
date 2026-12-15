@@ -431,6 +431,16 @@ final class SharedBrowserTests: XCTestCase {
 
     // MARK: - State, as the Browser tab shows it
 
+    /// The Browser pane shows its repository's Chrome; before the repository is known it is starting,
+    /// unless finding the repository failed, which it shows instead of starting forever.
+    func testThePaneShowsWhyItsRepositoryCouldNotBeFound() {
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: .running(port: 1), rootFailure: nil), .running(port: 1))
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: .failed("gone"), rootFailure: nil), .failed("gone"))
+        XCTAssertEqual(BrowserState.shown(root: nil, status: nil, rootFailure: nil), .starting)
+        XCTAssertEqual(BrowserState.shown(root: nil, status: nil, rootFailure: "not a repository"), .failed("not a repository"))
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: nil, rootFailure: nil), .starting)
+    }
+
     /// A Chrome that died and could not start again is not left "starting": it failed, saying why.
     func testARestartThatFailsLeavesTheStateFailedWithItsReason() async throws {
         let browser = makeBrowser()

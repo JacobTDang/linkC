@@ -16,6 +16,11 @@ final class BrowserTabs {
 
     /// Each canonical project path's repository root, once resolved.
     private(set) var roots: [String: String] = [:]
+    /// Why each project's repository could not be found, until it is.
+    private(set) var rootFailures: [String: String] = [:]
+    /// Projects whose Browser was added from + before their repository was found: their tab shows
+    /// meanwhile, and says why when the repository cannot be found.
+    private(set) var adding: Set<String> = []
     /// Each repository root's Chrome, while its Browser is added.
     private(set) var status: [String: Status] = [:]
     private(set) var install: Install?
@@ -24,7 +29,8 @@ final class BrowserTabs {
 
     @ObservationIgnored private var browser: SharedBrowser?
     @ObservationIgnored private var preferences: AppPreferences?
-    @ObservationIgnored private var resolving: Set<String> = []
+    /// Each project's repository lookup while it runs: a second caller waits for the same one.
+    @ObservationIgnored private var resolving: [String: Task<String, any Error>] = [:]
     @ObservationIgnored private let git = GitClient.resolveGit()
 
     func configure(browser: SharedBrowser?, preferences: AppPreferences) {
@@ -45,10 +51,17 @@ final class BrowserTabs {
         }
     }
 
-    /// Whether `project`'s repository has its Browser added.
+    /// Whether `project`'s repository has its Browser added, or one was added before its repository was found.
     func isAdded(in project: String) -> Bool {
+        if adding.contains(project) { return true }
         guard let root = roots[project], let preferences else { return false }
         return preferences.browserAdded(repository: root)
+    }
+
+    /// What `project`'s Browser pane shows.
+    func shown(in project: String) -> BrowserState {
+        let root = roots[project]
+        return BrowserState.shown(root: root, status: root.flatMap { status[$0] }, rootFailure: rootFailures[project])
     }
 
     /// The root of `project`'s repository, once known.
@@ -63,21 +76,33 @@ final class BrowserTabs {
     }
 
     /// `+ → Browser`: marks the repository, starts its Chrome and returns its root; nil when the
-    /// repository could not be found (the reason is on the hint bar).
+    /// repository could not be found (the reason is on the hint bar and in the pane), or the tab was
+    /// closed while it was looked up.
     func add(in project: String, onError: (String) -> Void) async -> String? {
-        guard let root = await resolveRoot(of: project, onError: onError) else { return nil }
+        adding.insert(project)
+        guard let root = await resolveRoot(of: project, onError: onError), adding.remove(project) != nil else { return nil }
         preferences?.setBrowserAdded(true, repository: root)
         await start(root)
         return root
     }
 
-    /// Starts `root`'s Chrome again, for the pane's `reconnect`.
-    func reconnect(_ root: String) async {
-        await start(root)
+    /// The pane's `reconnect`: starts the repository's Chrome again, or looks for the repository again
+    /// when it could not be found.
+    func reconnect(in project: String, onError: (String) -> Void) async {
+        if let root = roots[project] {
+            await start(root)
+        } else if adding.contains(project) {
+            _ = await add(in: project, onError: onError)
+        } else {
+            await projectShown(project, onError: onError)
+        }
     }
 
-    /// Closing the Browser tab: stops Chrome, removes the browser file, clears the flag.
-    func close(root: String) {
+    /// Closing the Browser tab: stops Chrome, removes the browser file, clears the flag. A Browser added
+    /// before its repository was found is only forgotten.
+    func close(project: String) {
+        adding.remove(project)
+        guard let root = roots[project] else { return }
         preferences?.setBrowserAdded(false, repository: root)
         browser?.stop(repository: root)
         status.removeValue(forKey: root)
@@ -129,14 +154,24 @@ final class BrowserTabs {
 
     private func resolveRoot(of project: String, onError: (String) -> Void) async -> String? {
         if let known = roots[project] { return known }
-        guard resolving.insert(project).inserted else { return nil }
-        defer { resolving.remove(project) }
+        let lookup: Task<String, any Error>
+        if let running = resolving[project] {
+            lookup = running
+        } else {
+            let git = self.git
+            lookup = Task { try await SharedBrowser.repositoryRoot(of: project, runner: LiveProcessRunner(), git: git) }
+            resolving[project] = lookup
+        }
+        defer { if resolving[project] == lookup { resolving.removeValue(forKey: project) } }
         do {
-            let root = try await SharedBrowser.repositoryRoot(of: project, runner: LiveProcessRunner(), git: git)
+            let root = try await lookup.value
             roots[project] = root
+            rootFailures.removeValue(forKey: project)
             return root
         } catch {
-            onError("linkC could not find the repository of \(project) — \(error.localizedDescription)")
+            let reason = "linkC could not find the repository of \(project) — \(error.localizedDescription)"
+            rootFailures[project] = reason
+            onError(reason)
             return nil
         }
     }
