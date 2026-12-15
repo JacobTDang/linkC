@@ -42,6 +42,16 @@ final class DshOverlayTests: XCTestCase {
                     env:
                       LINKC_AGENT: "dsh"
                       LINKC_SESSION: "S-1"
+                - id: mcp-linkc-browser
+                  name: '@deepseek-ai/dsh-mcp-client'
+                  config:
+                    serverName: linkc-browser
+                    transport: stdio
+                    command: "/Users/someone/.local/bin/linkc-mcp"
+                    args: ["--browser"]
+                    env:
+                      LINKC_AGENT: "dsh"
+                      LINKC_SESSION: "S-1"
 
             """)
     }

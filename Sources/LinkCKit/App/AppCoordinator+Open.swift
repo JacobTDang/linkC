@@ -56,16 +56,7 @@ extension AppCoordinator {
                 NSLog("[linkC] open request %@ could not be withdrawn, so it is not opened — %@", request.id, String(describing: error))
                 continue
             }
-            let result = act(request)
-            // A session waiting for its shared browser may still fail to start: answered once it has.
-            guard result.ok, let sessionId = result.sessionId else {
-                write(result, to: request, in: requests)
-                continue
-            }
-            whenStarted(sessionId) { [weak self] failure in
-                let started = failure.map { OpenResult.refused("\(request.agent.displayName) could not start: \($0)") } ?? result
-                self?.write(started, to: request, in: requests)
-            }
+            write(act(request), to: request, in: requests)
         }
         requests.removeStaleResults(olderThan: Self.openAnswerMaxAge, now: now())
     }

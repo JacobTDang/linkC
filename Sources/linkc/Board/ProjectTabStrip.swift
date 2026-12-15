@@ -14,6 +14,7 @@ struct ProjectTabStrip: View {
     let onExpandLeft: (() -> Void)?
 
     @State private var confirming: ProjectTab?
+    @State private var confirmingBrowser: (tab: ProjectTab, agents: Int)?
     @State private var keys = TabKeys()
 
     var body: some View {
@@ -45,6 +46,7 @@ struct ProjectTabStrip: View {
                         Button("New terminal") {
                             if let project = model.currentProject { model.newTerminal(in: project) }
                         }
+                        BrowserMenuItem(model: model)
                         if let project = model.currentProject {
                             if !model.preferences.isBoardAdded(to: project) {
                                 Button("Board") { model.addBoard(to: project) }
@@ -81,6 +83,20 @@ struct ProjectTabStrip: View {
             keys.start()
         }
         .onDisappear { keys.stop() }
+        .task(id: model.currentProject) {
+            guard let project = model.currentProject else { return }
+            await model.browsers.projectShown(ProjectTabs.standardized(project)) { model.surface(error: $0) }
+        }
+        .confirmationDialog(
+            "Close the browser? \(confirmingBrowser?.agents ?? 0) agents are using it.",
+            isPresented: Binding(get: { confirmingBrowser != nil }, set: { if !$0 { confirmingBrowser = nil } }),
+            presenting: confirmingBrowser
+        ) { pending in
+            Button("Close", role: .destructive) { model.close(pending.tab) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Their open tabs close with it.")
+        }
         .confirmationDialog(
             "Stop \(confirming?.title ?? "this session")?",
             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -95,26 +111,25 @@ struct ProjectTabStrip: View {
 
     /// A session at work, in its own turn or through its subagents, asks first; an idle one closes at once.
     private func requestClose(_ tab: ProjectTab) {
-        if tab.isWorking {
+        if tab.kind == .browser, let project = model.currentProject {
+            let agents = model.browserAgentCount(in: project)
+            if agents > 0 {
+                confirmingBrowser = (tab, agents)
+            } else {
+                model.close(tab)
+            }
+        } else if tab.isWorking {
             confirming = tab
         } else {
             model.close(tab)
         }
     }
 
-    /// What a chip can open in its own window: a session or terminal, or the project's Split. nil for
-    /// the Board and apps, which have no window of their own. The closures run later, from AppKit.
+    /// What a chip can open in its own window (`ProjectTabs.windowItem`); nil for the Board, apps and mod
+    /// tabs. The closures run later, from AppKit.
     private func windowActions(for tab: ProjectTab) -> TabChip.WindowActions? {
-        let item: TornOffItem
-        switch tab.kind {
-        case .agent, .terminal:
-            item = .terminal(tab.id)
-        case .split:
-            guard let project = model.currentProject else { return nil }
-            item = .split(ProjectTabs.standardized(project))
-        case .board, .app, .mod:
-            return nil
-        }
+        guard let project = model.currentProject,
+              let item = ProjectTabs.windowItem(for: tab, in: ProjectTabs.standardized(project)) else { return nil }
         return TabChip.WindowActions(
             isTornOff: model.tornOff.contains(item),
             tearOff: { [weak model] point in model?.tearOff(item, at: point) },
@@ -157,7 +172,7 @@ func AppsMenuSection(model: AppModel, project: String) -> some View {
     }
 }
 
-/// One tab. A session, terminal or Split chip is also an AppKit drag source (`DragOutSource`) that
+/// One tab. A session, terminal, Split or Browser chip is also an AppKit drag source (`DragOutSource`) that
 /// opens in a window when dragged out of the panel; the Board and apps just select.
 private struct TabChip: View {
     /// What a chip does with its own window.
@@ -196,12 +211,12 @@ private struct TabChip: View {
 
     @ViewBuilder
     private var interactive: some View {
-        if let windowActions {
+        if let windowActions, let drag = tab.drag {
             // The source sits behind the chip: the label doesn't hit-test, so a press on it reaches the
             // source, and the × above stays a button.
             face(labelHitTests: false, windowActions: windowActions)
                 .background {
-                    DragOutSource(payload: dragPayload, onClick: onSelect,
+                    DragOutSource(payload: Self.pasteboardItem(drag), onClick: onSelect,
                                   onDraggedOut: { windowActions.tearOff($0) }, toolTip: tab.title)
                 }
                 .background(fill.allowsHitTesting(false))
@@ -250,22 +265,20 @@ private struct TabChip: View {
         TabChipFill(isSelected: isSelected, hovering: hovering)
     }
 
-    /// A session or terminal chip carries what the panel's split edges, the strip and the sidebar
-    /// accept, so it can also be dropped on a terminal's edge to split with it.
-    private var dragPayload: NSPasteboardItem {
+    /// `drag` on the pasteboard: a terminal's under the type the panel's split edges, the strip and the
+    /// sidebar accept, so the chip can also be dropped on a terminal's edge to split with it.
+    private static func pasteboardItem(_ drag: TabDrag) -> NSPasteboardItem {
         let item = NSPasteboardItem()
-        switch tab.kind {
-        case .agent, .terminal:
+        switch drag {
+        case .terminal(let id):
             do {
-                let data = try JSONEncoder().encode(LinkCTerminalDrag(id: tab.id))
+                let data = try JSONEncoder().encode(LinkCTerminalDrag(id: id))
                 item.setData(data, forType: NSPasteboard.PasteboardType(UTType.linkcTerminal.identifier))
             } catch {
                 preconditionFailure("A terminal drag always encodes: \(error)")
             }
-        case .split:
-            item.setString(tab.id, forType: Self.splitTabType)
-        case .board, .app, .mod:
-            preconditionFailure("Only a session, terminal or Split chip drags.")
+        case .split(let id):
+            item.setString(id, forType: splitTabType)
         }
         return item
     }
@@ -306,7 +319,7 @@ private struct TabRowHeader: View {
 
     var body: some View {
         if model.boardProject == nil, model.splitProject == nil, model.appTab == nil, model.modTab == nil,
-           let id = model.selectedId {
+           model.browserProject == nil, let id = model.selectedId {
             if let session = model.sessions.first(where: { $0.id == id }) {
                 let agents = model.visibleAgents(session.id)
                 SessionLineView(
@@ -330,6 +343,25 @@ private struct TabRowHeader: View {
                 SessionLineView(line: [model.currentProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "",
                                        URL(fileURLWithPath: shell.cwd).lastPathComponent]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
+            }
+        }
+    }
+}
+
+/// `+ → Browser`: hidden while the project shows its Browser tab; disabled, saying why, when agent-browser
+/// is not installed, as every agent reaches the browser through it.
+private struct BrowserMenuItem: View {
+    let model: AppModel
+
+    var body: some View {
+        if let project = model.currentProject, !model.browsers.isAdded(in: ProjectTabs.standardized(project)) {
+            switch model.browsers.install {
+            case .found?:
+                Button("Browser") { model.addBrowser(in: project) }
+            case .missing(let reason)?:
+                Button("Browser — \(reason)") {}.disabled(true)
+            case nil:
+                Button("Browser — looking for agent-browser…") {}.disabled(true)
             }
         }
     }

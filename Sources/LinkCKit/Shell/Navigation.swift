@@ -75,6 +75,7 @@ public enum NavigationDestination: Equatable, Sendable {
     case app(id: String, project: String, folder: String, name: String)
     case modTab(surfaceID: String, project: String)
     case split(project: String)
+    case browser(project: String)
 
     /// Whether this destination is not a Board, or its project's Board still appears in the strip.
     public func isBoardAvailable(_ boardAdded: (String) -> Bool) -> Bool {

@@ -1,8 +1,24 @@
 import Foundation
 @testable import LinkCKit
 
-/// Stand-ins for what `SharedBrowser` drives: Chrome, its DevTools endpoints, other processes, and
-/// agent-browser's CLI. Each records what it was asked to do.
+/// Stand-ins for what `SharedBrowser` drives: Chrome, its DevTools endpoints and other processes. Each records what it was asked to do.
+
+/// Holds whoever waits on it until it is opened.
+actor TestGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+}
 
 @MainActor
 final class FakeBrowserProcess: SharedBrowserProcess {
@@ -50,8 +66,6 @@ final class FakeBrowserLauncher: SharedBrowserLaunching {
     var processes: [FakeBrowserProcess] = []
     /// The port each launch on port 0 writes to `DevToolsActivePort` at once; nil writes none.
     var publishesPort: Int? = 43117
-    var detached: [[String]] = []
-    var detachedEnvironments: [[String: String]] = []
     var events: (String) -> Void = { _ in }
     /// Each new Chrome takes its time over SIGTERM.
     var ignoresStop = false
@@ -98,11 +112,6 @@ final class FakeBrowserLauncher: SharedBrowserLaunching {
         return process
     }
 
-    func runDetached(executable: String, arguments: [String], environment: [String: String]) throws {
-        detached.append([executable] + arguments)
-        detachedEnvironments.append(environment)
-    }
-
     /// The profile folder of the last launch.
     var profile: URL? {
         launches.last?.first { $0.hasPrefix("--user-data-dir=") }
@@ -123,6 +132,21 @@ final class FakeDevTools: SharedBrowserDevTools, @unchecked Sendable {
     private var _closeAttempts: [String] = []
     private var _lists = 0
     var closeError: Error?
+    /// The ports whose `/json/version` answers.
+    var answeringPorts: Set<Int> {
+        get { lock.withLock { _answering } }
+        set { lock.withLock { _answering = newValue } }
+    }
+    private var _answering: Set<Int> = []
+
+    /// Runs inside each `answers`, before it answers.
+    var onAnswers: (@Sendable () async -> Void)?
+
+    func answers(port: Int) async -> Bool {
+        if let onAnswers { await onAnswers() }
+        return answeringPorts.contains(port)
+    }
+
     var onClose: (@Sendable () async -> Void)?
 
     var pages: [String] {
@@ -137,6 +161,15 @@ final class FakeDevTools: SharedBrowserDevTools, @unchecked Sendable {
     var closed: [String] { lock.withLock { _closed } }
     var closeAttempts: [String] { lock.withLock { _closeAttempts } }
     var lists: Int { lock.withLock { _lists } }
+
+    /// The ports whose browser socket was asked for.
+    var socketRequests: [Int] { lock.withLock { _socketRequests } }
+    private var _socketRequests: [Int] = []
+
+    func browserSocket(port: Int) async throws -> URL {
+        lock.withLock { _socketRequests.append(port) }
+        return URL(string: "ws://127.0.0.1:\(port)/devtools/browser/x")!
+    }
 
     func pageTargets(port: Int) async throws -> [PageTarget] {
         lock.withLock {
@@ -189,29 +222,6 @@ final class FakeProcesses: SharedBrowserProcessInspecting, @unchecked Sendable {
             _arguments[pid] = nil
         }
         events("signal \(signal)")
-    }
-}
-
-final class RecordingRunner: ProcessRunner, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _calls: [[String]] = []
-    private var _environments: [[String: String]] = []
-    var result = ProcessResult(status: 0, stdout: #"{"success":true}"#, stderr: "")
-
-    var calls: [[String]] { lock.withLock { _calls } }
-    /// The environment each call was given to merge.
-    var environments: [[String: String]] { lock.withLock { _environments } }
-
-    func runCapturing(_ executable: String, args: [String], cwd: URL?, timeout: TimeInterval) async throws -> ProcessResult {
-        try await runCapturing(executable, args: args, cwd: cwd, env: [:], timeout: timeout)
-    }
-
-    func runCapturing(_ executable: String, args: [String], cwd: URL?, env: [String: String], timeout: TimeInterval) async throws -> ProcessResult {
-        lock.withLock {
-            _calls.append([executable] + args)
-            _environments.append(env)
-        }
-        return result
     }
 }
 

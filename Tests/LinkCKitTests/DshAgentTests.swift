@@ -52,9 +52,8 @@ final class DshAgentTests: XCTestCase {
         XCTAssertFalse(AgentEffortSupport.forAgent(.dsh).isSupported)
     }
 
-    func testADshTerminalAddsNothingToItsEnvironmentAndTakesNoBrowser() {
+    func testADshTerminalAddsNothingToItsEnvironment() {
         XCTAssertEqual(AgentDescriptor.environment(for: .dsh, home: URL(fileURLWithPath: "/Users/someone")), [:])
-        XCTAssertNil(AgentDescriptor.browserDelivery(for: .dsh))
     }
 
     // MARK: - Installed means dsh resolves

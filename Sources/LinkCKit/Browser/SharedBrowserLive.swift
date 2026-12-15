@@ -11,7 +11,7 @@ public protocol SharedBrowserProcess: AnyObject, Sendable {
     func kill()
 }
 
-/// Starts Chrome, and agent-browser where nothing may wait for it.
+/// Starts Chrome.
 @MainActor
 public protocol SharedBrowserLaunching: AnyObject {
     func isExecutable(_ path: String) -> Bool
@@ -19,9 +19,6 @@ public protocol SharedBrowserLaunching: AnyObject {
     func launch(
         executable: String, arguments: [String], log: URL, onExit: @escaping @MainActor @Sendable (Int32) -> Void
     ) throws -> any SharedBrowserProcess
-    /// Starts `executable` with `environment` merged into linkC's own and leaves it running
-    /// unwatched, for work at quit.
-    func runDetached(executable: String, arguments: [String], environment: [String: String]) throws
 }
 
 /// A tab of Chrome's.
@@ -42,6 +39,10 @@ public protocol SharedBrowserDevTools: Sendable {
     func pageTargets(port: Int) async throws -> [PageTarget]
     /// Closes a target; one that is already gone is not an error.
     func closeTarget(_ id: String, port: Int) async throws
+    /// Whether a Chrome answers `/json/version` on `port`.
+    func answers(port: Int) async -> Bool
+    /// The browser's DevTools socket on `port`.
+    func browserSocket(port: Int) async throws -> URL
 }
 
 /// Other processes, for the Chrome a crashed linkC left behind.
@@ -105,17 +106,6 @@ public final class LiveSharedBrowserLauncher: SharedBrowserLaunching {
         }
         return LiveSharedBrowserProcess(process)
     }
-
-    public func runDetached(executable: String, arguments: [String], environment: [String: String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, given in given }
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-    }
 }
 
 public struct LiveSharedBrowserDevTools: SharedBrowserDevTools {
@@ -136,6 +126,21 @@ public struct LiveSharedBrowserDevTools: SharedBrowserDevTools {
             "Target.getTargets", on: try Self.browserSocket(in: data),
             timeout: session.configuration.timeoutIntervalForRequest)
         return try Self.pages(inTargets: reply)
+    }
+
+    /// The browser's DevTools socket on `port`.
+    public func browserSocket(port: Int) async throws -> URL {
+        let (data, status) = try await get("/json/version", port: port)
+        guard status == 200 else { throw LinkCError.process("Chrome answered /json/version with HTTP \(status)") }
+        return try Self.browserSocket(in: data)
+    }
+
+    public func answers(port: Int) async -> Bool {
+        do {
+            return try await get("/json/version", port: port).1 == 200
+        } catch {
+            return false
+        }
     }
 
     public func closeTarget(_ id: String, port: Int) async throws {

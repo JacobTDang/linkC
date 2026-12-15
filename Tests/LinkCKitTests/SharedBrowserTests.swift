@@ -7,14 +7,9 @@ final class SharedBrowserTests: XCTestCase {
     private var launcher: FakeBrowserLauncher!
     private var devTools: FakeDevTools!
     private var processes: FakeProcesses!
-    private var runner: RecordingRunner!
     private var clock: SteppingClock!
     private var notices: [String] = []
-    private var server = AgentBrowserServer(name: "agent-browser", commandLine: ["/bin/agent-browser", "mcp"])
-    private var repositories: [String: String] = [:]
-    private let resolvedBox = LockedBox<[String]>([])
-    private var resolved: [String] { resolvedBox.value }
-    private var nonces = 0
+    private var changes: [String] = []
 
     override func setUp() async throws {
         try await super.setUp()
@@ -23,12 +18,9 @@ final class SharedBrowserTests: XCTestCase {
         launcher = FakeBrowserLauncher()
         devTools = FakeDevTools()
         processes = FakeProcesses()
-        runner = RecordingRunner()
         clock = SteppingClock()
         notices = []
-        repositories = [:]
-        resolvedBox.value = []
-        nonces = 0
+        changes = []
     }
 
     override func tearDown() async throws {
@@ -38,32 +30,28 @@ final class SharedBrowserTests: XCTestCase {
 
     private var support: URL { root.appendingPathComponent("support") }
     private var agentBrowserHome: URL { root.appendingPathComponent("agent-browser-home") }
+    private var files: BrowserFiles { BrowserFiles(directory: root.appendingPathComponent("browsers")) }
 
-    private func makeBrowser(server: AgentBrowserServer? = nil, searchPath: [String] = []) -> SharedBrowser {
-        let found = server ?? self.server
-        let repositories = self.repositories
-        return SharedBrowser(
-            applicationSupport: support, agentBrowserHome: agentBrowserHome, chromePath: "/Applications/Google Chrome",
-            launcher: launcher, devTools: devTools, processes: processes, runner: runner,
-            executableSearchPath: searchPath,
-            discover: { _, _ in found },
-            resolveRepository: { [resolvedBox] cwd in
-                resolvedBox.value.append(cwd)
-                return repositories[cwd] ?? cwd
-            },
+    private func makeBrowser() -> SharedBrowser {
+        let browser = SharedBrowser(
+            applicationSupport: support, agentBrowserHome: agentBrowserHome, files: files,
+            chromePath: "/Applications/Google Chrome",
+            launcher: launcher, devTools: devTools, processes: processes,
             now: { [clock] in clock!.now() },
             sleep: { [clock] in try await clock!.sleep($0) },
-            nonce: { [weak self] in
-                guard let self else { return "" }
-                nonces += 1
-                return "n\(nonces)"
-            },
             report: { [weak self] in self?.notices.append($0) })
+        browser.onChange = { [weak self] in self?.changes.append($0) }
+        return browser
     }
 
-    private func pin(_ lease: SharedBrowserLease, to target: String) throws {
+    /// agent-browser's own record of the tab session `sessionId`'s server is pinned to.
+    private func pin(_ sessionId: String, to target: String) throws {
         try Data(#"{"targetId":"\#(target)","url":"","pinned":true}"#.utf8)
-            .write(to: agentBrowserHome.appendingPathComponent("\(lease.sessionName).target"))
+            .write(to: agentBrowserHome.appendingPathComponent("linkc-\(sessionId).target"))
+    }
+
+    private func targetFileExists(_ sessionId: String) -> Bool {
+        FileManager.default.fileExists(atPath: agentBrowserHome.appendingPathComponent("linkc-\(sessionId).target").path)
     }
 
     /// The `index`th Chrome launched, if there was one.
@@ -71,43 +59,33 @@ final class SharedBrowserTests: XCTestCase {
         launcher.processes.indices.contains(index) ? launcher.processes[index] : nil
     }
 
-    private func targetFileExists(_ lease: SharedBrowserLease) -> Bool {
-        FileManager.default.fileExists(atPath: agentBrowserHome.appendingPathComponent("\(lease.sessionName).target").path)
+    private func startError(_ browser: SharedBrowser, _ root: String = "/tmp/project") async -> String? {
+        do {
+            _ = try await browser.start(repository: root)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
-    // MARK: - One Chrome per repository
+    // MARK: - Starting and stopping
 
-    func testTwoSessionsOfOneProjectShareOneChromeEachInItsOwnPinnedSession() async throws {
+    func testStartingRunsOneHeadlessChromeAndWritesTheBrowserFile() async throws {
         let browser = makeBrowser()
 
-        let first = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        let second = try await XCTUnwrapAsync(await browser.lease(sessionId: "S2", agent: .codex, cwd: "/tmp/project"))
+        let port = try await browser.start(repository: "/tmp/project")
 
-        XCTAssertEqual(first.environment, ["AGENT_BROWSER_CDP": "43117", "AGENT_BROWSER_PIN_TAB": "1",
-                                           "AGENT_BROWSER_SESSION": "linkc-S1-n1"])
-        XCTAssertEqual(second.sessionName, "linkc-S2-n2")
-        XCTAssertEqual(first.server, server)
+        XCTAssertEqual(port, 43117)
+        XCTAssertEqual(browser.port(of: "/tmp/project"), 43117)
+        XCTAssertEqual(try files.read(root: "/tmp/project"), BrowserFile(root: "/tmp/project", port: 43117))
         XCTAssertEqual(launcher.launches.count, 1)
         XCTAssertTrue(launcher.launches[0].contains("--remote-debugging-port=0"))
         XCTAssertTrue(launcher.launches[0].contains("--headless=new"))
+        XCTAssertEqual(changes, ["/tmp/project", "/tmp/project"], "starting, then running")
     }
 
-    /// A relaunched session keeps its id. agent-browser remembers each session's pinned tab in
-    /// `<session>.target`, so a repeated name would bind the new session to a tab that is gone.
-    func testTheSameSessionIdGetsAFreshSessionNameEachTime() async throws {
-        let browser = makeBrowser()
-
-        let first = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        browser.release(sessionId: "S1")
-        await browser.settle()
-        let again = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-
-        XCTAssertNotEqual(first.sessionName, again.sessionName)
-        XCTAssertTrue(again.sessionName.hasPrefix("linkc-S1-"), again.sessionName)
-    }
-
-    /// Two sessions that ask at once, while Chrome is still starting, share the one it starts.
-    func testTwoLeasesAtOnceStartOneChrome() async throws {
+    /// Two starts at once, while Chrome is still starting, share the one it starts.
+    func testTwoStartsAtOnceStartOneChrome() async throws {
         launcher.publishesPort = nil
         var sleeps = 0
         clock.onSleep = { [launcher] in
@@ -116,26 +94,53 @@ final class SharedBrowserTests: XCTestCase {
         }
         let browser = makeBrowser()
 
-        async let first = browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        async let second = browser.lease(sessionId: "S2", agent: .codex, cwd: "/tmp/project")
-        let leases = await [first, second]
+        async let first = browser.start(repository: "/tmp/project")
+        async let second = browser.start(repository: "/tmp/project")
+        let ports = try await [first, second]
 
         XCTAssertEqual(launcher.launches.count, 1)
-        XCTAssertEqual(leases.map { $0?.port }, [43117, 43117])
-        XCTAssertEqual(Set(leases.compactMap { $0?.sessionName }).count, 2)
+        XCTAssertEqual(ports, [43117, 43117])
     }
 
-    /// Worktrees and subfolders of one repository share its browser; the answer is asked once per folder.
-    func testFoldersOfOneRepositoryShareOneChrome() async throws {
-        repositories = ["/repo/.worktrees/a": "/repo", "/repo/sub": "/repo"]
+    func testEachRepositoryHasItsOwnChromeAndFile() async throws {
         let browser = makeBrowser()
+        _ = try await browser.start(repository: "/tmp/a")
+        launcher.publishesPort = 50001
+        _ = try await browser.start(repository: "/tmp/b")
 
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/repo/.worktrees/a")
-        _ = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/repo/sub")
-        _ = await browser.lease(sessionId: "S3", agent: .claude, cwd: "/repo/sub")
+        XCTAssertEqual(launcher.launches.count, 2)
+        XCTAssertEqual(try files.read(root: "/tmp/a")?.port, 43117)
+        XCTAssertEqual(try files.read(root: "/tmp/b")?.port, 50001)
+    }
 
-        XCTAssertEqual(launcher.launches.count, 1)
-        XCTAssertEqual(resolved, ["/repo/.worktrees/a", "/repo/sub"])
+    func testStoppingStopsChromeAndRemovesTheBrowserFile() async throws {
+        let browser = makeBrowser()
+        _ = try await browser.start(repository: "/tmp/project")
+
+        browser.stop(repository: "/tmp/project")
+
+        XCTAssertEqual(chrome(0)?.isRunning, false)
+        XCTAssertNil(try files.read(root: "/tmp/project"))
+        XCTAssertNil(browser.port(of: "/tmp/project"))
+        XCTAssertTrue(notices.isEmpty, "a stop is not a crash: \(notices)")
+        XCTAssertEqual(launcher.launches.count, 1, "and is not restarted")
+    }
+
+    /// A browser closed while its Chrome starts leaves nothing running and no file.
+    func testStoppingWhileChromeStartsLeavesNothingRunning() async throws {
+        launcher.publishesPort = nil
+        let browser = makeBrowser()
+        clock.onSleep = { [launcher] in
+            browser.stop(repository: "/tmp/project")
+            launcher!.publish(port: 43117)
+        }
+
+        let error = await startError(browser)
+
+        XCTAssertNotNil(error)
+        XCTAssertEqual(chrome(0)?.isRunning, false)
+        XCTAssertNil(try files.read(root: "/tmp/project"))
+        XCTAssertNil(browser.port(of: "/tmp/project"))
     }
 
     func testRepositoryRootIsTheCommonGitFoldersParentForWorktreesAndSubfolders() async throws {
@@ -163,7 +168,137 @@ final class SharedBrowserTests: XCTestCase {
         XCTAssertEqual(fromPlain, ProjectPath.canonical(plain.path))
     }
 
-    // MARK: - Starting Chrome
+    func testSessionNamesMapToLinkCSessions() {
+        XCTAssertEqual(SharedBrowser.sessionName(for: "S-1"), "linkc-S-1")
+        XCTAssertEqual(SharedBrowser.sessionId(fromSessionName: "linkc-S-1"), "S-1")
+        XCTAssertNil(SharedBrowser.sessionId(fromSessionName: "linkc-"))
+        XCTAssertNil(SharedBrowser.sessionId(fromSessionName: "default"))
+    }
+
+    /// At launch, a browser file whose port does not answer (linkC quit without removing it, or crashed) goes.
+    func testPruningRemovesTheFilesOfBrowsersThatDoNotAnswer() async throws {
+        try files.write(BrowserFile(root: "/tmp/dead", port: 1111))
+        try files.write(BrowserFile(root: "/tmp/live", port: 2222))
+        devTools.answeringPorts = [2222]
+        let browser = makeBrowser()
+
+        await browser.pruneStaleFiles().value
+
+        XCTAssertNil(try files.read(root: "/tmp/dead"))
+        XCTAssertNotNil(try files.read(root: "/tmp/live"))
+    }
+
+    /// The launch-time prune checks a stale file's port while a start writes a new file for the same
+    /// repository, here on the same port: the start waits for the prune, so the new file stays.
+    func testAStartWaitsForThePruneSoItsFileIsNotRemoved() async throws {
+        try files.write(BrowserFile(root: "/tmp/project", port: 43117))
+        let reached = TestGate(), release = TestGate()
+        devTools.onAnswers = {
+            await reached.open()
+            await release.wait()
+        }
+        let browser = makeBrowser()
+        let pruning = browser.pruneStaleFiles()
+        await reached.wait()
+
+        let starting = Task { try await browser.start(repository: "/tmp/project") }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(launcher.launches.count, 0, "no Chrome starts while the prune runs")
+        await release.open()
+        await pruning.value
+        _ = try await starting.value
+
+        XCTAssertEqual(try files.read(root: "/tmp/project")?.port, 43117)
+    }
+
+    /// The Browser tab closes right after launch, while the launch-time prune still runs: the start that
+    /// waits for the prune finds no instance for `stop` to cancel, so it must not launch Chrome, or
+    /// write a browser file, for a Browser that is gone.
+    func testAStopWhileAStartWaitsForThePruneLaunchesNothing() async throws {
+        try files.write(BrowserFile(root: "/tmp/dead", port: 1111))
+        let reached = TestGate(), release = TestGate()
+        devTools.onAnswers = {
+            await reached.open()
+            await release.wait()
+        }
+        let browser = makeBrowser()
+        let pruning = browser.pruneStaleFiles()
+        await reached.wait()
+        let starting = Task { await self.startError(browser) }
+        for _ in 0..<50 { await Task.yield() }
+
+        browser.stop(repository: "/tmp/project")
+        await release.open()
+        await pruning.value
+        let error = await starting.value
+
+        XCTAssertEqual(launcher.launches.count, 0, "no Chrome starts for a Browser that was closed")
+        XCTAssertNil(try files.read(root: "/tmp/project"))
+        XCTAssertNil(browser.state(of: "/tmp/project"))
+        XCTAssertTrue(error?.contains("stopped while it started") == true, error ?? "the start did not fail")
+    }
+
+    /// Quitting while a start waits for the prune: nothing may run after linkC quits, so the start
+    /// launches no Chrome, writes no browser file, and says why.
+    func testQuittingWhileAStartWaitsForThePruneLaunchesNothing() async throws {
+        try files.write(BrowserFile(root: "/tmp/dead", port: 1111))
+        let reached = TestGate(), release = TestGate()
+        devTools.onAnswers = {
+            await reached.open()
+            await release.wait()
+        }
+        let browser = makeBrowser()
+        let pruning = browser.pruneStaleFiles()
+        await reached.wait()
+        let starting = Task { await self.startError(browser) }
+        for _ in 0..<50 { await Task.yield() }
+
+        browser.stopAll()
+        await release.open()
+        await pruning.value
+        let error = await starting.value
+
+        XCTAssertEqual(launcher.launches.count, 0, "no Chrome starts while linkC quits")
+        XCTAssertNil(try files.read(root: "/tmp/project"))
+        XCTAssertTrue(error?.contains("linkC is quitting") == true, error ?? "the start did not fail")
+    }
+
+    /// A stop that came before a later start is not that start's: closing a Browser and adding it again
+    /// while the prune runs starts the new one.
+    func testAStartAskedAfterAStopWhileThePruneRunsStillLaunches() async throws {
+        try files.write(BrowserFile(root: "/tmp/dead", port: 1111))
+        let reached = TestGate(), release = TestGate()
+        devTools.onAnswers = {
+            await reached.open()
+            await release.wait()
+        }
+        let browser = makeBrowser()
+        let pruning = browser.pruneStaleFiles()
+        await reached.wait()
+        browser.stop(repository: "/tmp/project")
+        let starting = Task { await self.startError(browser) }
+        for _ in 0..<50 { await Task.yield() }
+
+        await release.open()
+        await pruning.value
+        let error = await starting.value
+
+        XCTAssertNil(error)
+        XCTAssertEqual(launcher.launches.count, 1)
+        XCTAssertEqual(try files.read(root: "/tmp/project")?.port, 43117)
+    }
+
+    /// The Browser tab's socket comes through the browser's own DevTools client, not a new one each time.
+    func testTheBrowserSocketIsAskedOfTheBrowsersOwnDevToolsClient() async throws {
+        let browser = makeBrowser()
+
+        let socket = try await browser.browserSocket(port: 43117)
+
+        XCTAssertEqual(socket.absoluteString, "ws://127.0.0.1:43117/devtools/browser/x")
+        XCTAssertEqual(devTools.socketRequests, [43117])
+    }
+
+    // MARK: - Starts that fail
 
     /// The port file a dead Chrome left behind names a port nobody listens on; it is removed before
     /// the launch, so only the new Chrome's port is read.
@@ -175,21 +310,20 @@ final class SharedBrowserTests: XCTestCase {
         clock.onSleep = { [launcher] in launcher!.publish(port: 43117) }
         let browser = makeBrowser()
 
-        let lease = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
+        let port = try await browser.start(repository: "/tmp/project")
 
-        XCTAssertEqual(lease?.port, 43117)
+        XCTAssertEqual(port, 43117)
     }
 
     func testAChromeThatNeverPublishesAPortIsStoppedAndSaysSo() async throws {
         launcher.publishesPort = nil
         let browser = makeBrowser()
 
-        let lease = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
+        let error = await startError(browser)
 
-        XCTAssertNil(lease)
-        XCTAssertEqual(launcher.processes.first?.isRunning, false)
-        XCTAssertEqual(notices.count, 1)
-        XCTAssertTrue(notices[0].contains("DevTools port"), notices[0])
+        XCTAssertTrue(error?.contains("DevTools port") == true, error ?? "no error")
+        XCTAssertEqual(chrome(0)?.isRunning, false)
+        XCTAssertNil(try files.read(root: "/tmp/project"))
     }
 
     func testAChromeThatExitsAtOnceSaysWhatItPrinted() async throws {
@@ -202,48 +336,19 @@ final class SharedBrowserTests: XCTestCase {
         }
         let browser = makeBrowser()
 
-        let lease = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
+        let error = await startError(browser)
 
-        XCTAssertNil(lease)
-        XCTAssertEqual(notices.count, 1)
-        XCTAssertTrue(notices[0].contains("Failed to create SingletonLock: File exists (17)"), notices[0])
+        XCTAssertTrue(error?.contains("Failed to create SingletonLock: File exists (17)") == true, error ?? "no error")
     }
 
-    /// After a failed start the project is not retried for every session; a minute later it is.
-    func testAFailedStartIsNotRetriedForEverySession() async throws {
+    func testAMissingChromeSaysSoAndLaunchesNothing() async throws {
         launcher.available = false
         let browser = makeBrowser()
 
-        let first = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        let second = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
-        XCTAssertNil(first)
-        XCTAssertNil(second)
-        XCTAssertEqual(launcher.executableChecks, 1)
-        XCTAssertEqual(notices.count, 1)
-        XCTAssertTrue(notices[0].contains("Google Chrome"), notices[0])
+        let error = await startError(browser)
 
-        clock.time = clock.time.addingTimeInterval(61)
-        launcher.available = true
-        let third = await browser.lease(sessionId: "S3", agent: .claude, cwd: "/tmp/project")
-        XCTAssertNotNil(third)
-    }
-
-    /// Each kind of failure is shown once, so a second, different problem is not hidden by the first.
-    func testEachNewKindOfFailureIsShownOnce() async throws {
-        launcher.available = false
-        let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        clock.time = clock.time.addingTimeInterval(61)
-        _ = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
-        XCTAssertEqual(notices.count, 1, "the same failure again says nothing new")
-
-        clock.time = clock.time.addingTimeInterval(61)
-        launcher.available = true
-        launcher.publishesPort = nil
-        _ = await browser.lease(sessionId: "S3", agent: .claude, cwd: "/tmp/project")
-
-        XCTAssertEqual(notices.count, 2)
-        XCTAssertTrue(notices[1].contains("DevTools port"), notices[1])
+        XCTAssertTrue(error?.contains("Google Chrome is not installed") == true, error ?? "no error")
+        XCTAssertTrue(launcher.launches.isEmpty)
     }
 
     /// A linkC that crashed left its Chrome running, reparented to launchd and holding the profile's
@@ -260,11 +365,11 @@ final class SharedBrowserTests: XCTestCase {
         launcher.events = { events.value.append($0) }
         let browser = makeBrowser()
 
-        let lease = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
+        let port = try await browser.start(repository: "/tmp/project")
 
         XCTAssertEqual(processes.signals.map(\.pid), [777])
         XCTAssertEqual(events.value, ["signal \(SIGTERM)", "launch"], "the leftover is stopped before the launch")
-        XCTAssertEqual(lease?.port, 43117, "the leftover's port file is not the new Chrome's")
+        XCTAssertEqual(port, 43117, "the leftover's port file is not the new Chrome's")
     }
 
     func testAChromeOfALiveProcessHoldingTheProfileIsLeftAloneAndReported() async throws {
@@ -275,12 +380,11 @@ final class SharedBrowserTests: XCTestCase {
         processes.add(pid: 777, arguments: ["/Applications/Google Chrome", "--user-data-dir=\(profile.path)"], parent: 4242)
         let browser = makeBrowser()
 
-        let lease = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
+        let error = await startError(browser)
 
-        XCTAssertNil(lease)
         XCTAssertTrue(processes.signals.isEmpty)
         XCTAssertTrue(launcher.launches.isEmpty)
-        XCTAssertTrue(notices.first?.contains("777") == true, notices.first ?? "no notice")
+        XCTAssertTrue(error?.contains("777") == true, error ?? "no error")
     }
 
     /// A lock naming a pid that is no longer this profile's Chrome is not acted on: another program
@@ -296,39 +400,36 @@ final class SharedBrowserTests: XCTestCase {
             try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
             try FileManager.default.createSymbolicLink(atPath: profile.appendingPathComponent("SingletonLock").path,
                                                        withDestinationPath: "MyMac-\(pid)")
-            let lease = await browser.lease(sessionId: "S-\(pid)", agent: .claude, cwd: project)
-            XCTAssertNotNil(lease, project)
+            let error = await startError(browser, project)
+            XCTAssertNil(error, project)
         }
 
         XCTAssertTrue(processes.signals.isEmpty, "\(processes.signals)")
         XCTAssertEqual(launcher.launches.count, 2)
-        XCTAssertTrue(notices.isEmpty, notices.joined(separator: "\n"))
     }
 
     // MARK: - A Chrome still stopping
 
-    /// The last session out stops Chrome without waiting. A session opened right after finds that
-    /// Chrome still holding the profile's lock, as linkC's own child: the start waits for it to
-    /// exit, rather than calling it another program's and locking the project out for a minute.
-    func testANewSessionRightAfterTheLastEndedWaitsForTheStoppingChrome() async throws {
+    /// A browser closed and added again at once finds the old Chrome still holding the profile's lock,
+    /// as linkC's own child: the start waits for it to exit.
+    func testAStartRightAfterAStopWaitsForTheStoppingChrome() async throws {
         launcher.holdsLock = processes
         launcher.ignoresStop = true
         let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        browser.release(sessionId: "S1")
-        await browser.settle()
-        XCTAssertEqual(launcher.processes[0].isRunning, true, "told to stop; nothing waited")
+        _ = try await browser.start(repository: "/tmp/project")
+        browser.stop(repository: "/tmp/project")
+        XCTAssertEqual(chrome(0)?.isRunning, true, "told to stop; nothing waited")
         var sleeps = 0
         clock.onSleep = { [launcher] in
             sleeps += 1
             if sleeps == 3 { launcher!.processes[0].exit(status: 0) }
         }
 
-        let lease = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
+        let port = try await browser.start(repository: "/tmp/project")
 
-        XCTAssertEqual(lease?.port, 43117)
+        XCTAssertEqual(port, 43117)
         XCTAssertEqual(launcher.launches.count, 2)
-        XCTAssertEqual(launcher.processes[0].killCount, 0, "it exited in time")
+        XCTAssertEqual(chrome(0)?.killCount, 0, "it exited in time")
         XCTAssertTrue(notices.isEmpty, notices.joined(separator: "\n"))
     }
 
@@ -343,247 +444,248 @@ final class SharedBrowserTests: XCTestCase {
             if $0.hasPrefix("kill") { killedAt = clock!.time }
         }
         let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        browser.release(sessionId: "S1")
-        await browser.settle()
+        _ = try await browser.start(repository: "/tmp/project")
+        browser.stop(repository: "/tmp/project")
         let stoppedAt = clock.time
 
-        let lease = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
+        let port = try await browser.start(repository: "/tmp/project")
 
-        XCTAssertEqual(lease?.port, 43117)
+        XCTAssertEqual(port, 43117)
         XCTAssertEqual(events, ["launch", "stop 1001", "kill 1001", "launch"])
         XCTAssertEqual(try XCTUnwrap(killedAt).timeIntervalSince(stoppedAt), SharedBrowser.stopTimeout, accuracy: 0.1)
-        XCTAssertTrue(notices.isEmpty, notices.joined(separator: "\n"))
     }
 
     // MARK: - Chrome dying
 
-    /// A Chrome that dies while sessions use it starts again at once on the same port, so their
-    /// agents' next call reaches it; nothing is typed into them.
-    func testAChromeThatDiesWhileSessionsUseItStartsAgainOnItsPort() async throws {
+    /// A Chrome that dies starts again at once on the same port, so the browser file stays right and
+    /// the agents' next call reaches it.
+    func testAChromeThatDiesStartsAgainOnItsPortAndKeepsItsFile() async throws {
         let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
+        _ = try await browser.start(repository: "/tmp/project")
         launcher.publishesPort = 50001
 
-        launcher.processes[0].exit(status: 9)
+        chrome(0)?.exit(status: 9)
         await browser.settle()
 
         XCTAssertEqual(launcher.launches.count, 2)
-        XCTAssertTrue(launcher.launches.dropFirst().first?.contains("--remote-debugging-port=43117") == true, "\(launcher.launches)")
+        XCTAssertTrue(launcher.launches[1].contains("--remote-debugging-port=43117"), "\(launcher.launches)")
+        XCTAssertEqual(browser.port(of: "/tmp/project"), 43117)
+        XCTAssertEqual(try files.read(root: "/tmp/project")?.port, 43117)
         XCTAssertEqual(notices.count, 1)
         XCTAssertTrue(notices[0].contains("started it again on the same port"), notices[0])
-        let next = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
-        XCTAssertEqual(next?.port, 43117)
-        XCTAssertEqual(launcher.launches.count, 2)
-
-        browser.release(sessionId: "S2")
-        XCTAssertEqual(chrome(1)?.stopCount, 0, "S1 holds the new Chrome")
-        browser.release(sessionId: "S1")
-        XCTAssertEqual(chrome(1)?.stopCount, 1)
     }
 
-    /// When another program holds the port, Chrome says so at once; the sessions lose the browser
-    /// and are told why, and the next session starts a Chrome on a new port at once.
-    func testARestartThatCannotHaveItsPortSaysTheSessionsLoseTheBrowser() async throws {
+    /// When another program holds the port, Chrome says so at once; the file goes and the user is told.
+    func testARestartThatCannotHaveItsPortRemovesTheFileAndSaysSo() async throws {
         let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
+        _ = try await browser.start(repository: "/tmp/project")
         launcher.takenPorts = [43117]
-        launcher.publishesPort = 50001
-        let diedAt = clock.time
 
-        launcher.processes[0].exit(status: 9)
+        chrome(0)?.exit(status: 9)
         await browser.settle()
 
         XCTAssertEqual(chrome(1)?.isRunning, false)
-        XCTAssertLessThan(clock.time.timeIntervalSince(diedAt), 1, "not left to time out")
+        XCTAssertNil(try files.read(root: "/tmp/project"))
+        XCTAssertNil(browser.port(of: "/tmp/project"))
         XCTAssertEqual(notices.count, 1)
-        XCTAssertTrue(notices[0].contains("could not start again on its port 43117"), notices[0])
         XCTAssertTrue(notices[0].contains("Another program holds port 43117"), notices[0])
-        XCTAssertTrue(notices[0].contains("lose the browser"), notices[0])
-        let next = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
-        XCTAssertEqual(next?.port, 50001)
-        XCTAssertEqual(launcher.launches.count, 3)
     }
 
-    /// A Chrome that dies again within a minute of its restart is not restarted again.
+    /// A Chrome that dies again within a minute of its restart is left down, and its file goes.
     func testAChromeThatDiesAgainSoonAfterItsRestartIsLeftDown() async throws {
         let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        launcher.processes[0].exit(status: 9)
+        _ = try await browser.start(repository: "/tmp/project")
+        chrome(0)?.exit(status: 9)
         await browser.settle()
 
         chrome(1)?.exit(status: 9)
         await browser.settle()
 
         XCTAssertEqual(launcher.launches.count, 2)
-        XCTAssertEqual(notices.count, 2)
-        let last = notices.last ?? ""
-        XCTAssertTrue(last.contains("stopped again"), last)
-        XCTAssertTrue(last.contains("lose the browser"), last)
+        XCTAssertNil(try files.read(root: "/tmp/project"))
+        XCTAssertTrue(notices.last?.contains("stopped again") == true, notices.last ?? "none")
+    }
+
+    // MARK: - State, as the Browser tab shows it
+
+    /// The Browser pane shows its repository's Chrome; before the repository is known it is starting,
+    /// unless finding the repository failed, which it shows instead of starting forever.
+    func testThePaneShowsWhyItsRepositoryCouldNotBeFound() {
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: .running(port: 1), rootFailure: nil, asked: true), .running(port: 1))
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: .failed("gone"), rootFailure: nil, asked: true), .failed("gone"))
+        XCTAssertEqual(BrowserState.shown(root: nil, status: nil, rootFailure: nil, asked: false), .starting)
+        XCTAssertEqual(BrowserState.shown(root: nil, status: nil, rootFailure: "not a repository", asked: false), .failed("not a repository"))
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: nil, rootFailure: nil, asked: true), .starting)
+    }
+
+    /// A repository nothing was asked to start has no Chrome coming: the pane says so, with `reconnect`,
+    /// instead of "starting" for good.
+    func testThePaneIsNeverStartingForARepositoryNothingAskedToStart() {
+        guard case .failed(let reason) = BrowserState.shown(root: "/r", status: nil, rootFailure: nil, asked: false) else {
+            return XCTFail("a repository nothing asked to start must not show as starting")
+        }
+        XCTAssertTrue(reason.contains("/r"), reason)
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: .running(port: 1), rootFailure: nil, asked: false), .running(port: 1))
+    }
+
+    /// `+ → Browser` before the repository is found, then the repository is found by the project coming
+    /// on screen again: the add is finished there, not left for the `+` that failed.
+    func testFindingTheRepositoryOfAProjectBeingAddedFinishesTheAdd() {
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: true, added: false, hasState: false), .finishAdd)
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: true, added: true, hasState: true), .finishAdd)
+    }
+
+    func testFindingTheRepositoryOfAnAddedBrowserWithNoChromeStartsIt() {
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: false, added: true, hasState: false), .start)
+    }
+
+    func testFindingTheRepositoryOfAnythingElseDoesNothing() {
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: false, added: false, hasState: false), .nothing, "never added, or closed meanwhile")
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: false, added: true, hasState: true), .nothing, "already starting or started")
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: false, added: false, hasState: true), .nothing)
+    }
+
+    /// A Chrome that died and could not start again is not left "starting": it failed, saying why.
+    func testARestartThatFailsLeavesTheStateFailedWithItsReason() async throws {
+        let browser = makeBrowser()
+        _ = try await browser.start(repository: "/tmp/project")
+        XCTAssertEqual(browser.state(of: "/tmp/project"), .running(port: 43117))
+        launcher.takenPorts = [43117]
+
+        chrome(0)?.exit(status: 9)
+        await browser.settle()
+
+        guard case .failed(let reason)? = browser.state(of: "/tmp/project") else {
+            return XCTFail("expected failed, got \(String(describing: browser.state(of: "/tmp/project")))")
+        }
+        XCTAssertTrue(reason.contains("Another program holds port 43117"), reason)
+    }
+
+    /// One that kept dying is left down, and says so.
+    func testAChromeLeftDownIsFailedSayingItStoppedAgain() async throws {
+        let browser = makeBrowser()
+        _ = try await browser.start(repository: "/tmp/project")
+        chrome(0)?.exit(status: 9)
+        await browser.settle()
+
+        chrome(1)?.exit(status: 9)
+        await browser.settle()
+
+        guard case .failed(let reason)? = browser.state(of: "/tmp/project") else {
+            return XCTFail("expected failed, got \(String(describing: browser.state(of: "/tmp/project")))")
+        }
+        XCTAssertTrue(reason.contains("stopped again"), reason)
+    }
+
+    /// While a restart runs the state is starting; a new start forgets the old failure, and a stop
+    /// the user asked for is no state at all.
+    func testTheStateIsStartingDuringARestartAndNoneAfterAStop() async throws {
+        let browser = makeBrowser()
+        XCTAssertNil(browser.state(of: "/tmp/project"))
+        _ = try await browser.start(repository: "/tmp/project")
+        launcher.takenPorts = [43117]
+        chrome(0)?.exit(status: 9)
+        XCTAssertEqual(browser.state(of: "/tmp/project"), .starting)
+        await browser.settle()
+
+        launcher.takenPorts = []
+        _ = try await browser.start(repository: "/tmp/project")
+        XCTAssertEqual(browser.state(of: "/tmp/project"), .running(port: 43117))
+
+        browser.stop(repository: "/tmp/project")
+        XCTAssertNil(browser.state(of: "/tmp/project"))
     }
 
     /// Even when the exit was not reported yet, a Chrome that is not running is not handed out.
     func testAChromeThatIsNotRunningIsNeverHandedOut() async throws {
         let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        launcher.processes[0].isRunning = false
-        launcher.publishesPort = 50001
+        _ = try await browser.start(repository: "/tmp/project")
+        chrome(0)?.isRunning = false
 
-        let next = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
+        let port = try await browser.start(repository: "/tmp/project")
 
         XCTAssertEqual(launcher.launches.count, 2)
-        XCTAssertEqual(next?.port, 43117, "started again on the port S1 has")
+        XCTAssertEqual(port, 43117, "started again on the port agents have")
         XCTAssertEqual(chrome(1)?.isRunning, true)
     }
 
-    // MARK: - Which sessions get one
+    // MARK: - Sessions' tabs
 
-    func testNoChromeStartsWhenTheAgentHasNoAgentBrowserServer() async throws {
-        let browser = SharedBrowser(
-            applicationSupport: support, agentBrowserHome: agentBrowserHome, chromePath: "/Applications/Google Chrome",
-            launcher: launcher, devTools: devTools, processes: processes, runner: runner, executableSearchPath: [],
-            discover: { _, _ in nil }, resolveRepository: { $0 },
-            now: { Date() }, sleep: { _ in }, nonce: { "n" }, report: { [weak self] in self?.notices.append($0) })
-
-        let lease = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-
-        XCTAssertNil(lease)
-        XCTAssertTrue(launcher.launches.isEmpty)
-        XCTAssertTrue(notices.isEmpty)
-    }
-
-    func testAConfigThatCannotBeReadSaysWhyAndStartsNoChrome() async throws {
-        let browser = SharedBrowser(
-            applicationSupport: support, agentBrowserHome: agentBrowserHome, chromePath: "/Applications/Google Chrome",
-            launcher: launcher, devTools: devTools, processes: processes, runner: runner, executableSearchPath: [],
-            discover: { _, _ in throw LinkCError.server("/home/.config/kilo/kilo.jsonc is not JSON linkC can read") },
-            resolveRepository: { $0 },
-            now: { Date() }, sleep: { _ in }, nonce: { "n" }, report: { [weak self] in self?.notices.append($0) })
-
-        let lease = await browser.lease(sessionId: "S1", agent: .kilo, cwd: "/tmp/project")
-
-        XCTAssertNil(lease)
-        XCTAssertTrue(launcher.launches.isEmpty)
-        XCTAssertTrue(notices.first?.contains("kilo.jsonc") == true, notices.first ?? "no notice")
-    }
-
-    // MARK: - Ending sessions
-
-    /// The count changes before anything external runs, so a second release that lands while the
-    /// first is still closing tabs sees the right number and stops Chrome exactly once.
-    func testReleasesStopChromeOnceTheLastSessionEndsEvenWhenTheyOverlap() async throws {
-        let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        _ = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
-
-        browser.release(sessionId: "S1")
-        XCTAssertEqual(launcher.processes[0].stopCount, 0)
-        browser.release(sessionId: "S2")
-        XCTAssertEqual(launcher.processes[0].stopCount, 1, "stopped at once, before any tab is closed")
-        await browser.settle()
-
-        XCTAssertEqual(launcher.processes[0].stopCount, 1)
-        XCTAssertTrue(devTools.closed.isEmpty, "Chrome is gone; its tabs went with it")
-        XCTAssertTrue(notices.isEmpty, notices.joined(separator: "\n"))
-    }
-
-    /// A late release naming an older share leaves the session's newer one alone.
-    func testAReleaseNamingAnOlderShareLeavesTheNewerOne() async throws {
-        let browser = makeBrowser()
-        let old = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        browser.release(sessionId: "S1")
-        await browser.settle()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-
-        browser.release(sessionId: "S1", sessionName: old.sessionName)
-        await browser.settle()
-
-        XCTAssertEqual(launcher.processes[1].isRunning, true)
-        XCTAssertEqual(runner.calls.count, 1, "only the first share's daemon was stopped")
-    }
-
-    /// A session that ends while its Chrome is still starting leaves nothing running.
-    func testASessionReleasedWhileChromeStartsGetsNoBrowserAndChromeStops() async throws {
-        launcher.publishesPort = nil
-        let browser = makeBrowser()
-        clock.onSleep = { [launcher] in
-            browser.release(sessionId: "S1")
-            launcher!.publish(port: 43117)
-        }
-
-        let lease = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-
-        XCTAssertNil(lease)
-        XCTAssertEqual(launcher.processes.first?.isRunning, false)
-    }
-
-    /// Every tab the session was seen pinned to is closed — `tab_new` moves the pin — and only those.
-    func testEndingASessionClosesEveryTabItOpenedStopsItsDaemonAndForgetsItsTab() async throws {
+    /// Every tab the session was seen pinned to is closed when it ends — `tab_new` moves the pin —
+    /// and only those; its pinned tab is forgotten. Chrome stays: the user added it.
+    func testEndingASessionClosesEveryTabItWasPinnedToAndForgetsItsTab() async throws {
         let browser = makeBrowser()
         devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        let s2 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project"))
-
+        _ = try await browser.start(repository: "/tmp/project")
         devTools.pages += ["T1", "U1"]
-        try pin(s1, to: "T1")
-        try pin(s2, to: "U1")
-        await browser.trackTabs()
+        try pin("S1", to: "T1")
+        try pin("S2", to: "U1")
+        await browser.trackTabs(sessions: ["S1", "S2"])
         devTools.pages += ["T2"]
-        try pin(s1, to: "T2")
-        await browser.trackTabs()
+        try pin("S1", to: "T2")
+        await browser.trackTabs(sessions: ["S1", "S2"])
 
-        browser.release(sessionId: "S1")
+        browser.sessionEnded("S1")
         await browser.settle()
 
         XCTAssertEqual(devTools.closed.sorted(), ["T1", "T2", "boot"])
-        XCTAssertEqual(runner.calls, [["/bin/agent-browser", "--session", s1.sessionName, "close", "--json"]])
-        XCTAssertFalse(targetFileExists(s1))
-        XCTAssertTrue(targetFileExists(s2))
-        XCTAssertEqual(launcher.processes[0].stopCount, 0)
+        XCTAssertFalse(targetFileExists("S1"))
+        XCTAssertTrue(targetFileExists("S2"))
+        XCTAssertEqual(chrome(0)?.stopCount, 0)
         XCTAssertTrue(notices.isEmpty, notices.joined(separator: "\n"))
     }
 
     /// A tab nobody is pinned to (a popup, or `tab_new` then a switch back) belongs to the session
-    /// when it is the only one in that browser.
+    /// when it is the only one using that browser.
     func testANewTabNobodyPinnedIsTheOnlySessionsTab() async throws {
         let browser = makeBrowser()
         devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
+        _ = try await browser.start(repository: "/tmp/project")
         devTools.pages += ["T1", "P1"]
-        try pin(s1, to: "T1")
-        await browser.trackTabs()
-        _ = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
+        try pin("S1", to: "T1")
+        await browser.trackTabs(sessions: ["S1", "S2"])
 
-        browser.release(sessionId: "S1")
+        browser.sessionEnded("S1")
         await browser.settle()
 
         XCTAssertEqual(devTools.closed.sorted(), ["P1", "T1", "boot"])
     }
 
+    /// A tab no linkC session can own — opened while none used the browser — is left alone.
+    func testATabWhileNoSessionUsesTheBrowserHasNoOwner() async throws {
+        let browser = makeBrowser()
+        devTools.pages = ["boot"]
+        _ = try await browser.start(repository: "/tmp/project")
+        devTools.pages += ["X1"]
+        await browser.trackTabs(sessions: ["S1"])
+
+        XCTAssertEqual(browser.owners(in: "/tmp/project"), [:])
+        browser.sessionEnded("S1")
+        await browser.settle()
+        XCTAssertTrue(devTools.closed.isEmpty)
+    }
+
     /// A tab a session was pinned to and left between two looks is never seen pinned. It may be any
-    /// of that browser's sessions', so it closes once the last of them ends, not when Chrome stops.
+    /// of that browser's sessions', so it closes once the last of them ends.
     func testATabPinnedAndLeftBetweenTwoLooksClosesWhenTheSessionsThatMayOwnItEnd() async throws {
         let browser = makeBrowser()
         devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        let s2 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project"))
+        _ = try await browser.start(repository: "/tmp/project")
         devTools.pages += ["T1", "U1"]
-        try pin(s1, to: "T1")
-        try pin(s2, to: "U1")
-        await browser.trackTabs()
+        try pin("S1", to: "T1")
+        try pin("S2", to: "U1")
+        await browser.trackTabs(sessions: ["S1", "S2"])
         devTools.pages += ["T2", "T3"]
-        try pin(s1, to: "T3")
-        await browser.trackTabs()
-        _ = await browser.lease(sessionId: "S3", agent: .claude, cwd: "/tmp/project")
+        try pin("S1", to: "T3")
+        await browser.trackTabs(sessions: ["S1", "S2"])
 
-        browser.release(sessionId: "S1")
+        browser.sessionEnded("S1")
         await browser.settle()
         XCTAssertEqual(devTools.closed.sorted(), ["T1", "T3", "boot"], "T2 may still be S2's")
 
-        browser.release(sessionId: "S2")
+        browser.sessionEnded("S2")
         await browser.settle()
         XCTAssertEqual(devTools.closed.sorted(), ["T1", "T2", "T3", "U1", "boot"])
-        XCTAssertEqual(launcher.processes[0].isRunning, true, "S3 still uses it")
     }
 
     /// A session's end never closes the tab another session is pinned to now, though it was the
@@ -591,105 +693,100 @@ final class SharedBrowserTests: XCTestCase {
     func testASessionsEndLeavesATabAnotherSessionIsPinnedToNow() async throws {
         let browser = makeBrowser()
         devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        let s2 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project"))
+        _ = try await browser.start(repository: "/tmp/project")
         devTools.pages += ["T1", "U1"]
-        try pin(s1, to: "T1")
-        try pin(s2, to: "U1")
-        await browser.trackTabs()
-        try pin(s2, to: "T1")
+        try pin("S1", to: "T1")
+        try pin("S2", to: "U1")
+        await browser.trackTabs(sessions: ["S1", "S2"])
+        try pin("S2", to: "T1")
 
-        browser.release(sessionId: "S1")
+        browser.sessionEnded("S1")
         await browser.settle()
 
         XCTAssertFalse(devTools.closed.contains("T1"), "S2 is pinned to it now: \(devTools.closed)")
     }
 
-    /// The initial blank closes once a session has another live page to use.
+    /// A popup belongs to the session whose tab opened it, however many share the browser, and so
+    /// does a popup of that popup.
+    func testAPopupClosesWithTheSessionWhoseTabOpenedIt() async throws {
+        let browser = makeBrowser()
+        devTools.pages = ["boot"]
+        _ = try await browser.start(repository: "/tmp/project")
+        devTools.pages += ["T1", "U1"]
+        try pin("S1", to: "T1")
+        try pin("S2", to: "U1")
+        await browser.trackTabs(sessions: ["S1", "S2"])
+        devTools.pages += ["P2", "P1", "Q1"]
+        devTools.openers = ["P1": "T1", "P2": "P1", "Q1": "U1"]
+        await browser.trackTabs(sessions: ["S1", "S2"])
+
+        XCTAssertEqual(browser.owners(in: "/tmp/project")["P2"], ["S1"])
+        XCTAssertEqual(browser.sessionsUsing("/tmp/project"), ["S1", "S2"])
+        browser.sessionEnded("S1")
+        await browser.settle()
+
+        XCTAssertEqual(devTools.closed.sorted(), ["P1", "P2", "T1", "boot"])
+        XCTAssertEqual(browser.sessionsUsing("/tmp/project"), ["S2"])
+    }
+
+    // MARK: - Chrome's initial blank page
+
+    /// Chrome opens on a blank page, not its own new-tab page: with the new-tab page, the first pinned
+    /// attach added one more blank tab.
+    func testChromeOpensOnABlankPageNotItsNewTabPage() async throws {
+        let browser = makeBrowser()
+        _ = try await browser.start(repository: "/tmp/project")
+        XCTAssertEqual(launcher.launches.first?.last, "about:blank")
+    }
+
     func testTheInitialBlankPageClosesOnceASessionHasItsOwnTab() async throws {
         let browser = makeBrowser()
         devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
+        _ = try await browser.start(repository: "/tmp/project")
         devTools.pages += ["T1"]
-        try pin(s1, to: "T1")
+        try pin("S1", to: "T1")
 
-        await browser.trackTabs()
-        await browser.trackTabs()
+        await browser.trackTabs(sessions: ["S1"])
+        await browser.trackTabs(sessions: ["S1"])
 
         XCTAssertEqual(devTools.closed, ["boot"])
     }
 
-    /// The initial blank stays open until an attached session has another live page.
     func testTheInitialBlankPageStaysOpenUntilASessionHasItsOwnTab() async throws {
         let browser = makeBrowser()
         devTools.pages = ["boot"]
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
+        _ = try await browser.start(repository: "/tmp/project")
 
-        await browser.trackTabs()
+        await browser.trackTabs(sessions: ["S1"])
 
         XCTAssertTrue(devTools.closed.isEmpty)
     }
 
-    /// The initial blank stays open while one session is pinned there and another has its own page:
-    /// being pinned there makes it that session's page.
+    /// Being pinned there makes it that session's page.
     func testTheInitialBlankPagePinnedByASessionStaysOpen() async throws {
         let browser = makeBrowser()
         devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        let s2 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project"))
+        _ = try await browser.start(repository: "/tmp/project")
         devTools.pages += ["T1"]
-        try pin(s1, to: "boot")
-        try pin(s2, to: "T1")
+        try pin("S1", to: "boot")
+        try pin("S2", to: "T1")
 
-        await browser.trackTabs()
+        await browser.trackTabs(sessions: ["S1", "S2"])
 
         XCTAssertTrue(devTools.closed.isEmpty)
-    }
-
-    /// A blank page a session used remains for release to close after that session moves away.
-    func testTheInitialBlankPageEverPinnedByASessionStaysOpen() async throws {
-        let browser = makeBrowser()
-        devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        let s2 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project"))
-        try pin(s1, to: "boot")
-        await browser.trackTabs()
-        devTools.pages += ["T1", "T2"]
-        try pin(s1, to: "T1")
-        try pin(s2, to: "T2")
-
-        await browser.trackTabs()
-
-        XCTAssertTrue(devTools.closed.isEmpty)
-    }
-
-    /// Releasing the last session during the close await cannot resurrect its stopped Chrome.
-    func testTheInitialBlankCloseDoesNotRestoreAnInstanceReleasedWhileItWaits() async throws {
-        let browser = makeBrowser()
-        devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        devTools.pages += ["T1"]
-        try pin(s1, to: "T1")
-        devTools.onClose = { @MainActor in browser.release(sessionId: "S1") }
-
-        await browser.trackTabs()
-        await browser.settle()
-        browser.stopAll()
-
-        XCTAssertEqual(launcher.processes[0].stopCount, 1, "the released instance was not written back")
     }
 
     /// Stale target files from a dead Chrome cannot close the replacement Chrome's only page.
     func testTheInitialBlankPageSurvivesStalePinsAfterAChromeRestart() async throws {
         let browser = makeBrowser()
         devTools.pages = ["old-boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        try pin(s1, to: "dead-tab")
+        _ = try await browser.start(repository: "/tmp/project")
+        try pin("S1", to: "dead-tab")
         devTools.pages = ["new-boot"]
 
-        launcher.processes[0].exit(status: 9)
+        chrome(0)?.exit(status: 9)
         await browser.settle()
-        await browser.trackTabs()
+        await browser.trackTabs(sessions: ["S1"])
 
         XCTAssertTrue(devTools.closed.isEmpty)
     }
@@ -698,199 +795,55 @@ final class SharedBrowserTests: XCTestCase {
     func testTheInitialBlankCloseFailureIsReportedOnceAndNotRetried() async throws {
         let browser = makeBrowser()
         devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        let s2 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project"))
+        _ = try await browser.start(repository: "/tmp/project")
         devTools.pages += ["T1", "T2"]
-        try pin(s1, to: "T1")
-        try pin(s2, to: "T2")
+        try pin("S1", to: "T1")
+        try pin("S2", to: "T2")
         devTools.closeError = CocoaError(.fileWriteUnknown)
 
-        await browser.trackTabs()
-        await browser.trackTabs()
-        browser.release(sessionId: "S1")
+        await browser.trackTabs(sessions: ["S1", "S2"])
+        await browser.trackTabs(sessions: ["S1", "S2"])
+        browser.sessionEnded("S1")
         await browser.settle()
 
         XCTAssertEqual(devTools.closeAttempts.filter { $0 == "boot" }.count, 1)
         XCTAssertEqual(notices.count, 2, notices.joined(separator: "\n"))
     }
 
-    /// Each relaunched Chrome records and closes its own initial blank target.
-    func testTheInitialBlankPageIsRenewedForRelaunchedChrome() async throws {
-        let browser = makeBrowser()
-        devTools.pages = ["old-boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        devTools.pages += ["old-tab"]
-        try pin(s1, to: "old-tab")
-        await browser.trackTabs()
-        devTools.pages = ["new-boot"]
-
-        launcher.processes[0].exit(status: 9)
-        await browser.settle()
-        devTools.pages += ["new-tab"]
-        try pin(s1, to: "new-tab")
-        await browser.trackTabs()
-
-        XCTAssertEqual(devTools.closed, ["old-boot", "new-boot"])
-    }
-
-    /// A popup belongs to the session whose tab opened it, however many share the browser, and so
-    /// does a popup of that popup.
-    func testAPopupClosesWithTheSessionWhoseTabOpenedIt() async throws {
+    /// Stopping during the blank close cannot bring the stopped Chrome back.
+    func testTheInitialBlankCloseDoesNotRestoreABrowserStoppedWhileItWaits() async throws {
         let browser = makeBrowser()
         devTools.pages = ["boot"]
-        let s1 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        let s2 = try await XCTUnwrapAsync(await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project"))
-        devTools.pages += ["T1", "U1"]
-        try pin(s1, to: "T1")
-        try pin(s2, to: "U1")
-        await browser.trackTabs()
-        devTools.pages += ["P2", "P1", "Q1"]
-        devTools.openers = ["P1": "T1", "P2": "P1", "Q1": "U1"]
-        await browser.trackTabs()
+        _ = try await browser.start(repository: "/tmp/project")
+        devTools.pages += ["T1"]
+        try pin("S1", to: "T1")
+        devTools.onClose = { @MainActor in browser.stop(repository: "/tmp/project") }
 
-        browser.release(sessionId: "S1")
-        await browser.settle()
+        await browser.trackTabs(sessions: ["S1"])
 
-        XCTAssertEqual(devTools.closed.sorted(), ["P1", "P2", "T1", "boot"])
+        XCTAssertNil(browser.port(of: "/tmp/project"))
+        XCTAssertEqual(chrome(0)?.isRunning, false)
     }
 
-    /// Chrome opens on a blank page, not its own new-tab page: with the new-tab page, the first pinned
-    /// attach added one more blank tab. The first attach still opens a tab of its own, after which
-    /// linkC closes Chrome's initial blank page.
-    func testChromeOpensOnABlankPageNotItsNewTabPage() async throws {
+    // MARK: - Quitting
+
+    func testQuittingStopsEveryChromeAndRemovesEveryFile() async throws {
         let browser = makeBrowser()
-
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-
-        XCTAssertEqual(launcher.launches.first?.last, "about:blank")
-    }
-
-    func testTheDaemonIsStoppedThroughTheServersOwnCommandFoundOnThePath() async throws {
-        let bin = root.appendingPathComponent("bin")
-        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        let npx = bin.appendingPathComponent("npx")
-        try Data("#!/bin/sh\n".utf8).write(to: npx)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: npx.path)
-        let browser = makeBrowser(
-            server: AgentBrowserServer(name: "browser", commandLine: ["npx", "-y", "agent-browser", "mcp"]),
-            searchPath: [root.appendingPathComponent("nothing").path, bin.path])
-        let lease = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-
-        browser.release(sessionId: "S1")
-        await browser.settle()
-
-        XCTAssertEqual(runner.calls, [[npx.path, "-y", "agent-browser", "--session", lease.sessionName, "close", "--json"]])
-    }
-
-    /// A Finder-launched linkC has no node on its PATH. `npx` and node-script servers are run with
-    /// the PATH linkC's agent terminals get, through a real `#!/usr/bin/env` script here.
-    func testTheDaemonIsStoppedWithTheAgentTerminalsPath() async throws {
-        let bin = root.appendingPathComponent("bin")
-        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
-        let marker = root.appendingPathComponent("closed")
-        func script(_ name: String, _ text: String) throws {
-            let file = bin.appendingPathComponent(name)
-            try Data(text.utf8).write(to: file)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
-        }
-        try script("linkc-test-node", "#!/bin/sh\nprintf '%s\\n' \"$@\" > '\(marker.path)'\n")
-        try script("npx", "#!/usr/bin/env linkc-test-node\n")
-        let searchPath = ["/usr/bin", "/bin", bin.path]
-        let browser = SharedBrowser(
-            applicationSupport: support, agentBrowserHome: agentBrowserHome, chromePath: "/Applications/Google Chrome",
-            launcher: launcher, devTools: devTools, processes: processes, runner: LiveProcessRunner(),
-            executableSearchPath: searchPath,
-            discover: { _, _ in AgentBrowserServer(name: "browser", commandLine: ["npx", "-y", "agent-browser", "mcp"]) },
-            resolveRepository: { $0 }, now: { Date() }, sleep: { _ in }, nonce: { "n" },
-            report: { [weak self] in self?.notices.append($0) })
-        let lease = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-
-        browser.release(sessionId: "S1")
-        await browser.settle()
-
-        XCTAssertTrue(notices.isEmpty, notices.joined(separator: "\n"))
-        let argv = (try? String(contentsOf: marker, encoding: .utf8)) ?? "never ran"
-        XCTAssertTrue(argv.contains("--session\n\(lease.sessionName)\nclose"), argv)
-    }
-
-    func testQuittingStopsTheDaemonsWithTheAgentTerminalsPath() async throws {
-        let browser = makeBrowser(searchPath: ["/opt/homebrew/bin", "/usr/bin"])
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-
-        browser.stopAll()
-
-        XCTAssertEqual(launcher.detachedEnvironments, [["PATH": "/opt/homebrew/bin:/usr/bin"]])
-    }
-
-    func testADaemonThatCannotBeStoppedSaysWhatAgentBrowserAnswered() async throws {
-        runner.result = ProcessResult(status: 1, stdout: #"{"success":false,"error":"daemon socket refused"}"#, stderr: "")
-        let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-
-        browser.release(sessionId: "S1")
-        await browser.settle()
-
-        XCTAssertEqual(notices.count, 1)
-        XCTAssertTrue(notices[0].contains("daemon socket refused"), notices[0])
-    }
-
-    func testAnAgentBrowserThatIsNotOnThePathSaysSo() async throws {
-        let browser = makeBrowser(server: AgentBrowserServer(name: "browser", commandLine: ["agent-browser", "mcp"]))
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-
-        browser.release(sessionId: "S1")
-        await browser.settle()
-
-        XCTAssertTrue(runner.calls.isEmpty)
-        XCTAssertTrue(notices.first?.contains("agent-browser") == true, notices.first ?? "no notice")
-    }
-
-    /// An agent-browser missing from the PATH and one that fails to close are two problems, and the
-    /// first does not hide the second.
-    func testAMissingAgentBrowserAndAFailedCloseAreEachShown() async throws {
-        runner.result = ProcessResult(status: 1, stdout: #"{"success":false,"error":"daemon socket refused"}"#, stderr: "")
-        let browser = SharedBrowser(
-            applicationSupport: support, agentBrowserHome: agentBrowserHome, chromePath: "/Applications/Google Chrome",
-            launcher: launcher, devTools: devTools, processes: processes, runner: runner, executableSearchPath: [],
-            discover: { agent, _ in
-                AgentBrowserServer(name: "browser", commandLine: [agent == .claude ? "agent-browser" : "/bin/agent-browser", "mcp"])
-            },
-            resolveRepository: { $0 }, now: { Date() }, sleep: { _ in }, nonce: { "n" },
-            report: { [weak self] in self?.notices.append($0) })
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        _ = await browser.lease(sessionId: "S2", agent: .codex, cwd: "/tmp/project")
-        _ = await browser.lease(sessionId: "S3", agent: .codex, cwd: "/tmp/project")
-
-        for session in ["S1", "S2"] {
-            browser.release(sessionId: session)
-            await browser.settle()
-        }
-
-        XCTAssertEqual(notices.count, 2, notices.joined(separator: "\n"))
-        XCTAssertTrue(notices.first?.contains("was not found on the PATH") == true, notices.first ?? "none")
-        XCTAssertTrue(notices.last?.contains("daemon socket refused") == true, notices.last ?? "none")
-    }
-
-    func testQuittingStopsEveryChromeAndEverySessionsDaemon() async throws {
-        let browser = makeBrowser()
-        let lease = try await XCTUnwrapAsync(await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project"))
-        try pin(lease, to: "T1")
+        _ = try await browser.start(repository: "/tmp/project")
         launcher.publishesPort = 50001
-        let other = try await XCTUnwrapAsync(await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/other"))
+        _ = try await browser.start(repository: "/tmp/other")
 
         browser.stopAll()
 
         XCTAssertEqual(launcher.processes.map(\.isRunning), [false, false])
-        XCTAssertEqual(Set(launcher.detached), [["/bin/agent-browser", "--session", lease.sessionName, "close", "--json"],
-                                                ["/bin/agent-browser", "--session", other.sessionName, "close", "--json"]])
-        XCTAssertFalse(targetFileExists(lease))
+        XCTAssertNil(try files.read(root: "/tmp/project"))
+        XCTAssertNil(try files.read(root: "/tmp/other"))
     }
 
-    /// Nothing runs after linkC quits, so a Chrome still starting is stopped before `stopAll`
-    /// returns, not by the start that was cancelled.
+    /// Nothing runs after linkC quits, so a Chrome still starting is stopped before `stopAll` returns.
     func testQuittingWhileAChromeStartsStopsItAtOnce() async throws {
         let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/running")
+        _ = try await browser.start(repository: "/tmp/running")
         launcher.publishesPort = nil
         var runningAfterQuit: [Bool]?
         clock.onSleep = { [launcher] in
@@ -899,10 +852,10 @@ final class SharedBrowserTests: XCTestCase {
             runningAfterQuit = launcher!.processes.map(\.isRunning)
         }
 
-        let lease = await browser.lease(sessionId: "S2", agent: .claude, cwd: "/tmp/project")
+        let error = await startError(browser)
 
         XCTAssertEqual(runningAfterQuit, [false, false])
-        XCTAssertNil(lease)
+        XCTAssertNotNil(error)
         XCTAssertEqual(launcher.launches.count, 2)
     }
 
@@ -910,20 +863,14 @@ final class SharedBrowserTests: XCTestCase {
     func testQuittingKillsAChromeThatHasNotStoppedYet() async throws {
         launcher.ignoresStop = true
         let browser = makeBrowser()
-        _ = await browser.lease(sessionId: "S1", agent: .claude, cwd: "/tmp/project")
-        browser.release(sessionId: "S1")
-        await browser.settle()
+        _ = try await browser.start(repository: "/tmp/project")
+        browser.stop(repository: "/tmp/project")
 
         browser.stopAll()
 
-        XCTAssertEqual(launcher.processes[0].killCount, 1)
-        XCTAssertEqual(launcher.processes[0].isRunning, false)
+        XCTAssertEqual(chrome(0)?.killCount, 1)
+        XCTAssertEqual(chrome(0)?.isRunning, false)
     }
-}
-
-/// `XCTUnwrap` for a value an `await` produced.
-func XCTUnwrapAsync<T>(_ value: T?, file: StaticString = #filePath, line: UInt = #line) async throws -> T {
-    try XCTUnwrap(value, file: file, line: line)
 }
 
 /// The live seams' own parsing.

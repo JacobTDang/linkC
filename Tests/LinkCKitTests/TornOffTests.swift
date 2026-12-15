@@ -72,13 +72,34 @@ final class TornOffTests: XCTestCase {
     func testPruningClosesWhatIsGone() {
         let torn = TornOff().adding(.terminal("A"), frame: frame).adding(.terminal("GONE"), frame: frame)
             .adding(.split("/p"), frame: frame).adding(.split("/dead"), frame: frame)
-        let result = torn.pruned(liveTerminals: ["A"], activeSplits: ["/p"])
+        let result = torn.pruned(liveTerminals: ["A"], activeSplits: ["/p"], openBrowsers: [])
         XCTAssertEqual(result.kept.windows.map(\.item), [.terminal("A"), .split("/p")])
         XCTAssertEqual(result.closed, [.terminal("GONE"), .split("/dead")])
     }
 
+    /// A browser's window stays while its Browser is added, whatever the terminals do.
+    func testPruningClosesTheWindowOfABrowserThatWasClosed() {
+        let torn = TornOff().adding(.browser("/p"), frame: frame).adding(.browser("/q"), frame: frame)
+        let result = torn.pruned(liveTerminals: [], activeSplits: [], openBrowsers: ["/p"])
+        XCTAssertEqual(result.kept.windows.map(\.item), [.browser("/p")])
+        XCTAssertEqual(result.closed, [.browser("/q")])
+    }
+
+    /// The Browser's one live view is in its window while that is open; a split window holding it live
+    /// holds it otherwise, as with a terminal.
+    func testABrowserWindowHostsItsProjectsBrowser() {
+        let browser = ProjectTabs.browserID(canonical: "/p")
+        let splits = ["/p": ProjectSplit(members: ["A", browser])]
+        let torn = TornOff().adding(.split("/p"), frame: frame)
+        XCTAssertEqual(torn.host(of: browser, splits: splits) { _ in ["A", browser] }, .split("/p"))
+        XCTAssertEqual(torn.adding(.browser("/p"), frame: frame).host(of: browser, splits: splits) { _ in ["A", browser] },
+                       .browser("/p"))
+        XCTAssertNil(TornOff().adding(.browser("/q"), frame: frame).host(of: browser, splits: [:]) { _ in [] })
+    }
+
     func testItemsRoundTripThroughJSON() throws {
         let torn = TornOff().adding(.terminal("A"), frame: frame).adding(.split("/p q"), frame: frame)
+            .adding(.browser("/p q"), frame: frame)
         let data = try JSONEncoder().encode(torn.windows)
         XCTAssertEqual(try JSONDecoder().decode([TornOffWindow].self, from: data), torn.windows)
     }
@@ -90,6 +111,7 @@ final class TornOffTests: XCTestCase {
     func testADefaultSizeForEachKindOfItem() {
         XCTAssertEqual(TornOffItem.terminal("A").defaultSize, CGSize(width: 720, height: 460))
         XCTAssertEqual(TornOffItem.split("/p").defaultSize, CGSize(width: 960, height: 600))
+        XCTAssertEqual(TornOffItem.browser("/p").defaultSize, CGSize(width: 1024, height: 720))
     }
 
     func testAWindowIsCentredOnThePoint() {
@@ -231,6 +253,10 @@ final class TornOffTests: XCTestCase {
     func testASplitWindowIsTitledWithItsProjectsFolder() {
         XCTAssertEqual(TornOffItem.splitTitle(project: "/Users/me/Projects/linkC"), "linkC \u{2014} Split")
         XCTAssertEqual(TornOffItem.splitTitle(project: "/Users/me/Projects/linkC/"), "linkC \u{2014} Split")
+    }
+
+    func testABrowserWindowIsTitledWithItsProjectsFolder() {
+        XCTAssertEqual(TornOffItem.browserTitle(project: "/Users/me/Projects/linkC"), "linkC \u{2014} Browser")
     }
 
     /// The batch answer is the single answer for every id, from one read of the splits.

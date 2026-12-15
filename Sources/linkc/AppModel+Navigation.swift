@@ -9,6 +9,7 @@ extension AppModel {
             return .app(id: appTab.id, project: appTab.project, folder: appTab.folder, name: appTab.name)
         }
         if let modTabRef { return .modTab(surfaceID: modTabRef.surfaceID, project: modTabRef.project) }
+        if let browserProject { return .browser(project: browserProject) }
         return selectedId.map(NavigationDestination.session)
     }
 
@@ -54,6 +55,8 @@ extension AppModel {
             return modTabSurface(surfaceID: surfaceID, in: project) != nil
         case .split(let project):
             return liveSplitMembers(in: project).count >= 2
+        case .browser(let project):
+            return browsers.isAdded(in: project)
         }
     }
 
@@ -73,6 +76,8 @@ extension AppModel {
             showModTab(surfaceID: surfaceID, in: project)
         case .split(let project):
             showSplit(project)
+        case .browser(let project):
+            showBrowser(in: project)
         }
     }
 }

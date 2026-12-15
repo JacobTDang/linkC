@@ -151,6 +151,8 @@ private struct SplitCell: View {
     var body: some View {
         if let surfaceID = ProjectTabs.modSurfaceID(fromTab: pane.id) {
             ModSplitCell(model: model, project: project, grid: grid, pane: pane, surfaceID: surfaceID, isFocused: isFocused)
+        } else if ProjectTabs.isBrowserTab(pane.id) {
+            BrowserSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused)
         } else {
             TerminalSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused)
         }
@@ -247,6 +249,41 @@ private struct TerminalSplitCell: View {
         .onChange(of: session.map(ObjectIdentifier.init), initial: true) { _, _ in
             TerminalStyle.apply(to: session)
         }
+    }
+}
+
+/// A pane that shows the project's Browser. Like a terminal, it lives in one host at a time: any other grid
+/// shows where it is. A click anywhere in it gives it the split's focus; a terminal dropped on its edge joins
+/// the split beside it.
+private struct BrowserSplitCell: View {
+    let model: AppModel
+    let project: String
+    let grid: TornOffItem?
+    let pane: SplitPaneItem
+    let isFocused: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
+            // Only the grid that is the Browser's host shows it; any other shows where it lives.
+            Group {
+                if pane.hostedIn == grid {
+                    BrowserView(model: model, project: project)
+                } else if let elsewhere = pane.hostedIn {
+                    WindowedNote(model: model, item: elsewhere, compact: true)
+                } else {
+                    Color.clear
+                }
+            }
+                .background(Theme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
+                .simultaneousGesture(TapGesture().onEnded { model.pickSplitPane(pane.id, in: project) })
+                .overlay { SplitFocusOutline(isFocused: isFocused) }
+                .terminalDropTarget(model: model, target: pane.id, project: project)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onHover { hovering = $0 }
     }
 }
 

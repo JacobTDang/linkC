@@ -10,6 +10,8 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
         /// A tab a mod added with `$.tab.add`.
         case mod
         case split
+        /// The repository's browser, added from the `+` menu.
+        case browser
     }
 
     public let id: String
@@ -32,8 +34,28 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
     public var closeHelp: String {
         if kind == .board { return "Close the Board" }
         if kind == .split { return "Close the split" }
+        if kind == .browser { return "Close the browser" }
         return adopted ? "Close this terminal" : "Stop this session"
     }
+
+    /// What dragging this tab's chip carries: a terminal, a mod tab or the Browser carries its id the way
+    /// a terminal does, so it drops on a terminal's edge to split with it; the Split carries its own type,
+    /// which nothing accepts, so only dragging it out does anything. nil for the Board and apps.
+    public var drag: TabDrag? {
+        switch kind {
+        case .agent, .terminal, .mod, .browser: .terminal(id)
+        case .split: .split(id)
+        case .board, .app: nil
+        }
+    }
+}
+
+/// What a tab chip's drag carries.
+public enum TabDrag: Equatable, Sendable {
+    /// A tab's id, as a terminal's chip carries it: split edges, the strip and the sidebar accept it.
+    case terminal(String)
+    /// A Split chip's id, under a type of its own.
+    case split(String)
 }
 
 /// A project's tabs and how keys move between them. Pure: sessions and terminals come in as values.
@@ -65,6 +87,31 @@ public enum ProjectTabs {
         "mod:" + surfaceID
     }
 
+    /// The Browser tab's id for a canonical project path.
+    public static func browserID(canonical path: String) -> String {
+        "browser:" + path
+    }
+
+    /// The project whose Browser tab `id` is; nil for any other tab.
+    public static func browserProject(_ id: String) -> String? {
+        id.hasPrefix("browser:") ? String(id.dropFirst("browser:".count)) : nil
+    }
+
+    public static func isBrowserTab(_ id: String) -> Bool {
+        id.hasPrefix("browser:")
+    }
+
+    /// What `tab`, in canonical project `project`, opens in its own window: a session or terminal, the
+    /// project's Split or its Browser. nil for the Board, apps and mod tabs, which have no window of their own.
+    public static func windowItem(for tab: ProjectTab, in project: String) -> TornOffItem? {
+        switch tab.kind {
+        case .agent, .terminal: .terminal(tab.id)
+        case .split: .split(project)
+        case .browser: .browser(project)
+        case .board, .app, .mod: nil
+        }
+    }
+
     /// The surface id a mod tab's id was made from; nil for any other tab.
     public static func modSurfaceID(fromTab id: String) -> String? {
         id.hasPrefix("mod:") ? String(id.dropFirst("mod:".count)) : nil
@@ -83,8 +130,8 @@ public enum ProjectTabs {
     ///   session whose terminal was filed under another project is that project's tab.
     public static func tabs(
         project path: String, sessions: [Session], shells: [ShellRow], filed: [String: String] = [:], titles: [String: String],
-        openApps: [OpenApp] = [], modTabs: [(id: String, title: String)] = [], split: ProjectSplit? = nil,
-        boardAdded: Bool,
+        openApps: [OpenApp] = [], modTabs: [(id: String, title: String)] = [], browser: Bool = false,
+        split: ProjectSplit? = nil, boardAdded: Bool,
         subagents: (Session) -> Int = { _ in 0 }
     ) -> [ProjectTab] {
         let folder = standardized(path)
@@ -110,6 +157,9 @@ public enum ProjectTabs {
         for tab in modTabs {
             tabs.append(ProjectTab(id: tab.id, kind: .mod, title: tab.title, isWorking: false))
         }
+        if browser {
+            tabs.append(ProjectTab(id: browserID(canonical: folder), kind: .browser, title: "Browser", isWorking: false))
+        }
         if let split, split.isActive(liveIDs: Set(splittableIDs(tabs))) {
             let index = boardAdded ? 1 : 0
             tabs.insert(ProjectTab(id: splitID(canonical: folder), kind: .split, title: "Split", isWorking: false), at: index)
@@ -122,7 +172,7 @@ public enum ProjectTabs {
     public static func splittableIDs(_ tabs: [ProjectTab]) -> [String] {
         tabs.compactMap { tab in
             switch tab.kind {
-            case .agent, .terminal, .mod: return tab.id
+            case .agent, .terminal, .mod, .browser: return tab.id
             case .board, .app, .split: return nil
             }
         }
@@ -134,7 +184,7 @@ public enum ProjectTabs {
         tabs.compactMap { tab in
             switch tab.kind {
             case .agent, .terminal: return tab.id
-            case .board, .app, .mod, .split: return nil
+            case .board, .app, .mod, .split, .browser: return nil
             }
         }
     }

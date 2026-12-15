@@ -61,5 +61,7 @@ final class SettingsCategoryTests: XCTestCase {
         XCTAssertNil(SettingsCategory(referenceIn:
             "Turn it on for linkC in System Settings › Privacy & Security › Microphone."))
         XCTAssertNil(SettingsCategory(referenceIn: "Open System Settings > General to change it."))
+        XCTAssertNil(SettingsCategory(referenceIn: "Turn it on in Settings > Shared browser."),
+                     "the shared browser is added from + now, and has no row in Settings")
     }
 }

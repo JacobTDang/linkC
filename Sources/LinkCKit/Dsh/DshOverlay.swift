@@ -19,7 +19,7 @@ public enum DshOverlay {
         }
     }
 
-    /// The overlay for `model`, with linkC's tool server when `mcp` is given. Throws, and writes nothing,
+    /// The overlay for `model`, with linkC's tool server and its browser server when `mcp` is given. Throws, and writes nothing,
     /// for a model that is not a free OpenRouter one, an empty command, or a variable name that is not
     /// an identifier.
     public static func yaml(model: String, mcp: MCPServer? = nil) throws -> String {
@@ -47,22 +47,24 @@ public enum DshOverlay {
             guard !mcp.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw LinkCError.process("the tool server's command for dsh is empty")
             }
-            lines += [
-                "- insert:",
-                "    - id: mcp-\(MCPRegistrar.serverName)",
-                "      name: '@deepseek-ai/dsh-mcp-client'",
-                "      config:",
-                "        serverName: \(MCPRegistrar.serverName)",
-                "        transport: stdio",
-                "        command: \(quoted(mcp.command))",
-                "        args: []",
-                "        env:" + (mcp.environment.isEmpty ? " {}" : ""),
-            ]
-            for (name, value) in mcp.environment.sorted(by: { $0.key < $1.key }) {
-                guard isIdentifier(name) else {
-                    throw LinkCError.process("\"\(name)\" is not an environment variable name dsh's tool server can be given")
+            lines.append("- insert:")
+            for (name, args) in [(MCPRegistrar.serverName, "[]"), (MCPRegistrar.browserServerName, "[\"--browser\"]")] {
+                lines += [
+                    "    - id: mcp-\(name)",
+                    "      name: '@deepseek-ai/dsh-mcp-client'",
+                    "      config:",
+                    "        serverName: \(name)",
+                    "        transport: stdio",
+                    "        command: \(quoted(mcp.command))",
+                    "        args: \(args)",
+                    "        env:" + (mcp.environment.isEmpty ? " {}" : ""),
+                ]
+                for (variable, value) in mcp.environment.sorted(by: { $0.key < $1.key }) {
+                    guard isIdentifier(variable) else {
+                        throw LinkCError.process("\"\(variable)\" is not an environment variable name dsh's tool server can be given")
+                    }
+                    lines.append("          \(variable): \(quoted(value))")
                 }
-                lines.append("          \(name): \(quoted(value))")
             }
         }
         return lines.joined(separator: "\n") + "\n"

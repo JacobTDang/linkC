@@ -220,8 +220,11 @@ public final class SidebarState {
         }
         // A split window is keyed by canonical project path, like the splits and the prune that looks it up.
         let canonicalWindows = readableWindows.map { window -> TornOffWindow in
-            guard case .split(let project) = window.item else { return window }
-            return TornOffWindow(item: .split(ProjectPath.canonical(project)), frame: window.frame)
+            switch window.item {
+            case .terminal: return window
+            case .split(let project): return TornOffWindow(item: .split(ProjectPath.canonical(project)), frame: window.frame)
+            case .browser(let project): return TornOffWindow(item: .browser(ProjectPath.canonical(project)), frame: window.frame)
+            }
         }
         let recanonicalizedWindows = canonicalWindows != readableWindows
         tornOff = canonicalWindows.reduce(TornOff()) { $0.adding($1.item, frame: $1.frame) }

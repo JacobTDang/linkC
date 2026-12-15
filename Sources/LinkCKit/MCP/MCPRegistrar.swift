@@ -6,6 +6,9 @@ import Darwin
 public struct MCPRegistrar: Sendable {
     /// The name linkC's tool server is registered under in every agent's config.
     public static let serverName = "linkc-multiplier"
+    /// The name the browser server (`linkc-mcp --browser`) is registered under, beside `serverName`.
+    public static let browserServerName = "linkc-browser"
+    public static let browserArguments = ["--browser"]
 
     /// The JSON object in `configFile`; an empty one when the file is missing or holds only
     /// whitespace. Anything else that is not a JSON object — comments, a trailing comma, a
@@ -111,12 +114,14 @@ public struct MCPRegistrar: Sendable {
     public static func registerFreebuffServer(
         configFile: URL,
         serverName: String = MCPRegistrar.serverName,
-        binaryPath: String
+        binaryPath: String,
+        args: [String] = []
     ) throws {
         try registerServer(
             configFile: configFile,
             serverName: serverName,
             binaryPath: binaryPath,
+            args: args,
             env: ["LINKC_AGENT": AgentKind.freebuff.rawValue])
     }
 
@@ -138,17 +143,17 @@ public struct MCPRegistrar: Sendable {
     }
 
     /// linkC's server as an entry of OpenCode's `mcp` table — OpenCode's own shape, not `mcpServers`.
-    public static func openCodeEntry(binaryPath: String) -> [String: Any] {
-        openCodeStyleEntry(binaryPath: binaryPath, agent: .opencode)
+    public static func openCodeEntry(binaryPath: String, args: [String] = []) -> [String: Any] {
+        openCodeStyleEntry(binaryPath: binaryPath, args: args, agent: .opencode)
     }
 
     /// linkC's server as an entry of Kilo's `mcp` table — same shape as OpenCode's.
-    public static func kiloEntry(binaryPath: String) -> [String: Any] {
-        openCodeStyleEntry(binaryPath: binaryPath, agent: .kilo)
+    public static func kiloEntry(binaryPath: String, args: [String] = []) -> [String: Any] {
+        openCodeStyleEntry(binaryPath: binaryPath, args: args, agent: .kilo)
     }
 
-    private static func openCodeStyleEntry(binaryPath: String, agent: AgentKind) -> [String: Any] {
-        ["type": "local", "command": [binaryPath],
+    private static func openCodeStyleEntry(binaryPath: String, args: [String], agent: AgentKind) -> [String: Any] {
+        ["type": "local", "command": [binaryPath] + args,
          "environment": ["LINKC_AGENT": agent.rawValue], "enabled": true]
     }
 
@@ -172,17 +177,21 @@ public struct MCPRegistrar: Sendable {
 
     /// Registers linkC's server in OpenCode's config, keeping every other key. Writes only when the
     /// entry differs from the one already there, and never over a file it could not read.
-    public static func registerOpenCodeServer(configFile: URL, serverName: String = MCPRegistrar.serverName, binaryPath: String) throws {
+    public static func registerOpenCodeServer(
+        configFile: URL, serverName: String = MCPRegistrar.serverName, binaryPath: String, args: [String] = []
+    ) throws {
         try registerOpenCodeStyleServer(
-            configFile: configFile, serverName: serverName, entry: openCodeEntry(binaryPath: binaryPath))
+            configFile: configFile, serverName: serverName, entry: openCodeEntry(binaryPath: binaryPath, args: args))
     }
 
     /// Registers linkC's server in Kilo's config under `mcp`, in OpenCode's shape. Same merge and
     /// JSONC rules as OpenCode: keeps every other key, skips a rewrite when the entry is unchanged,
     /// and never overwrites a file that is not plain JSON.
-    public static func registerKiloServer(configFile: URL, serverName: String = MCPRegistrar.serverName, binaryPath: String) throws {
+    public static func registerKiloServer(
+        configFile: URL, serverName: String = MCPRegistrar.serverName, binaryPath: String, args: [String] = []
+    ) throws {
         try registerOpenCodeStyleServer(
-            configFile: configFile, serverName: serverName, entry: kiloEntry(binaryPath: binaryPath))
+            configFile: configFile, serverName: serverName, entry: kiloEntry(binaryPath: binaryPath, args: args))
     }
 
     /// Shared writer for OpenCode-style `mcp` tables (OpenCode and Kilo).
@@ -207,17 +216,19 @@ public struct MCPRegistrar: Sendable {
     }
 
     /// linkC's server as an entry of Crush's `mcp` table.
-    public static func crushEntry(binaryPath: String) -> [String: Any] {
-        ["type": "stdio", "command": binaryPath, "args": [String](),
+    public static func crushEntry(binaryPath: String, args: [String] = []) -> [String: Any] {
+        ["type": "stdio", "command": binaryPath, "args": args,
          "env": ["LINKC_AGENT": AgentKind.crush.rawValue]]
     }
 
     /// Registers linkC's server in Crush's config, keeping every other key and server. Writes only
     /// when the entry differs from the one already there, and never over a file it could not read.
-    public static func registerCrushServer(configFile: URL, serverName: String = MCPRegistrar.serverName, binaryPath: String) throws {
+    public static func registerCrushServer(
+        configFile: URL, serverName: String = MCPRegistrar.serverName, binaryPath: String, args: [String] = []
+    ) throws {
         var root = try readJSONObject(at: configFile)
         var mcp = try mcpTable(in: root, of: configFile.path)
-        let entry = crushEntry(binaryPath: binaryPath)
+        let entry = crushEntry(binaryPath: binaryPath, args: args)
         if let existing = mcp[serverName] as? [String: Any], NSDictionary(dictionary: existing).isEqual(to: entry) { return }
         mcp[serverName] = entry
         root["mcp"] = mcp
@@ -232,15 +243,15 @@ public struct MCPRegistrar: Sendable {
     /// user-global `agent.build.model` would otherwise beat the top-level one). One line.
     /// Throws when `inherited` is not a JSON object.
     public static func openCodeConfigContent(
-        inherited: String?, binaryPath: String, model: String?, browser: SharedBrowserLease? = nil
+        inherited: String?, binaryPath: String, model: String?
     ) throws -> String {
         try inlineOpenCodeStyleConfigContent(
             inherited: inherited,
             source: "\(AgentDescriptor.openCodeConfigContentKey) in linkC's environment",
             entry: openCodeEntry(binaryPath: binaryPath),
+            browserEntry: openCodeEntry(binaryPath: binaryPath, args: browserArguments),
             model: model,
-            agents: AgentDescriptor.openCodeAgents,
-            browser: browser)
+            agents: AgentDescriptor.openCodeAgents)
     }
 
     /// `KILO_CONFIG_CONTENT` for a terminal linkC starts Kilo in — same shape as OpenCode's inline
@@ -249,40 +260,16 @@ public struct MCPRegistrar: Sendable {
     /// `model` is on every agent as well as on top level, and `smallModel` replaces Kilo's own small
     /// model, which is not free. Both must be free ids: the caller checks.
     public static func kiloConfigContent(
-        inherited: String?, binaryPath: String, model: String, smallModel: String,
-        browser: SharedBrowserLease? = nil
+        inherited: String?, binaryPath: String, model: String, smallModel: String
     ) throws -> String {
         try inlineOpenCodeStyleConfigContent(
             inherited: inherited,
             source: "\(AgentDescriptor.kiloConfigContentKey) in linkC's environment",
             entry: kiloEntry(binaryPath: binaryPath),
+            browserEntry: kiloEntry(binaryPath: binaryPath, args: browserArguments),
             model: model,
             smallModel: smallModel,
-            agents: AgentDescriptor.kiloAgents,
-            browser: browser)
-    }
-
-    /// The user's agent-browser entry with the session's browser variables added to its
-    /// `environment`: the one already in the inline config, else the one from their config file.
-    /// The whole entry, because the inline config replaces the file's entry rather than merging it.
-    private static func browserEntry(_ browser: SharedBrowserLease, inherited: Any?, source: String) throws -> [String: Any] {
-        var entry: [String: Any]
-        switch inherited {
-        case let table as [String: Any]:
-            entry = table
-        case nil:
-            guard let json = browser.server.entryJSON,
-                  let parsed = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
-                throw LinkCError.process("linkC has no entry for the \(browser.server.name) server to give the shared browser to")
-            }
-            entry = parsed
-        default:
-            throw LinkCError.process("\(source) has an \"\(browser.server.name)\" server that is not a table, so linkC cannot give it the shared browser")
-        }
-        var environment = entry["environment"] as? [String: String] ?? [:]
-        environment.merge(browser.environment) { _, session in session }
-        entry["environment"] = environment
-        return entry
+            agents: AgentDescriptor.kiloAgents)
     }
 
     /// Shared JSON builder for OpenCode-style inline config: `mcp`, and the model pinned when given — on
@@ -291,10 +278,10 @@ public struct MCPRegistrar: Sendable {
         inherited: String?,
         source: String,
         entry: [String: Any],
+        browserEntry: [String: Any],
         model: String?,
         smallModel: String? = nil,
-        agents: [String],
-        browser: SharedBrowserLease? = nil
+        agents: [String]
     ) throws -> String {
         var root: [String: Any] = [:]
         if let inherited, !inherited.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -311,9 +298,7 @@ public struct MCPRegistrar: Sendable {
         }
         var mcp = try mcpTable(in: root, of: source)
         mcp[serverName] = entry
-        if let browser {
-            mcp[browser.server.name] = try browserEntry(browser, inherited: mcp[browser.server.name], source: source)
-        }
+        mcp[browserServerName] = browserEntry
         root["mcp"] = mcp
         if let model {
             root["model"] = model
@@ -406,6 +391,13 @@ public struct MCPRegistrar: Sendable {
         }
     }
 
+    /// Runs `register` for linkC's tool server and for its browser server, which is the same binary run
+    /// with `browserArguments`.
+    private static func registerBoth(_ register: (_ name: String, _ args: [String]) throws -> Void) throws {
+        try register(serverName, [])
+        try register(browserServerName, browserArguments)
+    }
+
     public static func registerAll(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
         binaryPath: String = defaultBinaryPath(),
@@ -415,77 +407,77 @@ public struct MCPRegistrar: Sendable {
 
         // Claude Code: ~/.claude.json (root) and ~/.claude/claude.json (dir)
         if let f = attemptRegistration("~/.claude.json", {
-            try registerServer(
-                configFile: home.appendingPathComponent(".claude.json"),
-                binaryPath: binaryPath,
-                env: ["LINKC_AGENT": "claude"]
-            )
+            try registerBoth { name, args in
+                try registerServer(
+                    configFile: home.appendingPathComponent(".claude.json"), serverName: name,
+                    binaryPath: binaryPath, args: args, env: ["LINKC_AGENT": "claude"])
+            }
         }) { failures.append(f) }
         if let f = attemptRegistration("~/.claude/claude.json", {
-            try registerServer(
-                configFile: home.appendingPathComponent(".claude/claude.json"),
-                binaryPath: binaryPath,
-                env: ["LINKC_AGENT": "claude"]
-            )
+            try registerBoth { name, args in
+                try registerServer(
+                    configFile: home.appendingPathComponent(".claude/claude.json"), serverName: name,
+                    binaryPath: binaryPath, args: args, env: ["LINKC_AGENT": "claude"])
+            }
         }) { failures.append(f) }
         // Cursor: ~/.cursor/mcp.json
         if let f = attemptRegistration("~/.cursor/mcp.json", {
-            try registerServer(
-                configFile: home.appendingPathComponent(".cursor/mcp.json"),
-                binaryPath: binaryPath,
-                env: ["LINKC_AGENT": "cursor"]
-            )
+            try registerBoth { name, args in
+                try registerServer(
+                    configFile: home.appendingPathComponent(".cursor/mcp.json"), serverName: name,
+                    binaryPath: binaryPath, args: args, env: ["LINKC_AGENT": "cursor"])
+            }
         }) { failures.append(f) }
         // Antigravity: ~/.gemini/config/mcp_config.json (global) and ~/.gemini/antigravity-cli/mcp.json
         let agyConfigDir = ["." + "g" + "e" + "m" + "i" + "n" + "i"].joined()
         if let f = attemptRegistration("~/\(agyConfigDir)/config/mcp_config.json", {
-            try registerServer(
-                configFile: home.appendingPathComponent("\(agyConfigDir)/config/mcp_config.json"),
-                binaryPath: binaryPath,
-                env: ["LINKC_AGENT": "agy"]
-            )
+            try registerBoth { name, args in
+                try registerServer(
+                    configFile: home.appendingPathComponent("\(agyConfigDir)/config/mcp_config.json"), serverName: name,
+                    binaryPath: binaryPath, args: args, env: ["LINKC_AGENT": "agy"])
+            }
         }) { failures.append(f) }
         if let f = attemptRegistration("~/\(agyConfigDir)/antigravity-cli/mcp.json", {
-            try registerServer(
-                configFile: home.appendingPathComponent("\(agyConfigDir)/antigravity-cli/mcp.json"),
-                binaryPath: binaryPath,
-                env: ["LINKC_AGENT": "agy"]
-            )
+            try registerBoth { name, args in
+                try registerServer(
+                    configFile: home.appendingPathComponent("\(agyConfigDir)/antigravity-cli/mcp.json"), serverName: name,
+                    binaryPath: binaryPath, args: args, env: ["LINKC_AGENT": "agy"])
+            }
         }) { failures.append(f) }
         // Codex: ~/.codex/config.toml (primary) and ~/.codex/mcp.json (legacy)
         if let f = attemptRegistration("~/.codex/config.toml", {
-            try registerTomlServer(
-                configFile: home.appendingPathComponent(".codex/config.toml"),
-                binaryPath: binaryPath,
-                env: ["LINKC_AGENT": "codex"]
-            )
+            try registerBoth { name, args in
+                try registerTomlServer(
+                    configFile: home.appendingPathComponent(".codex/config.toml"), serverName: name,
+                    binaryPath: binaryPath, args: args, env: ["LINKC_AGENT": "codex"])
+            }
         }) { failures.append(f) }
         if let f = attemptRegistration("~/.codex/mcp.json", {
-            try registerServer(
-                configFile: home.appendingPathComponent(".codex/mcp.json"),
-                binaryPath: binaryPath,
-                env: ["LINKC_AGENT": "codex"]
-            )
+            try registerBoth { name, args in
+                try registerServer(
+                    configFile: home.appendingPathComponent(".codex/mcp.json"), serverName: name,
+                    binaryPath: binaryPath, args: args, env: ["LINKC_AGENT": "codex"])
+            }
         }) { failures.append(f) }
         // OpenCode: ~/.config/opencode/opencode.json, in its own `mcp` shape
         if let f = attemptRegistration("~/.config/opencode/opencode.json", {
-            try registerOpenCodeServer(configFile: openCodeConfigFile(home: home), binaryPath: binaryPath)
+            try registerBoth { try registerOpenCodeServer(configFile: openCodeConfigFile(home: home), serverName: $0, binaryPath: binaryPath, args: $1) }
         }) { failures.append(f) }
         // Freebuff: ~/.agents/mcp.json, in the shared `mcpServers` shape.
         if let f = attemptRegistration("~/.agents/mcp.json", {
-            try registerFreebuffServer(configFile: freebuffConfigFile(home: home), binaryPath: binaryPath)
+            try registerBoth { try registerFreebuffServer(configFile: freebuffConfigFile(home: home), serverName: $0, binaryPath: binaryPath, args: $1) }
         }) { failures.append(f) }
 
         // Kilo: ~/.config/kilo/kilo.jsonc (or kilo.json when that is the file present), OpenCode's `mcp` shape
         let kiloFile = kiloConfigFile(home: home)
         if let f = attemptRegistration("~/.config/kilo/\(kiloFile.lastPathComponent)", {
-            try registerKiloServer(configFile: kiloFile, binaryPath: binaryPath)
+            try registerBoth { try registerKiloServer(configFile: kiloFile, serverName: $0, binaryPath: binaryPath, args: $1) }
         }) { failures.append(f) }
 
         // Crush: crush.json in its config folder (~/.config/crush by default), in its own `mcp` shape
         let crushFile = crushConfigFile(home: home, environment: environment)
         if let f = attemptRegistration("crush.json (\(crushFile.path))", {
-            try registerCrushServer(configFile: crushFile, binaryPath: binaryPath)
+            try registerBoth { try registerCrushServer(configFile: crushFile, serverName: $0, binaryPath: binaryPath, args: $1) }
         }) { failures.append(f) }
 
         guard failures.isEmpty else {

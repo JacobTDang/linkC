@@ -398,7 +398,6 @@ final class AppModel {
                 claudePath: preflight.claudePath,
                 terminals: terminals,
                 modelSettings: { prefs.agentModels },
-                sharedBrowserEnabled: { prefs.sharedBrowserEnabled },
                 reportSharedBrowserFailure: { [weak self] message in self?.surface(error: message) },
                 sidebarProjects: { [weak self] in self?.sidebarState.projectOrder ?? [] },
                 isWatching: { [weak self] id in
@@ -431,6 +430,7 @@ final class AppModel {
             coordinator.onEvent = { [weak discord] event in discord?.post(event) }
             self.discord = discord
             try coordinator.start()
+            browsers.configure(browser: coordinator.sharedBrowser, preferences: prefs)
             coordinator.usageTracker = usage
             // The action line the inspector shows also goes to projects.json, for a panel beside
             // another session.
@@ -439,6 +439,7 @@ final class AppModel {
             // Codex's plan reading, which the app keeps, goes to projects.json beside Claude's.
             coordinator.agentUsage = { [weak self] in [self?.codexUsage].compactMap { $0 } }
             coordinator.panelSweep = { [weak self] in
+                self?.browsers.sampleSessions()
                 await self?.sampleShells()
                 self?.sampleSidebar()
                 self?.resolveRepoRoots()
@@ -849,6 +850,11 @@ final class AppModel {
     /// Which mod tab is showing, and in which project; nil when none is. Written only by `showModTab`, and
     /// cleared by every other `show…` like `appTab`. Whether the tab still exists is `modTab`'s answer.
     private(set) var modTabRef: ModTabRef?
+    /// The project whose Browser tab is showing; nil when none is. Written only by `showBrowser`, and
+    /// cleared by every other `show…` like `modTabRef`.
+    private(set) var browserProject: String?
+    /// The Browser tabs' repositories and Chromes.
+    let browsers = BrowserTabs()
 
     struct ModTabRef: Equatable {
         let surfaceID: String
@@ -891,6 +897,7 @@ final class AppModel {
         if let splitProject { return splitProject }
         if let appTab { return appTab.project }
         if let ref = modTabRef, modTab != nil { return ref.project }
+        if let browserProject { return browserProject }
         guard let id = selectedId else { return nil }
         if let session = sessions.first(where: { $0.id == id }) { return projectPath(of: session) }
         if let shell = shellRows.first(where: { $0.id == id }) {
@@ -933,6 +940,7 @@ final class AppModel {
             project: canonicalProject, sessions: sessions, shells: visibleShellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
             openApps: sidebarState.openApps(in: canonicalProject),
             modTabs: modTabEntries(in: canonicalProject),
+            browser: browsers.isAdded(in: canonicalProject),
             split: sidebarState.split(for: canonicalProject),
             boardAdded: preferences.isBoardAdded(to: canonicalProject),
             subagents: { usage.runningSubagents($0.id) })
@@ -944,6 +952,7 @@ final class AppModel {
         if let splitProject { return ProjectTabs.splitID(canonical: splitProject) }
         if let appTab { return appTab.id }
         if let modTab { return ProjectTabs.modTabID(surfaceID: modTab.id) }
+        if let browserProject { return ProjectTabs.browserID(canonical: browserProject) }
         return selectedId
     }
 
@@ -971,6 +980,7 @@ final class AppModel {
         splitProject = nil
         appTab = nil
         modTabRef = nil
+        browserProject = nil
         activeScreen = nil
         recordNavigationVisit()
     }
@@ -989,6 +999,7 @@ final class AppModel {
         boardProject = nil
         splitProject = nil
         modTabRef = nil
+        browserProject = nil
         activeScreen = nil
         recordNavigationVisit()
     }
@@ -997,6 +1008,19 @@ final class AppModel {
     func showModTab(surfaceID: String, in project: String) {
         recordNavigationVisit()
         modTabRef = ModTabRef(surfaceID: surfaceID, project: ProjectTabs.standardized(project))
+        browserProject = nil
+        appTab = nil
+        boardProject = nil
+        splitProject = nil
+        activeScreen = nil
+        recordNavigationVisit()
+    }
+
+    /// Shows `project`'s Browser tab.
+    func showBrowser(in project: String) {
+        recordNavigationVisit()
+        browserProject = ProjectTabs.standardized(project)
+        modTabRef = nil
         appTab = nil
         boardProject = nil
         splitProject = nil
@@ -1031,6 +1055,7 @@ final class AppModel {
         boardProject = nil
         appTab = nil
         modTabRef = nil
+        browserProject = nil
         activeScreen = nil
         recordNavigationVisit()
         // What was opened lives in a window: the panel shows its note, and the window comes forward.
@@ -1044,14 +1069,14 @@ final class AppModel {
     func splittableIDs(in project: String) -> Set<String> {
         let tabs = ProjectTabs.tabs(project: project, sessions: sessions, shells: visibleShellRows,
                                     filed: sidebarState.terminalProjects, titles: [:],
-                                    modTabs: modTabEntries(in: project),
+                                    modTabs: modTabEntries(in: project), browser: browsers.isAdded(in: project),
                                     boardAdded: preferences.isBoardAdded(to: project))
         return Set(ProjectTabs.splittableIDs(tabs))
     }
 
     /// Whether split member `id` can be the selection: a terminal can, a mod tab cannot.
     nonisolated static func selectableInSplit(_ id: String) -> Bool {
-        !ProjectTabs.isModTab(id)
+        !ProjectTabs.isModTab(id) && !ProjectTabs.isBrowserTab(id)
     }
 
     /// Every project's stored split, by canonical project path.
@@ -1123,6 +1148,7 @@ final class AppModel {
         boardProject = nil
         appTab = nil
         modTabRef = nil
+        browserProject = nil
         activeScreen = nil
         recordNavigationVisit()
     }
@@ -1311,6 +1337,8 @@ final class AppModel {
         case .mod:
             guard let surfaceID = ProjectTabs.modSurfaceID(fromTab: tab.id) else { return }
             showModTab(surfaceID: surfaceID, in: project)
+        case .browser:
+            showBrowser(in: project)
         }
     }
 
@@ -1335,6 +1363,12 @@ final class AppModel {
             if let project { moveOff(tab, in: project) }
             closeApp(tab)
         case .mod: return
+        case .browser:
+            guard let project else { return }
+            moveOff(tab, in: project)
+            closeBrowser(in: project)
+            // Nothing was left to move to: the Browser no longer has a tab to show in.
+            if browserProject == ProjectTabs.standardized(project) { browserProject = nil }
         }
         repairSplitSelection()
     }
@@ -1614,6 +1648,10 @@ final class AppModel {
             coordinator?.terminals.deselect()
         } else if modTabRef != nil {
             modTabRef = nil
+            browserProject = nil
+            coordinator?.terminals.deselect()
+        } else if browserProject != nil {
+            browserProject = nil
             coordinator?.terminals.deselect()
         } else if splitProject != nil {
             splitProject = nil

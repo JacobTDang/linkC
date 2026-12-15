@@ -69,55 +69,16 @@ final class AgentDescriptorTests: XCTestCase {
     /// Codex serves every terminal's MCP servers from one shared daemon, so linkC's tool server
     /// can't find its session by walking up the process tree. Each Codex terminal names its
     /// session to that server through a config override instead, placed before `resume` like
-    /// every other flag. No other agent needs it.
-    func testCodexNamesItsSessionToLinkCsToolServer() {
-        let override = ["-c", #"mcp_servers.linkc-multiplier.env.LINKC_SESSION="S-1""#]
+    /// every other flag. Its browser server gets it the same way, so the Browser tab can say which
+    /// session a tab is. No other agent needs it.
+    func testCodexNamesItsSessionToLinkCsToolServers() {
+        let override = ["-c", #"mcp_servers.linkc-multiplier.env.LINKC_SESSION="S-1""#,
+                        "-c", #"mcp_servers.linkc-browser.env.LINKC_SESSION="S-1""#]
         XCTAssertEqual(AgentDescriptor.arguments(for: .codex, mode: .new, sessionId: "S-1"),
                        codexFlags + override)
         XCTAssertEqual(AgentDescriptor.arguments(for: .codex, mode: .continueLast, sessionId: "S-1"),
                        codexFlags + override + ["resume", "--last"])
         XCTAssertEqual(AgentDescriptor.arguments(for: .agy, mode: .new, sessionId: "S-1"), ["--dangerously-skip-permissions"])
-    }
-
-    private let browserLease = SharedBrowserLease(
-        port: 43117, sessionName: "linkc-S-1-ab12",
-        server: AgentBrowserServer(name: "browser-tools", commandLine: ["agent-browser", "mcp"]))
-
-    /// Codex hands its MCP servers only their entry's own `env`, so each variable is a config
-    /// override on the user's server, in a fixed order and before `resume` like every other flag.
-    func testCodexPassesTheBrowserToTheUsersServerBeforeResume() {
-        let linkC = ["-c", #"mcp_servers.linkc-multiplier.env.LINKC_SESSION="S-1""#]
-        let browser = ["-c", #"mcp_servers.browser-tools.env.AGENT_BROWSER_CDP="43117""#,
-                       "-c", #"mcp_servers.browser-tools.env.AGENT_BROWSER_PIN_TAB="1""#,
-                       "-c", #"mcp_servers.browser-tools.env.AGENT_BROWSER_SESSION="linkc-S-1-ab12""#]
-
-        XCTAssertEqual(AgentDescriptor.arguments(for: .codex, mode: .new, sessionId: "S-1", browser: browserLease),
-                       codexFlags + linkC + browser)
-        XCTAssertEqual(AgentDescriptor.arguments(for: .codex, mode: .continueLast, sessionId: "S-1", browser: browserLease),
-                       codexFlags + linkC + browser + ["resume", "--last"])
-        XCTAssertEqual(AgentDescriptor.arguments(for: .codex, mode: .resume, sessionId: "S-1", browser: browserLease),
-                       codexFlags + linkC + browser + ["resume"])
-    }
-
-    /// No other agent takes the browser in its arguments.
-    func testOnlyCodexTakesTheBrowserInItsArguments() {
-        for kind in AgentKind.allCases where kind != .codex {
-            XCTAssertEqual(AgentDescriptor.arguments(for: kind, mode: .new, sessionId: "S-1", browser: browserLease),
-                           AgentDescriptor.arguments(for: kind, mode: .new, sessionId: "S-1"), "\(kind)")
-        }
-    }
-
-    /// How each agent's agent-browser server gets the variables. Cursor and Grok (cursor-agent) and
-    /// Freebuff start their MCP servers with only HOME, LOGNAME, PATH, SHELL, TERM, USER (and TMPDIR),
-    /// so a browser started for them would never reach their server: they get none.
-    func testWhichAgentsGetTheBrowserAndHow() {
-        let expected: [AgentKind: AgentDescriptor.BrowserDelivery] = [
-            .claude: .terminalEnvironment, .agy: .terminalEnvironment, .crush: .terminalEnvironment,
-            .codex: .codexOverrides, .opencode: .inlineConfig, .kilo: .inlineConfig,
-        ]
-        for kind in AgentKind.allCases {
-            XCTAssertEqual(AgentDescriptor.browserDelivery(for: kind), expected[kind], "\(kind)")
-        }
     }
 
     /// Codex opens on an "update available" prompt when a newer release is out. linkC types a

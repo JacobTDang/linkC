@@ -15,17 +15,28 @@ final class AppPreferencesTests: XCTestCase {
     func testDocumentedDefaults() {
         let prefs = AppPreferences(defaults: defaults)
         XCTAssertEqual(prefs.hotKeyPreset, .none)
-        XCTAssertTrue(prefs.sharedBrowserEnabled)
+        XCTAssertEqual(prefs.browserRepositories, [])
     }
 
     func testRoundTripPersistence() {
         let prefs = AppPreferences(defaults: defaults)
         prefs.hotKeyPreset = .optionSpace
-        prefs.sharedBrowserEnabled = false
 
         let reloaded = AppPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.hotKeyPreset, .optionSpace)
-        XCTAssertFalse(reloaded.sharedBrowserEnabled)
+    }
+
+    /// The Browser flag belongs to a repository root, and is kept until its Browser tab is closed.
+    func testTheBrowserFlagIsKeptPerRepository() {
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.setBrowserAdded(true, repository: "/repo")
+        prefs.setBrowserAdded(true, repository: "/other")
+        prefs.setBrowserAdded(false, repository: "/other")
+
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.browserRepositories, ["/repo"])
+        XCTAssertTrue(reloaded.browserAdded(repository: "/repo"))
+        XCTAssertFalse(reloaded.browserAdded(repository: "/other"))
     }
 
     func testTheLeftColumnStartsOpenAndRemembersBeingCollapsed() {
