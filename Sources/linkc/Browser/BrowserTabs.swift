@@ -169,15 +169,20 @@ final class BrowserTabs {
         for root in status.keys { sessionsUsing[root] = browser.sessionsUsing(root) }
     }
 
+    /// The root of `project`'s repository: from the lookup already running, or a new one. When it fails
+    /// the caller that began the lookup says why; one that waited on it does not say it twice.
     private func resolveRoot(of project: String, onError: (String) -> Void) async -> String? {
         if let known = roots[project] { return known }
         let lookup: Task<String, any Error>
+        let began: Bool
         if let running = resolving[project] {
             lookup = running
+            began = false
         } else {
             let git = self.git
             lookup = Task { try await SharedBrowser.repositoryRoot(of: project, runner: LiveProcessRunner(), git: git) }
             resolving[project] = lookup
+            began = true
         }
         defer { if resolving[project] == lookup { resolving.removeValue(forKey: project) } }
         do {
@@ -188,7 +193,7 @@ final class BrowserTabs {
         } catch {
             let reason = "linkC could not find the repository of \(project) — \(error.localizedDescription)"
             rootFailures[project] = reason
-            onError(reason)
+            if began { onError(reason) }
             return nil
         }
     }
