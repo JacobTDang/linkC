@@ -224,7 +224,9 @@ extension AppCoordinator {
     /// The text injected into the assignee's terminal. Composed at injection time; never stored as a message.
     /// The first line is the marker linkC recognizes its own messages by; the blocks that follow each
     /// hold one kind of content, the sender's `context` first and the request near the end.
-    static func deliveryFrame(for task: TaskRecord) -> String {
+    /// `inGitRepository` is whether the worker's own folder is in a git repository: `linkc exclusive` takes a
+    /// lock per repository, so a worker in none is not asked to use it.
+    static func deliveryFrame(for task: TaskRecord, inGitRepository: Bool = true) -> String {
         let origin: String
         if let fromProject = task.fromProject {
             let name = URL(fileURLWithPath: fromProject).lastPathComponent
@@ -250,7 +252,9 @@ extension AppCoordinator {
                 work.append("Work on branch \(v.branch). linkC checks your work by running `\(v.command)` at the commit you report, so do not modify: \(v.testPaths.joined(separator: ", ")).")
             }
             work.append("If something you need is missing or unclear, do not guess: report status \"failed\" and say what is missing in the summary, so the sender can resend with it.")
-            work.append("Run full test suites and other repository-wide heavy commands through `linkc exclusive -- <command>`, so two runs never overlap in one repository.")
+            if inGitRepository {
+                work.append("Run full test suites and other repository-wide heavy commands through `linkc exclusive -- <command>`, so two runs never overlap in one repository.")
+            }
             // A worker with no verification (no branch, nothing linkC will run) is very often not
             // working in a git checkout at all — asking it for a sha it may have no way to give is
             // demanding proof of something that was never required.
@@ -589,7 +593,8 @@ extension AppCoordinator {
                 NSLog("[linkC relay] dispatchTasks: task %@ mark delivered — %@", task.shortId, String(describing: error))
                 continue
             }
-            let frame = Self.deliveryFrame(for: task)
+            // The worker's folder is the workspace: only sessions started there are given its tasks.
+            let frame = Self.deliveryFrame(for: task, inGitRepository: GitClient.isRepository(URL(fileURLWithPath: norm)))
             // The mark above is a real disk write — under lock contention it can take up to
             // `Self.relayLockTimeout` — so the terminal confirmed live and settled just above can
             // still have gone stale (child exited, session torn down) by the time the text

@@ -1135,6 +1135,39 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(injected, "Expected the framed task after it was marked delivered")
     }
 
+    /// The brief asks for `linkc exclusive` only where it can be done: in a git repository. A worker works in
+    /// the folder its task came to, so that folder decides.
+    @MainActor
+    func testTheBriefAsksForExclusiveRunsOnlyOfAWorkerInAGitRepository() async throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let repository = tempDir.appendingPathComponent("checkout")
+        try FileManager.default.createDirectory(at: repository.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        let outside = tempDir.appendingPathComponent("notes")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        var briefs: [String: String] = [:]
+        for folder in [repository, outside] {
+            let inbox = InboxStore(workspaceRoot: folder.path)
+            let worker = try coordinator.newSession(cwd: folder.path, agent: .codex)
+            coordinator.store.updateState(id: worker.id, to: .ready)
+            try await waitForPasteReady(coordinator, sessionId: worker.id)
+            let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Work in \(folder.lastPathComponent)", files: [])
+
+            coordinator.dispatchTasks(workspacePath: folder.path, inboxStore: inbox)
+
+            XCTAssertEqual(try inbox.task(id: task.id)?.state, .delivered, folder.lastPathComponent)
+            briefs[folder.lastPathComponent] = coordinator.recentlyInjectedTexts(sessionId: worker.id).last
+        }
+
+        let inRepository = try XCTUnwrap(briefs["checkout"])
+        XCTAssertTrue(inRepository.contains("Work in checkout"))
+        XCTAssertTrue(inRepository.contains("linkc exclusive"), inRepository)
+        let notInRepository = try XCTUnwrap(briefs["notes"])
+        XCTAssertTrue(notInRepository.contains("Work in notes"))
+        XCTAssertFalse(notInRepository.contains("linkc exclusive"), notInRepository)
+    }
+
     /// `TerminalSessionManager.sendInput` used to be `session(id:)?.sendInput(text)` — a missing
     /// session (a terminal already torn down, or never created) silently returned `Void` with no
     /// trace anywhere that the text was dropped. It must now report the failure, both to the
