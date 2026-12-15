@@ -41,6 +41,8 @@ public struct BrowserTabCloser {
 public final class BrowserMCPProxy: @unchecked Sendable {
     public static let noBrowserMessage = "No browser in this project. Add one from + → Browser in linkC."
     static let handshakeID = "linkc-browser-initialize"
+    /// How long agent-browser has to answer the handshake before it is taken for stuck.
+    static let handshakeTimeout: TimeInterval = 20
 
     private enum State {
         /// No browser file. `problem` says why when the file could not be read.
@@ -70,8 +72,11 @@ public final class BrowserMCPProxy: @unchecked Sendable {
 
     public let sessionName: String
     private let spawner: any AgentBrowserSpawning
+    private let closer: BrowserTabCloser
     private let send: (Data) -> Void
     private let log: (String) -> Void
+    /// Runs work on the proxy's queue after a delay.
+    private let after: (TimeInterval, @escaping @Sendable () -> Void) -> Void
 
     private var state: State = .none(problem: nil)
     /// Bumped whenever a child is started or stopped, so a stopped child's late lines and exit are ignored.
@@ -85,12 +90,16 @@ public final class BrowserMCPProxy: @unchecked Sendable {
     private var announceWhenReady = false
     private var protocolVersion = "2024-11-05"
 
-    public init(sessionName: String, spawner: any AgentBrowserSpawning,
-                log: @escaping (String) -> Void = { FileHandle.standardError.write(Data("linkc-browser: \($0)\n".utf8)) },
+    /// `after` runs its work on the queue every other call comes on.
+    public init(sessionName: String, spawner: any AgentBrowserSpawning, closer: BrowserTabCloser,
+                log: @escaping (String) -> Void,
+                after: @escaping (TimeInterval, @escaping @Sendable () -> Void) -> Void,
                 send: @escaping (Data) -> Void) {
         self.sessionName = sessionName
         self.spawner = spawner
+        self.closer = closer
         self.log = log
+        self.after = after
         self.send = send
     }
 
@@ -125,6 +134,8 @@ public final class BrowserMCPProxy: @unchecked Sendable {
         guard let wanted else {
             state = .none(problem: problem)
             announce()
+            // agent-browser keeps the session's daemon for an hour after its last call otherwise.
+            if current != nil { closeSession() }
             return
         }
         announceWhenReady = clientInitialized
@@ -215,15 +226,25 @@ public final class BrowserMCPProxy: @unchecked Sendable {
                 onLine: { [weak self] line in self?.childLine(line, generation: mine) },
                 onExit: { [weak self] status, stderr in self?.childExited(status: status, stderr: stderr, generation: mine) })
             state = .starting(port: port, child: child)
+            after(Self.handshakeTimeout) { [weak self] in self?.handshakeTimedOut(generation: mine) }
             child.send(try JSONSerialization.data(withJSONObject: [
                 "jsonrpc": "2.0", "id": Self.handshakeID, "method": "initialize",
                 "params": ["protocolVersion": protocolVersion, "capabilities": [String: Any](),
                            "clientInfo": ["name": MCPRegistrar.browserServerName, "version": "1.0"]],
             ] as [String: Any]))
         } catch {
-            state = .crashed(port: port, message: "agent-browser could not start — \(error.localizedDescription)")
-            failWaiting(error.localizedDescription)
+            let reason = "agent-browser could not start — \(error.localizedDescription)"
+            log(reason)
+            state = .crashed(port: port, message: reason)
+            failWaiting(reason)
+            announceOwedChange()
         }
+    }
+
+    private func handshakeTimedOut(generation: Int) {
+        guard generation == self.generation, case .starting(let port, let child) = state else { return }
+        crash(port: port, stopping: child,
+              reason: "agent-browser did not answer linkC's handshake within \(Int(Self.handshakeTimeout)) seconds, so it was stopped.")
     }
 
     private func childLine(_ line: Data, generation: Int) {
@@ -239,10 +260,7 @@ public final class BrowserMCPProxy: @unchecked Sendable {
         }
         if message["id"] as? String == Self.handshakeID {
             if let error = message["error"] {
-                self.generation += 1
-                child.stop()
-                state = .crashed(port: port, message: "agent-browser refused linkC's handshake: \(error)")
-                failWaiting("agent-browser refused linkC's handshake: \(error)")
+                crash(port: port, stopping: child, reason: "agent-browser refused linkC's handshake: \(error)")
                 return
             }
             do {
@@ -254,10 +272,7 @@ public final class BrowserMCPProxy: @unchecked Sendable {
             let waiting = pending
             pending = []
             for message in waiting { forward(message, to: child) }
-            if announceWhenReady {
-                announceWhenReady = false
-                announce()
-            }
+            announceOwedChange()
             return
         }
         if message["method"] == nil, let id = message["id"] { inFlight.removeValue(forKey: Self.key(id)) }
@@ -266,12 +281,28 @@ public final class BrowserMCPProxy: @unchecked Sendable {
 
     private func childExited(status: Int32, stderr: String, generation: Int) {
         guard generation == self.generation, let port = state.port, state.child != nil else { return }
-        self.generation += 1
         let said = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-        let reason = "agent-browser exited with status \(status)" + (said.isEmpty ? "." : ": \(said)")
+        crash(port: port, stopping: nil, reason: "agent-browser exited with status \(status)" + (said.isEmpty ? "." : ": \(said)"))
+    }
+
+    /// agent-browser is gone, or stopped as stuck: `reason` is logged and answers what waited for it.
+    private func crash(port: Int, stopping child: (any AgentBrowserChild)?, reason: String) {
+        generation += 1
+        child?.stop()
+        log(reason)
         let told = failWaiting(reason)
         // Told already through the requests it failed; otherwise the next request is.
         state = told ? .idle(port: port) : .crashed(port: port, message: reason)
+        announceOwedChange()
+    }
+
+    /// The browser came while the agent was connected, and agent-browser is ready or will not be: the
+    /// agent is told the tools changed, so its next request lists them or names why there are none. A
+    /// start the agent's own request asked for is answered through that request instead.
+    private func announceOwedChange() {
+        guard announceWhenReady else { return }
+        announceWhenReady = false
+        announce()
     }
 
     private func stopChild(failing reason: String) {
@@ -292,25 +323,40 @@ public final class BrowserMCPProxy: @unchecked Sendable {
 
     // MARK: - Ending
 
-    /// The agent closed the server: stops agent-browser, then closes the tab it pinned this session to
-    /// (`agent-browser --session <name> close` leaves it open). Returns what could not be done.
-    public func end(closer: BrowserTabCloser) -> [String] {
+    /// The agent closed the server: stops agent-browser, closes its session, then the tab it pinned this
+    /// session to (`agent-browser --session <name> close` leaves it open). Returns what could not be done.
+    public func end() -> [String] {
         guard let port = state.port else { return [] }
         generation += 1
         state.child?.stop()
-        guard let tab = closer.pinnedTarget(sessionName) else { return [] }
+        // Read before the close, which forgets it.
+        let pinned = closer.pinnedTarget(sessionName)
         var problems: [String] = []
         do {
             try closer.closeSession(sessionName)
         } catch {
-            problems.append("agent-browser could not close session \(sessionName) — \(error.localizedDescription)")
+            problems.append(closeSessionProblem(error))
         }
+        guard let tab = pinned else { return problems }
         do {
             try closer.closeTarget(tab, port)
         } catch {
             problems.append("could not close tab \(tab) on port \(port) — \(error.localizedDescription)")
         }
         return problems
+    }
+
+    /// The browser went away: its session's daemon goes too.
+    private func closeSession() {
+        do {
+            try closer.closeSession(sessionName)
+        } catch {
+            log(closeSessionProblem(error))
+        }
+    }
+
+    private func closeSessionProblem(_ error: any Error) -> String {
+        "agent-browser could not close session \(sessionName) — \(error.localizedDescription)"
     }
 
     // MARK: - Writing

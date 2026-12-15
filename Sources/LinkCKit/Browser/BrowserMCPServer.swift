@@ -133,12 +133,12 @@ public enum BrowserMCPServer {
             ?? .failure(LinkCError.process("agent-browser was not found in \(searched). Install it, then try again."))
         let queue = DispatchQueue(label: "com.linkc.browser-mcp")
         let out = FileHandle.standardOutput
-        let spawner = LiveAgentBrowserSpawner(
-            executable: executable, environment: environment.merging(["PATH": searched]) { _, path in path },
-            queue: queue, log: log)
+        let childEnvironment = environment.merging(["PATH": searched]) { _, path in path }
+        let spawner = LiveAgentBrowserSpawner(executable: executable, environment: childEnvironment, queue: queue, log: log)
         let proxy = BrowserMCPProxy(
             sessionName: BrowserMCPProxy.sessionName(environment: environment, pid: getpid()),
-            spawner: spawner, log: log,
+            spawner: spawner, closer: liveCloser(executable: executable, home: home, environment: childEnvironment), log: log,
+            after: { delay, work in queue.asyncAfter(deadline: .now() + delay, execute: work) },
             send: { line in
                 do {
                     try out.write(contentsOf: line + Data([0x0A]))
@@ -165,8 +165,7 @@ public enum BrowserMCPServer {
             }
         }
         timer.cancel()
-        let closer = liveCloser(executable: executable, home: home, environment: environment.merging(["PATH": searched]) { _, path in path })
-        let problems = queue.sync { proxy.end(closer: closer) }
+        let problems = queue.sync { proxy.end() }
         for problem in problems { log(problem) }
         return problems.isEmpty ? 0 : 1
     }

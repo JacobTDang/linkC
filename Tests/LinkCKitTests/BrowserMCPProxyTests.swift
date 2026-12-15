@@ -60,12 +60,41 @@ final class FakeAgentBrowserSpawner: AgentBrowserSpawning, @unchecked Sendable {
 final class BrowserMCPProxyTests: XCTestCase {
     private var spawner: FakeAgentBrowserSpawner!
     private var out: [[String: Any]] = []
+    private var logs: [String] = []
+    /// What the proxy asked to run later, and after how long.
+    private var timers: [(delay: TimeInterval, work: () -> Void)] = []
+    /// What the closer was asked to do, in order.
+    private var steps: [String] = []
+    /// The tab agent-browser has the session pinned to.
+    private var pinnedTab: String?
+    private var closeSessionError: Error?
+    private var closeTargetError: Error?
     private var proxy: BrowserMCPProxy!
 
     override func setUp() {
         spawner = FakeAgentBrowserSpawner()
         out = []
-        proxy = BrowserMCPProxy(sessionName: "linkc-S1", spawner: spawner) { [unowned self] line in
+        logs = []
+        timers = []
+        steps = []
+        pinnedTab = "TAB-1"
+        closeSessionError = nil
+        closeTargetError = nil
+        let closer = BrowserTabCloser(
+            pinnedTarget: { [unowned self] name in steps.append("read \(name)"); return pinnedTab },
+            closeSession: { [unowned self] name in
+                steps.append("close \(name)")
+                if let closeSessionError { throw closeSessionError }
+            },
+            closeTarget: { [unowned self] id, port in
+                steps.append("closeTarget \(id) \(port)")
+                if let closeTargetError { throw closeTargetError }
+            })
+        proxy = BrowserMCPProxy(
+            sessionName: "linkc-S1", spawner: spawner, closer: closer,
+            log: { [unowned self] in logs.append($0) },
+            after: { [unowned self] delay, work in timers.append((delay, work)) }
+        ) { [unowned self] line in
             self.out.append(try! XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any]))
         }
     }
@@ -190,6 +219,7 @@ final class BrowserMCPProxyTests: XCTestCase {
         proxy.browserFile(.success(nil))
 
         XCTAssertTrue(child.stopped)
+        XCTAssertEqual(steps, ["close linkc-S1"], "the session's daemon goes with the browser, not at its idle timeout")
         XCTAssertEqual(listChangedCount, 1)
         XCTAssertTrue(errorText(7)?.contains("browser was closed") == true, errorText(7) ?? "no error")
         agent(["jsonrpc": "2.0", "id": 8, "method": "tools/list"])
@@ -279,13 +309,8 @@ final class BrowserMCPProxyTests: XCTestCase {
         initialize()
         let child = try XCTUnwrap(spawner.children.first)
         child.completeHandshake()
-        var steps: [String] = []
-        let closer = BrowserTabCloser(
-            pinnedTarget: { name in steps.append("read \(name)"); return "TAB-1" },
-            closeSession: { name in steps.append("close \(name)") },
-            closeTarget: { id, port in steps.append("closeTarget \(id) \(port)") })
 
-        let problems = proxy.end(closer: closer)
+        let problems = proxy.end()
 
         XCTAssertTrue(child.stopped)
         XCTAssertEqual(steps, ["read linkc-S1", "close linkc-S1", "closeTarget TAB-1 43117"])
@@ -294,13 +319,8 @@ final class BrowserMCPProxyTests: XCTestCase {
 
     func testEndingWithNoBrowserClosesNothing() {
         proxy.browserFile(.success(nil))
-        var steps: [String] = []
-        let closer = BrowserTabCloser(
-            pinnedTarget: { _ in steps.append("read"); return nil },
-            closeSession: { _ in steps.append("close") },
-            closeTarget: { _, _ in steps.append("closeTarget") })
 
-        let problems = proxy.end(closer: closer)
+        let problems = proxy.end()
 
         XCTAssertEqual(steps, [])
         XCTAssertEqual(problems, [])
@@ -308,16 +328,118 @@ final class BrowserMCPProxyTests: XCTestCase {
 
     func testEndingSaysWhatCouldNotBeClosed() throws {
         proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
-        let closer = BrowserTabCloser(
-            pinnedTarget: { _ in "TAB-1" },
-            closeSession: { _ in throw LinkCError.process("daemon refused") },
-            closeTarget: { _, _ in throw LinkCError.process("Chrome is gone") })
+        closeSessionError = LinkCError.process("daemon refused")
+        closeTargetError = LinkCError.process("Chrome is gone")
 
-        let problems = proxy.end(closer: closer)
+        let problems = proxy.end()
 
         XCTAssertEqual(problems.count, 2)
         XCTAssertTrue(problems[0].contains("daemon refused"), problems[0])
         XCTAssertTrue(problems[1].contains("Chrome is gone"), problems[1])
+    }
+
+    /// A session that never opened a tab of its own still has a daemon: it is closed, and no tab is.
+    func testEndingWithNoPinnedTabStillClosesTheSession() throws {
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        try XCTUnwrap(spawner.children.first).completeHandshake()
+        pinnedTab = nil
+
+        let problems = proxy.end()
+
+        XCTAssertEqual(steps, ["read linkc-S1", "close linkc-S1"])
+        XCTAssertEqual(problems, [])
+    }
+
+    func testASessionThatCannotBeClosedWhenTheFileGoesIsLogged() throws {
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        closeSessionError = LinkCError.process("daemon refused")
+
+        proxy.browserFile(.success(nil))
+
+        XCTAssertTrue(logs.contains { $0.contains("daemon refused") }, "\(logs)")
+    }
+
+    // MARK: - agent-browser does not get ready
+
+    /// The agent listed no tools before the browser came; agent-browser then could not start. The agent
+    /// is told the tools changed, so its next request names why.
+    func testAnAgentBrowserThatCannotStartWhenTheFileAppearsIsAnnouncedAndLogged() throws {
+        proxy.browserFile(.success(nil))
+        initialize()
+        spawner.failure = LinkCError.process("agent-browser was not found in /usr/bin")
+
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+
+        XCTAssertEqual(listChangedCount, 1)
+        XCTAssertTrue(logs.contains { $0.contains("agent-browser was not found in /usr/bin") }, "\(logs)")
+        agent(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
+        let error = try XCTUnwrap((reply(to: 2)?["error"] as? [String: Any])?["message"] as? String)
+        XCTAssertTrue(error.contains("agent-browser was not found in /usr/bin"), error)
+    }
+
+    func testAnAgentBrowserThatExitsBeforeItsHandshakeIsAnnouncedAndLogged() throws {
+        proxy.browserFile(.success(nil))
+        initialize()
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        let child = try XCTUnwrap(spawner.children.first)
+
+        child.onExit(2, "error: unknown flag --tools")
+
+        XCTAssertEqual(listChangedCount, 1)
+        XCTAssertTrue(logs.contains { $0.contains("exited with status 2") }, "\(logs)")
+        agent(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
+        let error = try XCTUnwrap((reply(to: 2)?["error"] as? [String: Any])?["message"] as? String)
+        XCTAssertTrue(error.contains("unknown flag --tools"), error)
+    }
+
+    /// A start an agent's own request asked for is answered through that request, not announced: an
+    /// agent that lists again on every announcement would otherwise start it in a loop.
+    func testACrashTheAgentWasToldThroughItsRequestIsNotAnnounced() throws {
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        initialize()
+        let first = try XCTUnwrap(spawner.children.first)
+        first.completeHandshake()
+        first.onExit(1, "")
+        toolCall(3)
+        spawner.failure = LinkCError.process("agent-browser was not found in /usr/bin")
+
+        toolCall(4)
+
+        XCTAssertTrue(errorText(4)?.contains("agent-browser was not found") == true, errorText(4) ?? "no error")
+        XCTAssertEqual(listChangedCount, 0)
+    }
+
+    /// agent-browser that never answers the handshake is stopped after 20 s, and what waited is told why.
+    func testAnAgentBrowserThatNeverAnswersTheHandshakeIsStoppedAndTheWaitingRequestsFail() throws {
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        initialize()
+        agent(["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
+        let child = try XCTUnwrap(spawner.children.first)
+        let timer = try XCTUnwrap(timers.last)
+        XCTAssertEqual(timer.delay, 20)
+
+        timer.work()
+
+        XCTAssertTrue(child.stopped)
+        let error = try XCTUnwrap((reply(to: 2)?["error"] as? [String: Any])?["message"] as? String)
+        XCTAssertTrue(error.contains("did not answer"), error)
+        XCTAssertTrue(logs.contains { $0.contains("did not answer") }, "\(logs)")
+        child.onExit(15, "")
+        toolCall(3)
+        XCTAssertEqual(spawner.children.count, 2, "the next request starts it again")
+    }
+
+    func testTheHandshakeTimeoutDoesNothingOnceAgentBrowserIsReady() throws {
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        initialize()
+        let child = try XCTUnwrap(spawner.children.first)
+        child.completeHandshake()
+
+        try XCTUnwrap(timers.last).work()
+
+        XCTAssertFalse(child.stopped)
+        toolCall(3)
+        XCTAssertTrue(child.sent.contains { $0["id"] as? Int == 3 })
     }
 
     // MARK: - Names and commands
