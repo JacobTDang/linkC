@@ -121,6 +121,9 @@ public final class SharedBrowser {
     private var tracking = false
     /// The launch-time prune while it runs: starts wait for it, so it never removes a file they wrote.
     private var pruning: Task<Void, Never>?
+    /// How many times each repository was stopped. A start that waited for the prune has no instance
+    /// for `stop` to cancel, so it compares this with what it saw when it was asked.
+    private var stops: [String: Int] = [:]
 
     /// Runs whenever a repository's Chrome starts, stops or dies, with its root.
     public var onChange: (String) -> Void = { _ in }
@@ -155,7 +158,11 @@ public final class SharedBrowser {
     /// browser file is written. Throws, saying why, when Chrome cannot start or the file cannot be
     /// written; nothing is left running then.
     public func start(repository root: String) async throws -> Int {
+        let stopsAtAsk = stops[root, default: 0]
         if let pruning { await pruning.value }
+        guard stops[root, default: 0] == stopsAtAsk else {
+            throw LinkCError.process(StartFailure.stoppedWhileStarting.message(project: root))
+        }
         if case .running(let running)? = instances[root] {
             if running.process.isRunning { return running.port }
             chromeExited(repository: root, id: running.id, status: nil)
@@ -177,6 +184,7 @@ public final class SharedBrowser {
 
     /// Stops `root`'s Chrome and removes its browser file. A Chrome still starting is stopped too.
     public func stop(repository root: String) {
+        stops[root, default: 0] += 1
         switch instances.removeValue(forKey: root) {
         case .running(let running)?: stop(running.process, id: running.id, project: root)
         case .starting(let task)?: task.cancel()
@@ -430,7 +438,7 @@ public final class SharedBrowser {
             var running = try await launchChrome(for: root, port: restart?.port ?? 0)
             guard case .starting? = instances[root], !Task.isCancelled else {
                 stop(running.process, id: running.id, project: root)
-                return .failure(.other("it was stopped while it started"))
+                return .failure(.stoppedWhileStarting)
             }
             do {
                 let pages = try await devTools.pageTargets(port: running.port)
@@ -453,7 +461,7 @@ public final class SharedBrowser {
             return .success(running)
         } catch {
             // A start `stop` cancelled leaves the repository to whatever came after it.
-            guard !Task.isCancelled else { return .failure(.other("it was stopped while it started")) }
+            guard !Task.isCancelled else { return .failure(.stoppedWhileStarting) }
             let failure = error as? StartFailure ?? .other(error.localizedDescription)
             if case .starting? = instances[root] {
                 instances.removeValue(forKey: root)
@@ -477,6 +485,9 @@ public final class SharedBrowser {
         case exited(log: String)
         case noPort
         case other(String)
+
+        /// A start whose repository was stopped before Chrome came up.
+        static let stoppedWhileStarting = StartFailure.other("it was stopped while it started")
 
         func message(project: String) -> String {
             switch self {

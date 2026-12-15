@@ -211,6 +211,58 @@ final class SharedBrowserTests: XCTestCase {
         XCTAssertEqual(try files.read(root: "/tmp/project")?.port, 43117)
     }
 
+    /// The Browser tab closes right after launch, while the launch-time prune still runs: the start that
+    /// waits for the prune finds no instance for `stop` to cancel, so it must not launch Chrome, or
+    /// write a browser file, for a Browser that is gone.
+    func testAStopWhileAStartWaitsForThePruneLaunchesNothing() async throws {
+        try files.write(BrowserFile(root: "/tmp/dead", port: 1111))
+        let reached = TestGate(), release = TestGate()
+        devTools.onAnswers = {
+            await reached.open()
+            await release.wait()
+        }
+        let browser = makeBrowser()
+        let pruning = browser.pruneStaleFiles()
+        await reached.wait()
+        let starting = Task { await self.startError(browser) }
+        for _ in 0..<50 { await Task.yield() }
+
+        browser.stop(repository: "/tmp/project")
+        await release.open()
+        await pruning.value
+        let error = await starting.value
+
+        XCTAssertEqual(launcher.launches.count, 0, "no Chrome starts for a Browser that was closed")
+        XCTAssertNil(try files.read(root: "/tmp/project"))
+        XCTAssertNil(browser.state(of: "/tmp/project"))
+        XCTAssertTrue(error?.contains("stopped while it started") == true, error ?? "the start did not fail")
+    }
+
+    /// A stop that came before a later start is not that start's: closing a Browser and adding it again
+    /// while the prune runs starts the new one.
+    func testAStartAskedAfterAStopWhileThePruneRunsStillLaunches() async throws {
+        try files.write(BrowserFile(root: "/tmp/dead", port: 1111))
+        let reached = TestGate(), release = TestGate()
+        devTools.onAnswers = {
+            await reached.open()
+            await release.wait()
+        }
+        let browser = makeBrowser()
+        let pruning = browser.pruneStaleFiles()
+        await reached.wait()
+        browser.stop(repository: "/tmp/project")
+        let starting = Task { await self.startError(browser) }
+        for _ in 0..<50 { await Task.yield() }
+
+        await release.open()
+        await pruning.value
+        let error = await starting.value
+
+        XCTAssertNil(error)
+        XCTAssertEqual(launcher.launches.count, 1)
+        XCTAssertEqual(try files.read(root: "/tmp/project")?.port, 43117)
+    }
+
     /// The Browser tab's socket comes through the browser's own DevTools client, not a new one each time.
     func testTheBrowserSocketIsAskedOfTheBrowsersOwnDevToolsClient() async throws {
         let browser = makeBrowser()
