@@ -104,6 +104,7 @@ A call without its permission throws `permission "<name>" not declared in mod.js
 | `inspector` | `$.inspector.section` | add an inspector section |
 | `sidebar` | `$.sidebar.section` | add a sidebar section |
 | `bar` | `$.bar.widget` | add a bottom-bar widget |
+| `canvas` | `$.canvas.section` | add a mod canvas section |
 | `events` | `$.events.on` | watch agent activity |
 | `commands` | `$.command.add` | add commands |
 | `fs:read` | `$.fs.read`, `$.fs.list`, `$.fs.watch` | read files in this repo |
@@ -145,8 +146,9 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.session.list()` | `sessions` | `[{ id, agent, title, project, state, since }]`. |
 | `$.session.send(id, text)` | `sessions:send` | Queues a note to a session. |
 | `$.tab.add(id, title, render)` | `tab` | A tab beside "board". |
-| `$.inspector.section(id, title, render)` | `inspector` | A section of the right column. |
-| `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column. |
+| `$.inspector.section(id, title, render)` | `inspector` | A section of the inspector, under its own sections. |
+| `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column, under the project's rows. |
+| `$.canvas.section(id, title, render)` | `canvas` | A section of the mod canvas, the right column. |
 | `$.bar.widget(id, render)` | `bar` | One line in the bottom bar. |
 | `$.ui.refresh()` | none | Draws the mod again soon. |
 | `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Divider` | none | Build elements. |
@@ -206,8 +208,15 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 
 ### Drawing: surfaces and `render`
 
-- A surface is a tab, an inspector section, a sidebar section or a bottom-bar widget. Its `render` is
-  `() => Element[]`. It takes no arguments.
+- A surface is a tab, an inspector section, a sidebar section, a canvas section or a bottom-bar widget. Its
+  `render` is `() => Element[]`. It takes no arguments.
+- Where the inspector is depends on Settings > Layout. With the inspector on the left (the default), its sections
+  stack in the left column under the project tree, and the right column is the mod canvas. With it on the right,
+  the inspector is the right column and the canvas is off.
+- The mod canvas stacks its sections top to bottom, each with an even share of the column's height. A section
+  taller than its share scrolls on its own. With no canvas section, the column shows one dim line. The user can
+  drag the canvas's left edge to change its width, turn the canvas off in Settings > Layout, and it folds into an
+  overlay when it would leave the terminal under 80 columns.
 - A user mod's surfaces show for every project. A repo mod's show only while its project is selected.
 - linkC draws when the mod loads, after `$.ui.refresh()` and after `$.store.set`. Event handlers, data handlers,
   watch callbacks, clicks and commands do not draw by themselves: call `$.ui.refresh()`.

@@ -4,7 +4,7 @@ import Foundation
 /// What a linkC mod may ask for in its `mod.json`. Naming a permission here only makes the manifest
 /// valid: a surface or call a build of linkC does not have yet is simply absent from `$`.
 public enum ModPermission: String, CaseIterable, Sendable, Hashable {
-    case tab, inspector, sidebar, bar, events, commands, theme, sessions, data
+    case tab, inspector, sidebar, bar, events, commands, theme, sessions, data, canvas
     case sessionsSend = "sessions:send"
     case fsRead = "fs:read"
 
@@ -22,6 +22,7 @@ public enum ModPermission: String, CaseIterable, Sendable, Hashable {
         case .sessionsSend: return "send text to your sessions"
         case .fsRead: return "read files in this repo"
         case .data: return "receive agent data"
+        case .canvas: return "add a mod canvas section"
         }
     }
 }
