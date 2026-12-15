@@ -156,6 +156,7 @@ final class CrossProjectTasksTests: XCTestCase {
         XCTAssertEqual(pointer.fromSessionId, "home-claude")
         XCTAssertEqual(pointer.fromAgent, .claude, "who a notice about it is to")
         XCTAssertEqual(pointer.toAgent, .codex, "who a notice about it is from")
+        XCTAssertEqual(pointer.open, true, "open until its report or end has gone home")
         XCTAssertTrue(result.text.contains(task.shortId), result.text)
     }
 

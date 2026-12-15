@@ -97,6 +97,7 @@ final class DelegateWorktreeTests: XCTestCase {
         XCTAssertEqual(sent.project, ProjectPath.canonical(placed.path))
         XCTAssertEqual(sent.fromAgent, .claude)
         XCTAssertEqual(sent.toAgent, .codex)
+        XCTAssertEqual(sent.open, true, "open until its report or end has gone home")
         XCTAssertTrue(result.text.contains(task.shortId) && result.text.contains(placed.path), result.text)
         XCTAssertTrue(result.text.contains("new worktree"), result.text)
     }

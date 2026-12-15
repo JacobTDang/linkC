@@ -38,15 +38,16 @@ final class RemovedWorktreeTests: XCTestCase {
         return (text, result["isError"] as? Bool ?? false)
     }
 
-    /// A task open in a worktree folder, recorded as sent from the project; then the worktree is removed.
-    private func aTaskWhoseWorktreeWasRemoved() throws -> (task: TaskRecord, worktree: String) {
+    /// A task in a worktree folder, recorded as sent from the project (`open`: as still open, or as finished);
+    /// then the worktree is removed.
+    private func aTaskWhoseWorktreeWasRemoved(open: Bool? = true) throws -> (task: TaskRecord, worktree: String) {
         let worktree = root.appendingPathComponent(".worktrees/feat-x")
         try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
         let path = ProjectPath.canonical(worktree.path)
         let task = try InboxStore(workspaceRoot: path).createTask(
             from: .claude, to: .codex, prompt: "Implement it", files: [],
             fromProject: root.path, worktreePath: path)
-        try inbox.recordSent(SentTask(taskId: task.id, project: path))
+        try inbox.recordSent(SentTask(taskId: task.id, project: path, open: open))
         try FileManager.default.removeItem(at: worktree)
         return (task, path)
     }
@@ -96,6 +97,50 @@ final class RemovedWorktreeTests: XCTestCase {
         XCTAssertFalse(second.text.contains(worktree), "told once, then the record is dropped: \(second.text)")
         XCTAssertTrue(try inbox.sentTasks().isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: worktree))
+    }
+
+    // MARK: - A task that finished before its worktree was removed
+
+    func testGetTaskSaysTheFolderWasRemovedAfterTheTaskFinished() throws {
+        let (task, worktree) = try aTaskWhoseWorktreeWasRemoved(open: false)
+
+        let shown = try call("linkc_get_task", ["task_id": task.id])
+
+        XCTAssertTrue(shown.text.contains(worktree), "names the missing folder: \(shown.text)")
+        XCTAssertTrue(shown.text.contains("removed after the task finished"), shown.text)
+        XCTAssertFalse(shown.text.contains("no report will come"), shown.text)
+        XCTAssertFalse(shown.text.contains("is gone"), shown.text)
+    }
+
+    func testARecordThatDoesNotSayIsTreatedAsFinished() throws {
+        let (task, _) = try aTaskWhoseWorktreeWasRemoved(open: nil)
+
+        let shown = try call("linkc_get_task", ["task_id": task.id])
+
+        XCTAssertTrue(shown.text.contains("removed after the task finished"), shown.text)
+        XCTAssertFalse(shown.text.contains("no report will come"), shown.text)
+    }
+
+    func testAMessageToAFinishedTaskInARemovedWorktreeSaysSo() throws {
+        let (task, worktree) = try aTaskWhoseWorktreeWasRemoved(open: false)
+
+        let sent = try call("linkc_send_message", ["task_id": task.id, "message": "Carry on."])
+
+        XCTAssertTrue(sent.isError, sent.text)
+        XCTAssertTrue(sent.text.contains(worktree) && sent.text.contains("removed after the task finished"), sent.text)
+        XCTAssertFalse(sent.text.contains("no report will come"), sent.text)
+    }
+
+    func testMyTasksListsTheFinishedTaskOnceWithoutCallingItLost() throws {
+        let (task, worktree) = try aTaskWhoseWorktreeWasRemoved(open: false)
+
+        let first = try call("linkc_my_tasks", [:])
+        let second = try call("linkc_my_tasks", [:])
+
+        XCTAssertTrue(first.text.contains(worktree) && first.text.contains("removed after the task finished"), first.text)
+        XCTAssertTrue(first.text.contains(task.shortId), first.text)
+        XCTAssertFalse(first.text.contains("no report will come"), first.text)
+        XCTAssertFalse(second.text.contains(worktree), second.text)
     }
 
     /// The folder is there but the task is not (a closed task pruned from its inbox): that is not a removed

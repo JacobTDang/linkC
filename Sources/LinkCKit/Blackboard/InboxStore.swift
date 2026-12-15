@@ -660,7 +660,7 @@ public final class InboxStore: Sendable {
             // A copy is a new task, open again: what was seen of the old one does not carry over.
             inbox.sentTasks[index] = SentTask(
                 taskId: newTaskId, project: old.project, fromSessionId: old.fromSessionId, createdAt: old.createdAt,
-                fromAgent: old.fromAgent, toAgent: toAgent ?? old.toAgent
+                fromAgent: old.fromAgent, toAgent: toAgent ?? old.toAgent, open: true
             )
             inbox.updatedAt = Date()
             try saveUnlocked(inbox)
@@ -680,15 +680,15 @@ public final class InboxStore: Sendable {
         }
     }
 
-    /// Notes that the task `taskId` was seen to end. False, and nothing written, when no record names it or
-    /// it was noted already.
+    /// Notes that the task `taskId` has ended, or that its report has gone home. False, and nothing written, when
+    /// no record names it or it is not open.
     @discardableResult
-    public func markSentEnded(taskId: String, timeout: TimeInterval = 5.0) throws -> Bool {
+    public func markSentClosed(taskId: String, timeout: TimeInterval = 5.0) throws -> Bool {
         try withFileLock(timeout: timeout) {
             var inbox = try loadUnlocked()
             guard let index = inbox.sentTasks.firstIndex(where: { $0.taskId == taskId }),
-                  inbox.sentTasks[index].ended != true else { return false }
-            inbox.sentTasks[index].ended = true
+                  inbox.sentTasks[index].open == true else { return false }
+            inbox.sentTasks[index].open = false
             inbox.updatedAt = Date()
             try saveUnlocked(inbox)
             return true
@@ -703,6 +703,8 @@ public final class InboxStore: Sendable {
         case unaddressed
         /// Marked lost by an earlier call: nothing was done.
         case alreadyLost
+        /// The task is not open, so nothing was lost with its folder: nothing was done.
+        case closed
         /// No record names the task.
         case noRecord
     }
@@ -716,6 +718,8 @@ public final class InboxStore: Sendable {
             guard let index = inbox.sentTasks.firstIndex(where: { $0.taskId == taskId }) else { return .noRecord }
             let sent = inbox.sentTasks[index]
             guard sent.lostAt == nil else { return .alreadyLost }
+            // A task that finished left nothing in its folder that was lost with it.
+            guard sent.isOpen else { return .closed }
             inbox.sentTasks[index].lostAt = Date()
             let outcome: SentLoss
             if let delegator = sent.fromAgent, let worker = sent.toAgent {

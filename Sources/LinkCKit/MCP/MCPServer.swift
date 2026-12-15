@@ -2719,7 +2719,7 @@ public final class MCPServer: Sendable {
             do {
                 try inboxStore.recordSent(SentTask(
                     taskId: task.id, project: ProjectPath.canonical(sentTo.path),
-                    fromSessionId: callerSessionId(), fromAgent: caller.agent, toAgent: toAgent
+                    fromSessionId: callerSessionId(), fromAgent: caller.agent, toAgent: toAgent, open: true
                 ))
             } catch {
                 if placed != nil {

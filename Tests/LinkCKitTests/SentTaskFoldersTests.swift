@@ -43,7 +43,7 @@ final class SentTaskFoldersTests: XCTestCase {
     /// A project with a live session, and a worktree under it that nothing but a sent task names, holding a
     /// task old enough that serving the folder expires it.
     private func projectWithAStaleTaskInANewWorktree(
-        _ coordinator: AppCoordinator, agents: (from: AgentKind, to: AgentKind)? = (.claude, .codex)
+        _ coordinator: AppCoordinator, agents: (from: AgentKind, to: AgentKind)? = (.claude, .codex), open: Bool? = true
     ) throws -> (task: String, worktree: InboxStore) {
         let project = tempDir.appendingPathComponent("project")
         let worktree = project.appendingPathComponent(".worktrees/feat-x")
@@ -63,7 +63,7 @@ final class SentTaskFoldersTests: XCTestCase {
 
         try InboxStore(workspaceRoot: project.path).recordSent(
             SentTask(taskId: created.id, project: ProjectPath.canonical(worktree.path), fromSessionId: "D1",
-                     fromAgent: agents?.from, toAgent: agents?.to))
+                     fromAgent: agents?.from, toAgent: agents?.to, open: open))
         return (created.id, worktreeInbox)
     }
 
@@ -108,7 +108,8 @@ final class SentTaskFoldersTests: XCTestCase {
         XCTAssertTrue(notice.prompt.contains("no longer exists"), notice.prompt)
     }
 
-    /// A task that ended while its folder was still there, then had the folder removed, lost nothing.
+    /// A task that ended while its folder was still there, then had the folder removed, lost nothing: its
+    /// record was closed by the sweep that saw it end, and a closed record is not alarmed about.
     func testTheSweepDoesNotCallAFinishedTasksRemovedWorktreeLost() async throws {
         let coordinator = makeCoordinator()
         defer { coordinator.shutdown() }
@@ -121,9 +122,75 @@ final class SentTaskFoldersTests: XCTestCase {
 
         let home = InboxStore(workspaceRoot: project.path)
         let record = try XCTUnwrap(home.sentTasks().first)
-        XCTAssertEqual(record.ended, true, "seen to end while the folder was there")
+        XCTAssertEqual(record.open, false, "seen to end while the folder was there")
         XCTAssertNil(record.lostAt)
         XCTAssertTrue(try home.load().messages.isEmpty, "nothing to tell")
+    }
+
+    /// A record of a task that finished, or one that does not say (written before it was kept), is not
+    /// alarmed about when its folder is removed: its report already came, or there is nothing to say it did not.
+    func testARecordOfAFinishedTaskIsNeverCalledLostWhenItsFolderIsRemoved() async throws {
+        for open in [false, nil] as [Bool?] {
+            try? FileManager.default.removeItem(at: tempDir.appendingPathComponent("project"))
+            let coordinator = makeCoordinator()
+            defer { coordinator.shutdown() }
+            _ = try projectWithAStaleTaskInANewWorktree(coordinator, open: open)
+            try FileManager.default.removeItem(at: worktree)
+
+            await coordinator.runSweepTickForTests()
+
+            let home = InboxStore(workspaceRoot: project.path)
+            XCTAssertNil(try home.sentTasks().first?.lostAt, "\(String(describing: open))")
+            XCTAssertTrue(try home.load().messages.isEmpty, "\(String(describing: open)): nothing told")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: worktree.path))
+        }
+    }
+
+    /// Finding 6: the folders the sweep watches shrink as tasks finish. A record that is closed, or says
+    /// nothing, is not followed, so the folder it names is not served for it.
+    func testTheSweepDoesNotServeTheFolderOfATaskThatIsClosed() async throws {
+        for open in [false, nil] as [Bool?] {
+            try? FileManager.default.removeItem(at: tempDir.appendingPathComponent("project"))
+            let coordinator = makeCoordinator()
+            defer { coordinator.shutdown() }
+            let (taskId, worktreeInbox) = try projectWithAStaleTaskInANewWorktree(coordinator, open: open)
+
+            await coordinator.runSweepTickForTests()
+
+            XCTAssertEqual(try worktreeInbox.task(id: taskId)?.state, .queued,
+                           "\(String(describing: open)): no open task was sent there, so nothing served its folder")
+        }
+    }
+
+    /// A task that ends in a folder the sweep is watching closes its record in that sweep, so the folder is
+    /// dropped from the next.
+    func testTheSweepClosesTheRecordOfATaskItSeesEndInItsFolder() async throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let (taskId, worktreeInbox) = try projectWithAStaleTaskInANewWorktree(coordinator)
+        try worktreeInbox.cancelTask(taskId: taskId, reason: "done with it")
+
+        await coordinator.runSweepTickForTests()
+
+        XCTAssertEqual(try InboxStore(workspaceRoot: project.path).sentTasks().first?.open, false)
+    }
+
+    /// A completion not yet on its way home keeps the folder served, or it would never get there.
+    func testARecordIsClosedOnlyOnceNothingInTheFolderStillNeedsToGoHome() {
+        let done = TaskRecord(fromAgent: .claude, toAgent: .codex, prompt: "x", state: .done)
+        let open = TaskRecord(fromAgent: .claude, toAgent: .codex, prompt: "x", state: .started)
+        func message(task: TaskRecord, toSession: String? = nil) -> PendingMessage {
+            PendingMessage(fromAgent: .codex, toAgent: .claude, prompt: "[linkC task] done", kind: .completion,
+                           taskId: task.id, toSessionId: toSession)
+        }
+
+        XCTAssertTrue(AppCoordinator.sentTaskIsFinished(task: done, queued: []))
+        XCTAssertTrue(AppCoordinator.sentTaskIsFinished(task: nil, queued: []), "a task the folder no longer holds")
+        XCTAssertFalse(AppCoordinator.sentTaskIsFinished(task: done, queued: [message(task: done)]),
+                       "its completion has not gone home")
+        XCTAssertTrue(AppCoordinator.sentTaskIsFinished(task: done, queued: [message(task: done, toSession: "W1")]),
+                      "a message for a worker is not the folder's to forward home")
+        XCTAssertFalse(AppCoordinator.sentTaskIsFinished(task: open, queued: []))
     }
 
     /// A record written before the agents were kept cannot be addressed: it is marked lost and said so in the

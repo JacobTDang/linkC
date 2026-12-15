@@ -662,16 +662,16 @@ public struct SentTask: Codable, Equatable, Sendable {
     /// record written before they were kept, which a notice cannot be addressed from.
     public let fromAgent: AgentKind?
     public let toAgent: AgentKind?
-    /// True once the sweep saw the task end, or its completion come home. A folder removed after that holds
-    /// nothing that was lost. nil until seen.
-    public var ended: Bool?
+    /// True while the task may still be working: set when it is sent, and cleared when its report or end has gone
+    /// home. nil in a record written before this was kept, which is read as closed.
+    public var open: Bool?
     /// When the sweep found the folder gone with the task not known to have ended: the task is lost, and
     /// its delegator was told then. nil while it is not.
     public var lostAt: Date?
 
     public init(
         taskId: String, project: String, fromSessionId: String? = nil, createdAt: Date = Date(),
-        fromAgent: AgentKind? = nil, toAgent: AgentKind? = nil, ended: Bool? = nil, lostAt: Date? = nil
+        fromAgent: AgentKind? = nil, toAgent: AgentKind? = nil, open: Bool? = nil, lostAt: Date? = nil
     ) {
         self.taskId = taskId
         self.project = project
@@ -679,9 +679,12 @@ public struct SentTask: Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.fromAgent = fromAgent
         self.toAgent = toAgent
-        self.ended = ended
+        self.open = open
         self.lostAt = lostAt
     }
+
+    /// Whether the task may still be working. A record that does not say is closed, so an old one raises no alarm.
+    public var isOpen: Bool { open == true }
 
     /// True when the folder the task was sent to is no longer a directory. The inbox the task lived in went
     /// with it, so its state cannot be read: a removed git worktree, or a deleted or moved project.
@@ -690,9 +693,14 @@ public struct SentTask: Codable, Equatable, Sendable {
         return !(FileManager.default.fileExists(atPath: project, isDirectory: &isDirectory) && isDirectory.boolValue)
     }
 
-    /// What is said of a task whose folder is gone, in the words every caller uses for it.
+    /// What is said of a task whose folder is gone, in the words every caller uses for it. A task that was still
+    /// open (or was marked lost) went with the folder, and no report will come. One that had finished left
+    /// nothing in it that its delegator lacks: its report was delivered when it ended.
     public var goneNotice: String {
-        "Task \(taskId.prefix(8)) was sent to \(project), which no longer exists (a removed git worktree, or a deleted or moved project), so the task is gone and no report will come from it."
+        if isOpen || lostAt != nil {
+            return "Task \(taskId.prefix(8)) was sent to \(project), which no longer exists (a removed git worktree, or a deleted or moved project), so the task is gone and no report will come from it."
+        }
+        return "Task \(taskId.prefix(8)) was sent to \(project), which was removed after the task finished (a removed git worktree, or a deleted or moved project), so there is nothing left there to read. Whatever report it gave was delivered when it finished."
     }
 }
 

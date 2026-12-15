@@ -6119,7 +6119,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         }
         let task = try InboxStore(workspaceRoot: worktreePath).createTask(
             from: .claude, to: .codex, prompt: "carry", files: [], fromProject: projectPath, worktreePath: worktreePath)
-        try InboxStore(workspaceRoot: projectPath).recordSent(SentTask(taskId: task.id, project: worktreePath))
+        try InboxStore(workspaceRoot: projectPath).recordSent(SentTask(taskId: task.id, project: worktreePath, open: true))
 
         try coordinator.start()
 
@@ -6149,7 +6149,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
             from: .claude, to: .codex, fromSessionId: asker.id, prompt: "Implement it", files: [],
             fromProject: projectPath, worktreePath: worktreePath)
         try InboxStore(workspaceRoot: projectPath).recordSent(SentTask(
-            taskId: task.id, project: worktreePath, fromSessionId: asker.id, fromAgent: .claude, toAgent: .codex))
+            taskId: task.id, project: worktreePath, fromSessionId: asker.id, fromAgent: .claude, toAgent: .codex, open: true))
         try FileManager.default.removeItem(at: worktree)
 
         await coordinator.runSweepTickForTests()
@@ -6462,6 +6462,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(pointers.first?.fromSessionId, asker.id)
         XCTAssertEqual(pointers.first?.fromAgent, .codex, "still the agent that asked")
         XCTAssertEqual(pointers.first?.toAgent, .cursor, "now the agent the copy is for")
+        XCTAssertEqual(pointers.first?.open, true, "a copy is a new task, open again")
 
         // The copy's worker answers; the answer goes home to the asking session.
         let delivered = try await waitUntil {

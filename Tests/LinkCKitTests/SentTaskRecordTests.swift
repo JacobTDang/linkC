@@ -2,7 +2,7 @@ import XCTest
 @testable import LinkCKit
 
 /// What the delegating project's record of a sent task remembers beyond where it went: the agents on either
-/// end, whether the task was seen to end, and whether it was lost with the folder it was sent to. The sweep
+/// end, whether the task is still open, and whether it was lost with the folder it was sent to. The sweep
 /// reads these to tell a task that vanished with its worktree from one that had finished before it was removed.
 final class SentTaskRecordTests: XCTestCase {
     private var tempDir: URL!
@@ -21,9 +21,9 @@ final class SentTaskRecordTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    private func recordSent(from: AgentKind? = .claude, to: AgentKind? = .codex) throws {
+    private func recordSent(from: AgentKind? = .claude, to: AgentKind? = .codex, open: Bool? = true) throws {
         try inbox.recordSent(SentTask(taskId: taskId, project: "/p/.worktrees/feat-x", fromSessionId: "S1",
-                                      fromAgent: from, toAgent: to))
+                                      fromAgent: from, toAgent: to, open: open))
     }
 
     // MARK: - On disk
@@ -33,7 +33,7 @@ final class SentTaskRecordTests: XCTestCase {
         let path = tempDir.appendingPathComponent(".linkc/inbox.json")
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
         var sent = try XCTUnwrap(json["sentTasks"] as? [[String: Any]])
-        for key in ["fromAgent", "toAgent", "ended", "lostAt"] { sent[0].removeValue(forKey: key) }
+        for key in ["fromAgent", "toAgent", "open", "lostAt"] { sent[0].removeValue(forKey: key) }
         json["sentTasks"] = sent
         try JSONSerialization.data(withJSONObject: json).write(to: path)
 
@@ -42,39 +42,80 @@ final class SentTaskRecordTests: XCTestCase {
         XCTAssertEqual(read.taskId, taskId)
         XCTAssertNil(read.fromAgent)
         XCTAssertNil(read.toAgent)
-        XCTAssertNil(read.ended)
+        XCTAssertNil(read.open)
+        XCTAssertFalse(read.isOpen, "a record that does not say is closed: it raises no alarm")
         XCTAssertNil(read.lostAt)
     }
 
     func testAFreshRecordWritesNoKeyForWhatIsNotKnownYet() throws {
-        try recordSent(from: nil, to: nil)
+        try recordSent(from: nil, to: nil, open: nil)
         let raw = try String(contentsOf: tempDir.appendingPathComponent(".linkc/inbox.json"), encoding: .utf8)
 
-        for key in ["fromAgent", "toAgent", "\"ended\"", "lostAt"] {
+        for key in ["fromAgent", "toAgent", "\"open\"", "lostAt"] {
             XCTAssertFalse(raw.contains(key), "\(key) is written only once known")
         }
     }
 
-    // MARK: - Ended
+    // MARK: - Closed
 
-    func testMarkingARecordEndedIsRemembered() throws {
+    func testARecordIsOpenUntilItIsClosed() throws {
         try recordSent()
 
-        XCTAssertTrue(try inbox.markSentEnded(taskId: taskId))
-
-        XCTAssertEqual(try inbox.sentTasks().first?.ended, true)
+        XCTAssertEqual(try inbox.sentTasks().first?.open, true)
+        XCTAssertTrue(try XCTUnwrap(inbox.sentTasks().first).isOpen)
     }
 
-    func testMarkingARecordEndedTwiceWritesOnce() throws {
+    func testClosingARecordIsRemembered() throws {
         try recordSent()
-        _ = try inbox.markSentEnded(taskId: taskId)
 
-        XCTAssertFalse(try inbox.markSentEnded(taskId: taskId), "nothing changed the second time")
+        XCTAssertTrue(try inbox.markSentClosed(taskId: taskId))
+
+        XCTAssertEqual(try inbox.sentTasks().first?.open, false)
+        XCTAssertFalse(try XCTUnwrap(inbox.sentTasks().first).isOpen)
     }
 
-    func testMarkingNoRecordEndedChangesNothing() throws {
-        XCTAssertFalse(try inbox.markSentEnded(taskId: taskId))
+    func testClosingARecordTwiceWritesOnce() throws {
+        try recordSent()
+        _ = try inbox.markSentClosed(taskId: taskId)
+
+        XCTAssertFalse(try inbox.markSentClosed(taskId: taskId), "nothing changed the second time")
+    }
+
+    func testClosingARecordThatSaysNothingOfItsStateChangesNothing() throws {
+        try recordSent(open: nil)
+
+        XCTAssertFalse(try inbox.markSentClosed(taskId: taskId))
+        XCTAssertNil(try inbox.sentTasks().first?.open)
+    }
+
+    func testClosingNoRecordChangesNothing() throws {
+        XCTAssertFalse(try inbox.markSentClosed(taskId: taskId))
         XCTAssertTrue(try inbox.sentTasks().isEmpty)
+    }
+
+    // MARK: - What is said of a folder that is gone
+
+    func testAnOpenTaskInAGoneFolderIsSaidToBeGoneWithNoReportToCome() throws {
+        let sent = SentTask(taskId: taskId, project: "/p/.worktrees/feat-x", open: true)
+
+        XCTAssertTrue(sent.goneNotice.contains("/p/.worktrees/feat-x"), sent.goneNotice)
+        XCTAssertTrue(sent.goneNotice.contains("no report will come"), sent.goneNotice)
+    }
+
+    func testALostTaskIsSaidToBeGoneWhateverItsStateWas() throws {
+        let sent = SentTask(taskId: taskId, project: "/p/.worktrees/feat-x", open: false, lostAt: Date())
+
+        XCTAssertTrue(sent.goneNotice.contains("no report will come"), sent.goneNotice)
+    }
+
+    func testAClosedTaskInAGoneFolderIsSaidToHaveFinishedBeforeTheFolderWasRemoved() throws {
+        for open in [false, nil] as [Bool?] {
+            let sent = SentTask(taskId: taskId, project: "/p/.worktrees/feat-x", open: open)
+
+            XCTAssertTrue(sent.goneNotice.contains("/p/.worktrees/feat-x"), sent.goneNotice)
+            XCTAssertTrue(sent.goneNotice.contains("removed after the task finished"), sent.goneNotice)
+            XCTAssertFalse(sent.goneNotice.contains("no report will come"), "\(String(describing: open)): \(sent.goneNotice)")
+        }
     }
 
     // MARK: - Lost
@@ -125,7 +166,19 @@ final class SentTaskRecordTests: XCTestCase {
 
         XCTAssertEqual(outcome, .told)
         XCTAssertEqual(try inbox.load().messages.count, 2, "the earlier notice and the loss")
-        XCTAssertNil(try inbox.sentTasks().first?.ended)
+        XCTAssertEqual(try inbox.sentTasks().first?.open, true)
+    }
+
+    func testATaskThatFinishedIsNotLostWithItsFolderAndNobodyIsTold() throws {
+        for open in [false, nil] as [Bool?] {
+            try recordSent(open: open)
+
+            let outcome = try inbox.markSentLost(taskId: taskId, body: "failed — it is gone")
+
+            XCTAssertEqual(outcome, .closed, "\(String(describing: open))")
+            XCTAssertNil(try inbox.sentTasks().first?.lostAt)
+            XCTAssertTrue(try inbox.load().messages.isEmpty, "nothing told of a task whose report already came")
+        }
     }
 
     func testLosingATaskNoRecordHoldsChangesNothing() throws {
@@ -146,6 +199,15 @@ final class SentTaskRecordTests: XCTestCase {
         XCTAssertEqual(record.fromAgent, .claude)
         XCTAssertEqual(record.toAgent, .agy, "the copy is for another agent")
         XCTAssertEqual(record.fromSessionId, "S1")
+    }
+
+    func testARerouteCopyIsOpenWhateverTheOriginalWas() throws {
+        try recordSent(open: false)
+        let copy = UUID().uuidString
+
+        XCTAssertTrue(try inbox.replaceSent(taskId: taskId, with: copy))
+
+        XCTAssertEqual(try inbox.sentTasks().first?.open, true)
     }
 
     func testARerouteWithNoNewAgentKeepsTheOldOne() throws {
