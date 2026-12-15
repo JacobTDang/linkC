@@ -725,11 +725,11 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_send_message",
-                "description": "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task. To reach one open session, pass its id as `session`; that is the only way to reach a terminal its user started an agent in. Put the note in `message`, the background the reader cannot see in `context`, and what you need back in `output_format`.",
+                "description": "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task; `to` is then optional, taken from the task's assignee. To reach one open session, pass its id as `session`; that is the only way to reach a terminal its user started an agent in. Put the note in `message`, the background the reader cannot see in `context`, and what you need back in `output_format`.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)). Optional with reply_to (taken from the original message) and with session (taken from that session)."],
+                        "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)). Optional with reply_to (taken from the original message), with session (taken from that session) and with task_id (taken from the task's assignee; when given with task_id it must be that agent, or the call is refused naming both)."],
                         "message": ["type": "string", "description": "The note, stated plainly. Put background in context, not here. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
                         "context": ["type": "string", "description": "Optional. Background the reader cannot see: files, what you tried, constraints and why. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
                         "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
@@ -1100,15 +1100,24 @@ public final class MCPServer: Sendable {
                     return errorResult(id: id, error)
                 }
 
-                guard let toStr = args["to"] as? String, !toStr.isEmpty else {
+                // With a task_id the agent is the task's own, so `to` may be left out; one given must be that agent.
+                let named: AgentKind?
+                if let toStr = args["to"] as? String, !toStr.isEmpty {
+                    guard let parsed = AgentKind(rawValue: toStr.lowercased()) else {
+                        return toolResultResponse(id: id, text: "Error: Unknown agent '\(toStr)'. Supported agents: \(AgentKind.peerList).", isError: true)
+                    }
+                    named = parsed
+                } else if Self.taskIdGiven(args) {
+                    named = nil
+                } else {
                     return toolResultResponse(id: id, text: "Error: Missing required argument 'to'.", isError: true)
-                }
-                guard let toAgent = AgentKind(rawValue: toStr.lowercased()) else {
-                    return toolResultResponse(id: id, text: "Error: Unknown agent '\(toStr)'. Supported agents: \(AgentKind.peerList).", isError: true)
                 }
 
                 do {
-                    let worker = try taskWorker(args, agent: toAgent)
+                    let worker = try taskWorker(args, agent: named)
+                    guard let toAgent = named ?? worker?.task.toAgent else {
+                        throw LinkCError.server("Missing required argument 'to'.")
+                    }
                     let destStore = worker?.store ?? inboxStore
                     // The worker of a task sent to another project is in that project: the message crosses
                     // projects, so it carries its origin and keeps to the cross-project size (spec §6.1, §6.3).
