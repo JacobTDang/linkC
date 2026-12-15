@@ -34,8 +34,22 @@ final class UnreportedTurnEndTests: XCTestCase {
         )
     }
 
-    func testNoCommitsIsSaidPlainly() {
-        XCTAssertEqual(UnreportedTurnEnd.commitSummary(.success([])), "No commits since it started.")
+    private let folder = "/work/app"
+
+    private func log(_ count: Int, total: Int? = nil, branch: String? = "feat/x") -> Result<CommitLog, any Error> {
+        let commits = (0..<count).map { GitCommit(sha: String(repeating: "\($0 + 1)", count: 40), subject: "c\($0 + 1)") }
+        return .success(CommitLog(branch: branch, commits: commits, total: total ?? count))
+    }
+
+    /// "No commits" says where linkC looked: a worker committing on a branch in another folder is not seen here.
+    func testNoCommitsNamesTheBranchAndFolderLookedIn() {
+        XCTAssertEqual(UnreportedTurnEnd.commitSummary(log(0), folder: folder),
+                       "No commits on feat/x in /work/app since it started.")
+    }
+
+    func testADetachedHeadIsNamedAsSuch() {
+        XCTAssertEqual(UnreportedTurnEnd.commitSummary(log(0, branch: nil), folder: folder),
+                       "No commits on a detached HEAD in /work/app since it started.")
     }
 
     func testCommitsAreListedWithSevenCharacterShasAndTheirSubjects() {
@@ -44,39 +58,54 @@ final class UnreportedTurnEndTests: XCTestCase {
             GitCommit(sha: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", subject: "test(relay): nudge"),
         ]
         XCTAssertEqual(
-            UnreportedTurnEnd.commitSummary(.success(commits)),
-            "Commits since it started: 1111111 feat(relay): nudge; 2222222 test(relay): nudge."
+            UnreportedTurnEnd.commitSummary(.success(CommitLog(branch: "main", commits: commits, total: 2)), folder: folder),
+            "Commits on main in /work/app since it started: 1111111 feat(relay): nudge; 2222222 test(relay): nudge."
         )
     }
 
-    func testMoreThanFiveCommitsListFiveAndCountTheRest() {
-        let commits = (1...8).map { GitCommit(sha: String(repeating: "\($0)", count: 40), subject: "c\($0)") }
+    /// git hands back at most five commits and the count of all of them; the rest are counted.
+    func testCommitsBeyondTheOnesListedAreCounted() {
         XCTAssertEqual(
-            UnreportedTurnEnd.commitSummary(.success(commits)),
-            "Commits since it started: 1111111 c1; 2222222 c2; 3333333 c3; 4444444 c4; 5555555 c5; +3 more."
+            UnreportedTurnEnd.commitSummary(log(5, total: 8), folder: folder),
+            "Commits on feat/x in /work/app since it started: 1111111 c1; 2222222 c2; 3333333 c3; 4444444 c4; 5555555 c5; +3 more."
         )
     }
 
-    func testExactlyFiveCommitsHaveNoMoreCount() {
-        let commits = (1...5).map { GitCommit(sha: String(repeating: "\($0)", count: 40), subject: "c\($0)") }
-        XCTAssertFalse(UnreportedTurnEnd.commitSummary(.success(commits)).contains("more"))
+    func testAllCommitsListedHaveNoMoreCount() {
+        XCTAssertFalse(UnreportedTurnEnd.commitSummary(log(5), folder: folder).contains("more"))
     }
 
     func testAGitErrorIsNamedNotHidden() {
-        let summary = UnreportedTurnEnd.commitSummary(.failure(LinkCError.process("fatal: not a git repository")))
-        XCTAssertEqual(summary, "Commits since it started could not be read: fatal: not a git repository.")
+        let summary = UnreportedTurnEnd.commitSummary(.failure(LinkCError.process("fatal: not a git repository")), folder: folder)
+        XCTAssertEqual(summary, "Commits in /work/app since it started could not be read: fatal: not a git repository.")
     }
+
+    private let tail = "No commits on main in /work/app since it started. "
+        + "linkc_get_task(\"ABCDEF12-0000-4000-8000-000000000001\") shows where it stands now, "
+        + "or linkc_cancel_task(\"ABCDEF12-0000-4000-8000-000000000001\")."
 
     func testTheDelegatorLineNamesTheNudgeTheStateAndTheCommits() {
         let line = UnreportedTurnEnd.delegatorLine(
-            worker: .codex, task: task(.started, nudged: true), commits: "No commits since it started.")
-        XCTAssertEqual(
-            line,
-            "Codex turn ended without a report again after linkC nudged it; the task was started at that point. "
-                + "No commits since it started. "
-                + "linkc_get_task(\"ABCDEF12-0000-4000-8000-000000000001\") shows where it stands now, "
-                + "or linkc_cancel_task(\"ABCDEF12-0000-4000-8000-000000000001\")."
-        )
+            worker: .codex, task: task(.started, nudged: true),
+            commits: "No commits on main in /work/app since it started.", reason: .silentAfterNudge)
+        XCTAssertEqual(line, "Codex turn ended without a report again after linkC nudged it; "
+            + "the task was started at that point. " + tail)
+    }
+
+    func testTheDelegatorLineSaysWhyNoNudgeWasTyped() {
+        let line = UnreportedTurnEnd.delegatorLine(
+            worker: .codex, task: task(.delivered),
+            commits: "No commits on main in /work/app since it started.", reason: .nudgeHeld("the user is at its terminal"))
+        XCTAssertEqual(line, "Codex turn ended without a report; linkC did not nudge it because the user is at its terminal; "
+            + "the task was delivered at that point. " + tail)
+    }
+
+    func testTheDelegatorLineSaysANudgeWasTypedButNotRecorded() {
+        let line = UnreportedTurnEnd.delegatorLine(
+            worker: .codex, task: task(.started),
+            commits: "No commits on main in /work/app since it started.", reason: .nudgeNotRecorded("disk full"))
+        XCTAssertEqual(line, "Codex turn ended without a report; linkC nudged it but could not record the nudge (disk full), "
+            + "so you are told now; the task was started at that point. " + tail)
     }
 
     /// A row written before nudges has no such key. `loadUnlocked` throws on a decode error, so the row must

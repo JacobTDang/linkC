@@ -1502,7 +1502,8 @@ extension AppCoordinator {
                 do {
                     try echo(
                         UnreportedTurnEnd.delegatorLine(
-                            worker: session.agentKind, task: task, commits: commitSummary(for: task, in: session)),
+                            worker: session.agentKind, task: task, commits: commitSummary(for: task, in: session),
+                            reason: .silentAfterNudge),
                         for: task,
                         inboxStore: inboxStore
                     )
@@ -1550,16 +1551,18 @@ extension AppCoordinator {
 
     /// The commits made in the worker's folder since its task started (since delivery for one never started).
     private func commitSummary(for task: TaskRecord, in session: Session) -> String {
-        let result: Result<[GitCommit], any Error>
+        let result: Result<CommitLog, any Error>
         if let since = task.startedAt ?? task.deliveredAt {
-            result = Result { try git.commits(since: since, in: URL(fileURLWithPath: session.cwd)) }
+            result = Result {
+                try git.recentCommits(since: since, limit: UnreportedTurnEnd.commitsListed, in: URL(fileURLWithPath: session.cwd))
+            }
         } else {
             result = .failure(LinkCError.process("the task has no start or delivery time"))
         }
         if case .failure(let error) = result {
             NSLog("[linkC relay] relayTurnEnd: task %@ commits — %@", task.shortId, String(describing: error))
         }
-        return UnreportedTurnEnd.commitSummary(result)
+        return UnreportedTurnEnd.commitSummary(result, folder: session.cwd)
     }
 
     // MARK: - Handoff goal

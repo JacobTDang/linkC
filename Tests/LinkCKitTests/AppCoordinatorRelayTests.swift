@@ -2905,7 +2905,10 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let inbox = InboxStore(workspaceRoot: ws)
         let sink = RecordingSink()
         let git = ScriptedGit(heads: ["unused"])
-        git.commitLog = (1...7).map { GitCommit(sha: String(repeating: "\($0)", count: 40), subject: "commit \($0)") }
+        git.commitLog = CommitLog(
+            branch: "feat/x",
+            commits: (1...5).map { GitCommit(sha: String(repeating: "\($0)", count: 40), subject: "commit \($0)") },
+            total: 7)
         let coordinator = makeCoordinator(sink: sink, git: git)
         defer { coordinator.shutdown() }
         let worker = try coordinator.newSession(cwd: ws, agent: .codex)
@@ -2929,9 +2932,10 @@ final class AppCoordinatorRelayTests: XCTestCase {
             "[linkC task \(task.shortId)] Codex turn ended without a report again after linkC nudged it; "
                 + "the task was started at that point."), line.prompt)
         XCTAssertTrue(line.prompt.contains(
-            "Commits since it started: 1111111 commit 1; 2222222 commit 2; 3333333 commit 3; 4444444 commit 4; "
-                + "5555555 commit 5; +2 more."), line.prompt)
+            "Commits on feat/x in \(worker.cwd) since it started: 1111111 commit 1; 2222222 commit 2; 3333333 commit 3; "
+                + "4444444 commit 4; 5555555 commit 5; +2 more."), line.prompt)
         XCTAssertEqual(git.commitQueries.map(\.since), [startedAt])
+        XCTAssertEqual(git.commitQueries.map(\.limit), [5], "git is asked for no more than the line lists")
         XCTAssertEqual(git.commitQueries.map { ProjectPath.canonical($0.workspace.path) }, [ProjectPath.canonical(worker.cwd)])
         XCTAssertTrue(try XCTUnwrap(inbox.task(id: task.id)).unreportedTurnEndNotified)
         XCTAssertEqual(sink.deliveries.filter { $0.title == "linkC: Codex turn ended" }.count, 1,
@@ -2956,7 +2960,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws)
 
         let line = try XCTUnwrap(inbox.load().messages.first { $0.taskId == task.id }).prompt
-        XCTAssertTrue(line.contains("Commits since it started could not be read: fatal: not a git repository"), line)
+        XCTAssertTrue(line.contains("Commits in \(worker.cwd) since it started could not be read: fatal: not a git repository"), line)
         XCTAssertFalse(line.contains("No commits"), line)
     }
 

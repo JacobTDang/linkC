@@ -148,7 +148,7 @@ public final class AppCoordinator {
     /// Runs task gates and verifications off the main actor; injected so tests can script verdicts.
     let verifier: any TaskVerifier
     /// Reads the commits a worker made, for the line its delegator gets after a second silent turn. It runs on
-    /// the main actor, so its timeout is short.
+    /// the main actor, so each git call is given 1s, like the status read in `gitStatusSummary`.
     let git: any GitInspecting
     /// Workspaces with a verification run in flight, mapped to the task id running there — at
     /// most one run per workspace. The task id lets expiry skip exactly the task being verified.
@@ -448,7 +448,7 @@ public final class AppCoordinator {
             }.value
         },
         openCodeConversations: OpenCodeConversationReader = .unavailable,
-        git: any GitInspecting = GitClient(timeout: 2),
+        git: any GitInspecting = GitClient(timeout: 1),
         isWatching: @escaping @MainActor @Sendable (String) -> Bool
     ) {
         self.terminals = terminals
