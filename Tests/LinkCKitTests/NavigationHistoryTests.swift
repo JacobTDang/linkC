@@ -2,6 +2,20 @@ import XCTest
 @testable import LinkCKit
 
 final class NavigationHistoryTests: XCTestCase {
+    func testHistorySkipsABoardThatIsNoLongerShown() {
+        let project = "/p"
+        var history = NavigationHistory<NavigationDestination>()
+        history.visit(.session("one"))
+        history.visit(.board(project: project))
+        history.visit(.session("two"))
+
+        let previous = history.back { destination in
+            destination.isBoardAvailable { $0 != project }
+        }
+
+        XCTAssertEqual(previous, .session("one"))
+    }
+
     func testBackAndForwardMoveWithoutRecordingAnotherVisit() {
         var history = NavigationHistory<String>()
         history.visit("one")

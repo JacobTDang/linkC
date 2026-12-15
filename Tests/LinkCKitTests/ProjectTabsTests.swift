@@ -12,6 +12,31 @@ final class ProjectTabsTests: XCTestCase {
         ShellRow(id: id, cwd: cwd, title: "shell-\(id)", state: .running)
     }
 
+    func testTheBoardAppearsOnlyWhenItWasAdded() {
+        let session = session("a", "/p")
+        let withoutBoard = ProjectTabs.tabs(
+            project: "/p", sessions: [session], shells: [], titles: [:], boardAdded: false)
+        let withBoard = ProjectTabs.tabs(
+            project: "/p", sessions: [session], shells: [], titles: [:], boardAdded: true)
+
+        XCTAssertEqual(withoutBoard.map(\.id), ["a"])
+        XCTAssertEqual(withBoard.map(\.id), [ProjectTabs.boardID("/p"), "a"])
+    }
+
+    func testDigitsAndCyclingUseStripOrderWithoutABoard() {
+        let tabs = ProjectTabs.tabs(
+            project: "/p", sessions: [session("a", "/p"), session("b", "/p")], shells: [], titles: [:],
+            boardAdded: false)
+
+        XCTAssertEqual(ProjectTabs.tab(forDigit: 1, in: tabs)?.id, "a")
+        XCTAssertEqual(ProjectTabs.tab(forDigit: 2, in: tabs)?.id, "b")
+        XCTAssertNil(ProjectTabs.tab(forDigit: 1, in: []))
+        XCTAssertEqual(ProjectTabs.cycle(from: "b", in: tabs, backwards: false)?.id, "a")
+        XCTAssertEqual(ProjectTabs.cycle(from: "a", in: tabs, backwards: true)?.id, "b")
+        XCTAssertEqual(ProjectTabs.cycle(from: "gone", in: tabs, backwards: false)?.id, "b",
+                       "an unknown current counts as the first tab")
+    }
+
     func testTheBoardComesFirstThenAgentsThenTerminals() {
         let tabs = ProjectTabs.tabs(
             project: "/p/june",

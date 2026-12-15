@@ -35,6 +35,27 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertTrue(AppPreferences(defaults: defaults).leftColumnCollapsed)
     }
 
+    func testBoardsStartNotAddedAndAreRememberedPerCanonicalProject() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-board-pref-\(UUID().uuidString)")
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let alias = root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: project)
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertFalse(prefs.isBoardAdded(to: project.path))
+        XCTAssertFalse(prefs.isBoardAdded(to: root.appendingPathComponent("other").path))
+
+        prefs.setBoardAdded(true, to: alias.path)
+        XCTAssertTrue(prefs.isBoardAdded(to: project.path + "/"))
+        XCTAssertTrue(AppPreferences(defaults: defaults).isBoardAdded(to: alias.path), "it survives a relaunch")
+
+        prefs.setBoardAdded(false, to: project.path)
+        XCTAssertFalse(prefs.isBoardAdded(to: alias.path))
+        XCTAssertFalse(AppPreferences(defaults: defaults).isBoardAdded(to: project.path))
+    }
+
     func testEveryPresetHasALabelAndConsistentKeycodes() {
         for preset in AppPreferences.HotKeyPreset.allCases {
             XCTAssertFalse(preset.label.isEmpty)
