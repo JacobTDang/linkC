@@ -33,6 +33,15 @@ final class ModLoaderTests: XCTestCase {
         XCTAssertEqual(try found.first?.manifest.get().version, "1")
     }
 
+    func testFinderHiddenModIsDiscoveredButDotFoldersAreSkipped() throws {
+        var folder = try mod("alpha")
+        _ = try mod(".hidden")
+        var values = URLResourceValues()
+        values.isHidden = true
+        try folder.setResourceValues(values)
+        XCTAssertEqual(ModLoader.scan(root, scope: .user).map(\.id.name), ["alpha"])
+    }
+
     func testRepoModsLiveInTheProjectsLinkCFolder() throws {
         let project = root.appendingPathComponent("repo")
         try FileManager.default.createDirectory(at: project.appendingPathComponent(".linkc/mods/alpha"), withIntermediateDirectories: true)

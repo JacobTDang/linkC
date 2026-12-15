@@ -37,9 +37,10 @@ public enum ModLoader {
     /// and they are not linkC mods.
     static func scan(_ directory: URL, scope: ModScope) -> [ModCandidate] {
         guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return [] }
+            at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: []) else { return [] }
         var candidates: [ModCandidate] = []
         for folder in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard !ModCode.isExcluded(folder.lastPathComponent) else { continue }
             guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else { continue }
             if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".claude-plugin").path) { continue }
             candidates.append(candidate(of: folder, scope: scope))
