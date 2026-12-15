@@ -403,6 +403,29 @@ final class DelegateWorktreeTests: XCTestCase {
         XCTAssertTrue(try InboxStore(workspaceRoot: placed.path).openTasks().isEmpty)
     }
 
+    /// An identical open task in the worktree is returned by `createTask` as it is: a retry that cannot record it
+    /// did not make it, so it must not cancel what is already under way there.
+    func testARetryThatCannotRecordTheTaskLeavesTheTaskAlreadyUnderWayAlone() throws {
+        let placed = newWorktree()
+        let worktreeInbox = InboxStore(workspaceRoot: placed.path)
+        let underWay = try worktreeInbox.createTask(
+            from: .claude, to: .codex, prompt: "Implement it", files: [],
+            fromProject: ProjectPath.canonical(root.path), worktreePath: placed.path)
+        try worktreeInbox.markTaskDelivered(taskId: underWay.id, sessionId: "W1")
+        try FileManager.default.createDirectory(
+            at: root.appendingPathComponent(".linkc/.inbox.lock"), withIntermediateDirectories: true)
+
+        let result = try delegate(server(FakeWorktrees(.success(placed))), ["worktree": "feat/x"])
+
+        XCTAssertTrue(result.isError, result.text)
+        XCTAssertTrue(result.text.contains(underWay.shortId) || result.text.contains(underWay.id), result.text)
+        XCTAssertFalse(result.text.contains("so it was cancelled"), "it must not claim to have cancelled it: \(result.text)")
+        let tasks = try worktreeInbox.load().tasks
+        XCTAssertEqual(tasks.map(\.id), [underWay.id], "no second task was made")
+        XCTAssertEqual(tasks.first?.state, .delivered, "the task under way was not cancelled")
+        XCTAssertNil(tasks.first?.cancelReason)
+    }
+
     // MARK: - Real git
 
     private func makeRepo() throws -> (url: URL, head: String) {

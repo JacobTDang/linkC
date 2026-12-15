@@ -568,7 +568,8 @@ public final class InboxStore: Sendable {
     /// it already passed (a rerouted copy), it starts `queued` and keeps that gate. Refuses when
     /// another assignee holds an open lease on any of the files unless `force`. Idempotent for
     /// an identical assignee, prompt, context, output format, base and session pin; the same work
-    /// pinned to another session is a new task.
+    /// pinned to another session is a new task. When an identical open task is returned instead of a new one,
+    /// `onReuse` is called with it, so a caller can tell a task it made from one that was already there.
     public func createTask(
         from: AgentKind,
         to: AgentKind,
@@ -588,6 +589,7 @@ public final class InboxStore: Sendable {
         context: String? = nil,
         outputFormat: String? = nil,
         worktreePath: String? = nil,
+        onReuse: ((TaskRecord) -> Void)? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> TaskRecord {
         guard hop <= Self.maxHop else { throw InboxError.hopLimit(hop) }
@@ -612,6 +614,7 @@ public final class InboxStore: Sendable {
                     && $0.fromProject == fromProject
                     && $0.context == context && $0.outputFormat == outputFormat
             }) {
+                onReuse?(existing)
                 return existing
             }
 

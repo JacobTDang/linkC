@@ -2703,6 +2703,7 @@ public final class MCPServer: Sendable {
         }
 
         let fromProject = sentTo.map { _ in ProjectPath.canonical(workspaceRoot) }
+        var reused = false
         let task = try taskStore.createTask(
             from: caller.agent, to: toAgent,
             fromSessionId: callerSessionId(),
@@ -2712,7 +2713,8 @@ public final class MCPServer: Sendable {
             force: force, verification: verification,
             fromProject: fromProject, isQuestion: isQuestion,
             context: briefFields["context"], outputFormat: briefFields["output_format"],
-            worktreePath: placed?.path
+            worktreePath: placed?.path,
+            onReuse: { _ in reused = true }
         )
 
         if let sentTo {
@@ -2722,10 +2724,18 @@ public final class MCPServer: Sendable {
                     fromSessionId: callerSessionId(), fromAgent: caller.agent, toAgent: toAgent, open: true
                 ))
             } catch {
+                if reused {
+                    // An identical task was already there, so an earlier call made it: it may be under way, and
+                    // this call made nothing to take back. Left as it is; the same call again records it.
+                    return toolResultResponse(
+                        id: id,
+                        text: "Error: task \(task.shortId) is already queued or running in \(sentTo.name) (an identical task was sent earlier), and this project could not record it: \(error.localizedDescription). It was left as it is. Send the same request again to record it.",
+                        isError: true)
+                }
                 if placed != nil {
                     // A worktree is served only through this record, so a task left in it would never be started
                     // or reported. The record needs the task's id, which `createTask` makes, so it cannot come
-                    // first: the task is cancelled instead of stranded.
+                    // first: the task this call made is cancelled instead of stranded.
                     let reason = "its delegator could not record it: \(error.localizedDescription)"
                     do {
                         try taskStore.cancelTask(taskId: task.id, reason: reason)
