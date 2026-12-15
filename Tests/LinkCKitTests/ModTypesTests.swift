@@ -73,7 +73,7 @@ final class ModTypesTests: XCTestCase {
     private func installedCalls() async throws -> Set<String> {
         let permissions = ModPermission.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", ")
         try harness.writeMod("walker", manifest: """
-        { "name": "walker", "version": "1.0.0", "permissions": [\(permissions)] }
+        { "name": "walker", "version": "1.0.0", "permissions": [\(permissions)], "net": ["example.com"], "exec": ["/bin/echo"] }
         """, index: """
         export function register($: any): void {
           const names: string[] = []
