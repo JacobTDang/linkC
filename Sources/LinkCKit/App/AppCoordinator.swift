@@ -894,15 +894,17 @@ public final class AppCoordinator {
     /// The folders that exist and that the projects in `projects` sent tasks to, after following each task.
     /// A task delegated into a git worktree sits in that folder's inbox, and a new worktree has no session, MCP
     /// server or sidebar entry to make the sweep serve it: the sent-task record in the project that delegated
-    /// it is what names it. Only a record whose task is open is followed, so the folders watched shrink as tasks
+    /// it is what names it. A record whose task is open is followed, so the folders watched shrink as tasks
     /// finish: a record closes when its report or end goes home (`forwardNoticesHome`), or here when the sweep
-    /// sees its task over with nothing left in the folder to forward.
+    /// sees its task over with nothing left in the folder to forward. A closed record's folder is still served
+    /// while a message is queued in it, and drops out once that drains.
     ///
     /// A folder that is gone (its worktree removed) is not served and is never written to, which would bring it
     /// back. What was in it is lost with it: an open task is marked lost and its delegator told once
     /// (`tellDelegatorOfLostTask`); one that had finished lost nothing and is left alone.
     private func foldersTasksWereSentTo(from projects: Set<String>) -> Set<String> {
         var folders: Set<String> = []
+        var closedFolders: Set<String> = []
         for project in projects.sorted() {
             let home = InboxStore(workspaceRoot: project)
             let sent: [SentTask]
@@ -915,7 +917,11 @@ public final class AppCoordinator {
                 }
                 continue
             }
-            for record in sent where record.lostAt == nil && record.isOpen {
+            for record in sent where record.lostAt == nil {
+                guard record.isOpen else {
+                    if !record.folderIsGone { closedFolders.insert(ProjectPath.canonical(record.project)) }
+                    continue
+                }
                 if record.folderIsGone {
                     tellDelegatorOfLostTask(record, from: project, in: home)
                     continue
@@ -925,7 +931,24 @@ public final class AppCoordinator {
                 noteIfClosed(record, from: project, in: home)
             }
         }
+        // A closed record no longer asks for its folder to be served, but what is queued there still needs the
+        // relay: a message for a worker that ended is failed by it, a notice is sent home by it.
+        for folder in closedFolders.subtracting(folders).sorted() where folderHasQueuedMessages(folder) {
+            folders.insert(folder)
+        }
         return folders
+    }
+
+    /// Whether `folder`'s inbox holds a message still queued. A contended lock counts as yes: serving the folder
+    /// costs one tick, and not serving it could strand the message.
+    private func folderHasQueuedMessages(_ folder: String) -> Bool {
+        do {
+            return !(try InboxStore(workspaceRoot: folder).fetchPending(timeout: Self.relayLockTimeout).isEmpty)
+        } catch {
+            if isRelayLockTimeout(error) { return true }
+            logOnce.say("sweepTick: the messages queued in \(folder) could not be read, so it is not served — \(error)")
+            return false
+        }
     }
 
     /// Whether the task a record names is over and has left nothing in its folder to go home: it is closed, or

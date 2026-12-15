@@ -162,6 +162,54 @@ final class SentTaskFoldersTests: XCTestCase {
         }
     }
 
+    /// A closed record stops the folder being served for the task, not for what is queued in it: a message for a
+    /// worker whose session ended is failed by the relay, and only a served folder gets that.
+    func testAClosedRecordsFolderIsStillServedWhileAMessageIsQueuedInIt() async throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let (_, worktreeInbox) = try projectWithAStaleTaskInANewWorktree(coordinator, open: false)
+        let stranded = try worktreeInbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: "W-ended", body: "one more thing")
+
+        await coordinator.runSweepTickForTests()
+
+        XCTAssertEqual(try worktreeInbox.message(matching: stranded.id)?.status, .failed,
+                       "the relay served the folder and failed a message for a worker that is gone")
+    }
+
+    /// A notice queued after its task's record closed (a late one) still goes home.
+    func testAClosedRecordsFolderStillSendsAQueuedNoticeHome() async throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let (taskId, worktreeInbox) = try projectWithAStaleTaskInANewWorktree(coordinator, open: false)
+        try worktreeInbox.cancelTask(taskId: taskId, reason: "done with it")
+        _ = try worktreeInbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: taskId, body: "late word")
+
+        await coordinator.runSweepTickForTests()
+
+        let home = InboxStore(workspaceRoot: project.path)
+        XCTAssertEqual(try home.load().messages.filter { $0.taskId == taskId }.count, 1, "the notice reached the delegator")
+        XCTAssertTrue(try worktreeInbox.fetchPending().isEmpty)
+    }
+
+    /// Once what was queued has drained, the folder drops out of the watched set again.
+    func testAClosedRecordsFolderIsNotServedOnceNothingIsQueuedInIt() async throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let (_, worktreeInbox) = try projectWithAStaleTaskInANewWorktree(coordinator, open: false)
+        _ = try worktreeInbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: "W-ended", body: "one more thing")
+        await coordinator.runSweepTickForTests()
+        XCTAssertTrue(try worktreeInbox.fetchPending().isEmpty, "drained")
+        var seeded = try worktreeInbox.load()
+        let later = TaskRecord(fromAgent: .claude, toAgent: .codex, prompt: "A later task", state: .queued,
+                               createdAt: Date().addingTimeInterval(-61 * 60))
+        seeded.tasks.append(later)
+        try worktreeInbox.saveRaw(seeded)
+
+        await coordinator.runSweepTickForTests()
+
+        XCTAssertEqual(try worktreeInbox.task(id: later.id)?.state, .queued, "no longer served, so its stale task was not expired")
+    }
+
     /// A task that ends in a folder the sweep is watching closes its record in that sweep, so the folder is
     /// dropped from the next.
     func testTheSweepClosesTheRecordOfATaskItSeesEndInItsFolder() async throws {
