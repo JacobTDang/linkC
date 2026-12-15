@@ -80,6 +80,7 @@ final class ExclusiveCommandTests: XCTestCase {
         while runs.contains(where: { $0.process.isRunning }), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
         for run in runs where run.process.isRunning { kill(run.pid, SIGKILL) }
         for terminal in terminals where terminal.exitCode == nil && terminal.pid > 0 { kill(terminal.pid, SIGKILL) }
+        for pty in ptys { pty.end() }
         for file in pidFiles {
             if let text = try? String(contentsOf: file, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 kill(pid, SIGKILL)
@@ -449,24 +450,124 @@ final class ExclusiveCommandTests: XCTestCase {
 
     // MARK: Signals and the terminal
 
-    /// A terminal's Ctrl-C and hangup go to the whole foreground group, and the command shares linkc's
-    /// group, so the terminal has already given it the signal: passing it on again would deliver it twice.
-    func testASignalTheTerminalAlreadyGaveTheCommandIsNotPassedOnAgain() {
-        for signal in [SIGINT, SIGHUP] {
-            XCTAssertFalse(ExclusiveCommand.passesOn(signal, terminalGroup: 500, ownGroup: 500), "signal \(signal) in the foreground group")
+    private func note(_ number: Int32, from sender: pid_t = 4242) -> SignalCourse.Note { SignalCourse.Note(number: number, sender: sender) }
+
+    private func context(foreground: Bool = false, leader: pid_t = 100, leadsSession: Bool = false, commandSignalled: Bool = false)
+        -> SignalCourse.Context {
+        SignalCourse.Context(foreground: foreground, sessionLeader: leader, leadsSession: leadsSession, commandWasSignalled: commandSignalled)
+    }
+
+    /// A terminal's Ctrl-C and Ctrl-backslash go to its whole foreground group, which holds the command as well
+    /// as linkc: when the command was sent the signal at that moment, passing it on would give it two. A `kill`
+    /// of linkc alone looks the same to linkc, and is told apart by the command not having been signalled.
+    func testACtrlCTheCommandHadAlreadyIsNotPassedOnAgain() {
+        for number in [SIGINT, SIGQUIT] {
+            XCTAssertFalse(SignalCourse.passesOn(note(number), context(foreground: true, commandSignalled: true)), "signal \(number)")
+            XCTAssertTrue(SignalCourse.passesOn(note(number), context(foreground: true, commandSignalled: false)),
+                          "signal \(number) sent to linkc alone, in the foreground")
+            XCTAssertTrue(SignalCourse.passesOn(note(number), context(foreground: false, commandSignalled: true)),
+                          "signal \(number) with the group in the background: the terminal sent nothing, and the command's signal is another")
+            XCTAssertTrue(SignalCourse.passesOn(note(number), context()), "signal \(number) with no terminal")
         }
     }
 
-    func testASignalIsPassedOnWhenTheTerminalDidNotGiveItToTheCommand() {
-        for signal in [SIGINT, SIGHUP] {
-            XCTAssertTrue(ExclusiveCommand.passesOn(signal, terminalGroup: 600, ownGroup: 500), "signal \(signal) in the background")
-            XCTAssertTrue(ExclusiveCommand.passesOn(signal, terminalGroup: nil, ownGroup: 500), "signal \(signal) with no terminal")
-        }
+    /// A hangup reaches linkc from the session's leader when the leader ends, and the foreground group, the
+    /// command included, has it at the same time. When linkc leads the session it is the kernel's only target.
+    func testAHangupFromTheSessionLeaderIsNotPassedOnButAnyOtherIs() {
+        XCTAssertFalse(SignalCourse.passesOn(note(SIGHUP, from: 100), context(leader: 100)), "from the leader that ended")
+        XCTAssertTrue(SignalCourse.passesOn(note(SIGHUP, from: 4242), context(leader: 100)), "from anyone else: a kill of linkc alone")
+        XCTAssertTrue(SignalCourse.passesOn(note(SIGHUP, from: 4242), context(leader: 100, commandSignalled: true)),
+                      "a command's own signals (its children ending) do not stand for a hangup")
+        XCTAssertTrue(SignalCourse.passesOn(note(SIGHUP, from: 4242), context(leader: 555, leadsSession: true)), "linkc leads: the terminal's hangup")
+        XCTAssertTrue(SignalCourse.passesOn(note(SIGHUP, from: 100), context(leader: 555, leadsSession: true)), "linkc leads, whoever sent it")
     }
 
     func testTerminateIsAlwaysPassedOn() {
-        XCTAssertTrue(ExclusiveCommand.passesOn(SIGTERM, terminalGroup: 500, ownGroup: 500), "a terminal never sends it")
-        XCTAssertTrue(ExclusiveCommand.passesOn(SIGTERM, terminalGroup: nil, ownGroup: 500))
+        for signalled in [true, false] {
+            XCTAssertTrue(SignalCourse.passesOn(note(SIGTERM), context(foreground: true, commandSignalled: signalled)), "a terminal never sends it")
+            XCTAssertTrue(SignalCourse.passesOn(note(SIGTERM, from: 100), context(leader: 100, commandSignalled: signalled)))
+        }
+    }
+
+    /// Before the command exists there is nothing to pass a signal to: the first one stops the run, whoever
+    /// sent it, and the start learns of it.
+    func testASignalBeforeTheStartStopsTheRun() {
+        for number in [SIGINT, SIGQUIT, SIGHUP, SIGTERM] {
+            var course = SignalCourse()
+            XCTAssertEqual(course.received(note(number)), .stopTheRun, "signal \(number)")
+            XCTAssertEqual(course.stopRequest, number)
+            XCTAssertEqual(course.beginStart(), number, "the command does not start")
+            XCTAssertEqual(course.received(note(SIGTERM)), .nothing, "the run is already stopping")
+            XCTAssertEqual(course.stopRequest, number, "the first signal is the one the status reports")
+        }
+    }
+
+    func testWithNoSignalBeforeTheStartTheCommandStartsAndKeepsWhatComesWhileItStarts() {
+        var course = SignalCourse()
+        XCTAssertNil(course.beginStart())
+        XCTAssertEqual(course.received(note(SIGTERM)), .nothing, "kept")
+        XCTAssertEqual(course.received(note(SIGINT)), .nothing, "kept")
+        XCTAssertNil(course.stopRequest, "a signal while it starts does not stop the start")
+        XCTAssertEqual(course.started(pid: 777), [note(SIGTERM), note(SIGINT)], "in order")
+        XCTAssertEqual(course.started(pid: 777), [], "once")
+    }
+
+    func testOnceTheCommandRunsASignalIsJudgedForItAndAfterItEndsForNobody() {
+        var course = SignalCourse()
+        XCTAssertNil(course.beginStart())
+        _ = course.started(pid: 777)
+        XCTAssertEqual(course.received(note(SIGINT)), .consider(note(SIGINT), 777))
+        XCTAssertTrue(course.isRunning(777))
+        course.ended()
+        XCTAssertFalse(course.isRunning(777), "its pid may be anyone's")
+        XCTAssertEqual(course.received(note(SIGINT)), .nothing)
+    }
+
+    func testTheCommandsOwnSignalsAreMatchedByWhenTheyCame() {
+        var signals = CommandSignals()
+        let ms: UInt64 = 1_000_000
+        XCTAssertFalse(signals.commandWasSignalled(near: 100 * ms), "nothing seen yet")
+        signals.commandWasSignalled(at: 100 * ms)
+        XCTAssertTrue(signals.commandWasSignalled(near: 100 * ms))
+        XCTAssertTrue(signals.commandWasSignalled(near: 90 * ms), "either side: which of the two is seen first varies")
+        XCTAssertTrue(signals.commandWasSignalled(near: 110 * ms))
+        XCTAssertFalse(signals.commandWasSignalled(near: 140 * ms), "a signal long after is another one")
+        XCTAssertFalse(signals.commandWasSignalled(near: 60 * ms), "and long before")
+    }
+
+    /// What linkc sends the command is signalled to it as well: it is not a sign the terminal sent the next one.
+    func testWhatLinkcItselfSendsTheCommandIsNotTakenForTheTerminals() {
+        var signals = CommandSignals()
+        let ms: UInt64 = 1_000_000
+        signals.linkcSent(at: 100 * ms)
+        signals.commandWasSignalled(at: 101 * ms)
+        XCTAssertFalse(signals.commandWasSignalled(near: 105 * ms), "the command's own event from linkc's send")
+        signals.commandWasSignalled(at: 200 * ms)
+        XCTAssertTrue(signals.commandWasSignalled(near: 200 * ms), "one after is not linkc's")
+    }
+
+    /// The real handler: a signal sent to the process before the start is seen by the forwarder, ends the
+    /// wait for the lock, and the start finds it.
+    func testASignalBeforeTheStartIsSeenByTheHandlerAndEndsTheWait() async throws {
+        let forwarder = SignalForwarder(for: [SIGUSR2])
+        defer { forwarder.stop() }
+        let stopped = Flag()
+        forwarder.onStopRequest { stopped.set() }
+
+        kill(getpid(), SIGUSR2)
+
+        let seen = await eventually { forwarder.stopRequest == SIGUSR2 }
+        XCTAssertTrue(seen, "the handler reported the signal")
+        let told = await eventually { stopped.isSet }
+        XCTAssertTrue(told, "the wait was told to end")
+        XCTAssertEqual(forwarder.beginSpawn(), SIGUSR2, "the command does not start")
+    }
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set() { lock.withLock { value = true } }
+        var isSet: Bool { lock.withLock { value } }
     }
 
     /// A child of linkc on a pseudo-terminal, as a user's shell runs it: a session of its own with the
@@ -527,6 +628,214 @@ final class ExclusiveCommandTests: XCTestCase {
         kill(terminal.pid, SIGTERM)
         let ended = await eventually { terminal.exitCode != nil }
         XCTAssertTrue(ended, "SIGTERM still goes on to the command, which ends it: \(terminal.output)")
+    }
+
+    // MARK: Signals on a terminal of its own
+
+    /// A process on a pseudo-terminal of its own, as a terminal app runs a shell or a command: it leads a new
+    /// session whose controlling terminal is the pty, and closing the terminal is closing the master.
+    private final class Pty: @unchecked Sendable {
+        let pid: pid_t
+        private let master: Int32
+        private let lock = NSLock()
+        private var text = Data()
+        private var status: Int32?
+        private let reader: DispatchSourceRead
+        private let open = DispatchGroup()
+
+        init(executable: String, arguments: [String], in folder: URL) throws {
+            var size = winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)
+            let environment = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
+            // The test runner may have started with SIGHUP ignored, as a background job does, which every process
+            // below it would keep: a terminal's process has the default dispositions and no signals blocked.
+            let program = "use POSIX; $SIG{$_} = 'DEFAULT' for qw(HUP INT QUIT TERM); "
+                + "POSIX::sigprocmask(SIG_SETMASK, POSIX::SigSet->new); exec { $ARGV[0] } @ARGV"
+            let started = try XCTUnwrap(
+                PseudoTerminalHelpers.fork(andExec: "/usr/bin/perl", args: ["perl", "-e", program, executable] + arguments, env: environment,
+                                           currentDirectory: folder.path, desiredWindowSize: &size),
+                "no pseudo-terminal could be opened")
+            pid = started.pid
+            master = started.masterFd
+            reader = DispatchSource.makeReadSource(fileDescriptor: started.masterFd, queue: DispatchQueue(label: "exclusive-tests.pty"))
+            open.enter()
+            reader.setEventHandler { [unowned self] in
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                let count = read(master, &buffer, buffer.count)
+                if count > 0 { lock.withLock { text.append(contentsOf: buffer[..<count]) } } else { reader.cancel() }
+            }
+            let descriptor = started.masterFd
+            let group = open
+            reader.setCancelHandler {
+                close(descriptor)
+                group.leave()
+            }
+            reader.resume()
+        }
+
+        var output: String { lock.withLock { String(decoding: text, as: UTF8.self) } }
+
+        /// What typing `bytes` at the terminal sends.
+        func type(_ bytes: [UInt8]) {
+            let written = bytes.withUnsafeBytes { write(master, $0.baseAddress, $0.count) }
+            XCTAssertEqual(written, bytes.count, "typing at the terminal: \(String(cString: strerror(errno)))")
+        }
+
+        /// The terminal going away: the kernel hangs up its session.
+        func closeTerminal() {
+            reader.cancel()
+            open.wait()
+        }
+
+        /// The process's exit status, 128 + the signal when one ended it; nil while it runs.
+        func exitStatus(within seconds: TimeInterval = 15) async -> Int32? {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                if let status = reap() { return status }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            return reap()
+        }
+
+        private func reap() -> Int32? {
+            lock.withLock {
+                if status != nil { return status }
+                var raw: Int32 = 0
+                guard waitpid(pid, &raw, WNOHANG) == pid else { return nil }
+                status = ExclusiveCommand.exitStatus(of: raw)
+                return status
+            }
+        }
+
+        /// Ends everything on the terminal: the process leads its group, and the command shares it.
+        func end() {
+            killpg(pid, SIGKILL)
+            closeTerminal()
+            var raw: Int32 = 0
+            if lock.withLock({ status == nil }) { _ = waitpid(pid, &raw, 0) }
+        }
+    }
+
+    private var ptys: [Pty] = []
+
+    /// A command that counts the signals it is sent, one line each in `counts`, and says it is up by creating
+    /// `ready`: both are in place before it is. With `endsOnHangup` it ends on a hangup, as most commands do.
+    private func counter(in sandbox: URL, endsOnHangup: Bool = false) throws -> (arguments: [String], counts: URL, ready: URL) {
+        let counts = sandbox.appendingPathComponent("counts")
+        let ready = sandbox.appendingPathComponent("ready")
+        let script = sandbox.appendingPathComponent("counter.pl")
+        let program = """
+            sub note { open(my $f, '>>', $ARGV[0]); print $f "$_[0]\\n"; close $f }
+            $SIG{INT} = sub { note('int') };
+            $SIG{HUP} = sub { note('hup'); exit 0 if $ARGV[2] };
+            $SIG{TERM} = sub { note('term'); exit 0 };
+            open(my $r, '>', $ARGV[1]); close $r;
+            select(undef, undef, undef, 0.05) while 1;
+            """
+        try program.write(to: script, atomically: true, encoding: .utf8)
+        return (["/usr/bin/perl", script.path, counts.path, ready.path, endsOnHangup ? "1" : ""], counts, ready)
+    }
+
+    private func signalsCounted(in counts: URL) -> [String] {
+        ((try? String(contentsOf: counts, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    private func startOnTerminal(_ executable: String, _ arguments: [String], in folder: URL) throws -> Pty {
+        let pty = try Pty(executable: executable, arguments: arguments, in: folder)
+        ptys.append(pty)
+        return pty
+    }
+
+    /// The terminal closes while a shell leads its session: the kernel hangs up the shell, which ends, and
+    /// then the foreground group, linkc and the command, gets SIGHUP from the kernel. The command has its
+    /// hangup from that; linkc passing its own copy on as well would give it two.
+    func testAHangupWhenAShellLeadsTheSessionReachesTheCommandOnce() async throws {
+        let repo = try makeRepository()
+        let sandbox = repo.folder.deletingLastPathComponent()
+        let command = try counter(in: sandbox)
+        let line = ([try cli().path, "exclusive", "--"] + command.arguments).map { "\"\($0)\"" }.joined(separator: " ") + "; true"
+        let terminal = try startOnTerminal("/bin/sh", ["-c", line], in: repo.folder)
+        let up = await eventually { self.exists(command.ready) }
+        XCTAssertTrue(up, "the command started: \(terminal.output)")
+
+        terminal.closeTerminal()
+
+        let first = await eventually { !self.signalsCounted(in: command.counts).isEmpty }
+        XCTAssertTrue(first, "the command was hung up")
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(signalsCounted(in: command.counts), ["hup"], "one hangup, one SIGHUP")
+    }
+
+    /// linkc leads the session itself (`ssh -t host linkc exclusive ...`, a tmux window, a terminal app that
+    /// runs it directly): the kernel hangs up linkc alone, and the command only has linkc to hear it from.
+    /// If the command did not get it, linkc would wait for it while holding the lock.
+    func testAHangupWhenLinkcLeadsTheSessionReachesTheCommandAndFreesTheLock() async throws {
+        let repo = try makeRepository()
+        let sandbox = repo.folder.deletingLastPathComponent()
+        let command = try counter(in: sandbox, endsOnHangup: true)
+        let terminal = try startOnTerminal(try cli().path, ["exclusive", "--"] + command.arguments, in: repo.folder)
+        let up = await eventually { self.exists(command.ready) }
+        XCTAssertTrue(up, "the command started: \(terminal.output)")
+
+        terminal.closeTerminal()
+
+        let ended = await terminal.exitStatus()
+        XCTAssertEqual(ended, 0, "the command was hung up, ended, and linkc ended with its status")
+        XCTAssertEqual(signalsCounted(in: command.counts), ["hup"])
+        let next = try start(["--", "/usr/bin/true"], in: repo.folder)
+        let status = await next.status(within: 15)
+        XCTAssertEqual(status, 0, "the lock is free: \(next.stderr)")
+    }
+
+    /// `kill -INT` and `kill -HUP` sent to linkc are a process's own signals, not the terminal's, even when
+    /// linkc is in the terminal's foreground group: the command has had nothing from the terminal.
+    func testASignalSentToLinkcInTheForegroundGroupReachesTheCommand() async throws {
+        for (signal, name) in [(SIGINT, "int"), (SIGHUP, "hup")] {
+            let repo = try makeRepository()
+            let command = try counter(in: repo.folder.deletingLastPathComponent())
+            let terminal = try startOnTerminal(try cli().path, ["exclusive", "--"] + command.arguments, in: repo.folder)
+            let up = await eventually { self.exists(command.ready) }
+            XCTAssertTrue(up, "the command started: \(terminal.output)")
+
+            kill(terminal.pid, signal)
+
+            let got = await eventually { !self.signalsCounted(in: command.counts).isEmpty }
+            XCTAssertTrue(got, "the command got \(name): \(terminal.output)")
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertEqual(signalsCounted(in: command.counts), [name], "signal \(signal) sent to linkc reaches the command once")
+            terminal.end()
+        }
+    }
+
+    /// A signal before the command is started means it is not started, whether it comes while linkc waits for
+    /// the lock or in the moment after: the run stops, with the status a shell reports for it.
+    func testASignalWhileWaitingForTheLockStopsTheRunBeforeTheCommandStarts() async throws {
+        let repo = try makeRepository()
+        let sandbox = repo.folder.deletingLastPathComponent()
+        let held = sandbox.appendingPathComponent("held")
+        let holder = try start(shell("touch '\(held.path)'; while :; do sleep 0.05; done"), in: repo.folder)
+        let holding = await eventually { self.exists(held) }
+        XCTAssertTrue(holding, "the first run holds the lock: \(holder.stderr)")
+
+        let cases: [(name: String, send: (Pty) -> Void, status: Int32)] = [
+            ("Ctrl-C", { $0.type([0x03]) }, 130),
+            ("Ctrl-backslash", { $0.type([0x1c]) }, 131),
+            ("SIGTERM", { kill($0.pid, SIGTERM) }, 143),
+            ("SIGHUP", { kill($0.pid, SIGHUP) }, 129),
+        ]
+        for current in cases {
+            let command = try counter(in: sandbox)
+            let terminal = try startOnTerminal(try cli().path, ["exclusive", "--"] + command.arguments, in: repo.folder)
+            let waiting = await eventually { terminal.output.contains("waiting for") }
+            XCTAssertTrue(waiting, "\(current.name): the second run waits: \(terminal.output)")
+
+            current.send(terminal)
+
+            let status = await terminal.exitStatus()
+            XCTAssertEqual(status, current.status, "\(current.name): the run stopped: \(terminal.output)")
+            XCTAssertTrue(terminal.output.contains("did not start"), "\(current.name) says why: \(terminal.output)")
+            XCTAssertFalse(exists(command.ready), "\(current.name): the command never started")
+            XCTAssertTrue(holder.process.isRunning, "\(current.name): the first run still holds the lock")
+        }
     }
 
     /// A process left over from an earlier run keeps that run's token; the next holder has a new one.
