@@ -20,10 +20,12 @@ public enum RepositoryLockAttempt: Sendable {
 /// How a verification takes its repository's lock. The runner depends on this protocol so tests can
 /// script a held lock, a failure, and the order of events.
 public protocol RepositoryLocking: Sendable {
-    /// Takes the lock of the repository `folder` is in if no other run holds it, and says who does if one
-    /// does. Never waits: a verification that waited would sit on its workspace's slot for as long as the
-    /// holder runs. `command` is what will run, for the holder record other runs read.
-    func tryAcquire(repositoryOf folder: URL, command: String) async throws -> RepositoryLockAttempt
+    /// What names the repository `folder` is in: the key its lock is taken under. Asked once per wait, not
+    /// once per try, because working it out runs git.
+    func repository(of folder: URL) async throws -> String
+    /// Takes the lock of `repository` if no other run holds it, and says who does if one does. Never waits;
+    /// whoever wants to wait tries again. `command` is what will run, for the holder record other runs read.
+    func tryAcquire(repository: String, command: String) throws -> RepositoryLockAttempt
 }
 
 /// The lock `linkc exclusive` takes, for the repository's root found with git.
@@ -41,10 +43,13 @@ public struct LiveRepositoryLocking: RepositoryLocking {
         self.git = git
     }
 
-    public func tryAcquire(repositoryOf folder: URL, command: String) async throws -> RepositoryLockAttempt {
-        let root = try await SharedBrowser.repositoryRoot(of: folder.path, runner: runner, git: git)
+    public func repository(of folder: URL) async throws -> String {
+        try await SharedBrowser.repositoryRoot(of: folder.path, runner: runner, git: git)
+    }
+
+    public func tryAcquire(repository: String, command: String) throws -> RepositoryLockAttempt {
         // No inherited token: nothing linkC verifies is part of someone else's run.
-        switch try RepositoryLock.tryAcquire(root: root, command: "linkC verification: \(command)", in: directory, environment: [:]) {
+        switch try RepositoryLock.tryAcquire(root: repository, command: "linkC verification: \(command)", in: directory, environment: [:]) {
         case .acquired(let lock): return .acquired(lock)
         case .held(let waiting): return .held(waiting)
         }

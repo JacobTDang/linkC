@@ -3193,15 +3193,15 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(two)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(verifier.calls.count, AppCoordinator.maxConcurrentVerifications)
+        XCTAssertEqual(coordinator.verificationsInFlight.count, AppCoordinator.maxConcurrentVerifications, "the cap counts runs")
+        XCTAssertEqual(coordinator.verificationWaiters.count, 1, "the third waits, and a wait is not a run")
 
+        // The third starts by itself when a run ends: it holds the repository already and is only waiting for room.
         verifier.release()
-        let drained = try await waitUntil { coordinator.verificationsInFlight.isEmpty }
-        XCTAssertTrue(drained)
-        coordinator.launchVerifications(workspacePath: workspaces[2].path, inboxStore: workspaces[2].inbox)
         let three = try await waitUntil { verifier.calls.count == 3 }
         XCTAssertTrue(three)
         verifier.release()
-        let finished = try await waitUntil { coordinator.verificationsInFlight.isEmpty }
+        let finished = try await waitUntil { coordinator.verificationsInFlight.isEmpty && coordinator.verificationWaiters.isEmpty }
         XCTAssertTrue(finished)
     }
 
@@ -3297,11 +3297,10 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
     // MARK: A repository another run holds
 
-    /// A verification that waited for a holder would sit in its workspace's slot, and the slot blocks expiry,
-    /// delivery and briefs there. It does not wait: it leaves the slot, says who is in the way, and is tried
-    /// again on a later sweep.
+    /// A verification waits for its repository off to the side: the workspace's slot stays free for as long as
+    /// the wait lasts, and the task says who is in the way.
     @MainActor
-    func testAVerificationThatFindsTheRepositoryHeldTakesNoSlotAndNamesTheHolder() async throws {
+    func testAVerificationWaitingForTheRepositoryTakesNoSlotAndNamesTheHolder() async throws {
         let ws = tempDir.path
         let inbox = InboxStore(workspaceRoot: ws)
         let verifier = ScriptedVerifier()
@@ -3311,19 +3310,96 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Make check pass", files: [], verification: verification())
 
         coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+        let waiting = try await waitUntil { verifier.waitingCount >= 1 && coordinator.verificationWaiters.values.first?.heldBy != nil }
+        XCTAssertTrue(waiting, "the wait is polling and has seen the holder")
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
 
-        let named = try await waitUntil { (try? inbox.task(id: task.id))?.verificationHeldBy == "4242 (swift test)" }
-        XCTAssertTrue(named, "the task says who holds the repository")
-        let freed = try await waitUntil { coordinator.verificationsInFlight.isEmpty }
-        XCTAssertTrue(freed, "the workspace's slot is free again")
-        let held = try XCTUnwrap(inbox.task(id: task.id))
-        XCTAssertEqual(held.state, .gating, "the task still waits for its gate")
+        XCTAssertEqual(try inbox.task(id: task.id)?.verificationHeldBy, "4242 (swift test)", "the task says who holds the repository")
+        XCTAssertTrue(coordinator.verificationsInFlight.isEmpty, "the wait holds no slot")
+        XCTAssertEqual(try inbox.task(id: task.id)?.state, .gating, "the task still waits for its gate")
         XCTAssertTrue(try lines(inbox, task).isEmpty, "the delegator is told nothing: it is not a failure")
         XCTAssertEqual(verifier.calls, [], "nothing ran")
     }
 
+    /// The point of not taking the slot: a queued task is still delivered by the whole tick while another
+    /// task's verification waits for a held repository. Driven through `processPendingMessages`, in the order
+    /// the tick runs its phases.
     @MainActor
-    func testAHeldVerificationIsTriedAgainAndStartsOnceTheRepositoryIsFree() async throws {
+    func testATaskIsStillDeliveredWhileAVerificationWaitsForTheRepository() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let verifier = ScriptedVerifier()
+        verifier.holdRepository(by: "4242 (swift test)")
+        let coordinator = makeCoordinator(verifier: verifier)
+        defer { coordinator.shutdown() }
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: worker.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: worker.id)
+        let verified = try inbox.createTask(from: .claude, to: .claude, prompt: "Make check pass", files: [], verification: verification())
+        let plain = try inbox.createTask(from: .claude, to: .codex, prompt: "Plain work", files: [])
+
+        coordinator.processPendingMessages(workspacePath: ws)
+        let waiting = try await waitUntil { coordinator.verificationWaiters.values.first?.foundHeld == true }
+        XCTAssertTrue(waiting, "the verification waits for the repository")
+        coordinator.processPendingMessages(workspacePath: ws)
+
+        XCTAssertEqual(try inbox.task(id: plain.id)?.state, .delivered, "delivery went on while the verification waited")
+        XCTAssertEqual(try inbox.task(id: verified.id)?.state, .gating)
+        XCTAssertTrue(coordinator.verificationsInFlight.isEmpty)
+        let injected = try await waitUntil {
+            coordinator.terminals.session(id: worker.id)?.recentOutput(lines: 20).contains("[linkC task \(plain.shortId)") ?? false
+        }
+        XCTAssertTrue(injected, "the brief reached the worker")
+    }
+
+    /// Until its first look at the lock, a wait is only starting: a free repository is taken within moments,
+    /// and a brief delivered in between would be the first thing the run finds changed.
+    @MainActor
+    func testNoTaskIsDeliveredBeforeAWaitHasLookedAtTheLockButIsOnceItFoundItHeld() async throws {
+        let ws = tempDir.path
+        let norm = ProjectPath.canonical(ws)
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator(verifier: ScriptedVerifier())
+        defer { coordinator.shutdown() }
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: worker.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: worker.id)
+        let plain = try inbox.createTask(from: .claude, to: .codex, prompt: "Plain work", files: [])
+        let attempt = Task {}
+        coordinator.verificationWaiters[norm] = VerificationWaiter(id: UUID(), taskId: "waiting-task", attempt: attempt)
+
+        coordinator.dispatchTasks(workspacePath: ws, inboxStore: inbox)
+        XCTAssertEqual(try inbox.task(id: plain.id)?.state, .queued, "the wait has not looked yet")
+
+        coordinator.verificationWaitFoundHeld(id: coordinator.verificationWaiters[norm]!.id, workspacePath: ws, by: nil)
+        coordinator.dispatchTasks(workspacePath: ws, inboxStore: inbox)
+        XCTAssertEqual(try inbox.task(id: plain.id)?.state, .delivered, "it found the repository held: it owns nothing")
+    }
+
+    /// A gate that could not take the lock at all ends with a verdict, and its wait with it.
+    @MainActor
+    func testAGateThatCouldNotTakeTheLockEndsItsWaitWithItsVerdict() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let verifier = ScriptedVerifier()
+        verifier.failToLock("gate failed: could not take the repository lock: the lock file cannot be opened")
+        let coordinator = makeCoordinator(verifier: verifier)
+        defer { coordinator.shutdown() }
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Make check pass", files: [], verification: verification())
+
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+
+        let cancelled = try await waitUntil { (try? inbox.task(id: task.id))?.state == .cancelled }
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(try inbox.task(id: task.id)?.cancelReason, "gate failed: could not take the repository lock: the lock file cannot be opened")
+        XCTAssertTrue(coordinator.verificationWaiters.isEmpty, "no wait is left behind")
+        XCTAssertTrue(coordinator.verificationsInFlight.isEmpty)
+    }
+
+    /// Once the repository is free the verification starts on its own, with no sweep in between; the
+    /// note goes with the verdict.
+    @MainActor
+    func testAWaitingVerificationStartsOnItsOwnOnceTheRepositoryIsFree() async throws {
         let ws = tempDir.path
         let inbox = InboxStore(workspaceRoot: ws)
         let verifier = ScriptedVerifier(gate: .fixture(passed: true, sha: base40, exit: 1))
@@ -3332,26 +3408,25 @@ final class AppCoordinatorRelayTests: XCTestCase {
         defer { coordinator.shutdown() }
         let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Make check pass", files: [], verification: verification())
         coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
-        let named = try await waitUntil { (try? inbox.task(id: task.id))?.verificationHeldBy != nil && coordinator.verificationsInFlight.isEmpty }
-        XCTAssertTrue(named)
-
+        let waiting = try await waitUntil { coordinator.verificationWaiters.values.first?.heldBy != nil }
+        XCTAssertTrue(waiting)
         coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
-        let again = try await waitUntil { verifier.heldAttemptCount == 2 && coordinator.verificationsInFlight.isEmpty }
-        XCTAssertTrue(again, "each sweep tries once more")
         XCTAssertEqual(try inbox.task(id: task.id)?.verificationHeldBy, "4242 (swift test)")
+
         verifier.holdRepository(by: nil)
-        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
 
         let queued = try await waitUntil { (try? inbox.task(id: task.id))?.state == .queued }
-        XCTAssertTrue(queued, "the gate ran and passed once the repository was free")
+        XCTAssertTrue(queued, "the gate ran and passed with no further sweep")
         XCTAssertEqual(verifier.calls, ["gate \(tempDir.lastPathComponent)"])
-        let cleared = try await waitUntil { (try? inbox.task(id: task.id))?.verificationHeldBy == nil }
-        XCTAssertTrue(cleared, "the note goes when the run starts")
+        XCTAssertNil(try inbox.task(id: task.id)?.verificationHeldBy, "the verdict took the note with it")
+        XCTAssertTrue(coordinator.verificationWaiters.isEmpty)
+        XCTAssertTrue(coordinator.verificationsInFlight.isEmpty)
     }
 
-    /// The note does not outlive the wait while the run itself goes on: it clears when the run starts.
+    /// The note goes when the run starts, not when it ends: a run that takes minutes does not carry
+    /// "held by" for minutes. The sweep after the start clears it.
     @MainActor
-    func testTheHoldersNoteIsClearedWhenTheRunStartsNotWhenItEnds() async throws {
+    func testTheHoldersNoteIsClearedOnceTheRunHasStarted() async throws {
         let ws = tempDir.path
         let inbox = InboxStore(workspaceRoot: ws)
         let verifier = ScriptedVerifier(hold: true)
@@ -3360,22 +3435,24 @@ final class AppCoordinatorRelayTests: XCTestCase {
         defer { coordinator.shutdown(); verifier.release() }
         let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Make check pass", files: [], verification: verification())
         coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
-        let named = try await waitUntil { (try? inbox.task(id: task.id))?.verificationHeldBy != nil && coordinator.verificationsInFlight.isEmpty }
-        XCTAssertTrue(named)
-        verifier.holdRepository(by: nil)
-
+        let waiting = try await waitUntil { coordinator.verificationWaiters.values.first?.heldBy != nil }
+        XCTAssertTrue(waiting)
         coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+        XCTAssertEqual(try inbox.task(id: task.id)?.verificationHeldBy, "4242 (swift test)")
 
+        verifier.holdRepository(by: nil)
         let running = try await waitUntil { verifier.calls.count == 1 }
         XCTAssertTrue(running, "the run started and is parked")
-        let cleared = try await waitUntil { (try? inbox.task(id: task.id))?.verificationHeldBy == nil }
-        XCTAssertTrue(cleared, "cleared while the run is still going")
+        XCTAssertEqual(coordinator.verificationsInFlight[ProjectPath.canonical(ws)], task.id, "it took the slot when it started")
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertNil(try inbox.task(id: task.id)?.verificationHeldBy, "cleared while the run is still going")
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .gating)
     }
 
-    /// The expiry that a waiting run used to shield: a gate that never gets the repository still ends.
+    /// The expiry the wait is bounded by: a gate that never gets the repository still ends, and its wait with it.
     @MainActor
-    func testAGateThatKeepsFindingTheRepositoryHeldStillExpiresAfterSixtyMinutes() async throws {
+    func testAGateThatNeverGetsTheRepositoryExpiresAfterSixtyMinutesAndItsWaitStops() async throws {
         let ws = tempDir.path
         let inbox = InboxStore(workspaceRoot: ws)
         let verifier = ScriptedVerifier()
@@ -3384,7 +3461,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
         defer { coordinator.shutdown() }
         let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Old gate", files: [], verification: verification())
         coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
-        let waiting = try await waitUntil { (try? inbox.task(id: task.id))?.verificationHeldBy != nil && coordinator.verificationsInFlight.isEmpty }
+        let waiting = try await waitUntil { verifier.waitingCount >= 1 }
         XCTAssertTrue(waiting)
         var raw = try inbox.load()
         raw.tasks[0] = TaskRecord(id: task.id, fromAgent: .claude, toAgent: .codex, prompt: "Old gate", state: .gating,
@@ -3392,11 +3469,120 @@ final class AppCoordinatorRelayTests: XCTestCase {
                                   verificationHeldBy: "4242 (swift test)")
         try inbox.saveRaw(raw)
 
-        coordinator.expireTasks(workspacePath: ws, inboxStore: inbox)
+        coordinator.processPendingMessages(workspacePath: ws)
 
         let expired = try XCTUnwrap(inbox.task(id: task.id))
         XCTAssertEqual(expired.state, .expired)
         XCTAssertEqual(expired.cancelReason, "gate did not run within 60m")
+        XCTAssertTrue(coordinator.verificationWaiters.isEmpty, "its wait was ended")
+        let stopped = try await waitUntil { verifier.stoppedWaits == 1 }
+        XCTAssertTrue(stopped, "and the attempt itself was cancelled")
+    }
+
+    @MainActor
+    func testACancelledTasksWaitStops() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let verifier = ScriptedVerifier()
+        verifier.holdRepository(by: "4242 (swift test)")
+        let coordinator = makeCoordinator(verifier: verifier)
+        defer { coordinator.shutdown() }
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Make check pass", files: [], verification: verification())
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+        let waiting = try await waitUntil { verifier.waitingCount >= 1 }
+        XCTAssertTrue(waiting)
+
+        try inbox.cancelTask(taskId: task.id, reason: "scope changed")
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertTrue(coordinator.verificationWaiters.isEmpty)
+        let stopped = try await waitUntil { verifier.stoppedWaits == 1 }
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(verifier.calls, [], "nothing ever ran")
+    }
+
+    @MainActor
+    func testShuttingDownStopsTheWaits() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let verifier = ScriptedVerifier()
+        verifier.holdRepository(by: "4242 (swift test)")
+        let coordinator = makeCoordinator(verifier: verifier)
+        _ = try inbox.createTask(from: .claude, to: .codex, prompt: "Make check pass", files: [], verification: verification())
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+        let waiting = try await waitUntil { verifier.waitingCount >= 1 }
+        XCTAssertTrue(waiting)
+
+        coordinator.shutdown()
+
+        XCTAssertTrue(coordinator.verificationWaiters.isEmpty)
+        let stopped = try await waitUntil { verifier.stoppedWaits == 1 }
+        XCTAssertTrue(stopped)
+    }
+
+    /// A workspace the app no longer watches (no session, no project in the sidebar, no MCP server) has nobody to
+    /// look at its tasks, so a wait there would go on for ever.
+    @MainActor
+    func testTheSweepEndsTheWaitOfAWorkspaceNobodyWatchesAnymore() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let verifier = ScriptedVerifier()
+        verifier.holdRepository(by: "4242 (swift test)")
+        let coordinator = makeCoordinator(verifier: verifier)
+        defer { coordinator.shutdown() }
+        _ = try inbox.createTask(from: .claude, to: .codex, prompt: "Make check pass", files: [], verification: verification())
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+        let waiting = try await waitUntil { verifier.waitingCount >= 1 }
+        XCTAssertTrue(waiting)
+
+        await coordinator.runSweepTickForTests()
+
+        XCTAssertTrue(coordinator.verificationWaiters.isEmpty)
+        let stopped = try await waitUntil { verifier.stoppedWaits == 1 }
+        XCTAssertTrue(stopped)
+    }
+
+    @MainActor
+    func testTheSweepKeepsTheWaitOfAWorkspaceThatHasASession() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let verifier = ScriptedVerifier()
+        verifier.holdRepository(by: "4242 (swift test)")
+        let coordinator = makeCoordinator(verifier: verifier)
+        defer { coordinator.shutdown() }
+        _ = try coordinator.newSession(cwd: ws, agent: .codex)
+        _ = try inbox.createTask(from: .claude, to: .claude, prompt: "Make check pass", files: [], verification: verification())
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+        let waiting = try await waitUntil { verifier.waitingCount >= 1 }
+        XCTAssertTrue(waiting)
+
+        await coordinator.runSweepTickForTests()
+
+        XCTAssertEqual(coordinator.verificationWaiters.count, 1)
+        XCTAssertEqual(verifier.stoppedWaits, 0)
+    }
+
+    /// One wait per workspace, for its oldest task: a second sweep does not start a second one.
+    @MainActor
+    func testAWorkspaceWaitsForOneVerificationAtATime() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let verifier = ScriptedVerifier()
+        verifier.holdRepository(by: "4242 (swift test)")
+        let coordinator = makeCoordinator(verifier: verifier)
+        defer { coordinator.shutdown() }
+        let older = try inbox.createTask(from: .claude, to: .codex, prompt: "First", files: [], verification: verification())
+        _ = try inbox.createTask(from: .claude, to: .codex, prompt: "Second", files: [], verification: verification())
+
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+
+        XCTAssertEqual(coordinator.verificationWaiters.count, 1)
+        XCTAssertEqual(coordinator.verificationWaiters.values.first?.taskId, older.id, "the oldest waits first")
+        let waiting = try await waitUntil { verifier.waitingCount >= 1 }
+        XCTAssertTrue(waiting)
+        XCTAssertEqual(verifier.startedWaits, 1, "one attempt was started")
     }
 
     /// A report that waits to be verified is not left behind either: nothing fails, the verdict comes later.
@@ -3411,13 +3597,14 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let task = try reportedVerifiedTask(inbox)
 
         coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
+        let waiting = try await waitUntil { coordinator.verificationWaiters.values.first?.heldBy == "another run" }
+        XCTAssertTrue(waiting)
+        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
 
-        let named = try await waitUntil { (try? inbox.task(id: task.id))?.verificationHeldBy == "another run" && coordinator.verificationsInFlight.isEmpty }
-        XCTAssertTrue(named)
+        XCTAssertEqual(try inbox.task(id: task.id)?.verificationHeldBy, "another run")
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .reported, "it is still waiting for its verdict")
         XCTAssertTrue(try lines(inbox, task).isEmpty)
         verifier.holdRepository(by: nil)
-        coordinator.launchVerifications(workspacePath: ws, inboxStore: inbox)
 
         let done = try await waitUntil { (try? inbox.task(id: task.id))?.state == .done }
         XCTAssertTrue(done)
@@ -6794,13 +6981,17 @@ final class AppCoordinatorRelayTests: XCTestCase {
 
 
 /// Returns scripted verdicts and records each call. With `hold`, every run waits for `release()`. While
-/// `holdRepository(by:)` names a holder, every attempt finds the repository held by it, and runs nothing.
+/// `holdRepository(by:)` names a holder, every attempt waits as a real one does: it reports the holder, looks
+/// again every few milliseconds, and ends with `.stopped` when its task is cancelled. Once the repository is
+/// free it asks `mayStart` and, if allowed, runs.
 private final class ScriptedVerifier: TaskVerifier, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [String] = []
     private var repositoryHolder: String?
-    private var heldAttempts = 0
-    private var starts = 0
+    private var lockFailure: String?
+    private var waits = 0
+    private var started = 0
+    private var stopped = 0
     private var held: [CheckedContinuation<Void, Never>] = []
     private let hold: Bool
     private let gateVerdict: Verdict
@@ -6813,36 +7004,49 @@ private final class ScriptedVerifier: TaskVerifier, @unchecked Sendable {
     }
 
     var calls: [String] { lock.withLock { recorded } }
-    /// How many attempts found the repository held.
-    var heldAttemptCount: Int { lock.withLock { heldAttempts } }
-    /// How many runs said they started.
-    var startCount: Int { lock.withLock { starts } }
+    /// How many looks found the repository held.
+    var waitingCount: Int { lock.withLock { waits } }
+    /// How many attempts began.
+    var startedWaits: Int { lock.withLock { started } }
+    /// How many attempts ended because they were cancelled while waiting.
+    var stoppedWaits: Int { lock.withLock { stopped } }
 
-    /// From now on every attempt finds the repository held by `holder`; nil frees it.
+    /// From now on every look finds the repository held by `holder`; nil frees it.
     func holdRepository(by holder: String?) { lock.withLock { repositoryHolder = holder } }
 
-    private func heldNow() -> String? {
-        lock.withLock {
-            guard let repositoryHolder else { return nil }
-            heldAttempts += 1
-            return repositoryHolder
+    /// From now on an attempt ends at its first look with a verdict that says the lock could not be taken.
+    func failToLock(_ reason: String) { lock.withLock { lockFailure = reason } }
+
+    private func holderNow() -> String? { lock.withLock { repositoryHolder } }
+
+    func gate(_ verification: Verification, in workspace: URL, progress: VerificationProgress) async -> VerificationAttempt {
+        await attempt(progress) { await self.record("gate \(workspace.lastPathComponent)"); return self.gateVerdict }
+    }
+
+    func verify(_ verification: Verification, sha: String, in workspace: URL, progress: VerificationProgress) async -> VerificationAttempt {
+        await attempt(progress) { await self.record("verify \(sha.prefix(7))"); return self.verifyVerdict }
+    }
+
+    private func attempt(_ progress: VerificationProgress, _ run: () async -> Verdict) async -> VerificationAttempt {
+        lock.withLock { started += 1 }
+        var announced: String?
+        if let reason = lock.withLock({ lockFailure }) { return .finished(.notRun(reason: reason)) }
+        while true {
+            if Task.isCancelled {
+                lock.withLock { stopped += 1 }
+                return .stopped
+            }
+            if let holder = holderNow() {
+                lock.withLock { waits += 1 }
+                if announced != holder {
+                    announced = holder
+                    progress.repositoryHeld(holder)
+                }
+            } else if await progress.mayStart() {
+                return .finished(await run())
+            }
+            try? await Task.sleep(for: .milliseconds(5))
         }
-    }
-
-    func gate(_ verification: Verification, in workspace: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt {
-        if let holder = heldNow() { return .repositoryHeld(holder: holder) }
-        lock.withLock { starts += 1 }
-        onStart()
-        await record("gate \(workspace.lastPathComponent)")
-        return .finished(gateVerdict)
-    }
-
-    func verify(_ verification: Verification, sha: String, in workspace: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt {
-        if let holder = heldNow() { return .repositoryHeld(holder: holder) }
-        lock.withLock { starts += 1 }
-        onStart()
-        await record("verify \(sha.prefix(7))")
-        return .finished(verifyVerdict)
     }
 
     /// Lets every waiting run finish.
@@ -6887,15 +7091,15 @@ private final class BlockingVerifier: TaskVerifier, @unchecked Sendable {
         self.release = release
     }
 
-    func gate(_ verification: Verification, in workspace: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt {
-        onStart()
+    func gate(_ verification: Verification, in workspace: URL, progress: VerificationProgress) async -> VerificationAttempt {
+        guard await progress.mayStart() else { return .stopped }
         started.fulfill()
         _ = await XCTWaiter.fulfillment(of: [release], timeout: 10)
         return .finished(.fixture(passed: true, exit: 1))
     }
 
-    func verify(_ verification: Verification, sha: String, in workspace: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt {
-        onStart()
+    func verify(_ verification: Verification, sha: String, in workspace: URL, progress: VerificationProgress) async -> VerificationAttempt {
+        guard await progress.mayStart() else { return .stopped }
         return .finished(.fixture(passed: true, exit: 0))
     }
 }

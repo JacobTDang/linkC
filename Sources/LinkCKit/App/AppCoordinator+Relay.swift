@@ -422,7 +422,7 @@ extension AppCoordinator {
         let norm = ProjectPath.canonical(workspacePath)
         // A verification owns this checkout until it finishes: injecting a brief now would let a
         // worker edit the tree the verdict is about to be measured against.
-        guard verificationsInFlight[norm] == nil && verificationsInFlight[workspacePath] == nil else { return false }
+        guard !verificationHoldsCheckout(norm, rawPath: workspacePath) else { return false }
         let open: [TaskRecord]
         do {
             open = try inboxStore.openTasks(timeout: Self.relayLockTimeout)
@@ -870,7 +870,7 @@ extension AppCoordinator {
         // legacy `.task` message row — needs to wait for that; a completion line, a cancel
         // notice, a peer note, or a model switch never touches the tree and must still reach
         // whoever is waiting on it while a run is in flight.
-        let verificationInFlight = verificationsInFlight[norm] != nil || verificationsInFlight[workspacePath] != nil
+        let verificationInFlight = verificationHoldsCheckout(norm, rawPath: workspacePath)
 
         var groups: [String: (session: Session, messages: [PendingMessage])] = [:]
         var sessionOrder: [String] = []
@@ -1387,80 +1387,132 @@ extension AppCoordinator {
         resolveGatingAndReportedTasks(workspacePath: workspacePath, inboxStore: inboxStore).stopped
     }
 
-    /// Settles what needs no run (reports, and a gating task with nothing to gate), then starts
-    /// at most one verification run for this workspace, and at most `maxConcurrentVerifications`
-    /// overall. Never blocks the main actor: the run awaits the verifier off the main actor and
-    /// hops back to record the verdict.
+    /// Settles what needs no run (reports, and a gating task with nothing to gate), then starts the wait of the
+    /// oldest task in this workspace that does. A wait polls the repository's lock off the main actor, as
+    /// often as `linkc exclusive` does, and takes the workspace's slot (see `beginVerification`) only once
+    /// it holds the lock: a workspace whose repository is busy goes on delivering and expiring. At most one
+    /// run per workspace, and at most `maxConcurrentVerifications` runs overall; waits are not counted.
     /// Returns `true` when the phase ended early because the inbox lock was still contended after
     /// `Self.relayLockTimeout` — the caller stops the tick there rather than logging per call.
     @discardableResult
     func launchVerifications(workspacePath: String, inboxStore: InboxStore) -> Bool {
-        guard workspaceExists(workspacePath) else { return false }
+        let norm = ProjectPath.canonical(workspacePath)
+        guard workspaceExists(workspacePath) else {
+            stopVerificationWait(in: norm)
+            return false
+        }
         let resolved = resolveGatingAndReportedTasks(workspacePath: workspacePath, inboxStore: inboxStore)
         if resolved.stopped { return true }
 
-        let norm = ProjectPath.canonical(workspacePath)
-        guard verificationsInFlight[norm] == nil,
+        // A task that was settled, cancelled or expired since the wait began is not waited for any more.
+        if let waiter = verificationWaiters[norm], !resolved.runnable.contains(where: { $0.task.id == waiter.taskId }) {
+            stopVerificationWait(in: norm)
+        }
+        if noteWhoHoldsTheRepository(for: resolved.runnable.map(\.task), in: norm, inboxStore: inboxStore) { return true }
+
+        guard verificationWaiters[norm] == nil, verificationsInFlight[norm] == nil,
               verificationsInFlight.count < Self.maxConcurrentVerifications,
               let (next, run) = resolved.runnable.min(by: { $0.task.createdAt < $1.task.createdAt }) else { return false }
-
-        verificationsInFlight[norm] = next.id
-        let verifier = self.verifier
-        let workspace = URL(fileURLWithPath: norm)
-        // The note that the repository was held goes when the run starts, not when it ends. A task with no
-        // note has nothing to clear.
-        let started: @Sendable () -> Void
-        if next.verificationHeldBy == nil {
-            started = {}
-        } else {
-            started = { [weak self] in
-                Task { @MainActor in self?.clearVerificationHeldNote(of: next, workspacePath: norm) }
-            }
-        }
-        Task { [weak self] in
-            let attempt: VerificationAttempt
-            switch run {
-            case .gate(let verification):
-                attempt = await verifier.gate(verification, in: workspace, onStart: started)
-            case .verify(let verification, let sha):
-                attempt = await verifier.verify(verification, sha: sha, in: workspace, onStart: started)
-            }
-            switch attempt {
-            case .finished(let verdict):
-                self?.finishVerification(of: next, verdict: verdict, workspacePath: norm)
-            case .repositoryHeld(let holder):
-                self?.deferVerification(of: next, heldBy: holder, workspacePath: norm)
-            }
-        }
+        waitForRepository(of: next, run: run, in: norm)
         return false
     }
 
-    /// A gate or verification found the repository held by another run, and did not start. It gives the
-    /// workspace's slot back at once, so the workspace keeps moving (expiry, delivery and briefs all wait on
-    /// that slot), and the task says who is in the way. The next sweep tries again; the task's own budgets
-    /// still run out as they would for any task that waits.
-    func deferVerification(of task: TaskRecord, heldBy holder: String, workspacePath: String) {
-        let norm = ProjectPath.canonical(workspacePath)
-        defer { verificationsInFlight.removeValue(forKey: norm) }
-        // Said once per holder: every sweep tries again, and the same answer is not news.
-        guard workspaceExists(norm), task.verificationHeldBy != holder else { return }
-        NSLog("[linkC relay] task %@ waits to be verified — the repository is held by %@", task.shortId, holder)
-        do {
-            try InboxStore(workspaceRoot: norm).setVerificationHeldBy(taskId: task.id, holder, timeout: Self.relayLockTimeout)
-        } catch {
-            NSLog("[linkC relay] task %@ could not be marked as waiting for the repository — %@", task.shortId, String(describing: error))
+    /// Starts the background attempt that waits for `task`'s repository and then runs its verification.
+    private func waitForRepository(of task: TaskRecord, run: VerificationRun, in norm: String) {
+        let id = UUID()
+        let verifier = self.verifier
+        let workspace = URL(fileURLWithPath: norm)
+        let progress = VerificationProgress(
+            repositoryHeld: { [weak self] holder in
+                Task { @MainActor in self?.verificationWaitFoundHeld(id: id, workspacePath: norm, by: holder) }
+            },
+            mayStart: { [weak self] in
+                await self?.beginVerification(id: id, of: task, workspacePath: norm) ?? false
+            })
+        let attempt = Task { [weak self] in
+            let result: VerificationAttempt
+            switch run {
+            case .gate(let verification):
+                result = await verifier.gate(verification, in: workspace, progress: progress)
+            case .verify(let verification, let sha):
+                result = await verifier.verify(verification, sha: sha, in: workspace, progress: progress)
+            }
+            switch result {
+            case .finished(let verdict):
+                // A verdict that came without a run (the lock could not be taken) ends the wait too.
+                self?.verificationWaitStopped(id: id, workspacePath: norm)
+                self?.finishVerification(of: task, verdict: verdict, workspacePath: norm)
+            case .stopped:
+                self?.verificationWaitStopped(id: id, workspacePath: norm)
+            }
         }
+        verificationWaiters[norm] = VerificationWaiter(id: id, taskId: task.id, attempt: attempt)
     }
 
-    /// The run for `task` has the repository: nothing is in the way any more.
-    func clearVerificationHeldNote(of task: TaskRecord, workspacePath: String) {
+    /// The wait `id` holds the repository's lock and asks to start. It starts if it is still wanted and there is
+    /// room for another run; the workspace's slot is taken here, in the one main-actor step that checks both.
+    func beginVerification(id: UUID, of task: TaskRecord, workspacePath: String) -> Bool {
         let norm = ProjectPath.canonical(workspacePath)
-        guard workspaceExists(norm) else { return }
-        do {
-            try InboxStore(workspaceRoot: norm).setVerificationHeldBy(taskId: task.id, nil, timeout: Self.relayLockTimeout)
-        } catch {
-            NSLog("[linkC relay] task %@ could not be cleared of its wait for the repository — %@", task.shortId, String(describing: error))
+        guard verificationWaiters[norm]?.id == id,
+              verificationsInFlight[norm] == nil,
+              verificationsInFlight.count < Self.maxConcurrentVerifications else { return false }
+        verificationWaiters.removeValue(forKey: norm)
+        verificationsInFlight[norm] = task.id
+        return true
+    }
+
+    /// The wait `id` found its repository held, by `holder` once the lock file names one. The task's note is
+    /// written by the next sweep.
+    func verificationWaitFoundHeld(id: UUID, workspacePath: String, by holder: String?) {
+        let norm = ProjectPath.canonical(workspacePath)
+        guard var waiter = verificationWaiters[norm], waiter.id == id else { return }
+        waiter.foundHeld = true
+        if let holder { waiter.heldBy = holder }
+        verificationWaiters[norm] = waiter
+    }
+
+    /// True while a verification owns this workspace's checkout, or is about to: it runs, or its wait has not
+    /// yet had its first look at the lock (a repository that is free is taken within moments, and a brief
+    /// delivered in between would be the first thing the run finds changed). A wait that found the repository
+    /// held owns nothing.
+    func verificationHoldsCheckout(_ norm: String, rawPath: String) -> Bool {
+        verificationsInFlight[norm] != nil || verificationsInFlight[rawPath] != nil
+            || verificationWaiters[norm]?.foundHeld == false
+    }
+
+    /// The wait `id` ended without running anything.
+    func verificationWaitStopped(id: UUID, workspacePath: String) {
+        let norm = ProjectPath.canonical(workspacePath)
+        if verificationWaiters[norm]?.id == id { verificationWaiters.removeValue(forKey: norm) }
+    }
+
+    private func stopVerificationWait(in norm: String) {
+        verificationWaiters.removeValue(forKey: norm)?.attempt.cancel()
+    }
+
+    /// Ends the waits of every workspace not in `watched`: nothing is going to look at their tasks again.
+    func stopVerificationWaits(except watched: Set<String>) {
+        for norm in verificationWaiters.keys where !watched.contains(norm) { stopVerificationWait(in: norm) }
+    }
+
+    /// Makes each task's note say what its wait says: who holds the repository while it waits, nothing once
+    /// it runs, and nothing for a task that waits for no one. Written only when it differs from the row, so a
+    /// long wait costs one write. Returns true when the inbox lock was contended.
+    private func noteWhoHoldsTheRepository(for tasks: [TaskRecord], in norm: String, inboxStore: InboxStore) -> Bool {
+        for task in tasks {
+            let wanted = verificationWaiters[norm].flatMap { $0.taskId == task.id ? $0.heldBy : nil }
+            guard task.verificationHeldBy != wanted else { continue }
+            if let wanted {
+                NSLog("[linkC relay] task %@ waits to be verified — the repository is held by %@", task.shortId, wanted)
+            }
+            do {
+                try inboxStore.setVerificationHeldBy(taskId: task.id, wanted, timeout: Self.relayLockTimeout)
+            } catch {
+                if isRelayLockTimeout(error) { return true }
+                NSLog("[linkC relay] task %@ could not be marked as waiting for the repository — %@", task.shortId, String(describing: error))
+            }
         }
+        return false
     }
 
     private func settle(_ task: TaskRecord, reason: String, inboxStore: InboxStore, timeout: TimeInterval = 5.0) throws {
@@ -2205,4 +2257,23 @@ struct LimitScan: Equatable {
     let agent: AgentKind
     let injected: [String]
     let windowSpent: Bool
+}
+
+/// The wait for a repository that stands in front of a workspace's next verification.
+struct VerificationWaiter {
+    let id: UUID
+    let taskId: String
+    /// The background attempt; cancelling it ends the wait.
+    let attempt: Task<Void, Never>
+    /// Whether a look has found the repository held. Until then the wait is only starting: a free repository is
+    /// taken at the first look.
+    var foundHeld = false
+    /// Who held the repository the last time the lock file named one, for a person; nil until it did.
+    var heldBy: String?
+
+    init(id: UUID, taskId: String, attempt: Task<Void, Never>) {
+        self.id = id
+        self.taskId = taskId
+        self.attempt = attempt
+    }
 }

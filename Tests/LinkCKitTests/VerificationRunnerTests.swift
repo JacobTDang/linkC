@@ -91,22 +91,23 @@ struct FreeLocking: RepositoryLocking {
         func release() {}
     }
 
-    func tryAcquire(repositoryOf folder: URL, command: String) async throws -> RepositoryLockAttempt { .acquired(Hold()) }
+    func repository(of folder: URL) async throws -> String { folder.path }
+    func tryAcquire(repository: String, command: String) throws -> RepositoryLockAttempt { .acquired(Hold()) }
 }
 
 extension VerificationRunner {
     /// The verdict of a gate that found the repository free, which every test that is not about locking has.
     func gateVerdict(_ verification: Verification, in workspace: URL) async -> Verdict {
-        switch await gate(verification, in: workspace, onStart: {}) {
+        switch await gate(verification, in: workspace, progress: .none) {
         case .finished(let verdict): return verdict
-        case .repositoryHeld(let holder): return .notRun(reason: "the test expected a free repository, held by \(holder)")
+        case .stopped: return .notRun(reason: "the test's gate was stopped")
         }
     }
 
     func verifyVerdict(_ verification: Verification, sha: String, in workspace: URL) async -> Verdict {
-        switch await verify(verification, sha: sha, in: workspace, onStart: {}) {
+        switch await verify(verification, sha: sha, in: workspace, progress: .none) {
         case .finished(let verdict): return verdict
-        case .repositoryHeld(let holder): return .notRun(reason: "the test expected a free repository, held by \(holder)")
+        case .stopped: return .notRun(reason: "the test's verification was stopped")
         }
     }
 }

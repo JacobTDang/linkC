@@ -53,6 +53,13 @@ public final class RepositoryLock: @unchecked Sendable {
         "LINKC_EXCLUSIVE_HOLD_" + BrowserFiles.digest(of: root).uppercased()
     }
 
+    /// How often a waiter looks again at a held lock. A held lock is minutes long, so the delay costs nothing;
+    /// what matters is that every waiter, the CLI's and a verification's, looks as often as the others, so
+    /// that none of them is always last to find the lock free.
+    public static let pollInterval: Duration = .milliseconds(100)
+    /// How long a held lock may name no live process before a waiter says so.
+    public static let unrecordedAfter: Duration = .seconds(2)
+
     /// Longest command, in characters, kept in the file.
     private static let commandLimit = 200
 
@@ -123,7 +130,7 @@ public final class RepositoryLock: @unchecked Sendable {
     public static func acquire(
         root: String, command: String, in directory: URL = defaultDirectory,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        pollInterval: Duration = .milliseconds(100), unrecordedAfter: Duration = .seconds(2),
+        pollInterval: Duration = RepositoryLock.pollInterval, unrecordedAfter: Duration = RepositoryLock.unrecordedAfter,
         onWait: @Sendable (Waiting) -> Void = { _ in }
     ) async throws -> RepositoryLock {
         let (descriptor, file) = try openLockFile(for: root, in: directory)

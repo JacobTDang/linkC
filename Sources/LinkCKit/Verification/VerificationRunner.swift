@@ -1,23 +1,42 @@
 import Foundation
 
-/// What starting a gate or a verification came to.
+/// What a gate or a verification came to.
 public enum VerificationAttempt: Equatable, Sendable {
     /// It ran, or could not run for a reason of its own; the verdict says which.
     case finished(Verdict)
-    /// Another run holds the repository, so nothing started and nothing was waited for. `holder` names the
-    /// run, for the task's status; the same call later may find it free.
-    case repositoryHeld(holder: String)
+    /// Its wait for the repository was cancelled before it started, so nothing ran.
+    case stopped
+}
+
+/// What the relay hears of a verification before it has a verdict: who is in its way while it waits for
+/// the repository, and the moment it holds the repository and wants to start.
+public struct VerificationProgress: Sendable {
+    /// A look found the repository held. `holder` names who, for a person ("1234 (swift test)", or "another
+    /// run"), and is nil while the lock file names no one yet. Called at the first look that finds it held and
+    /// again when the named holder changes, not at every look; a run that never calls it found the
+    /// repository free at its first look.
+    public var repositoryHeld: @Sendable (_ holder: String?) -> Void
+    /// The run has the repository. Returns false when it must not start now (no room for another run, or
+    /// nobody wants it any more): the run gives the repository back and asks again after a poll.
+    public var mayStart: @Sendable () async -> Bool
+
+    public init(repositoryHeld: @escaping @Sendable (String?) -> Void, mayStart: @escaping @Sendable () async -> Bool) {
+        self.repositoryHeld = repositoryHeld
+        self.mayStart = mayStart
+    }
+
+    /// For a caller with nothing to hear: it starts as soon as it can.
+    public static let none = VerificationProgress(repositoryHeld: { _ in }, mayStart: { true })
 }
 
 /// Runs a task's verification and turns every outcome into a `VerificationAttempt`. The relay depends on
 /// this protocol so tests can script verdicts.
 public protocol TaskVerifier: Sendable {
-    /// Checks that the tests fail at base. `passed` means they ran and failed (exit 1–125).
-    /// `onStart` is called once the run has the repository, before it does anything: never when the
-    /// repository is held.
-    func gate(_ verification: Verification, in workspace: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt
+    /// Checks that the tests fail at base. `passed` means they ran and failed (exit 1–125). Waits for the
+    /// repository's lock off the caller's actor, and stops with `.stopped` when the calling task is cancelled.
+    func gate(_ verification: Verification, in workspace: URL, progress: VerificationProgress) async -> VerificationAttempt
     /// Checks that the tests pass at `sha`, unchanged since base.
-    func verify(_ verification: Verification, sha: String, in workspace: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt
+    func verify(_ verification: Verification, sha: String, in workspace: URL, progress: VerificationProgress) async -> VerificationAttempt
 }
 
 public struct VerificationRunner: TaskVerifier {
@@ -25,17 +44,23 @@ public struct VerificationRunner: TaskVerifier {
     let runner: any ProcessRunner
     let shell: String
     let locking: any RepositoryLocking
+    let pollInterval: Duration
+    let unrecordedAfter: Duration
 
     public init(
         git: any GitInspecting = GitClient(),
         runner: any ProcessRunner = LiveProcessRunner(),
         shell: String = ShellResolver.loginShell(),
-        locking: any RepositoryLocking = LiveRepositoryLocking()
+        locking: any RepositoryLocking = LiveRepositoryLocking(),
+        pollInterval: Duration = RepositoryLock.pollInterval,
+        unrecordedAfter: Duration = RepositoryLock.unrecordedAfter
     ) {
         self.git = git
         self.runner = runner
         self.shell = shell
         self.locking = locking
+        self.pollInterval = pollInterval
+        self.unrecordedAfter = unrecordedAfter
     }
 
     /// Seven characters — the abbreviation every message and reason uses.
@@ -47,14 +72,14 @@ public struct VerificationRunner: TaskVerifier {
     /// against any project in the workspace.
     private static let harnessProtectedPaths = ["Package.swift", "*.xcodeproj/project.pbxproj"]
 
-    public func gate(_ v: Verification, in root: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt {
-        await exclusively(in: root, command: v.command, ifNotTaken: "gate failed: ", onStart: onStart) {
+    public func gate(_ v: Verification, in root: URL, progress: VerificationProgress) async -> VerificationAttempt {
+        await exclusively(in: root, command: v.command, ifNotTaken: "gate failed: ", progress: progress) {
             await self.runGate(v, in: root, environment: $0)
         }
     }
 
-    public func verify(_ v: Verification, sha: String, in root: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt {
-        await exclusively(in: root, command: v.command, ifNotTaken: "", onStart: onStart) {
+    public func verify(_ v: Verification, sha: String, in root: URL, progress: VerificationProgress) async -> VerificationAttempt {
+        await exclusively(in: root, command: v.command, ifNotTaken: "", progress: progress) {
             await self.runVerify(v, sha: sha, in: root, environment: $0)
         }
     }
@@ -62,24 +87,76 @@ public struct VerificationRunner: TaskVerifier {
     /// Everything a gate or verification does runs under its repository's lock, checks included: a worker
     /// that commits while another run holds the lock is found by the checks that follow, not before them.
     /// The lock is the one `linkc exclusive` takes, so a verification never runs beside a worker's full suite.
-    /// It is tried once, never waited for: a verification that waited would hold its workspace's slot for as
-    /// long as the other run lasts, and the workspace would stand still behind it.
+    ///
+    /// A held lock is waited for here, by looking again every `pollInterval`: the interval `linkc exclusive`
+    /// uses, so that a verification is no more often last to find the lock free than a worker's own run is.
+    /// The caller is told who holds it, and asked whether the run may start once it has the lock; a run it
+    /// has no room for gives the lock back and asks again at the next look. The wait ends with `.stopped`
+    /// when the calling task is cancelled.
     private func exclusively(
-        in root: URL, command: String, ifNotTaken prefix: String, onStart: @Sendable () -> Void,
+        in root: URL, command: String, ifNotTaken prefix: String, progress: VerificationProgress,
         _ run: ([String: String]) async -> Verdict
     ) async -> VerificationAttempt {
-        let hold: any RepositoryHold
-        do {
-            switch try await locking.tryAcquire(repositoryOf: root, command: command) {
-            case .acquired(let taken): hold = taken
-            case .held(let waiting): return .repositoryHeld(holder: waiting.named)
-            }
-        } catch {
-            return .finished(.notRun(reason: "\(prefix)could not take the repository lock: \(Self.describe(error))"))
+        func couldNotLock(_ error: Error) -> VerificationAttempt {
+            .finished(.notRun(reason: "\(prefix)could not take the repository lock: \(Self.describe(error))"))
         }
-        defer { hold.release() }
-        onStart()
-        return .finished(await run(hold.environment))
+        let repository: String
+        do {
+            repository = try await locking.repository(of: root)
+        } catch {
+            return couldNotLock(error)
+        }
+        var announcer = HolderAnnouncer(unrecordedAfter: unrecordedAfter)
+        while !Task.isCancelled {
+            do {
+                switch try locking.tryAcquire(repository: repository, command: command) {
+                case .acquired(let hold):
+                    defer { hold.release() }
+                    if await progress.mayStart() { return .finished(await run(hold.environment)) }
+                case .held(let waiting):
+                    if let announcement = announcer.look(at: waiting) { progress.repositoryHeld(announcement.holder) }
+                }
+            } catch {
+                return couldNotLock(error)
+            }
+            do {
+                try await Task.sleep(for: pollInterval)
+            } catch {
+                break
+            }
+        }
+        return .stopped
+    }
+
+    /// Decides when what a wait found is worth telling the caller: at the first look that finds the lock held,
+    /// and again when the holder changes. A holder the lock file does not name is named only once that has
+    /// lasted `unrecordedAfter` (a holder that has only just taken the lock has not written its record yet).
+    private struct HolderAnnouncer {
+        struct Announcement { let holder: String? }
+
+        let unrecordedAfter: Duration
+        private var toldAny = false
+        private var told: String?
+        private var unrecordedSince: ContinuousClock.Instant?
+
+        init(unrecordedAfter: Duration) { self.unrecordedAfter = unrecordedAfter }
+
+        mutating func look(at waiting: RepositoryLock.Waiting) -> Announcement? {
+            var name: String?
+            switch waiting {
+            case .holder:
+                unrecordedSince = nil
+                name = waiting.named
+            case .unrecorded:
+                let since = unrecordedSince ?? ContinuousClock.now
+                unrecordedSince = since
+                if ContinuousClock.now - since >= unrecordedAfter { name = waiting.named }
+            }
+            guard !toldAny || (name != nil && name != told) else { return nil }
+            toldAny = true
+            if let name { told = name }
+            return Announcement(holder: name)
+        }
     }
 
     private func runGate(_ v: Verification, in root: URL, environment: [String: String]) async -> Verdict {
