@@ -151,6 +151,8 @@ private struct SplitCell: View {
     var body: some View {
         if let surfaceID = ProjectTabs.modSurfaceID(fromTab: pane.id) {
             ModSplitCell(model: model, project: project, grid: grid, pane: pane, surfaceID: surfaceID, isFocused: isFocused)
+        } else if ProjectTabs.isBrowserTab(pane.id) {
+            BrowserSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused)
         } else {
             TerminalSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused)
         }
@@ -254,6 +256,29 @@ private struct TerminalSplitCell: View {
 /// whenever the mod draws again. A mod draws in every window at once, so unlike a terminal it is never shown
 /// as living elsewhere. A click anywhere in it gives it the split's focus (never the selection, which stays on a
 /// terminal); a terminal dropped on its edge joins the split beside it.
+private struct BrowserSplitCell: View {
+    let model: AppModel
+    let project: String
+    let grid: TornOffItem?
+    let pane: SplitPaneItem
+    let isFocused: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
+            BrowserView(model: model, project: project)
+                .background(Theme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
+                .simultaneousGesture(TapGesture().onEnded { model.pickSplitPane(pane.id, in: project) })
+                .overlay { SplitFocusOutline(isFocused: isFocused) }
+                .terminalDropTarget(model: model, target: pane.id, project: project)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onHover { hovering = $0 }
+    }
+}
+
 private struct ModSplitCell: View {
     let model: AppModel
     let project: String

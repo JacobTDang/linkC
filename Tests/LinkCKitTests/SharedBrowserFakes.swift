@@ -115,6 +115,17 @@ final class FakeDevTools: SharedBrowserDevTools, @unchecked Sendable {
     private var _closeAttempts: [String] = []
     private var _lists = 0
     var closeError: Error?
+    /// The ports whose `/json/version` answers.
+    var answeringPorts: Set<Int> {
+        get { lock.withLock { _answering } }
+        set { lock.withLock { _answering = newValue } }
+    }
+    private var _answering: Set<Int> = []
+
+    func answers(port: Int) async -> Bool {
+        answeringPorts.contains(port)
+    }
+
     var onClose: (@Sendable () async -> Void)?
 
     var pages: [String] {

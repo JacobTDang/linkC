@@ -75,6 +75,7 @@ public enum NavigationDestination: Equatable, Sendable {
     case app(id: String, project: String, folder: String, name: String)
     case modTab(surfaceID: String, project: String)
     case split(project: String)
+    case browser(project: String)
 }
 
 /// The three app-wide Option shortcuts. Matching key positions keeps them stable across keyboard layouts.

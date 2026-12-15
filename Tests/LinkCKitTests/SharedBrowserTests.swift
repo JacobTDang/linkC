@@ -175,6 +175,19 @@ final class SharedBrowserTests: XCTestCase {
         XCTAssertNil(SharedBrowser.sessionId(fromSessionName: "default"))
     }
 
+    /// At launch, a browser file whose port does not answer (linkC quit without removing it, or crashed) goes.
+    func testPruningRemovesTheFilesOfBrowsersThatDoNotAnswer() async throws {
+        try files.write(BrowserFile(root: "/tmp/dead", port: 1111))
+        try files.write(BrowserFile(root: "/tmp/live", port: 2222))
+        devTools.answeringPorts = [2222]
+        let browser = makeBrowser()
+
+        await browser.pruneStaleFiles()
+
+        XCTAssertNil(try files.read(root: "/tmp/dead"))
+        XCTAssertNotNil(try files.read(root: "/tmp/live"))
+    }
+
     // MARK: - Starts that fail
 
     /// The port file a dead Chrome left behind names a port nobody listens on; it is removed before

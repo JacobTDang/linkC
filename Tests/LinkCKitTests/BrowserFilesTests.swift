@@ -64,3 +64,21 @@ final class BrowserFilesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("junk.json").path))
     }
 }
+
+final class AgentBrowserInstallTests: XCTestCase {
+    func testAgentBrowserIsFoundInTheFirstPathFolderThatHasItAsAnExecutable() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-ab-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plain = root.appendingPathComponent("plain")
+        let bin = root.appendingPathComponent("bin")
+        for dir in [plain, bin] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        try Data("not executable".utf8).write(to: plain.appendingPathComponent("agent-browser"))
+        try Data("#!/bin/sh\n".utf8).write(to: bin.appendingPathComponent("agent-browser"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.appendingPathComponent("agent-browser").path)
+
+        XCTAssertEqual(AgentBrowserInstall.locate(inPath: "\(root.appendingPathComponent("none").path):\(plain.path):\(bin.path)"),
+                       bin.appendingPathComponent("agent-browser").path)
+        XCTAssertNil(AgentBrowserInstall.locate(inPath: plain.path))
+        XCTAssertNil(AgentBrowserInstall.locate(inPath: ""))
+    }
+}

@@ -39,6 +39,8 @@ public protocol SharedBrowserDevTools: Sendable {
     func pageTargets(port: Int) async throws -> [PageTarget]
     /// Closes a target; one that is already gone is not an error.
     func closeTarget(_ id: String, port: Int) async throws
+    /// Whether a Chrome answers `/json/version` on `port`.
+    func answers(port: Int) async -> Bool
 }
 
 /// Other processes, for the Chrome a crashed linkC left behind.
@@ -122,6 +124,14 @@ public struct LiveSharedBrowserDevTools: SharedBrowserDevTools {
             "Target.getTargets", on: try Self.browserSocket(in: data),
             timeout: session.configuration.timeoutIntervalForRequest)
         return try Self.pages(inTargets: reply)
+    }
+
+    public func answers(port: Int) async -> Bool {
+        do {
+            return try await get("/json/version", port: port).1 == 200
+        } catch {
+            return false
+        }
     }
 
     public func closeTarget(_ id: String, port: Int) async throws {

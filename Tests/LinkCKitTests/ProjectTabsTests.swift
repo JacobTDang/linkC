@@ -152,6 +152,22 @@ final class ProjectTabsTests: XCTestCase {
         XCTAssertEqual(ProjectTabs.tab(forDigit: 4, in: tabs)?.title, "Progress", "⌘4 picks it like any other tab")
     }
 
+    /// The repository's Browser shows as one tab after the mod tabs, can join the split, and is not a terminal.
+    func testTheBrowserTabComesLastAndIsSplittableButNotATerminal() {
+        let tabs = ProjectTabs.tabs(
+            project: "/p", sessions: [session("a", "/p")], shells: [], titles: [:],
+            modTabs: [(id: "mod:m.t", title: "Mod")], browser: true)
+        XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID("/p"), "a", "mod:m.t", ProjectTabs.browserID(canonical: "/p")])
+        XCTAssertEqual(tabs.last?.kind, .browser)
+        XCTAssertEqual(tabs.last?.title, "Browser")
+        XCTAssertEqual(tabs.last?.closeHelp, "Close the browser")
+        XCTAssertEqual(ProjectTabs.splittableIDs(tabs), ["a", "mod:m.t", "browser:/p"])
+        XCTAssertEqual(ProjectTabs.terminalIDs(tabs), ["a"])
+        XCTAssertTrue(ProjectTabs.isBrowserTab("browser:/p"))
+        XCTAssertFalse(ProjectTabs.isBrowserTab("a"))
+        XCTAssertFalse(ProjectTabs.tabs(project: "/p", sessions: [], shells: [], titles: [:]).contains { $0.kind == .browser })
+    }
+
     func testAModTabIDRoundTrips() {
         let id = ProjectTabs.modTabID(surfaceID: "repo:/p/a/progress#tab#overview")
         XCTAssertEqual(ProjectTabs.modSurfaceID(fromTab: id), "repo:/p/a/progress#tab#overview")

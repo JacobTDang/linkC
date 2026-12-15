@@ -225,6 +225,19 @@ public final class SharedBrowser {
         stopping.removeAll()
     }
 
+    /// Removes every browser file whose Chrome does not answer: one a linkC that crashed left behind.
+    /// Run at launch, before any Chrome starts.
+    public func pruneStaleFiles() async {
+        let devTools = self.devTools
+        do {
+            for removed in try await files.prune(answers: { await devTools.answers(port: $0) }) {
+                NSLog("[linkC browser] removed the browser file of %@: its Chrome does not answer", removed)
+            }
+        } catch {
+            reportOnce("browser-file", "linkC could not clear old browser files in \(files.directory.path) — \(error.localizedDescription)")
+        }
+    }
+
     // MARK: - Sessions
 
     /// Notes which of `sessions` each tab may belong to (`Running.track`): the tab agent-browser has a

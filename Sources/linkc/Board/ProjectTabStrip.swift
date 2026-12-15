@@ -14,6 +14,7 @@ struct ProjectTabStrip: View {
     let onExpandLeft: (() -> Void)?
 
     @State private var confirming: ProjectTab?
+    @State private var confirmingBrowser: (tab: ProjectTab, agents: Int)?
     @State private var keys = TabKeys()
 
     var body: some View {
@@ -45,6 +46,7 @@ struct ProjectTabStrip: View {
                         Button("New terminal") {
                             if let project = model.currentProject { model.newTerminal(in: project) }
                         }
+                        BrowserMenuItem(model: model)
                         if let project = model.currentProject {
                             AppsMenuSection(model: model, project: project)
                         }
@@ -78,6 +80,20 @@ struct ProjectTabStrip: View {
             keys.start()
         }
         .onDisappear { keys.stop() }
+        .task(id: model.currentProject) {
+            guard let project = model.currentProject else { return }
+            await model.browsers.projectShown(ProjectTabs.standardized(project)) { model.surface(error: $0) }
+        }
+        .confirmationDialog(
+            "Close the browser? \(confirmingBrowser?.agents ?? 0) agents are using it.",
+            isPresented: Binding(get: { confirmingBrowser != nil }, set: { if !$0 { confirmingBrowser = nil } }),
+            presenting: confirmingBrowser
+        ) { pending in
+            Button("Close", role: .destructive) { model.close(pending.tab) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Their open tabs close with it.")
+        }
         .confirmationDialog(
             "Stop \(confirming?.title ?? "this session")?",
             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
@@ -92,7 +108,14 @@ struct ProjectTabStrip: View {
 
     /// A session at work, in its own turn or through its subagents, asks first; an idle one closes at once.
     private func requestClose(_ tab: ProjectTab) {
-        if tab.isWorking {
+        if tab.kind == .browser, let project = model.currentProject {
+            let agents = model.browserAgentCount(in: project)
+            if agents > 0 {
+                confirmingBrowser = (tab, agents)
+            } else {
+                model.close(tab)
+            }
+        } else if tab.isWorking {
             confirming = tab
         } else {
             model.close(tab)
@@ -109,7 +132,7 @@ struct ProjectTabStrip: View {
         case .split:
             guard let project = model.currentProject else { return nil }
             item = .split(ProjectTabs.standardized(project))
-        case .board, .app, .mod:
+        case .board, .app, .mod, .browser:
             return nil
         }
         return TabChip.WindowActions(
@@ -217,8 +240,8 @@ private struct TabChip: View {
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
                 .help(tab.title)
-            if tab.kind == .mod {
-                // A mod tab drops on a terminal's edge to split with it, as a terminal's chip does.
+            if tab.kind == .mod || tab.kind == .browser {
+                // A mod tab or the Browser drops on a terminal's edge to split with it, as a terminal's chip does.
                 chip.draggable(LinkCTerminalDrag(id: tab.id))
             } else {
                 chip
@@ -261,7 +284,7 @@ private struct TabChip: View {
             }
         case .split:
             item.setString(tab.id, forType: Self.splitTabType)
-        case .board, .app, .mod:
+        case .board, .app, .mod, .browser:
             preconditionFailure("Only a session, terminal or Split chip drags.")
         }
         return item
@@ -303,7 +326,7 @@ private struct TabRowHeader: View {
 
     var body: some View {
         if model.boardProject == nil, model.splitProject == nil, model.appTab == nil, model.modTab == nil,
-           let id = model.selectedId {
+           model.browserProject == nil, let id = model.selectedId {
             if let session = model.sessions.first(where: { $0.id == id }) {
                 let agents = model.visibleAgents(session.id)
                 SessionLineView(
@@ -327,6 +350,25 @@ private struct TabRowHeader: View {
                 SessionLineView(line: [model.currentProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "",
                                        URL(fileURLWithPath: shell.cwd).lastPathComponent]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
+            }
+        }
+    }
+}
+
+/// `+ → Browser`: hidden while the project shows its Browser tab; disabled, saying why, when agent-browser
+/// is not installed, as every agent reaches the browser through it.
+private struct BrowserMenuItem: View {
+    let model: AppModel
+
+    var body: some View {
+        if let project = model.currentProject, !model.browsers.isAdded(in: ProjectTabs.standardized(project)) {
+            switch model.browsers.install {
+            case .found?:
+                Button("Browser") { model.addBrowser(in: project) }
+            case .missing(let reason)?:
+                Button("Browser — \(reason)") {}.disabled(true)
+            case nil:
+                Button("Browser — looking for agent-browser…") {}.disabled(true)
             }
         }
     }

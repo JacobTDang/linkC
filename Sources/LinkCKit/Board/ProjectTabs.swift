@@ -10,6 +10,8 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
         /// A tab a mod added with `$.tab.add`.
         case mod
         case split
+        /// The repository's browser, added from the `+` menu.
+        case browser
     }
 
     public let id: String
@@ -31,6 +33,7 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
     /// What the tab's close button says it does.
     public var closeHelp: String {
         if kind == .split { return "Close the split" }
+        if kind == .browser { return "Close the browser" }
         return adopted ? "Close this terminal" : "Stop this session"
     }
 }
@@ -64,6 +67,15 @@ public enum ProjectTabs {
         "mod:" + surfaceID
     }
 
+    /// The Browser tab's id for a canonical project path.
+    public static func browserID(canonical path: String) -> String {
+        "browser:" + path
+    }
+
+    public static func isBrowserTab(_ id: String) -> Bool {
+        id.hasPrefix("browser:")
+    }
+
     /// The surface id a mod tab's id was made from; nil for any other tab.
     public static func modSurfaceID(fromTab id: String) -> String? {
         id.hasPrefix("mod:") ? String(id.dropFirst("mod:".count)) : nil
@@ -82,8 +94,8 @@ public enum ProjectTabs {
     ///   session whose terminal was filed under another project is that project's tab.
     public static func tabs(
         project path: String, sessions: [Session], shells: [ShellRow], filed: [String: String] = [:], titles: [String: String],
-        openApps: [OpenApp] = [], modTabs: [(id: String, title: String)] = [], split: ProjectSplit? = nil,
-        subagents: (Session) -> Int = { _ in 0 }
+        openApps: [OpenApp] = [], modTabs: [(id: String, title: String)] = [], browser: Bool = false,
+        split: ProjectSplit? = nil, subagents: (Session) -> Int = { _ in 0 }
     ) -> [ProjectTab] {
         let folder = standardized(path)
         var tabs = [ProjectTab(id: boardID(canonical: folder), kind: .board, title: "Board", isWorking: false)]
@@ -105,6 +117,9 @@ public enum ProjectTabs {
         for tab in modTabs {
             tabs.append(ProjectTab(id: tab.id, kind: .mod, title: tab.title, isWorking: false))
         }
+        if browser {
+            tabs.append(ProjectTab(id: browserID(canonical: folder), kind: .browser, title: "Browser", isWorking: false))
+        }
         if let split, split.isActive(liveIDs: Set(splittableIDs(tabs))) {
             tabs.insert(ProjectTab(id: splitID(canonical: folder), kind: .split, title: "Split", isWorking: false), at: 1)
         }
@@ -116,7 +131,7 @@ public enum ProjectTabs {
     public static func splittableIDs(_ tabs: [ProjectTab]) -> [String] {
         tabs.compactMap { tab in
             switch tab.kind {
-            case .agent, .terminal, .mod: return tab.id
+            case .agent, .terminal, .mod, .browser: return tab.id
             case .board, .app, .split: return nil
             }
         }
@@ -128,7 +143,7 @@ public enum ProjectTabs {
         tabs.compactMap { tab in
             switch tab.kind {
             case .agent, .terminal: return tab.id
-            case .board, .app, .mod, .split: return nil
+            case .board, .app, .mod, .split, .browser: return nil
             }
         }
     }
