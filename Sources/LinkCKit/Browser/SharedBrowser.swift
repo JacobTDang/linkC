@@ -114,6 +114,8 @@ public final class SharedBrowser {
     private var launching: [String: any SharedBrowserProcess] = [:]
     /// When each repository's Chrome was last started again after it died.
     private var restarts: [String: Date] = [:]
+    /// Why each repository's Chrome is down, when it went down by itself or could not start.
+    private var failures: [String: String] = [:]
     private var reportedKinds: Set<String> = []
     private var cleanups: [UUID: Task<Void, Never>] = [:]
     private var tracking = false
@@ -161,6 +163,7 @@ public final class SharedBrowser {
         } else {
             task = Task { await self.launch(repository: root) }
             instances[root] = .starting(task)
+            failures.removeValue(forKey: root)
             onChange(root)
         }
         switch await task.value {
@@ -177,20 +180,25 @@ public final class SharedBrowser {
         case nil: break
         }
         launching.removeValue(forKey: root).map { stop($0, id: UUID(), project: root) }
+        failures.removeValue(forKey: root)
         removeBrowserFile(of: root)
         onChange(root)
+    }
+
+    /// What `root`'s Chrome is doing: starting, running, or down and why. nil when linkC was never asked
+    /// to start it, or was asked to stop it.
+    public func state(of root: String) -> BrowserState? {
+        switch instances[root] {
+        case .running(let running)?: return .running(port: running.port)
+        case .starting?: return .starting
+        case nil: return failures[root].map(BrowserState.failed)
+        }
     }
 
     /// The port of `root`'s running Chrome; nil while it is not running.
     public func port(of root: String) -> Int? {
         guard case .running(let running)? = instances[root] else { return nil }
         return running.port
-    }
-
-    /// Whether `root`'s Chrome is starting.
-    public func isStarting(_ root: String) -> Bool {
-        if case .starting? = instances[root] { return true }
-        return false
     }
 
     /// The linkC sessions each of `root`'s tabs belongs to, as the sweep last saw them.
@@ -431,10 +439,13 @@ public final class SharedBrowser {
         } catch {
             // A start `stop` cancelled leaves the repository to whatever came after it.
             guard !Task.isCancelled else { return .failure(.other("it was stopped while it started")) }
-            if case .starting? = instances[root] { instances.removeValue(forKey: root) }
+            let failure = error as? StartFailure ?? .other(error.localizedDescription)
+            if case .starting? = instances[root] {
+                instances.removeValue(forKey: root)
+                failures[root] = failure.message(project: root)
+            }
             removeBrowserFile(of: root)
             onChange(root)
-            let failure = error as? StartFailure ?? .other(error.localizedDescription)
             if let restart {
                 reportOnce("chrome-restart-failed", "The browser for \(root) stopped\(restart.how) and could not start again on its port \(restart.port): \(failure.message(project: root))")
             }
@@ -608,6 +619,7 @@ public final class SharedBrowser {
         instances.removeValue(forKey: root)
         let how = status.map { " (exit status \($0))" } ?? ""
         if let last = restarts[root], now().timeIntervalSince(last) < Self.retryDelay {
+            failures[root] = "Google Chrome stopped again\(how) within a minute of linkC starting it again, so it was left down."
             removeBrowserFile(of: root)
             onChange(root)
             reportOnce("chrome-stopped-again", "The browser for \(root) stopped again\(how) within a minute of linkC starting it again, so it was left down. Reconnect from its Browser tab to start it again.")
@@ -654,4 +666,12 @@ public final class SharedBrowser {
     private static func browserFolder(in applicationSupport: URL) -> URL {
         applicationSupport.appendingPathComponent("browser", isDirectory: true)
     }
+}
+
+/// What a repository's Chrome is doing, as its Browser tab shows it.
+public enum BrowserState: Equatable, Sendable {
+    case starting
+    case running(port: Int)
+    /// Not running: it failed to start, or stopped by itself. The text says why.
+    case failed(String)
 }

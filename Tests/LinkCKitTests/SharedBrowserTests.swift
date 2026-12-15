@@ -396,6 +396,59 @@ final class SharedBrowserTests: XCTestCase {
         XCTAssertTrue(notices.last?.contains("stopped again") == true, notices.last ?? "none")
     }
 
+    // MARK: - State, as the Browser tab shows it
+
+    /// A Chrome that died and could not start again is not left "starting": it failed, saying why.
+    func testARestartThatFailsLeavesTheStateFailedWithItsReason() async throws {
+        let browser = makeBrowser()
+        _ = try await browser.start(repository: "/tmp/project")
+        XCTAssertEqual(browser.state(of: "/tmp/project"), .running(port: 43117))
+        launcher.takenPorts = [43117]
+
+        chrome(0)?.exit(status: 9)
+        await browser.settle()
+
+        guard case .failed(let reason)? = browser.state(of: "/tmp/project") else {
+            return XCTFail("expected failed, got \(String(describing: browser.state(of: "/tmp/project")))")
+        }
+        XCTAssertTrue(reason.contains("Another program holds port 43117"), reason)
+    }
+
+    /// One that kept dying is left down, and says so.
+    func testAChromeLeftDownIsFailedSayingItStoppedAgain() async throws {
+        let browser = makeBrowser()
+        _ = try await browser.start(repository: "/tmp/project")
+        chrome(0)?.exit(status: 9)
+        await browser.settle()
+
+        chrome(1)?.exit(status: 9)
+        await browser.settle()
+
+        guard case .failed(let reason)? = browser.state(of: "/tmp/project") else {
+            return XCTFail("expected failed, got \(String(describing: browser.state(of: "/tmp/project")))")
+        }
+        XCTAssertTrue(reason.contains("stopped again"), reason)
+    }
+
+    /// While a restart runs the state is starting; a new start forgets the old failure, and a stop
+    /// the user asked for is no state at all.
+    func testTheStateIsStartingDuringARestartAndNoneAfterAStop() async throws {
+        let browser = makeBrowser()
+        XCTAssertNil(browser.state(of: "/tmp/project"))
+        _ = try await browser.start(repository: "/tmp/project")
+        launcher.takenPorts = [43117]
+        chrome(0)?.exit(status: 9)
+        XCTAssertEqual(browser.state(of: "/tmp/project"), .starting)
+        await browser.settle()
+
+        launcher.takenPorts = []
+        _ = try await browser.start(repository: "/tmp/project")
+        XCTAssertEqual(browser.state(of: "/tmp/project"), .running(port: 43117))
+
+        browser.stop(repository: "/tmp/project")
+        XCTAssertNil(browser.state(of: "/tmp/project"))
+    }
+
     /// Even when the exit was not reported yet, a Chrome that is not running is not handed out.
     func testAChromeThatIsNotRunningIsNeverHandedOut() async throws {
         let browser = makeBrowser()

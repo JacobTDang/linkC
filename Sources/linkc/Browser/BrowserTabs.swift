@@ -6,12 +6,7 @@ import LinkCKit
 @MainActor
 @Observable
 final class BrowserTabs {
-    enum Status: Equatable {
-        case starting
-        case running(port: Int)
-        /// Chrome is not running: it failed to start, or stopped. The text says why.
-        case failed(String)
-    }
+    typealias Status = BrowserState
 
     /// Whether agent-browser is installed: nil until it has been looked for.
     enum Install: Equatable {
@@ -116,14 +111,9 @@ final class BrowserTabs {
     /// Follows the browser's own changes: a Chrome that died, restarted or was left down.
     private func refresh(_ root: String) {
         guard preferences?.browserAdded(repository: root) == true, let browser else { return }
-        if let port = browser.port(of: root) {
-            status[root] = .running(port: port)
-            sessionsUsing[root] = browser.sessionsUsing(root)
-        } else if browser.isStarting(root) {
-            status[root] = .starting
-        } else if case .running? = status[root] {
-            status[root] = .failed("Chrome stopped.")
-        }
+        // The flag is set, so linkC was asked to run it: with no state of its own, it is not running.
+        status[root] = browser.state(of: root) ?? .failed("Google Chrome is not running for \(root).")
+        sessionsUsing[root] = browser.sessionsUsing(root)
     }
 
     /// Called on the sweep, so the close question counts the agents using the browser now.
