@@ -272,7 +272,7 @@ final class ExclusiveCommandTests: XCTestCase {
 
         let status = await run.status()
         XCTAssertEqual(status, 2)
-        XCTAssertEqual(run.stderr, "linkc exclusive: \(folder.resolvingSymlinksInPath().path) is not in a git repository\n")
+        XCTAssertEqual(run.stderr, "linkc exclusive: \(ProjectPath.canonical(folder.path)) is not in a git repository\n")
     }
 
     func testNoCommandExits2WithTheUsage() async throws {
