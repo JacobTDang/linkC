@@ -282,7 +282,9 @@ public struct AgentDescriptor: Sendable {
         let desc = descriptor(for: kind)
         var args = desc.yoloFlags
         if kind == .codex, let sessionId {
-            args += ["-c", "mcp_servers.\(MCPRegistrar.serverName).env.LINKC_SESSION=\"\(sessionId)\""]
+            for server in [MCPRegistrar.serverName, MCPRegistrar.browserServerName] {
+                args += ["-c", "mcp_servers.\(server).env.LINKC_SESSION=\"\(sessionId)\""]
+            }
         }
         switch mode {
         case .new:

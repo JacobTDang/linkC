@@ -179,6 +179,50 @@ final class MCPRegistrarTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: kiloJsonc.path))
     }
 
+    /// `linkc-browser` is the same binary run with `--browser`, registered beside `linkc-multiplier` in
+    /// every config, with the same identity.
+    func testRegisterAllRegistersTheBrowserServerBesideLinkCsOwnInEveryConfig() throws {
+        try MCPRegistrar.registerAll(home: tempDir, binaryPath: "/custom/bin/linkc-mcp", environment: [:])
+
+        for (file, agent) in [(".claude.json", "claude"), (".claude/claude.json", "claude"), (".cursor/mcp.json", "cursor"),
+                              (".gemini/config/mcp_config.json", "agy"), (".gemini/antigravity-cli/mcp.json", "agy"),
+                              (".codex/mcp.json", "codex"), (".agents/mcp.json", "freebuff")] {
+            let json = try JSONSerialization.jsonObject(with: Data(contentsOf: tempDir.appendingPathComponent(file))) as? [String: Any]
+            let servers = json?["mcpServers"] as? [String: Any]
+            let browser = try XCTUnwrap(servers?["linkc-browser"] as? [String: Any], file)
+            XCTAssertEqual(browser["command"] as? String, "/custom/bin/linkc-mcp", file)
+            XCTAssertEqual(browser["args"] as? [String], ["--browser"], file)
+            XCTAssertEqual(browser["env"] as? [String: String], ["LINKC_AGENT": agent], file)
+            XCTAssertNotNil(servers?["linkc-multiplier"], file)
+        }
+        let codex = try String(contentsOf: tempDir.appendingPathComponent(".codex/config.toml"), encoding: .utf8)
+        XCTAssertTrue(codex.contains("[mcp_servers.linkc-browser]\ncommand = \"/custom/bin/linkc-mcp\"\nargs = [\"--browser\"]"), codex)
+        XCTAssertTrue(codex.contains("[mcp_servers.linkc-browser.env]\nLINKC_AGENT = \"codex\""), codex)
+        XCTAssertTrue(codex.contains("[mcp_servers.linkc-multiplier]"), codex)
+        for file in [".config/opencode/opencode.json", ".config/kilo/kilo.jsonc", ".config/crush/crush.json"] {
+            let json = try JSONSerialization.jsonObject(with: Data(contentsOf: tempDir.appendingPathComponent(file))) as? [String: Any]
+            let mcp = json?["mcp"] as? [String: Any]
+            let browser = try XCTUnwrap(mcp?["linkc-browser"] as? [String: Any], file)
+            if file.contains("crush") {
+                XCTAssertEqual(browser["command"] as? String, "/custom/bin/linkc-mcp", file)
+                XCTAssertEqual(browser["args"] as? [String], ["--browser"], file)
+            } else {
+                XCTAssertEqual(browser["command"] as? [String], ["/custom/bin/linkc-mcp", "--browser"], file)
+            }
+            XCTAssertNotNil(mcp?["linkc-multiplier"], file)
+        }
+    }
+
+    /// OpenCode and Kilo get linkC's servers in their inline config too, the browser's beside linkC's own.
+    func testTheInlineConfigsCarryTheBrowserServer() throws {
+        let openCode = try MCPRegistrar.openCodeConfigContent(inherited: nil, binaryPath: "/bin/linkc-mcp", model: nil)
+        XCTAssertEqual((try inlineEntries(openCode)["linkc-browser"] as? [String: Any])?["command"] as? [String],
+                       ["/bin/linkc-mcp", "--browser"])
+        let kilo = try MCPRegistrar.kiloConfigContent(inherited: nil, binaryPath: "/bin/linkc-mcp", model: kiloModel, smallModel: kiloSmallModel)
+        XCTAssertEqual((try inlineEntries(kilo)["linkc-browser"] as? [String: Any])?["command"] as? [String],
+                       ["/bin/linkc-mcp", "--browser"])
+    }
+
     func testRegisterServerWritesEnv() throws {
         let configFile = tempDir.appendingPathComponent("mcp.json")
         try MCPRegistrar.registerServer(configFile: configFile, binaryPath: "/x/linkc-mcp", env: ["LINKC_AGENT": "cursor"])

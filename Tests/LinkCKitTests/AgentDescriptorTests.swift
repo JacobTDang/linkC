@@ -69,9 +69,11 @@ final class AgentDescriptorTests: XCTestCase {
     /// Codex serves every terminal's MCP servers from one shared daemon, so linkC's tool server
     /// can't find its session by walking up the process tree. Each Codex terminal names its
     /// session to that server through a config override instead, placed before `resume` like
-    /// every other flag. No other agent needs it.
-    func testCodexNamesItsSessionToLinkCsToolServer() {
-        let override = ["-c", #"mcp_servers.linkc-multiplier.env.LINKC_SESSION="S-1""#]
+    /// every other flag. Its browser server gets it the same way, so the Browser tab can say which
+    /// session a tab is. No other agent needs it.
+    func testCodexNamesItsSessionToLinkCsToolServers() {
+        let override = ["-c", #"mcp_servers.linkc-multiplier.env.LINKC_SESSION="S-1""#,
+                        "-c", #"mcp_servers.linkc-browser.env.LINKC_SESSION="S-1""#]
         XCTAssertEqual(AgentDescriptor.arguments(for: .codex, mode: .new, sessionId: "S-1"),
                        codexFlags + override)
         XCTAssertEqual(AgentDescriptor.arguments(for: .codex, mode: .continueLast, sessionId: "S-1"),
