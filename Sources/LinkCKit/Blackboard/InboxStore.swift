@@ -1025,6 +1025,21 @@ public final class InboxStore: Sendable {
         }
     }
 
+    /// Records when the assignee was nudged after a turn that ended without a report. One locked
+    /// read-modify-write, like the turn-end mark above.
+    public func markUnreportedTurnEndNudged(taskId: String, at date: Date, timeout: TimeInterval = 5.0) throws {
+        if let error = failureInjector?(taskId) { throw error }
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let idx = inbox.tasks.firstIndex(where: { $0.id == taskId }) else {
+                throw InboxError.taskNotFound(taskId)
+            }
+            inbox.tasks[idx].unreportedTurnEndNudgedAt = date
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+        }
+    }
+
     /// Records that the delegator was told this task looks stuck, or clears it (`at: nil`) when
     /// the task moves again. One locked read-modify-write, like the turn-end mark above.
     public func setStuckNotified(taskId: String, at date: Date?, timeout: TimeInterval = 5.0) throws {

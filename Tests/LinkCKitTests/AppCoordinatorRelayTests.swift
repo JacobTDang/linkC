@@ -73,7 +73,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         mcpWorkspaces: @escaping @MainActor @Sendable () -> Set<String> = { [] },
         knownProjectsFile: KnownProjectsFile? = nil,
         liveReaders: [AgentKind: any SessionLiveReader] = [:],
-        sidebarProjects: @escaping @MainActor @Sendable () -> [String] = { [] }
+        sidebarProjects: @escaping @MainActor @Sendable () -> [String] = { [] },
+        git: any GitInspecting = GitClient()
     ) -> AppCoordinator {
         let scriptURL = tempDir.appendingPathComponent("mock_agent.sh")
         if !FileManager.default.fileExists(atPath: scriptURL.path) {
@@ -120,6 +121,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
             liveReaders: liveReaders,
             sidebarProjects: sidebarProjects,
             openCodeModels: openCodeModels,
+            git: git,
             isWatching: { _ in false }
         )
     }
@@ -2725,9 +2727,9 @@ final class AppCoordinatorRelayTests: XCTestCase {
     }
 
     /// A turn that ended while its reroute was held, whose banner then went from the screen, still
-    /// owes the delegator the line the hold kept back.
+    /// owes the worker the nudge the hold kept back.
     @MainActor
-    func testATurnEndKeptBackByAHeldRerouteIsReportedOnceTheBannerIsGone() async throws {
+    func testATurnEndKeptBackByAHeldRerouteIsNudgedOnceTheBannerIsGone() async throws {
         let ws = tempDir.path
         let inbox = InboxStore(workspaceRoot: ws)
         let coordinator = makeCoordinator()
@@ -2741,15 +2743,15 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertFalse(coordinator.checkLimitsAndReroute(for: worker.id))
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .started, "no banner, no reroute")
-        let lines = try inbox.load().messages.filter { $0.prompt.contains("turn ended without a report") }
-        XCTAssertEqual(lines.count, 1, "the turn ended while the task was held; the delegator is told once the hold ends")
-        XCTAssertEqual(lines.first?.taskId, task.id)
+        XCTAssertNotNil(try inbox.task(id: task.id)?.unreportedTurnEndNudgedAt,
+                        "the turn ended while the task was held; the worker is nudged once the hold ends")
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: worker.id).last, UnreportedTurnEnd.nudge(for: task))
     }
 
     /// The same when the user opens the worker's tab during the hold: that moves a finished screen-read
     /// session to ready, but its turn is still over and still unreported.
     @MainActor
-    func testATurnEndKeptBackByAHeldRerouteIsReportedEvenIfTheWorkerWasOpenedMeanwhile() async throws {
+    func testATurnEndKeptBackByAHeldRerouteIsNudgedEvenIfTheWorkerWasOpenedMeanwhile() async throws {
         let ws = tempDir.path
         let inbox = InboxStore(workspaceRoot: ws)
         let coordinator = makeCoordinator()
@@ -2763,9 +2765,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         try showCodexScreen("codex-0.159-turn-finished", on: worker.id, of: coordinator)
         XCTAssertFalse(coordinator.checkLimitsAndReroute(for: worker.id))
 
-        let lines = try inbox.load().messages.filter { $0.prompt.contains("turn ended without a report") }
-        XCTAssertEqual(lines.count, 1, "the turn is over whether or not the user opened the tab")
-        XCTAssertEqual(lines.first?.taskId, task.id)
+        XCTAssertNotNil(try inbox.task(id: task.id)?.unreportedTurnEndNudgedAt,
+                        "the turn is over whether or not the user opened the tab")
     }
 
     /// In the 97273A41 incident Codex's turn ended on its limit while a `swift test` it had started
@@ -2822,7 +2823,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(reason.contains("screen unchanged for 8s"), reason)
     }
 
-    /// Test 12: Turn end without a report sends exactly one short line, never scrollback, and never loops.
+    /// Test 12: Turn end without a report nudges the worker, then sends exactly one short line, never scrollback,
+    /// and never loops.
     @MainActor
     func testTurnEndWithoutReportSendsOneLineOncePerTaskAndNeverScrapes() async throws {
         let ws = tempDir.path
@@ -2841,8 +2843,11 @@ final class AppCoordinatorRelayTests: XCTestCase {
             coordinator.terminals.session(id: cursorSession.id)?.recentOutput(lines: 10).contains("Generated Auth.swift") ?? false
         }
 
-        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: cursorSession.id, workspacePath: ws), 1)
-        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: cursorSession.id, workspacePath: ws), 0, "second turn end must not notify again")
+        coordinator.store.updateState(id: cursorSession.id, to: .finished)
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: cursorSession.id, workspacePath: ws), 1, "the nudge")
+        coordinator.store.updateState(id: cursorSession.id, to: .finished)
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: cursorSession.id, workspacePath: ws), 1, "the delegator is told")
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: cursorSession.id, workspacePath: ws), 0, "third turn end must not notify again")
 
         let msgs = try inbox.load().messages
         XCTAssertEqual(msgs.count, 1)
@@ -2851,12 +2856,191 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(line.fromAgent, .cursor)
         XCTAssertEqual(line.toAgent, .claude)
         XCTAssertEqual(line.taskId, task.id)
-        XCTAssertTrue(line.prompt.hasPrefix("[linkC task \(task.shortId)] Cursor Agent turn ended without a report"))
+        XCTAssertTrue(line.prompt.hasPrefix("[linkC task \(task.shortId)] Cursor Agent turn ended without a report again"))
         XCTAssertFalse(line.prompt.contains("Generated Auth.swift"), "terminal output must never be relayed")
         XCTAssertFalse(line.prompt.contains("Build user authentication module"), "brief must not be echoed")
 
         XCTAssertEqual(try inbox.task(id: task.id)?.state, .delivered, "task stays open for the delegator to decide")
         XCTAssertTrue(sink.deliveries.contains { $0.title == "linkC: Cursor Agent turn ended" })
+    }
+
+    /// Spec 2026-12-15 §1: the first silent turn types one line into the worker, the way a task is delivered,
+    /// and the delegator hears nothing of it.
+    @MainActor
+    func testTheFirstSilentTurnNudgesTheWorkerAndTellsTheDelegatorNothing() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let sink = RecordingSink()
+        let git = ScriptedGit(heads: ["unused"])
+        let coordinator = makeCoordinator(sink: sink, git: git)
+        defer { coordinator.shutdown() }
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex)
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Build it", files: [])
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+        try inbox.markTaskStarted(taskId: task.id)
+        coordinator.store.updateState(id: worker.id, to: .finished)
+
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws), 1)
+
+        let nudge = "[linkC task \(task.shortId)] Your turn ended with this task still open. "
+            + "If it is done, report with linkc_complete_task. If not, keep going."
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: worker.id).last, nudge)
+        let shown = try await waitUntil {
+            coordinator.terminals.session(id: worker.id)?.recentOutput(lines: 10)
+                .contains("[linkC task \(task.shortId)] Your turn ended with this task") ?? false
+        }
+        XCTAssertTrue(shown, "the nudge never reached the worker's terminal")
+        XCTAssertEqual(coordinator.store.session(id: worker.id)?.state, .working, "the worker was set going again")
+        XCTAssertTrue(try inbox.load().messages.isEmpty, "the delegator is not told")
+        XCTAssertFalse(sink.deliveries.contains { $0.title.contains("turn ended") }, "no desktop notification for a nudge")
+        XCTAssertTrue(git.commitQueries.isEmpty, "a nudge reads no git")
+        let saved = try XCTUnwrap(inbox.task(id: task.id))
+        XCTAssertNotNil(saved.unreportedTurnEndNudgedAt)
+        XCTAssertFalse(saved.unreportedTurnEndNotified)
+    }
+
+    /// The second silent turn, after the nudge, tells the delegator, with the commits the worker made since the
+    /// task started, read in the worker's folder: at most five, then how many more.
+    @MainActor
+    func testTheSecondSilentTurnTellsTheDelegatorWithTheCommitsSinceTheTaskStarted() throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let sink = RecordingSink()
+        let git = ScriptedGit(heads: ["unused"])
+        git.commitLog = CommitLog(
+            branch: "feat/x",
+            commits: (1...5).map { GitCommit(sha: String(repeating: "\($0)", count: 40), subject: "commit \($0)") },
+            total: 7)
+        let coordinator = makeCoordinator(sink: sink, git: git)
+        defer { coordinator.shutdown() }
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex)
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Build it", files: [])
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+        try inbox.markTaskStarted(taskId: task.id)
+        let startedAt = try XCTUnwrap(inbox.task(id: task.id)?.startedAt)
+
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws), 1, "the nudge")
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws), 1, "the delegator is told")
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws), 0, "and told once")
+
+        let lines = try inbox.load().messages.filter { $0.taskId == task.id }
+        XCTAssertEqual(lines.count, 1)
+        let line = try XCTUnwrap(lines.first)
+        XCTAssertEqual(line.kind, .completion)
+        XCTAssertEqual(line.toAgent, .claude)
+        XCTAssertTrue(line.prompt.hasPrefix(
+            "[linkC task \(task.shortId)] Codex turn ended without a report again after linkC nudged it; "
+                + "the task was started at that point."), line.prompt)
+        XCTAssertTrue(line.prompt.contains(
+            "Commits on feat/x in \(worker.cwd) since it started: 1111111 commit 1; 2222222 commit 2; 3333333 commit 3; "
+                + "4444444 commit 4; 5555555 commit 5; +2 more."), line.prompt)
+        XCTAssertEqual(git.commitQueries.map(\.since), [startedAt])
+        XCTAssertEqual(git.commitQueries.map(\.limit), [5], "git is asked for no more than the line lists")
+        XCTAssertEqual(git.commitQueries.map { ProjectPath.canonical($0.workspace.path) }, [ProjectPath.canonical(worker.cwd)])
+        XCTAssertTrue(try XCTUnwrap(inbox.task(id: task.id)).unreportedTurnEndNotified)
+        XCTAssertEqual(sink.deliveries.filter { $0.title == "linkC: Codex turn ended" }.count, 1,
+                       "the desktop notification fires on the second silent turn only")
+    }
+
+    /// A git error is named in the line, not hidden behind "no commits".
+    @MainActor
+    func testTheSecondSilentTurnNamesAGitErrorInsteadOfTheCommits() throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let git = ScriptedGit(heads: ["unused"])
+        git.commitsError = LinkCError.process("fatal: not a git repository (or any of the parent directories): .git")
+        let coordinator = makeCoordinator(git: git)
+        defer { coordinator.shutdown() }
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex)
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Build it", files: [])
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+        try inbox.markTaskStarted(taskId: task.id)
+
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws)
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws)
+
+        let line = try XCTUnwrap(inbox.load().messages.first { $0.taskId == task.id }).prompt
+        XCTAssertTrue(line.contains("Commits in \(worker.cwd) since it started could not be read: fatal: not a git repository"), line)
+        XCTAssertFalse(line.contains("No commits"), line)
+    }
+
+    /// A nudge typed into the worker that the inbox then fails to record would leave the task looking un-nudged with
+    /// nobody told: the delegator is told now, with the reason.
+    @MainActor
+    func testANudgeTypedButNotRecordedTellsTheDelegatorNow() throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let sink = RecordingSink()
+        let coordinator = makeCoordinator(sink: sink, git: ScriptedGit(heads: ["unused"]))
+        defer { coordinator.shutdown() }
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex)
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Build it", files: [])
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+        try inbox.markTaskStarted(taskId: task.id)
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        let failing = InboxStore(workspaceRoot: ws, failureInjector: { [taskId = task.id] id in
+            id == taskId ? LinkCError.server("disk full") : nil
+        })
+
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws, inboxStore: failing), 1)
+
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: worker.id).last, UnreportedTurnEnd.nudge(for: task))
+        let line = try XCTUnwrap(inbox.load().messages.first { $0.taskId == task.id }).prompt
+        XCTAssertTrue(line.contains("linkC nudged it but could not record the nudge (disk full), so you are told now"), line)
+        let saved = try XCTUnwrap(inbox.task(id: task.id))
+        XCTAssertNil(saved.unreportedTurnEndNudgedAt)
+        XCTAssertTrue(saved.unreportedTurnEndNotified)
+        XCTAssertEqual(sink.deliveries.filter { $0.title == "linkC: Codex turn ended" }.count, 1)
+    }
+
+    /// One Stop can reach `relayTurnEnd` twice: `checkLimitsAndReroute` calls it when a held reroute's banner has gone,
+    /// then `handle` calls it again. The first call nudges and sets the worker going; the second must not take the same
+    /// turn as a second silent one and tell the delegator.
+    @MainActor
+    func testAStopThatEndsAHeldRerouteNudgesOnceAndTellsTheDelegatorNothing() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator(git: ScriptedGit(heads: ["unused"]))
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+        let (worker, task) = try await makeWorkerShowingABanner(coordinator, inbox: inbox, state: .working)
+        XCTAssertFalse(coordinator.checkLimitsAndReroute(for: worker.id), "held: the worker is still working")
+        try showCodexScreen("codex-0.159-turn-finished", on: worker.id, of: coordinator)
+
+        coordinator.handle(HookEvent(kind: .stop, linkcSessionId: worker.id, claudeSessionId: "c1", cwd: ws))
+
+        let saved = try XCTUnwrap(inbox.task(id: task.id))
+        XCTAssertEqual(saved.state, .started, "no banner, no reroute")
+        XCTAssertNotNil(saved.unreportedTurnEndNudgedAt, "the turn that ended during the hold nudges the worker")
+        XCTAssertFalse(saved.unreportedTurnEndNotified, "and the same Stop does not also tell the delegator")
+        XCTAssertFalse(try inbox.load().messages.contains { $0.prompt.contains("turn ended without a report") })
+    }
+
+    /// A report after the nudge ends it: the next turn end tells no one anything.
+    @MainActor
+    func testAReportAfterTheNudgeEndsIt() throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let sink = RecordingSink()
+        let coordinator = makeCoordinator(sink: sink, git: ScriptedGit(heads: ["unused"]))
+        defer { coordinator.shutdown() }
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex)
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Build it", files: [])
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+        try inbox.markTaskStarted(taskId: task.id)
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws), 1)
+
+        try inbox.reportTask(taskId: task.id, report: TaskReport(status: "done", summary: "ok"))
+
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: worker.id, workspacePath: ws), 0)
+        XCTAssertFalse(try inbox.load().messages.contains { $0.prompt.contains("turn ended without a report") })
+        XCTAssertFalse(sink.deliveries.contains { $0.title.contains("turn ended") })
     }
 
     /// The line reaches the delegator when the delegator is next idle, which can be a minute after
@@ -2873,7 +3057,10 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let task = try inbox.createTask(from: .claude, to: .codex, prompt: "a task", files: [])
         try inbox.markTaskDelivered(taskId: task.id, sessionId: session.id)
 
-        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: session.id, workspacePath: ws), 1)
+        coordinator.store.updateState(id: session.id, to: .finished)
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: session.id, workspacePath: ws), 1, "the nudge")
+        coordinator.store.updateState(id: session.id, to: .finished)
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: session.id, workspacePath: ws), 1, "the delegator is told")
         try inbox.markTaskStarted(taskId: task.id)
 
         let line = try XCTUnwrap(inbox.load().messages.first { $0.taskId == task.id }).prompt
@@ -5419,6 +5606,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         let codexSession = try coordinator.newSession(cwd: ws, agent: .codex)
         let task = try inbox.createTask(from: .claude, to: .codex, prompt: "test task", files: [])
         try inbox.markTaskDelivered(taskId: task.id, sessionId: codexSession.id)
+        // Already nudged, so the turn end the debounce reads tells the delegator.
+        try inbox.markUnreportedTurnEndNudged(taskId: task.id, at: currentTime)
         coordinator.store.updateState(id: codexSession.id, to: .working)
 
         coordinator.terminals.sendInput(sessionId: codexSession.id, text: "Some output\n")

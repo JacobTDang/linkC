@@ -147,6 +147,9 @@ public final class AppCoordinator {
     var openCodeRefusalNoticesSent: Set<OpenCodeRefusalKey> = []
     /// Runs task gates and verifications off the main actor; injected so tests can script verdicts.
     let verifier: any TaskVerifier
+    /// Reads the commits a worker made, for the line its delegator gets after a second silent turn. It runs on
+    /// the main actor, so each git call is given 1s, like the status read in `gitStatusSummary`.
+    let git: any GitInspecting
     /// Workspaces with a verification run in flight, mapped to the task id running there — at
     /// most one run per workspace. The task id lets expiry skip exactly the task being verified.
     var verificationsInFlight: [String: String] = [:]
@@ -445,6 +448,7 @@ public final class AppCoordinator {
             }.value
         },
         openCodeConversations: OpenCodeConversationReader = .unavailable,
+        git: any GitInspecting = GitClient(timeout: 1),
         isWatching: @escaping @MainActor @Sendable (String) -> Bool
     ) {
         self.terminals = terminals
@@ -466,6 +470,7 @@ public final class AppCoordinator {
         self.dshSessions = DshSessionFiles(root: settingsDir.appendingPathComponent("dsh-sessions", isDirectory: true))
         self.defaults = defaults
         self.verifier = verifier
+        self.git = git
         self.modelSettings = modelSettings
         self.modelLists = modelLists
         self.modelListRefresher = modelListRefresher

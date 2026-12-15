@@ -222,4 +222,67 @@ final class GitClientTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("git worktree prune"), error.localizedDescription)
         }
     }
+    /// Commits made since a moment, newest first, read by their commit time: what a worker did since its task
+    /// started. At most `limit` come back, with the count of all of them and the branch they are on.
+    func testRecentCommitsListTheNewestUpToTheLimitAndCountThemAll() throws {
+        try commitDated(4_000_000_000, "before the task")
+        let first = try commitDated(4_000_000_100, "feat: first")
+        let second = try commitDated(4_000_000_200, "fix: second; with a semicolon")
+        let third = try commitDated(4_000_000_300, "fix: third")
+        let since = Date(timeIntervalSince1970: 4_000_000_050)
+
+        XCTAssertEqual(try git.recentCommits(since: since, limit: 2, in: repo), CommitLog(branch: "main", commits: [
+            GitCommit(sha: third, subject: "fix: third"),
+            GitCommit(sha: second, subject: "fix: second; with a semicolon"),
+        ], total: 3))
+        XCTAssertEqual(try git.recentCommits(since: since, limit: 5, in: repo).commits.map(\.sha), [third, second, first])
+        XCTAssertEqual(try git.recentCommits(since: Date(timeIntervalSince1970: 4_000_000_400), limit: 5, in: repo),
+                       CommitLog(branch: "main", commits: [], total: 0))
+    }
+
+    /// With `log.showSignature` set, git prints a signed commit's check result ("No signature", ...) among the
+    /// commits; linkC's read turns it off.
+    func testRecentCommitsIgnoreALogShowSignatureSetting() throws {
+        let key = repo.appendingPathComponent("signing-key")
+        let keygen = try LiveProcessRunner.runCapturingSync(
+            executable: "/usr/bin/ssh-keygen", args: ["-q", "-t", "ed25519", "-N", "", "-f", key.path], cwd: repo, timeout: 10)
+        XCTAssertEqual(keygen.status, 0, keygen.stderr)
+        try runGit(["-c", "gpg.format=ssh", "-c", "user.signingkey=\(key.path)",
+                    "commit", "-q", "--allow-empty", "-S", "-m", "signed"], in: repo)
+        let sha = try git.headSha(in: repo)
+        try runGit(["config", "log.showSignature", "true"], in: repo)
+
+        XCTAssertEqual(try git.recentCommits(since: Date(timeIntervalSince1970: 0), limit: 1, in: repo).commits,
+                       [GitCommit(sha: sha, subject: "signed")])
+    }
+
+    func testRecentCommitsOnADetachedHeadHaveNoBranch() throws {
+        try commitDated(4_000_000_100, "one")
+        try runGit(["checkout", "-q", "--detach"], in: repo)
+        XCTAssertNil(try git.recentCommits(since: Date(timeIntervalSince1970: 4_000_000_000), limit: 5, in: repo).branch)
+    }
+
+    func testRecentCommitsOutsideARepositoryThrowGitsOwnError() throws {
+        let plain = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-nogit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: plain) }
+        XCTAssertThrowsError(try git.recentCommits(since: Date(), limit: 5, in: plain)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("not a git repository"), error.localizedDescription)
+        }
+    }
+
+    /// An empty commit whose author and committer time is `seconds` since 1970. Returns its full sha.
+    @discardableResult
+    private func commitDated(_ seconds: Int, _ subject: String) throws -> String {
+        let date = "@\(seconds) +0000"
+        var env = ProcessInfo.processInfo.environment
+        env["GIT_COMMITTER_DATE"] = date
+        env["GIT_AUTHOR_DATE"] = date
+        let result = try LiveProcessRunner.runCapturingSync(
+            executable: try XCTUnwrap(GitClient.resolveGit()),
+            args: ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", subject],
+            cwd: repo, env: env, timeout: 10)
+        XCTAssertEqual(result.status, 0, result.stderr)
+        return try git.headSha(in: repo)
+    }
 }
