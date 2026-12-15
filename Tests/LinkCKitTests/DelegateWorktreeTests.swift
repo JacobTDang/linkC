@@ -290,6 +290,14 @@ final class DelegateWorktreeTests: XCTestCase {
         let base = try XCTUnwrap((props["base"] as? [String: Any])?["description"] as? String)
         XCTAssertTrue(worktree.contains(".worktrees"), worktree)
         XCTAssertTrue(base.contains("HEAD"), base)
+        // Where it goes and what is refused are the main worktree's and the caller's folder's, not "the project root".
+        XCTAssertTrue(worktree.contains("<main worktree>/.worktrees"), worktree)
+        XCTAssertFalse(worktree.contains("<project>/.worktrees"), worktree)
+        XCTAssertTrue(worktree.contains("main worktree or in the folder you call from"), worktree)
+        XCTAssertTrue(worktree.contains("bare repository"), worktree)
+        XCTAssertFalse(worktree.contains("project root"), worktree)
+        XCTAssertTrue(base.contains("HEAD of the folder you call from"), base)
+        XCTAssertFalse(base.contains("project root"), base)
         XCTAssertTrue((delegate["description"] as? String ?? "").contains("worktree"))
     }
 
