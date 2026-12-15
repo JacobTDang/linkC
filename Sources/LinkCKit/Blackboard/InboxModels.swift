@@ -662,6 +662,18 @@ public struct SentTask: Codable, Equatable, Sendable {
         self.fromSessionId = fromSessionId
         self.createdAt = createdAt
     }
+
+    /// True when the folder the task was sent to is no longer a directory. The inbox the task lived in went
+    /// with it, so its state cannot be read: a removed git worktree, or a deleted or moved project.
+    public var folderIsGone: Bool {
+        var isDirectory: ObjCBool = false
+        return !(FileManager.default.fileExists(atPath: project, isDirectory: &isDirectory) && isDirectory.boolValue)
+    }
+
+    /// What is said of a task whose folder is gone, in the words every caller uses for it.
+    public var goneNotice: String {
+        "Task \(taskId.prefix(8)) was sent to \(project), which no longer exists (a removed git worktree, or a deleted or moved project), so the task is gone and no report will come from it."
+    }
 }
 
 /// Container stored at `<workspaceRoot>/.linkc/inbox.json`.

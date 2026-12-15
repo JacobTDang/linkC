@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import LinkCKit
 
@@ -72,6 +73,29 @@ final class SentTaskFoldersTests: XCTestCase {
 
         let task = try XCTUnwrap(worktreeInbox.task(id: taskId))
         XCTAssertEqual(task.state, .expired, "the worktree's queue was not worked: nothing served its folder")
+    }
+
+    /// The worktree was removed while its task was open: the sweep does not crash, does not bring the folder
+    /// back by writing into it, keeps the record so the delegator can still ask, and says where the task was.
+    func testTheSweepReportsATaskWhoseWorktreeWasRemovedWithoutRecreatingIt() async throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let said = OSAllocatedUnfairLock<[String]>(initialState: [])
+        coordinator.logOnce = LogOnce { line in said.withLock { $0.append(line) } }
+        let (taskId, _) = try projectWithAStaleTaskInANewWorktree(coordinator)
+        let project = tempDir.appendingPathComponent("project")
+        let worktree = project.appendingPathComponent(".worktrees/feat-x")
+        try FileManager.default.removeItem(at: worktree)
+
+        await coordinator.runSweepTickForTests()
+        await coordinator.runSweepTickForTests()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktree.path), "the sweep must not recreate a removed folder")
+        XCTAssertEqual(try InboxStore(workspaceRoot: project.path).sentTasks().map(\.taskId), [taskId], "the record stays")
+        let lines = said.withLock { $0 }.filter { $0.contains(worktree.path) || $0.contains(ProjectPath.canonical(worktree.path)) }
+        XCTAssertEqual(lines.count, 1, "reported once, naming the folder: \(said.withLock { $0 })")
+        XCTAssertTrue(lines.first?.contains(String(taskId.prefix(8))) == true, lines.first ?? "")
+        XCTAssertTrue(lines.first?.contains("no longer exists") == true, lines.first ?? "")
     }
 
     func testTheSweepDoesNotServeAFolderNoTaskWasSentTo() async throws {

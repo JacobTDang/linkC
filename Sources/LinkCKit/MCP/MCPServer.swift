@@ -1582,6 +1582,12 @@ public final class MCPServer: Sendable {
                     delegatedLines = localDelegated.map { "- \(taskLine($0))" }
                     for pointer in try inboxStore.sentTasks() {
                         let name = URL(fileURLWithPath: pointer.project).lastPathComponent
+                        if pointer.folderIsGone {
+                            // Told here once; kept on every other lookup so each can still name the folder.
+                            delegatedLines.append("- \(pointer.goneNotice)")
+                            try inboxStore.dropSent(taskId: pointer.taskId)
+                            continue
+                        }
                         let task: TaskRecord?
                         do {
                             task = try InboxStore(workspaceRoot: pointer.project).task(id: pointer.taskId)
@@ -1916,6 +1922,8 @@ public final class MCPServer: Sendable {
         guard let pointer = try inboxStore.sentTask(matching: taskId) else {
             throw InboxError.taskNotFound(taskId)
         }
+        // The record stays: a lookup must not forget where the task was, and must not bring the folder back.
+        if pointer.folderIsGone { throw LinkCError.server(pointer.goneNotice) }
         let remote = InboxStore(workspaceRoot: pointer.project)
         if let task = try remote.task(id: pointer.taskId) {
             return (task, remote, ProjectPath.canonical(pointer.project))

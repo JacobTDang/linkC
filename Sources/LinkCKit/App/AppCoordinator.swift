@@ -197,6 +197,8 @@ public final class AppCoordinator {
     /// access modifier (matches `verificationsInFlight` above) since that setter lives in a
     /// different file in the same module.
     var lastSpawnFailure: SpawnFailure?
+    /// Where the sweep says what it cannot act on, once for each thing. A test swaps it to read what was said.
+    var logOnce: LogOnce = .shared
     /// Per session: the last screen signature seen and when it last changed — the watchdog's
     /// "gone quiet" clock. In memory only, so the clock restarts after a relaunch. Stored here
     /// rather than in the watchdog extension because extensions cannot hold stored properties.
@@ -893,21 +895,28 @@ public final class AppCoordinator {
     /// worktree sits in that folder's inbox, and a new worktree has no session, MCP server or sidebar entry to
     /// make the sweep serve it: the sent-task record in the project that delegated it is what names it. A
     /// folder is served only while it has open work, so a record whose task is done costs one cached read.
+    /// A folder that is gone (its worktree removed) is not served and is never written to, which would bring
+    /// it back; the record stays, so the delegator is told where the task was, and the sweep says so once.
+    /// It cannot tell a task that was still open from one that had finished: nothing of its inbox is left.
     private func foldersTasksWereSentTo(from projects: Set<String>) -> Set<String> {
         var folders: Set<String> = []
         for project in projects.sorted() {
             do {
                 for sent in try InboxStore(workspaceRoot: project).sentTasks(timeout: Self.relayLockTimeout) {
-                    folders.insert(ProjectPath.canonical(sent.project))
+                    if sent.folderIsGone {
+                        logOnce.say("sweepTick: \(sent.goneNotice) (sent from \(project))")
+                    } else {
+                        folders.insert(ProjectPath.canonical(sent.project))
+                    }
                 }
             } catch {
                 // A contended lock is the next tick's to retry; anything else is the project's to be told about.
                 if !isRelayLockTimeout(error) {
-                    LogOnce.shared.say("sweepTick: the tasks \(project) sent could not be read, so the folders they went to are not served — \(error)")
+                    logOnce.say("sweepTick: the tasks \(project) sent could not be read, so the folders they went to are not served — \(error)")
                 }
             }
         }
-        return folders.filter(workspaceExists)
+        return folders
     }
 
     /// Test seam: run one sweep pass without waiting on the ticker.
