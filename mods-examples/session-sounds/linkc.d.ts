@@ -21,6 +21,9 @@ type LinkCPermission =
   | "sessions"
   | "sessions:send"
   | "theme"
+  | "open"
+  | "net"
+  | "exec"
 
 /** How a message or a piece of text reads. */
 type LinkCTone = "primary" | "secondary" | "tertiary" | "attention" | "error" | "success"
