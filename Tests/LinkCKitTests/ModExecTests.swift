@@ -246,10 +246,11 @@ final class LiveModProcessLauncherTests: XCTestCase {
     private let launcher = LiveModProcessLauncher()
     private let folder = FileManager.default.temporaryDirectory
 
-    private func limits(timeout: TimeInterval = 10, output: Int = 1024 * 1024) -> ModConnectorLimits {
+    private func limits(timeout: TimeInterval = 10, output: Int = 1024 * 1024, grace: TimeInterval = 2) -> ModConnectorLimits {
         var limits = ModConnectorLimits()
         limits.execTimeout = timeout
         limits.execOutputLimit = output
+        limits.execGrace = grace
         return limits
     }
 
@@ -317,6 +318,48 @@ final class LiveModProcessLauncherTests: XCTestCase {
             XCTAssertEqual((error as? ModFailure)?.message, "cancelled: the mod stopped, so /bin/sleep was killed")
         }
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    func testAProgramThatIgnoresSIGTERMIsStillKilledInTime() async {
+        let started = Date()
+        let message = await failure("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], limits: limits(timeout: 0.3, grace: 0.5))
+        XCTAssertEqual(message, "sh ran longer than 0.3 s, so it was killed")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
+    func testSomethingThatLeftTheGroupAndHoldsTheOutputDoesNotHangTheCall() async {
+        // The leader starts a program in a session of its own, which ignores SIGTERM and keeps stdout open, and
+        // exits at once: no kill of the group reaches it.
+        let script = #"perl -e 'use POSIX qw(setsid); $SIG{TERM} = "IGNORE"; setsid(); sleep 8' & exit 0"#
+        let started = Date()
+        let message = await failure("/bin/sh", ["-c", script], limits: limits(timeout: 5, grace: 0.4))
+        XCTAssertEqual(message, "sh exited, but something it started kept its output open")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2, "it settles within the grace, not when the holder exits")
+    }
+
+    func testTheProgramGetsOnlyTheAllowedEnvironment() async throws {
+        setenv("LINKC_EXEC_TEST_SECRET", "s3cret", 1)
+        defer { unsetenv("LINKC_EXEC_TEST_SECRET") }
+        let result = try await launcher.run("/usr/bin/env", arguments: [], in: folder, path: "/opt/x/bin:/usr/bin", limits: limits())
+        let lines = String(decoding: result.stdout, as: UTF8.self).split(separator: "\n").map(String.init)
+        let names = Set(lines.compactMap { $0.split(separator: "=", maxSplits: 1).first.map(String.init) })
+        let allowed: Set<String> = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM"]
+        XCTAssertEqual(names.filter { !allowed.contains($0) && !$0.hasPrefix("LC_") }, [], lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.contains("TERM=dumb"))
+        XCTAssertTrue(lines.contains("PATH=/opt/x/bin:/usr/bin"))
+    }
+
+    func testTheEnvironmentKeepsOnlyItsAllowList() {
+        let inherited = [
+            "PATH": "/usr/bin", "HOME": "/Users/me", "USER": "me", "LOGNAME": "me", "SHELL": "/bin/zsh", "TMPDIR": "/tmp/x",
+            "LANG": "en_US.UTF-8", "LC_ALL": "C", "LC_CTYPE": "UTF-8", "TERM": "xterm-256color", "GITHUB_TOKEN": "ghp_x",
+            "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib", "SSH_AUTH_SOCK": "/tmp/agent", "LCX": "no", "OPENAI_API_KEY": "sk-x",
+        ]
+        XCTAssertEqual(LiveModProcessLauncher.environment(from: inherited, path: "/login/bin"), [
+            "PATH": "/login/bin", "HOME": "/Users/me", "USER": "me", "LOGNAME": "me", "SHELL": "/bin/zsh", "TMPDIR": "/tmp/x",
+            "LANG": "en_US.UTF-8", "LC_ALL": "C", "LC_CTYPE": "UTF-8", "TERM": "dumb",
+        ])
+        XCTAssertEqual(LiveModProcessLauncher.environment(from: ["PATH": "/usr/bin"], path: nil), ["PATH": "/usr/bin", "TERM": "dumb"])
     }
 
     func testTheLoginShellsAnswerIsReadAfterItsMarker() throws {

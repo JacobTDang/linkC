@@ -239,11 +239,12 @@ public struct LiveProcessRunner: ProcessRunner {
 
     /// Starts `executable` as the leader of a new process group (pgid = its pid). Like
     /// `Process`, the child inherits stdin (or reads /dev/null when `inheritsStdin` is false) and
-    /// the environment (plus `environment`, when given), starts with default signal handling and
-    /// an empty signal mask, and receives no other open descriptors.
+    /// the environment (plus `environment`, when given; only `environment` when `inheritsEnvironment`
+    /// is false), starts with default signal handling and an empty signal mask, and receives no
+    /// other open descriptors.
     static func spawnGroupLeader(
-        executable: String, args: [String], cwd: URL?, environment: [String: String]? = nil, stdout: Int32, stderr: Int32,
-        inheritsStdin: Bool = true
+        executable: String, args: [String], cwd: URL?, environment: [String: String]? = nil, inheritsEnvironment: Bool = true,
+        stdout: Int32, stderr: Int32, inheritsStdin: Bool = true
     ) throws -> pid_t {
         func require(_ result: Int32, _ call: String) throws {
             guard result == 0 else {
@@ -286,7 +287,7 @@ public struct LiveProcessRunner: ProcessRunner {
         var pid: pid_t = 0
         let started: Int32
         if let environment {
-            var merged = ProcessInfo.processInfo.environment
+            var merged = inheritsEnvironment ? ProcessInfo.processInfo.environment : [:]
             merged.merge(environment) { _, added in added }
             let envp = merged.map { strdup("\($0.key)=\($0.value)") } + [nil]
             defer { envp.forEach { free($0) } }

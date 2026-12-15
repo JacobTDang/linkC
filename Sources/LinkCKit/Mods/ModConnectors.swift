@@ -25,6 +25,9 @@ public struct ModConnectorLimits: Equatable, Sendable {
     public var execOutputLimit = 2 * 1024 * 1024
     /// Programs one mod may have running.
     public var execsAtOnce = 2
+    /// Seconds a program is given, once it exited or was killed, to end and to close its output; then again
+    /// once what it started was killed. Past that the call fails, and nothing waits on it.
+    public var execGrace: TimeInterval = 2
 
     public init() {}
 }
