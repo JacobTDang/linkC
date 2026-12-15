@@ -252,10 +252,9 @@ private struct TerminalSplitCell: View {
     }
 }
 
-/// A pane that shows a mod's tab: what its render drew last, the same view the tab draws full-size, redrawn
-/// whenever the mod draws again. A mod draws in every window at once, so unlike a terminal it is never shown
-/// as living elsewhere. A click anywhere in it gives it the split's focus (never the selection, which stays on a
-/// terminal); a terminal dropped on its edge joins the split beside it.
+/// A pane that shows the project's Browser. Like a terminal, it lives in one host at a time: any other grid
+/// shows where it is. A click anywhere in it gives it the split's focus; a terminal dropped on its edge joins
+/// the split beside it.
 private struct BrowserSplitCell: View {
     let model: AppModel
     let project: String
@@ -288,6 +287,10 @@ private struct BrowserSplitCell: View {
     }
 }
 
+/// A pane that shows a mod's tab: what its render drew last, the same view the tab draws full-size, redrawn
+/// whenever the mod draws again. A mod draws in every window at once, so unlike a terminal it is never shown
+/// as living elsewhere. A click anywhere in it gives it the split's focus (never the selection, which stays on a
+/// terminal); a terminal dropped on its edge joins the split beside it.
 private struct ModSplitCell: View {
     let model: AppModel
     let project: String
