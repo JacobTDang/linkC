@@ -2657,23 +2657,22 @@ public final class MCPServer: Sendable {
         var sentTo = crossProject
         var placed: ProvidedWorktree?
         if let worktree {
+            let provided: ProvidedWorktree
             do {
-                let provided = try worktrees.provide(branch: worktree.branch, base: worktree.base, in: ProjectPath.canonical(destRoot))
-                guard ProjectPath.canonical(provided.path) != ProjectPath.canonical(workspaceRoot) else {
-                    return toolResultResponse(
-                        id: id,
-                        text: "Error: the worktree for \(worktree.branch) is this very folder (\(provided.path)). Delegate without worktree, or name another branch.",
-                        isError: true)
-                }
-                placed = provided
+                provided = try worktrees.provide(branch: worktree.branch, base: worktree.base, in: ProjectPath.canonical(destRoot))
             } catch {
                 return toolResultResponse(id: id, text: "Error: \(error.localizedDescription)", isError: true)
             }
-            if let placed {
-                taskStore = InboxStore(workspaceRoot: placed.path)
-                taskRoot = placed.path
-                sentTo = (name: URL(fileURLWithPath: placed.path).lastPathComponent, path: placed.path)
+            guard ProjectPath.canonical(provided.path) != ProjectPath.canonical(workspaceRoot) else {
+                return toolResultResponse(
+                    id: id,
+                    text: "Error: the worktree for \(worktree.branch) is this very folder (\(provided.path)). Delegate without worktree, or name another branch.",
+                    isError: true)
             }
+            placed = provided
+            taskStore = InboxStore(workspaceRoot: provided.path)
+            taskRoot = provided.path
+            sentTo = (name: URL(fileURLWithPath: provided.path).lastPathComponent, path: provided.path)
         }
 
         let fromProject = sentTo.map { _ in ProjectPath.canonical(workspaceRoot) }
