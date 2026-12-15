@@ -157,6 +157,8 @@ final class ModRuntime {
     private var uncaughtRejection: ModFailure?
     /// True while a render runs: a render is pure, so it may not ask to be drawn again.
     private(set) var rendering = false
+    /// True while a click or a command runs: the user asked for something, so `$.open` may open it.
+    private var gesture = false
     /// The functions the drawn elements hold, by `ModActionID`. The ids never repeat, so a click on an
     /// element that has since been drawn over finds nothing instead of the wrong function.
     private var actions: [Int: JSValue] = [:]
@@ -284,7 +286,7 @@ final class ModRuntime {
     /// Runs the command with this id.
     func runCommand(_ commandID: String) throws {
         guard let command = registrations.commands.first(where: { $0.info.id == commandID }) else { return }
-        try enter { _ = command.run.call(withArguments: []) }
+        try whileUserAsks { try enter { _ = command.run.call(withArguments: []) } }
     }
 
     // MARK: - Files
@@ -482,9 +484,12 @@ final class ModRuntime {
     private var nextPending = 0
 
     /// `$.open(target)`: an http(s) link, a file or folder `$.fs` reaches whose opening cannot run code, or
-    /// `app:<bundle id>`. Anything else throws, and nothing is opened.
+    /// `app:<bundle id>`, while a click or a command runs. Anything else throws, and nothing is opened.
     func open(_ target: String) throws {
         let call = "$.open"
+        guard gesture else {
+            throw ModAPIError(message: "\(call) works only while a click or a command runs: it opens what the user asked for")
+        }
         if target.hasPrefix("app:") {
             let bundleID = String(target.dropFirst(4))
             guard ModOpenRules.isValidBundleID(bundleID) else {
@@ -864,8 +869,15 @@ final class ModRuntime {
     /// Runs what a click on an element asked for. False when the element has been drawn over since.
     func perform(_ action: ModActionID) throws -> Bool {
         guard let function = actions[action.raw] else { return false }
-        try enter { _ = function.call(withArguments: []) }
+        try whileUserAsks { try enter { _ = function.call(withArguments: []) } }
         return true
+    }
+
+    /// Runs `work`, a click or a command, as what the user asked for.
+    private func whileUserAsks(_ work: () throws -> Void) rethrows {
+        gesture = true
+        defer { gesture = false }
+        try work()
     }
 
     // MARK: - Entering JavaScript
