@@ -119,6 +119,8 @@ public final class SharedBrowser {
     private var reportedKinds: Set<String> = []
     private var cleanups: [UUID: Task<Void, Never>] = [:]
     private var tracking = false
+    /// The launch-time prune while it runs: starts wait for it, so it never removes a file they wrote.
+    private var pruning: Task<Void, Never>?
 
     /// Runs whenever a repository's Chrome starts, stops or dies, with its root.
     public var onChange: (String) -> Void = { _ in }
@@ -153,6 +155,7 @@ public final class SharedBrowser {
     /// browser file is written. Throws, saying why, when Chrome cannot start or the file cannot be
     /// written; nothing is left running then.
     public func start(repository root: String) async throws -> Int {
+        if let pruning { await pruning.value }
         if case .running(let running)? = instances[root] {
             if running.process.isRunning { return running.port }
             chromeExited(repository: root, id: running.id, status: nil)
@@ -234,16 +237,23 @@ public final class SharedBrowser {
     }
 
     /// Removes every browser file whose Chrome does not answer: one a linkC that crashed left behind.
-    /// Run at launch, before any Chrome starts.
-    public func pruneStaleFiles() async {
+    /// Run at launch: a start asked for before it ends waits for it.
+    @discardableResult
+    public func pruneStaleFiles() -> Task<Void, Never> {
         let devTools = self.devTools
-        do {
-            for removed in try await files.prune(answers: { await devTools.answers(port: $0) }) {
-                NSLog("[linkC browser] removed the browser file of %@: its Chrome does not answer", removed)
+        let files = self.files
+        let task = Task {
+            do {
+                for removed in try await files.prune(answers: { await devTools.answers(port: $0) }) {
+                    NSLog("[linkC browser] removed the browser file of %@: its Chrome does not answer", removed)
+                }
+            } catch {
+                reportOnce("browser-file", "linkC could not clear old browser files in \(files.directory.path) — \(error.localizedDescription)")
             }
-        } catch {
-            reportOnce("browser-file", "linkC could not clear old browser files in \(files.directory.path) — \(error.localizedDescription)")
+            pruning = nil
         }
+        pruning = task
+        return task
     }
 
     // MARK: - Sessions

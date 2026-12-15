@@ -67,7 +67,8 @@ public struct BrowserFiles: Sendable {
     }
 
     /// Removes every file whose port does not answer, and every file that is not a browser file, and
-    /// returns what it removed: the root of each, or the path of a file it could not read.
+    /// returns what it removed: the root of each, or the path of a file it could not read. A file
+    /// written again or removed while its port was checked is left as it is now.
     public func prune(answers: @Sendable (Int) async -> Bool) async throws -> [String] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         var removed: [String] = []
@@ -81,7 +82,7 @@ public struct BrowserFiles: Sendable {
                 removed.append(url.path)
                 continue
             }
-            guard await !answers(browser.port) else { continue }
+            guard await !answers(browser.port), try read(root: browser.root) == browser else { continue }
             try FileManager.default.removeItem(at: url)
             removed.append(browser.root)
         }

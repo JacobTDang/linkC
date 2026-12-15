@@ -31,10 +31,9 @@ final class BrowserTabs {
         self.browser = browser
         self.preferences = preferences
         browser?.onChange = { [weak self] root in self?.refresh(root) }
-        Task {
-            await browser?.pruneStaleFiles()
-            await locateAgentBrowser()
-        }
+        // Begun here, before any start can be asked for: starts wait for it.
+        browser?.pruneStaleFiles()
+        Task { await locateAgentBrowser() }
     }
 
     func locateAgentBrowser() async {

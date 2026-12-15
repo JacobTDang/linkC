@@ -182,10 +182,33 @@ final class SharedBrowserTests: XCTestCase {
         devTools.answeringPorts = [2222]
         let browser = makeBrowser()
 
-        await browser.pruneStaleFiles()
+        await browser.pruneStaleFiles().value
 
         XCTAssertNil(try files.read(root: "/tmp/dead"))
         XCTAssertNotNil(try files.read(root: "/tmp/live"))
+    }
+
+    /// The launch-time prune checks a stale file's port while a start writes a new file for the same
+    /// repository, here on the same port: the start waits for the prune, so the new file stays.
+    func testAStartWaitsForThePruneSoItsFileIsNotRemoved() async throws {
+        try files.write(BrowserFile(root: "/tmp/project", port: 43117))
+        let reached = TestGate(), release = TestGate()
+        devTools.onAnswers = {
+            await reached.open()
+            await release.wait()
+        }
+        let browser = makeBrowser()
+        let pruning = browser.pruneStaleFiles()
+        await reached.wait()
+
+        let starting = Task { try await browser.start(repository: "/tmp/project") }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(launcher.launches.count, 0, "no Chrome starts while the prune runs")
+        await release.open()
+        await pruning.value
+        _ = try await starting.value
+
+        XCTAssertEqual(try files.read(root: "/tmp/project")?.port, 43117)
     }
 
     // MARK: - Starts that fail

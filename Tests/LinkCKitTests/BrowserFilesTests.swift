@@ -63,6 +63,33 @@ final class BrowserFilesTests: XCTestCase {
         XCTAssertNil(try files.read(root: "/dead"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("junk.json").path))
     }
+
+    /// A file written again while its old port was being checked holds a live browser: it stays.
+    func testPruningKeepsAFileRewrittenWhileItsPortWasChecked() async throws {
+        try files.write(BrowserFile(root: "/repo", port: 1))
+        let files = self.files
+
+        let removed = try await files.prune(answers: { port in
+            do { try files.write(BrowserFile(root: "/repo", port: 2)) } catch { XCTFail("\(error)") }
+            return port == 2
+        })
+
+        XCTAssertEqual(removed, [])
+        XCTAssertEqual(try files.read(root: "/repo"), BrowserFile(root: "/repo", port: 2))
+    }
+
+    /// One removed while its port was checked is not counted as removed by the prune.
+    func testPruningSkipsAFileRemovedWhileItsPortWasChecked() async throws {
+        try files.write(BrowserFile(root: "/repo", port: 1))
+        let files = self.files
+
+        let removed = try await files.prune(answers: { _ in
+            do { try files.remove(root: "/repo") } catch { XCTFail("\(error)") }
+            return false
+        })
+
+        XCTAssertEqual(removed, [])
+    }
 }
 
 final class AgentBrowserInstallTests: XCTestCase {

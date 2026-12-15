@@ -3,6 +3,23 @@ import Foundation
 
 /// Stand-ins for what `SharedBrowser` drives: Chrome, its DevTools endpoints and other processes. Each records what it was asked to do.
 
+/// Holds whoever waits on it until it is opened.
+actor TestGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+}
+
 @MainActor
 final class FakeBrowserProcess: SharedBrowserProcess {
     let pid: Int32
@@ -122,8 +139,12 @@ final class FakeDevTools: SharedBrowserDevTools, @unchecked Sendable {
     }
     private var _answering: Set<Int> = []
 
+    /// Runs inside each `answers`, before it answers.
+    var onAnswers: (@Sendable () async -> Void)?
+
     func answers(port: Int) async -> Bool {
-        answeringPorts.contains(port)
+        if let onAnswers { await onAnswers() }
+        return answeringPorts.contains(port)
     }
 
     var onClose: (@Sendable () async -> Void)?
