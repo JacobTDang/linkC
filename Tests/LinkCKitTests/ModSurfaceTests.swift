@@ -40,21 +40,24 @@ final class ModSurfaceTests: XCTestCase {
     }
 
     func testEverySurfaceKindIsDrawn() async throws {
-        try harness.writeMod("all", permissions: ["tab", "inspector", "sidebar", "bar"], index: """
+        try harness.writeMod("all", permissions: ["tab", "inspector", "sidebar", "bar", "canvas"], index: """
         export function register($: LinkC): void {
           $.tab.add("x", "T", () => [$.ui.Text({ text: "tab" })])
           $.inspector.section("x", "I", () => [$.ui.Text({ text: "inspector" })])
           $.sidebar.section("x", "S", () => [$.ui.Text({ text: "sidebar" })])
           $.bar.widget("x", () => [$.ui.Text({ text: "bar" })])
+          $.canvas.section("x", "C", () => [$.ui.Text({ text: "canvas" })])
         }
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        for (kind, text) in [(ModSurface.Kind.tab, "tab"), (.inspector, "inspector"), (.sidebar, "sidebar"), (.bar, "bar")] {
+        for (kind, text) in [(ModSurface.Kind.tab, "tab"), (.inspector, "inspector"), (.sidebar, "sidebar"), (.bar, "bar"),
+                             (.canvas, "canvas")] {
             XCTAssertEqual(surface(host, kind)?.elements, [.text(text, tone: .primary, bold: false)], "\(kind)")
         }
         XCTAssertEqual(surface(host, .bar)?.title, "", "a bar widget has no title")
         XCTAssertEqual(surface(host, .inspector)?.title, "I")
+        XCTAssertEqual(surface(host, .canvas)?.title, "C")
     }
 
     func testEverySurfaceNamesThePermissionItNeeds() async throws {
@@ -63,6 +66,7 @@ final class ModSurfaceTests: XCTestCase {
             ("inspector", #"$.inspector.section("x", "T", () => [])"#),
             ("sidebar", #"$.sidebar.section("x", "T", () => [])"#),
             ("bar", #"$.bar.widget("x", () => [])"#),
+            ("canvas", #"$.canvas.section("x", "T", () => [])"#),
         ]
         for (index, (permission, call)) in calls.enumerated() {
             try harness.writeMod("none-\(index)", index: "export function register($: LinkC): void {\n  \(call)\n}")
@@ -88,7 +92,7 @@ final class ModSurfaceTests: XCTestCase {
     func testABuilderRefusesBadFieldsAtTheLineThatMadeThem() async throws {
         let calls = [
             ("text", #"$.ui.Text({ text: 5 })"#, "Text needs text, a string"),
-            ("font", #"$.ui.Text({ text: "a", font: "serif" })"#, #"Text has no field "font" (it has the fields text, tone, bold)"#),
+            ("font", #"$.ui.Text({ text: "a", font: "serif" })"#, #"Text has no field "font" (it has the fields text, tone, bold, color)"#),
             ("nested", #"$.ui.Column({ children: [{ type: "Text" }] })"#, "children[0]: Text needs text, a string"),
             ("meter", #"$.ui.Meter({ label: "a", value: 7 })"#, "Meter value is 7.0, but it must be from 0 to 1"),
             ("args", "$.ui.Text(5)", "$.ui.Text needs an object of fields"),
@@ -164,7 +168,7 @@ final class ModSurfaceTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         XCTAssertEqual(status(host, "tall")?.lastError,
-                       #"mod tall: bar "x": [0]: a bottom-bar widget is one line: only Text, Meter, Button and Row of those"#)
+                       #"mod tall: bar "x": [0]: a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those"#)
     }
 
     func testASlowRenderIsCutOffAndTurnsTheModOff() async throws {
@@ -327,7 +331,7 @@ final class ModSurfaceTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         let tab = try XCTUnwrap(surface(host, .tab))
-        guard case .button(_, let button) = tab.elements[0], case .list(let rows) = tab.elements[1], let row = rows[0].action else {
+        guard case .button(_, let button, _, _) = tab.elements[0], case .list(let rows) = tab.elements[1], let row = rows[0].action else {
             return XCTFail("unexpected elements \(tab.elements)")
         }
         XCTAssertNil(rows[1].action)
@@ -345,7 +349,7 @@ final class ModSurfaceTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         let tab = try XCTUnwrap(surface(host, .tab))
-        guard case .button(_, let action) = tab.elements[0] else { return XCTFail("no button") }
+        guard case .button(_, let action, _, _) = tab.elements[0] else { return XCTFail("no button") }
         host.perform(action, in: tab)
         XCTAssertEqual(status(host, "brittle")?.lastError, "mod brittle: clicked wrong (index.ts:2)")
         XCTAssertEqual(host.surfaces.count, 0)
@@ -361,7 +365,7 @@ final class ModSurfaceTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         let old = try XCTUnwrap(surface(host, .tab))
-        guard case .button(_, let action) = old.elements[0] else { return XCTFail("no button") }
+        guard case .button(_, let action, _, _) = old.elements[0] else { return XCTFail("no button") }
         host.run(try XCTUnwrap(host.commands(for: nil).first))
         await settleRenders(host)
         host.perform(action, in: old)

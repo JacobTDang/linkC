@@ -49,6 +49,26 @@ public struct ModSessionSnapshot: Equatable, Sendable {
     }
 }
 
+/// A badge a mod put on a session's row in the project tree with `$.session.label`. It belongs to the mod:
+/// it goes away when the mod is turned off, reloaded, fails or is declined.
+public struct ModSessionLabel: Equatable, Sendable {
+    /// The most labels a row shows; the rest are counted as `+n`.
+    public static let rowLimit = 2
+
+    public let mod: ModID
+    public let badge: ModBadge
+
+    public init(mod: ModID, badge: ModBadge) {
+        self.mod = mod
+        self.badge = badge
+    }
+
+    /// What a row shows of `labels`: the first `rowLimit`, and how many more there are.
+    public static func shown(_ labels: [ModSessionLabel]) -> (visible: [ModSessionLabel], more: Int) {
+        (Array(labels.prefix(rowLimit)), max(0, labels.count - rowLimit))
+    }
+}
+
 /// How a mod's `$.session.send` reaches a session: the way a peer's `linkc_send_message` does, as a note
 /// queued in the project's inbox for that one session, which linkC pastes into it and submits when it is
 /// idle.

@@ -20,10 +20,18 @@ type LinkCPermission =
   | "data"
   | "sessions"
   | "sessions:send"
+  | "sessions:label"
   | "theme"
+  | "canvas"
+  | "open"
+  | "net"
+  | "exec"
 
-/** How a message or a piece of text reads. */
-type LinkCTone = "primary" | "secondary" | "tertiary" | "attention" | "error" | "success"
+/** How a message or an element reads. */
+type LinkCTone = "primary" | "secondary" | "tertiary" | "attention" | "error" | "success" | "working"
+
+/** A colour of the mod's own: "#RRGGBB" only, anything else is an error. Drawn as given, whatever the theme. */
+type LinkCColor = string
 
 /** The macOS system sounds `$.sound` plays. */
 type LinkCSound =
@@ -45,13 +53,17 @@ type LinkCSound =
 // ---- Elements ----
 
 // Each element is built with $.ui.<Name>(fields) and returned from a render function. linkC draws it in its
-// own style: there is no field for a font, a size or a color beyond `tone`. A field not listed here is an
-// error. Strings longer than one line (200 characters) are cut, except Text (4000) and Markdown (20000).
+// own style: there is no field for a font or a size, and colour is `tone` or `color`. A field not listed here
+// is an error. Strings longer than one line (200 characters) are cut, except Text (4000) and Markdown (20000).
+//
+// A `tone` set on a Row or Column applies to its children (and their children) unless a child sets its own.
+// `color` wins over `tone`, and is never passed down.
 
 interface LinkCTextFields {
   text: string
   tone?: LinkCTone
   bold?: boolean
+  color?: LinkCColor
 }
 
 interface LinkCMeterFields {
@@ -59,6 +71,9 @@ interface LinkCMeterFields {
   /** From 0 to 1; any other number is an error. */
   value: number
   detail?: string
+  /** Fills the bar and writes the detail. */
+  tone?: LinkCTone
+  color?: LinkCColor
 }
 
 interface LinkCListItem {
@@ -66,6 +81,9 @@ interface LinkCListItem {
   glyph?: string
   title: string
   detail?: string
+  /** Writes the title. */
+  tone?: LinkCTone
+  color?: LinkCColor
   onClick?: () => void
 }
 
@@ -111,15 +129,28 @@ interface LinkCMarkdownFields {
 
 interface LinkCRowFields {
   children: LinkCElement[]
+  /** The tone of every child that sets none. */
+  tone?: LinkCTone
 }
 
 interface LinkCColumnFields {
   children: LinkCElement[]
+  /** The tone of every child that sets none. */
+  tone?: LinkCTone
 }
 
 interface LinkCButtonFields {
   title: string
   onClick: () => void
+  tone?: LinkCTone
+  color?: LinkCColor
+}
+
+interface LinkCBadgeFields {
+  /** One line, 1 to 24 characters: longer is an error, never cut. */
+  text: string
+  tone?: LinkCTone
+  color?: LinkCColor
 }
 
 interface LinkCText extends LinkCTextFields {
@@ -162,6 +193,10 @@ interface LinkCButton extends LinkCButtonFields {
   readonly type: "Button"
 }
 
+interface LinkCBadge extends LinkCBadgeFields {
+  readonly type: "Badge"
+}
+
 interface LinkCDivider {
   readonly type: "Divider"
 }
@@ -177,6 +212,7 @@ type LinkCElement =
   | LinkCRow
   | LinkCColumn
   | LinkCButton
+  | LinkCBadge
   | LinkCDivider
 
 /** A row of one-line elements only. */
@@ -184,8 +220,8 @@ interface LinkCInlineRow extends LinkCRow {
   children: LinkCInlineElement[]
 }
 
-/** What a bottom-bar widget may hold: one line, so Text, Meter, Button and Row of those. */
-type LinkCInlineElement = LinkCText | LinkCMeter | LinkCButton | LinkCInlineRow
+/** What a bottom-bar widget may hold: one line, so Text, Meter, Button, Badge and Row of those. */
+type LinkCInlineElement = LinkCText | LinkCMeter | LinkCButton | LinkCBadge | LinkCInlineRow
 
 // ---- What a mod receives ----
 
@@ -267,6 +303,30 @@ interface LinkCFsEntry {
   size: number
 }
 
+// ---- Connectors ----
+
+/** What `$.http.fetch` sends. `body` is text: JSON.stringify an object first. A GET or HEAD has no body. */
+interface LinkCFetchOptions {
+  method?: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
+  headers?: { [name: string]: string }
+  body?: string
+}
+
+/** What came back. Any status settles the promise; only a failure to get an answer rejects it. */
+interface LinkCFetchResponse {
+  status: number
+  /** Names in lowercase. */
+  headers: { [name: string]: string }
+  text: string
+}
+
+/** How a program `$.exec` ran ended. */
+interface LinkCExecResult {
+  code: number
+  stdout: string
+  stderr: string
+}
+
 // ---- Commands and themes ----
 
 interface LinkCCommand {
@@ -319,6 +379,15 @@ interface LinkC {
   toast(text: string, tone?: LinkCTone): void
   /** Plays a macOS system sound. Three in ten seconds. Not allowed inside a render. */
   sound(name: LinkCSound): void
+  /** Needs `open`. An http(s) link, a file or folder `$.fs` reaches that opening cannot run, or `app:<bundle id>`. Works only while a click or a command runs. Opens only with an app in /Applications, /System/Applications, ~/Applications or /System/Library/CoreServices. Not allowed inside a render. */
+  open(target: string): void
+  /** Needs `exec`, and an entry of mod.json's "exec" list for `command` whose "args" rules match `args` ("*" one argument, a last "**" the rest; a bare entry any). `args` is the argument array; no shell. The environment is only PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, LANG, LC_* and TERM=dumb. 60 s, 2 MB of output a stream, 2 at once. Not allowed inside a render. */
+  exec(command: string, args?: string[]): Promise<LinkCExecResult>
+
+  http: {
+    /** Needs `net`, and the host in mod.json's "net" list, exactly. https on port 443 only, redirects too. 30 s, 5 MB, 4 at once. Not allowed inside a render. */
+    fetch(url: string, options?: LinkCFetchOptions): Promise<LinkCFetchResponse>
+  }
 
   store: {
     /** `undefined` for a key never set. */
@@ -349,6 +418,14 @@ interface LinkC {
     list(): LinkCSession[]
     /** Needs `sessions:send`. Queues 1 to 4000 characters for a session, as a note from the mod. */
     send(id: string, text: string): void
+    /**
+     * Needs `sessions:label`. Shows a badge on the session's row in the project tree, in place of this mod's
+     * earlier one. The label goes away when the mod is turned off or reloaded: set it again in register
+     * (keep what you need in `$.store`). An unknown session throws. Not allowed inside a render.
+     */
+    label(id: string, label: LinkCBadgeFields): void
+    /** Needs `sessions:label`. Takes this mod's label off the session. An unknown session throws. Not allowed inside a render. */
+    unlabel(id: string): void
   }
 
   tab: {
@@ -357,12 +434,17 @@ interface LinkC {
   }
 
   inspector: {
-    /** Needs `inspector`. A section of the right column, below the built-in ones. */
+    /** Needs `inspector`. A section of the inspector, below the built-in ones. */
     section(id: string, title: string, render: () => LinkCElement[]): void
   }
 
   sidebar: {
     /** Needs `sidebar`. A block of the left column, under the project's rows. */
+    section(id: string, title: string, render: () => LinkCElement[]): void
+  }
+
+  canvas: {
+    /** Needs `canvas`. A section of the mod canvas, the right column. Sections stack, each with an even share. */
     section(id: string, title: string, render: () => LinkCElement[]): void
   }
 
@@ -385,6 +467,7 @@ interface LinkC {
     Row(fields: LinkCRowFields): LinkCRow
     Column(fields: LinkCColumnFields): LinkCColumn
     Button(fields: LinkCButtonFields): LinkCButton
+    Badge(fields: LinkCBadgeFields): LinkCBadge
     Divider(): LinkCDivider
   }
 

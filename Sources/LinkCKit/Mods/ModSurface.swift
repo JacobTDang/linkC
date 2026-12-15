@@ -5,12 +5,14 @@ public struct ModSurface: Identifiable, Equatable, Sendable {
     public enum Kind: String, CaseIterable, Sendable {
         /// A tab in the project's tab strip.
         case tab
-        /// A section in the right column, under the built-in ones.
+        /// A section of the inspector, under the built-in ones.
         case inspector
         /// A block under the project's rows in the left column.
         case sidebar
         /// One line in the bottom bar.
         case bar
+        /// A section of the mod canvas, the right column.
+        case canvas
 
         /// The permission a mod needs to add one.
         var permission: ModPermission {
@@ -19,6 +21,7 @@ public struct ModSurface: Identifiable, Equatable, Sendable {
             case .inspector: return .inspector
             case .sidebar: return .sidebar
             case .bar: return .bar
+            case .canvas: return .canvas
             }
         }
     }

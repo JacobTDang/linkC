@@ -158,4 +158,51 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertNil(AppPreferences(defaults: defaults).selectedTheme)
         XCTAssertNil(defaults.object(forKey: "selectedTheme"))
     }
+
+    // MARK: - Layout
+
+    func testTheLayoutStartsWithTheInspectorOnTheLeftAndTheCanvasOn() {
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.inspectorSide, .left)
+        XCTAssertTrue(prefs.showsCanvas)
+        XCTAssertEqual(prefs.canvasWidth, ShellLayout.defaultCanvasWidth)
+        XCTAssertEqual(prefs.leftSectionOrder, [])
+        XCTAssertEqual(prefs.hiddenLeftSections, [])
+    }
+
+    func testTheLayoutIsRemembered() {
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.inspectorSide = .right
+        prefs.showsCanvas = false
+        prefs.canvasWidth = 312
+        prefs.leftSectionOrder = ["repo", "tree"]
+        prefs.hiddenLeftSections = ["usage"]
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.inspectorSide, .right)
+        XCTAssertFalse(reloaded.showsCanvas)
+        XCTAssertEqual(reloaded.canvasWidth, 312)
+        XCTAssertEqual(reloaded.leftSectionOrder, ["repo", "tree"])
+        XCTAssertEqual(reloaded.hiddenLeftSections, ["usage"])
+    }
+
+    func testAnUnknownStoredSideStartsOnTheLeft() {
+        defaults.set("middle", forKey: "inspectorSide")
+        XCTAssertEqual(AppPreferences(defaults: defaults).inspectorSide, .left)
+    }
+
+    func testHidingASectionTogglesItsKey() {
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.setLeftSection(.usage, hidden: true)
+        prefs.setLeftSection(.repo, hidden: true)
+        prefs.setLeftSection(.usage, hidden: true)
+        XCTAssertEqual(prefs.hiddenLeftSections, ["usage", "repo"])
+        prefs.setLeftSection(.usage, hidden: false)
+        XCTAssertEqual(prefs.hiddenLeftSections, ["repo"])
+    }
+
+    func testMovingASectionSavesTheWholeOrder() {
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.moveLeftSection(.usage, by: -1, among: [.tree, .session, .usage])
+        XCTAssertEqual(AppPreferences(defaults: defaults).leftSectionOrder, ["tree", "usage", "session"])
+    }
 }

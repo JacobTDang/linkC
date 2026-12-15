@@ -75,11 +75,14 @@ public struct ModTrustRequest: Equatable, Sendable {
     public let mod: ModID
     public let manifest: ModManifest
     public let reason: Reason
+    /// Each `exec` command with the program it was found at: what runs if the mod is trusted.
+    public let commands: [String: ModPinnedProgram]
 
-    public init(mod: ModID, manifest: ModManifest, reason: Reason = .firstAsk) {
+    public init(mod: ModID, manifest: ModManifest, reason: Reason = .firstAsk, commands: [String: ModPinnedProgram] = [:]) {
         self.mod = mod
         self.manifest = manifest
         self.reason = reason
+        self.commands = commands
     }
 
     /// "Its code changed since you trusted it." for a mod asked about again; nil for a first ask.
@@ -97,7 +100,7 @@ public struct ModTrustRequest: Equatable, Sendable {
     public var title: String { #"Trust mod "\#(manifest.name)" from \#(projectName)?"# }
 
     /// "It can: add a tab, read files in this repo, receive agent data."
-    public var detail: String { manifest.capabilitySummary }
+    public var detail: String { manifest.capabilitySummary(pinning: commands.mapValues(\.path)) }
 
     /// The body of the prompt: why it asks (when it is not the first time), what the mod is and can do, and
     /// what trusting means.
@@ -155,6 +158,9 @@ public final class ModHost {
         /// Plays the macOS system sound with this name (one of `ModSounds.names`) for this mod: its `$.sound`. A
         /// sound that cannot be played is said, naming the mod, not ignored.
         public var playSound: @MainActor (_ sound: String, _ mod: ModID) -> Void
+        /// What `$.open`, `$.http.fetch` and `$.exec` reach: the workspace, the network and this Mac's programs.
+        /// The workspace opens nothing until the linkC app hands in its own.
+        public var connectors: ModConnectors = .live(workspace: UnavailableModWorkspace())
         /// Finds the mod folders: every mod of the user's folder and of each project. Only `ModCheck` changes
         /// it, to load the one folder it was asked about.
         var discover: (_ userMods: URL, _ projects: [String]) -> [ModCandidate] = { ModLoader.discover(userMods: $0, projects: $1) }
@@ -215,6 +221,9 @@ public final class ModHost {
     /// The themes the mods that are on define, by mod name and then theme name. Changes only when a theme
     /// does.
     public private(set) var themes: [ModTheme] = []
+    /// The badges mods that are on put on sessions (`$.session.label`), by session id, in the order of `mods`.
+    /// Changes only when a label does.
+    public private(set) var sessionLabels: [String: [ModSessionLabel]] = [:]
     /// Set while no mod can run because the saved trust answers cannot be read; `resetTrustData()` ends it.
     public private(set) var trustProblem: String?
     /// Whether the first pass over the mod folders has ended: before it, a mod's tab may be missing only because
@@ -247,6 +256,8 @@ public final class ModHost {
     @ObservationIgnored private var soundLimiter = ModToastLimiter()
     @ObservationIgnored private var syncing = false
     @ObservationIgnored private var syncRequested = false
+    /// The login shell's `PATH`, once it has been read: it is read once.
+    @ObservationIgnored private var loginPath: String?
     /// The reload waiting out its delay, or running: tests wait on it.
     @ObservationIgnored private(set) var pendingSync: Task<Void, Never>?
 
@@ -258,6 +269,7 @@ public final class ModHost {
         capabilities = [
             ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(), FSCapability(),
             DataCapability(), SessionCapability(), ThemeCapability(), SoundCapability(),
+            OpenCapability(), HTTPCapability(), ExecCapability(),
         ]
     }
 
@@ -381,18 +393,50 @@ public final class ModHost {
             fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: id.scope.project == nil)
             return
         }
-        if let project = id.scope.project {
-            guard await isTrusted(id, manifest: manifest, code: snapshot, in: project) else { return }
+        let programs: Programs
+        do {
+            programs = try await self.programs(for: manifest)
+        } catch {
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: id.scope.project == nil)
+            return
         }
-        start(id, manifest: manifest, code: snapshot)
+        if let project = id.scope.project {
+            guard await isTrusted(id, manifest: manifest, code: snapshot, programs: programs, in: project) else { return }
+        }
+        start(id, manifest: manifest, code: snapshot, programs: programs)
+    }
+
+    /// Where a mod's `exec` commands are, and the `PATH` they run with.
+    private struct Programs {
+        var commands: [String: ModPinnedProgram] = [:]
+        var path: String?
+    }
+
+    /// Finds each `exec` command of `manifest`, as the mod loads, and pins it with the SHA-256 of its bytes: the
+    /// programs found are what the trust prompt shows and what runs. A command that is not there, or cannot be
+    /// read, fails the mod. The login shell's `PATH` is read once.
+    private func programs(for manifest: ModManifest) async throws -> Programs {
+        guard manifest.permissions.contains(.exec) else { return Programs() }
+        let path = try await readLoginPath()
+        let found = try ModCommandResolver.resolve(manifest.execCommands, path: path)
+        // A program can be large: its bytes are read off the main thread.
+        let pinned = try await Task.detached(priority: .userInitiated) { try ModCommandResolver.pin(found) }.value
+        return Programs(commands: pinned, path: path)
+    }
+
+    private func readLoginPath() async throws -> String {
+        if let loginPath { return loginPath }
+        let read = try await configuration.connectors.loginPath()
+        loginPath = read
+        return read
     }
 
     /// Whether the owner trusts this repo mod, code and all: from the answer kept for exactly this code, or
     /// by asking. The answer is about `code`, which is what runs if it is yes, so code that changes while the
     /// owner is asked about it is not run in place of what they saw: the folder is looked at again, and the
     /// new code is asked about next.
-    private func isTrusted(_ id: ModID, manifest: ModManifest, code: ModCodeSnapshot, in project: String) async -> Bool {
-        switch configuration.trust.answer(for: manifest, codeHash: code.hash, in: project) {
+    private func isTrusted(_ id: ModID, manifest: ModManifest, code: ModCodeSnapshot, programs: Programs, in project: String) async -> Bool {
+        switch configuration.trust.answer(for: manifest, codeHash: code.hash, in: project, pinning: programs.commands) {
         case .trusted?:
             return true
         case .declined?:
@@ -401,12 +445,14 @@ public final class ModHost {
             return false
         case nil:
             let earlier = configuration.trust.answerBeforeCodeChanged(for: manifest, codeHash: code.hash, in: project)
-            let request = ModTrustRequest(mod: id, manifest: manifest, reason: earlier.map { .codeChanged(previously: $0) } ?? .firstAsk)
+            let request = ModTrustRequest(
+                mod: id, manifest: manifest, reason: earlier.map { .codeChanged(previously: $0) } ?? .firstAsk, commands: programs.commands)
             entries[id]?.state = .declined
             entries[id]?.note = request.why
             publish()
             let trusted = await configuration.askTrust(request)
-            configuration.trust.record(trusted ? .trusted : .declined, for: manifest, codeHash: code.hash, in: project)
+            configuration.trust.record(
+                trusted ? .trusted : .declined, for: manifest, codeHash: code.hash, in: project, pinning: programs.commands)
             if let candidate = entries[id]?.candidate, ModLoader.fingerprint(of: candidate.folder) != candidate.fingerprint {
                 configuration.log("mod \(id.name): its code changed while you were asked about it, so the new code is asked about next")
                 rescanSoon()
@@ -417,14 +463,18 @@ public final class ModHost {
     }
 
     /// Builds a mod's runtime and runs its `register`. A failure turns the mod off.
-    private func start(_ id: ModID, manifest: ModManifest, code: ModCodeSnapshot) {
+    private func start(_ id: ModID, manifest: ModManifest, code: ModCodeSnapshot, programs: Programs) {
         guard let candidate = entries[id]?.candidate else { return }
         toastLimiter.forget(id.id)
         soundLimiter.forget(id.id)
+        /// The runtime its own sinks name: made before it, filled in after.
+        final class Made { weak var runtime: ModRuntime? }
+        let made = Made()
         let runtime = ModRuntime(
             id: id, manifest: manifest, folder: candidate.folder, snapshot: code, machine: machine, transformer: configuration.transformer,
             store: ModStore(file: ModStore.file(in: configuration.storeDirectory, for: id)),
             postFolder: configuration.posts.folder(for: id),
+            connectors: configuration.connectors, commands: programs.commands, execPath: programs.path,
             sinks: .init(
                 toast: { [weak self] in self?.relay($0, from: id) },
                 sound: { [weak self] in self?.relay(sound: $0, from: id) },
@@ -448,7 +498,14 @@ public final class ModHost {
                     guard let self else { throw ModFailure(message: "linkC is shutting down") }
                     try self.send(text, toSession: session, from: id)
                 },
-                themesChanged: { [weak self] in self?.publishThemes() }))
+                themesChanged: { [weak self] in self?.publishThemes() },
+                labelsChanged: { [weak self] in self?.publishSessionLabels() },
+                failedLater: { [weak self] failure in
+                    // Not in the middle of whatever JavaScriptCore was doing when it said so.
+                    Task { @MainActor in self?.failLater(id, runtime: made.runtime, failure) }
+                },
+                settled: { [weak self] token in self?.settle(id, runtime: made.runtime, token) }))
+        made.runtime = runtime
         do {
             try runtime.start(capabilities: capabilities)
         } catch {
@@ -505,6 +562,24 @@ public final class ModHost {
         entries[id]?.lastError = failure
         report(failure, for: id, toast: toast)
         publish()
+    }
+
+    /// A `$.http.fetch` or `$.exec` finished: its promise settles in the mod. Callbacks that throw, run too long or
+    /// leave a rejection uncaught turn the mod off.
+    private func settle(_ id: ModID, runtime: ModRuntime?, _ token: Int) {
+        guard let runtime, let entry = entries[id], entry.state == .on, entry.runtime === runtime else { return }
+        do {
+            try timed(id, "a promise callback") { try runtime.settle(token) }
+        } catch {
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
+        }
+    }
+
+    /// A failure the runtime saw outside any call into the mod: it turns the mod off, if that runtime is still
+    /// the one running.
+    private func failLater(_ id: ModID, runtime: ModRuntime?, _ failure: ModFailure) {
+        guard let runtime, entries[id]?.runtime === runtime else { return }
+        fail(id, failure)
     }
 
     /// A failure is never held back by the limit on messages: a mod that has failed is off, so it cannot
@@ -576,7 +651,14 @@ public final class ModHost {
             fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: false)
             return
         }
-        configuration.trust.record(.trusted, for: manifest, codeHash: snapshot.hash, in: project)
+        let programs: Programs
+        do {
+            programs = try await self.programs(for: manifest)
+        } catch {
+            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: false)
+            return
+        }
+        configuration.trust.record(.trusted, for: manifest, codeHash: snapshot.hash, in: project, pinning: programs.commands)
         configuration.trust.setTurnedOff(false, id)
         await load(candidate, snapshot: snapshot, afterEnding: teardown(id))
         publish()
@@ -782,6 +864,18 @@ public final class ModHost {
         if list != surfaces { surfaces = list }
     }
 
+    /// The labels mods put on the session with this id, for its row in the project tree.
+    public func labels(forSession id: String) -> [ModSessionLabel] { sessionLabels[id] ?? [] }
+
+    private func publishSessionLabels() {
+        var labels: [String: [ModSessionLabel]] = [:]
+        for id in orderedIDs {
+            guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { continue }
+            for (session, badge) in runtime.labels { labels[session, default: []].append(ModSessionLabel(mod: id, badge: badge)) }
+        }
+        if labels != sessionLabels { sessionLabels = labels }
+    }
+
     private func publishThemes() {
         let list = entries.values
             .flatMap { entry -> [ModTheme] in entry.state == .on ? entry.runtime?.themes ?? [] : [] }
@@ -914,6 +1008,7 @@ public final class ModHost {
     private func publish() {
         publishSurfaces()
         publishThemes()
+        publishSessionLabels()
         if trustProblem != configuration.trust.unreadable { trustProblem = configuration.trust.unreadable }
         let list = orderedIDs.compactMap { id -> ModStatus? in
             guard let entry = entries[id] else { return nil }

@@ -1,7 +1,8 @@
 # linkC mods
 
 A mod adds to linkC. It can draw a tab or a panel, play a sound, react to what agents do, add a command,
-take data that an agent posts, and restyle linkC.
+take data that an agent posts, and restyle linkC. With connectors it can open links and apps, reach the web
+hosts it names, and run the programs it names.
 
 A mod is a folder with two files: `mod.json` and `index.ts`. linkC runs the TypeScript in JavaScriptCore and
 hands it one object, `$`. Everything a mod does goes through `$`.
@@ -66,6 +67,12 @@ A repo mod is code that the repo ships, so it runs only after you trust it.
 
 - linkC asks once: `Trust mod "progress" from roblox-automation?` The prompt lists what the mod can do.
 - The answer is kept for exactly one version, permission set and code hash. User mods are never asked.
+- The permission set includes the hosts in `"net"` and the programs in `"exec"` with their argument rules.
+  The prompt lists each one. A program named without a path shows the path linkC found for it, then the
+  arguments it may have: `run these programs: gh (/opt/homebrew/bin/gh) only as: pr list <one argument>`, or
+  `gh (/opt/homebrew/bin/gh) — any arguments` for a bare entry. A new host, program or argument rule asks
+  again. So does a program found at another path, or one whose bytes changed: linkC keeps the SHA-256 of each
+  program's file with the answer.
 - The code hash covers `mod.json` and every `.ts` file in the folder, at any depth, except paths with a name
   that starts with `.` and `node_modules`. `linkc.d.ts` counts. Any change to any of them, a comment
   included, asks again.
@@ -85,12 +92,30 @@ A repo mod is code that the repo ships, so it runs only after you trust it.
 }
 ```
 
+A mod with connectors lists what they reach:
+
+```json
+{
+  "name": "pulls",
+  "version": "1.0.0",
+  "permissions": ["tab", "open", "net", "exec"],
+  "net": ["api.github.com"],
+  "exec": [
+    { "command": "gh", "args": ["pr", "list", "--json", "*"] },
+    { "command": "gh", "args": ["pr", "view", "**"] },
+    "/Users/me/bin/sync.sh"
+  ]
+}
+```
+
 | Field | Rule |
 |---|---|
 | `name` | Required. Lowercase letters, digits and `-`, not starting with `-`. Must equal the folder name. |
 | `version` | Required. `1`, `1.2` or `1.2.3`, with an optional `-suffix` or `+suffix`. At most 32 characters. |
 | `description` | Optional string. |
 | `permissions` | Optional array of the strings below. An unknown string is an error. |
+| `net` | Required with `net`, refused without it. The hosts `$.http.fetch` may reach: exact names in lowercase, such as `api.github.com`. No wildcard, scheme, port or path. At most 32. |
+| `exec` | Required with `exec`, refused without it. What `$.exec` may run, at most 32 entries. An entry is `{ "command", "args" }`, or a bare command, which allows any arguments. `command` is a name such as `gh`, found on your login shell's `PATH`, or an absolute path, in printable text. `args` holds one rule for each argument: `"*"` matches exactly one argument, a last `"**"` matches all the arguments left (none too), and any other string matches that argument exactly. Several entries may name one command. At most 64 rules in an entry, each printable and at most 1024 characters. |
 
 Other keys are ignored. Declare only what the mod uses: you read the list in the trust prompt.
 
@@ -104,13 +129,18 @@ A call without its permission throws `permission "<name>" not declared in mod.js
 | `inspector` | `$.inspector.section` | add an inspector section |
 | `sidebar` | `$.sidebar.section` | add a sidebar section |
 | `bar` | `$.bar.widget` | add a bottom-bar widget |
+| `canvas` | `$.canvas.section` | add a mod canvas section |
 | `events` | `$.events.on` | watch agent activity |
 | `commands` | `$.command.add` | add commands |
 | `fs:read` | `$.fs.read`, `$.fs.list`, `$.fs.watch` | read files in this repo |
 | `data` | `$.data.on`, `$.data.latest`, and being the target of `linkc_mod_post` | receive agent data |
 | `sessions` | `$.session.list` | read your sessions |
 | `sessions:send` | `$.session.send` (a separate grant: it does not include `sessions`) | send text to your sessions |
+| `sessions:label` | `$.session.label`, `$.session.unlabel` (a separate grant: it does not include `sessions`) | label your sessions in the project tree |
 | `theme` | `$.theme.define` | restyle linkC |
+| `open` | `$.open` | open links, files in this repo and apps |
+| `net` | `$.http.fetch`, to the hosts in `"net"` | reach these hosts over https (port 443): `<hosts>` |
+| `exec` | `$.exec`, of the entries in `"exec"` | run these programs: `<programs and their arguments>` |
 
 No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `Image`, `Video` and `Audio` elements.
 
@@ -123,8 +153,11 @@ No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `I
 - A mod may import relative `.ts` files in its own folder: `./x` finds `x.ts` or `x/index.ts`. linkC refuses bare
   names (`lodash`, `node:fs`), absolute paths, `.json` and `.js` files, hidden paths, `node_modules` and a
   link that leads out of the folder.
-- The runtime is plain JavaScriptCore. There is no DOM, no Node, no network and no processes. There is no
-  `setTimeout`, `setInterval`, `fetch`, `TextEncoder` or `URL`. Write synchronous code.
+- The runtime is plain JavaScriptCore. There is no DOM and no Node. The network and other programs are
+  reached only through `$.http.fetch` and `$.exec`. There is no `setTimeout`, `setInterval`, `fetch`,
+  `TextEncoder` or `URL`.
+- Promises and `async` functions work. A promise's callbacks run before the call that settled it returns,
+  under that call's 250 ms. A rejection that nothing catches turns the mod off, as a throw does.
 - `console.log`, `info`, `warn`, `error` and `debug` write to the system log, tagged with the mod.
 - Code limits: 16 MB a file, 64 MB in all.
 
@@ -144,21 +177,27 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.data.latest()` | `data` | The newest post, or `null`. |
 | `$.session.list()` | `sessions` | `[{ id, agent, title, project, state, since }]`. |
 | `$.session.send(id, text)` | `sessions:send` | Queues a note to a session. |
+| `$.session.label(id, { text, tone?, color? })` | `sessions:label` | Shows a badge on the session's row in the project tree. |
+| `$.session.unlabel(id)` | `sessions:label` | Takes the mod's badge off the session's row. |
 | `$.tab.add(id, title, render)` | `tab` | A tab beside "board". |
-| `$.inspector.section(id, title, render)` | `inspector` | A section of the right column. |
-| `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column. |
+| `$.inspector.section(id, title, render)` | `inspector` | A section of the inspector, under its own sections. |
+| `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column, under the project's rows. |
+| `$.canvas.section(id, title, render)` | `canvas` | A section of the mod canvas, the right column. |
 | `$.bar.widget(id, render)` | `bar` | One line in the bottom bar. |
 | `$.ui.refresh()` | none | Draws the mod again soon. |
-| `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Divider` | none | Build elements. |
+| `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Badge`, `Divider` | none | Build elements. |
 | `$.fs.read(path)` | `fs:read` | UTF-8 text, at most 2 MB. |
 | `$.fs.list(path)` | `fs:read` | `[{ name, isDirectory, size }]`, sorted by name, at most 5000. |
 | `$.fs.watch(path, fn)` | `fs:read` | Calls `fn()` after changes in a folder. At most 8 per mod. |
 | `$.theme.define(spec)` | `theme` | Adds a theme. See Themes. |
+| `$.open(target)` | `open` | Opens a link, a file or folder, or an app. |
+| `$.http.fetch(url, options?)` | `net` | A Promise of `{ status, headers, text }`. |
+| `$.exec(command, args?)` | `exec` | A Promise of `{ code, stdout, stderr }`. |
 
 ### Messages: `$.toast`
 
-- `tone` is `primary` (the default), `secondary`, `tertiary`, `attention`, `error` or `success`. Any other
-  value throws `unknown tone "<x>"`. The `error` tone uses the error strip.
+- `tone` is `primary` (the default), `secondary`, `tertiary`, `attention`, `error`, `success` or `working`. Any
+  other value throws `unknown tone "<x>"`. The `error` tone uses the error strip.
 - The text is one line, at most 200 characters, and always starts with `mod <name>:`.
 - A mod may show 3 messages in 10 seconds. The rest go to the log.
 - Errors: `$.toast needs a text string`, and `a render must be pure: $.toast is not allowed inside it`.
@@ -194,7 +233,31 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 - `list()` gives `state` as `working`, `waiting`, `idle` or `ended`, and `since` as an ISO time.
 - `send(id, text)` queues 1 to 4000 characters. linkC delivers them as `[Peer Note from mod <name>]` when the
   session can take input. It throws for an unknown, ended or (for a repo mod) other-project session.
+- `label(id, { text, tone?, color? })` shows a badge on the session's row in the project tree, between the
+  title and the age, beside the `orch` tag (**Label as orchestrator**). Its fields are a `Badge`'s: `text` is
+  one line of 1 to 24 characters, `tone` and `color` as below. Labelling a session again replaces the mod's
+  earlier label on it, so a mod has at most one label per session. A row shows at most 2 labels, in the order
+  of Settings > Mods, then `+n` for the rest (their names are in its help).
+- `unlabel(id)` takes the mod's label off the session. A session the mod never labelled is fine.
+- Labels belong to the mod that set them: they go away when it is turned off, reloaded, fails or is declined.
+  Keep what you need in `$.store` and set the labels again in `register`.
+- `label` and `unlabel` throw for an unknown or (for a repo mod) other-project session:
+  `$.session.label: no session "<id>"`. A bad label throws and nothing is shown: `$.session.label needs text, a
+  string`, `$.session.label text must not be empty`, `$.session.label text is <n> characters, over the 24 limit`,
+  `$.session.label tone must be one of ...`, `$.session.label color must be "#RRGGBB", six hex digits, not "<x>"`,
+  `$.session.label has no field "<x>" (it has text, tone, color)`. Neither is allowed inside a render.
 - A user mod sees every session. A repo mod sees only sessions whose folder is exactly its project.
+
+```ts
+// mod.json: "permissions": ["sessions", "sessions:label"]
+export function register($: LinkC): void {
+  const roles = $.store.get<Record<string, string>>("roles") ?? {}
+  for (const s of $.session.list()) {
+    if (roles[s.id] === "orchestrator") $.session.label(s.id, { text: "orchestrator", tone: "attention" })
+    if (roles[s.id] === "tutor") $.session.label(s.id, { text: "tutor", color: "#2A9D8F" })
+  }
+}
+```
 
 ### Files: `$.fs`
 
@@ -204,14 +267,101 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
   `no such folder "<x>"`. `$.fs.watch` takes a folder only.
 - A folder that is missing makes `list` and `watch` throw, so check with `$.fs.list` on the parent first.
 
+### Links, files and apps: `$.open`
+
+- `$.open` works only while a click or a command runs: it opens what you asked for. Anywhere else (in
+  `register`, an event or data handler, a watch callback, a promise callback) it throws
+  `$.open works only while a click or a command runs: it opens what the user asked for`.
+- `target` is one of these:
+  - an `https://` or `http://` link, opened in your browser;
+  - a file or folder that `$.fs` would reach (a repo mod's project, a user mod's own folder), opened by its
+    app or in the Finder;
+  - `app:<bundle id>`, such as `app:com.apple.iCal`, which opens that app.
+- Any other scheme throws: `file:`, `javascript:`, `mailto:` and the rest.
+- A file that could run code when opened throws `$.open: "<x>" could run code when opened, so it is not
+  opened`. That is an app or other bundle, a script, a program, an installer, a `.webloc` or other link file,
+  and any file you may execute. A file that is not text, a picture, sound, video or a document throws too.
+- A missing file throws `$.open: no such file "<x>"`. A path outside what `$.fs` reaches throws as `$.fs` does.
+- An app that is not installed throws `$.open: no app has the bundle id "<x>"`.
+- linkC finds the app that will open the target (the app itself, or the app that opens the link or file) and
+  opens with that app only. It must be in `/Applications`, `/System/Applications`, `~/Applications` or
+  `/System/Library/CoreServices`, links followed. Safari, whose real folder is on the sealed system volume,
+  counts. An app anywhere else, such as inside a repo, throws `$.open: the app "<x>" is not opened: it is not
+  in /Applications, …`, and a link or file it would open throws `$.open: not opened: the app that opens it is
+  not in /Applications, …`.
+
+### The network: `$.http.fetch`
+
+```ts
+const token = $.store.get<string>("token")
+$.http.fetch("https://api.github.com/user/repos", { headers: { Authorization: `token ${token}` } })
+  .then((r) => { repos = JSON.parse(r.text); $.ui.refresh() })
+  .catch((e) => $.toast(e.message, "error"))
+```
+
+- Only `https`, on port 443. The URL's host must be in `"net"` exactly: `api.github.com` does not allow
+  `uploads.github.com`. A redirect to a host that is not in the list, to another port, or to `http`, fails
+  the request.
+- `options` is `{ method?, headers?, body? }`. `method` is `GET` (the default), `HEAD`, `POST`, `PUT`,
+  `PATCH` or `DELETE`. `headers` is an object of strings. `body` is a string, at most 5 MB, and a `GET` or
+  `HEAD` has none. linkC sets `Host`, `Content-Length`, `Connection` and the like; a mod that sets them throws.
+- The promise resolves with `{ status, headers, text }` for any status, `404` included. Header names are in
+  lowercase. It rejects when there is no answer, the answer is over 5 MB or not UTF-8 text, a redirect leaves
+  the list, or 30 s pass.
+- A mod may have 4 requests in flight. A fifth throws `$.http.fetch: a mod may have at most 4 requests at once`.
+- linkC sends no cookie, cache or credential of its own or of macOS. A token the mod needs is the mod's: keep
+  it with `$.store`. linkC holds no credential.
+- Turning the mod off, or a reload, cancels what it has in flight.
+- Errors at the call: `only https is fetched`, `only port 443 is fetched`, `"<host>" is not in mod.json's
+  "net" list`, and bad options.
+
+### Programs: `$.exec`
+
+```ts
+$.exec("gh", ["pr", "list", "--json", "number,title"])
+  .then((r) => { if (r.code === 0) pulls = JSON.parse(r.stdout); $.ui.refresh() })
+```
+
+- `command` is a command of `"exec"`, written the same way. A name such as `gh` is looked up once, when the
+  mod loads, in the absolute folders of your login shell's `PATH`. The path found is shown in the trust prompt,
+  and only that file runs, with the bytes it had when the mod loaded. A program that is not found, or cannot be
+  read, turns the mod off: `exec command "gh" is not on your login shell's PATH (mod.json)`. A program changed
+  since the mod loaded is not run: the call rejects, and turning the mod off and on pins the new one (a repo
+  mod asks for trust again).
+- The arguments must match an entry for that command: with
+  `{ "command": "gh", "args": ["pr", "list", "*"] }`, `$.exec("gh", ["pr", "list", "--web"])` runs and
+  `$.exec("gh", ["auth", "token"])` throws `$.exec: mod.json's "exec" list does not allow "gh" with these
+  arguments`. A bare entry allows any arguments: list a program bare only if any use of it is safe, since many
+  programs (`gh`, `git`) can read your tokens or run other code with the right arguments.
+- `args` is an array of strings, passed to the program as they are. There is no shell: `$(…)`, `;`, `|`,
+  `*` and `~` are plain text. To use a shell, list a script by its absolute path.
+- The program runs in the mod's project (a repo mod) or your home folder (a user mod). Its input is empty. Its
+  environment holds only `PATH` (your login shell's), `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`,
+  the `LC_*` variables, and `TERM=dumb`. Nothing else of linkC's reaches it, and a mod cannot add to it.
+- The promise resolves with `{ code, stdout, stderr }`, whatever the exit code. It rejects when the program
+  cannot start, is ended by a signal, writes more than 2 MB to either stream, writes text that is not UTF-8, or
+  runs longer than 60 s. linkC kills the program, and what it started, in those cases. It also rejects when
+  the program exited but something it started keeps its output open for 2 s more: the call does not wait for
+  it.
+- A mod may run 2 programs at once. A third throws `$.exec: a mod may have at most 2 programs at once`.
+- Turning the mod off, or a reload, kills what it runs.
+
 ### Drawing: surfaces and `render`
 
-- A surface is a tab, an inspector section, a sidebar section or a bottom-bar widget. Its `render` is
-  `() => Element[]`. It takes no arguments.
+- A surface is a tab, an inspector section, a sidebar section, a canvas section or a bottom-bar widget. Its
+  `render` is `() => Element[]`. It takes no arguments.
+- Where the inspector is depends on Settings > Layout. With the inspector on the left (the default), its sections
+  stack in the left column under the project tree, and the right column is the mod canvas. With it on the right,
+  the inspector is the right column and the canvas is off.
+- The mod canvas stacks its sections top to bottom, each with an even share of the column's height. A section
+  taller than its share scrolls on its own. With no canvas section, the column shows one dim line. The user can
+  drag the canvas's left edge to change its width, turn the canvas off in Settings > Layout, and it folds into an
+  overlay when it would leave the terminal under 80 columns.
 - A user mod's surfaces show for every project. A repo mod's show only while its project is selected.
 - linkC draws when the mod loads, after `$.ui.refresh()` and after `$.store.set`. Event handlers, data handlers,
   watch callbacks, clicks and commands do not draw by themselves: call `$.ui.refresh()`.
-- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast`, `$.sound` and `$.theme.define` throw inside it.
+- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast`, `$.sound`, `$.theme.define`, `$.session.label`,
+  `$.session.unlabel`, `$.open`, `$.http.fetch` and `$.exec` throw inside it.
 - Ids are unique per kind, and a mod may add at most 16 surfaces of one kind.
 - A tab can share the screen with terminals in the project's split. Drag its tab onto the edge of a terminal (or
   a terminal's tab onto the edge of the mod tab), as you split two terminals. The pane draws the same elements as
@@ -225,20 +375,34 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 ## Elements
 
 Build them with `$.ui.<Name>({ ... })`. linkC draws them in its own monospace style. There is no field for a
-font, a size or a color besides `tone`. A field that is not listed is an error.
+font or a size; colour is `tone?` or `color?`. A field that is not listed is an error.
 
 | Element | Fields |
 |---|---|
-| `Text` | `text`, `tone?`, `bold?` |
-| `Meter` | `label`, `value` (0 to 1, else an error), `detail?` |
-| `List` | `items`: `{ glyph?, title, detail?, onClick? }`. A glyph is at most 4 characters. |
+| `Text` | `text`, `tone?`, `bold?`, `color?` |
+| `Meter` | `label`, `value` (0 to 1, else an error), `detail?`, `tone?`, `color?` |
+| `List` | `items`: `{ glyph?, title, detail?, tone?, color?, onClick? }`. A glyph is at most 4 characters. |
 | `Image` | `path`, `maxHeight?` (whole rows, 1 to 100) |
 | `Video` | `path`, `maxHeight?` (whole rows, 1 to 100) |
 | `Audio` | `path`, `title?` (one line, shown in place of the file's name) |
 | `Markdown` | `text`: headings, `-` or `*` bullets, `code` and emphasis |
-| `Row`, `Column` | `children` |
-| `Button` | `title`, `onClick` |
+| `Row`, `Column` | `children`, `tone?` |
+| `Button` | `title`, `onClick`, `tone?`, `color?` |
+| `Badge` | `text` (one line, 1 to 24 characters), `tone?`, `color?` |
 | `Divider` | none |
+
+- `tone` is one of `primary`, `secondary`, `tertiary`, `attention`, `error`, `success` and `working`. On a
+  `Text` it colours the text, on a `List` item its title, on a `Meter` its bar and detail, on a `Button` its
+  label. Any other value throws `<Element> tone must be one of ...`.
+- A `tone` on a `Row` or `Column` applies to its children, and theirs, unless a child sets its own: a
+  `Column` with `tone: "error"` makes every `Text`, `Meter`, `Button`, `Badge` and `List` item in it red.
+- `color` is `"#RRGGBB"` (either case) and nothing else: `red`, `#fff` or `#2a9d8f00` throw
+  `<Element> color must be "#RRGGBB", six hex digits, not "<x>"`. It wins over `tone`, the inherited one
+  included, and is drawn as given, whatever the theme. It is never passed down: `Row` and `Column` have no
+  `color`.
+- `Badge` is one short label in a pill: the colour (its `color`, else its `tone`, else `secondary`) fills it,
+  faint, and writes the text. A text over 24 characters throws `Badge text is <n> characters, over the 24
+  limit`; it is never cut. An empty one throws `Badge text must not be empty`.
 
 - `Image` reads a file inside what `$.fs` reaches. A mod with `data` may also show the `image` of a post it
   received. The file is read at each render, so call `$.ui.refresh()` after it changes. The picture is decoded
@@ -264,7 +428,7 @@ font, a size or a color besides `tone`. A field that is not listed is an error.
   while starts where it was left; a file that is rewritten starts from the beginning. A file that is missing,
   not audio, too big or unplayable shows `× <reason>` in its place, such as `× no audio at <name>` or
   `× <name> is not an MP3, WAV, M4A, AAC or FLAC file`.
-- A bottom-bar widget is one line: only `Text`, `Meter`, `Button` and `Row` of those. Each widget has a slot
+- A bottom-bar widget is one line: only `Text`, `Meter`, `Button`, `Badge` and `Row` of those. Each widget has a slot
   of its own, left of linkC's counts, at most 40 characters wide; a longer line is cut with `…`, and what
   cannot be cut (a meter, a button) is clipped at the slot's edge. linkC's own items come first: the focus
   badge, the counts and the inspector toggle never shrink, and an error or a toast takes its room before
@@ -360,10 +524,11 @@ reload nothing. A repo mod asks to be trusted again after each reload.
 A mod turns off, and linkC says why, when any of these happens:
 
 - it fails to load or to transform;
-- `register`, a handler, a command, a click or a render throws;
+- `register`, a handler, a command, a click, a render or a promise callback throws;
+- a promise is rejected and nothing catches it. The message is `uncaught (in promise): <message>`;
 - a render returns something that is not an array of elements;
-- a call runs longer than 250 ms (a load, `register`, a handler, a command, a click, a watch callback; all the
-  renders of one pass share one 250 ms).
+- a call runs longer than 250 ms (a load, `register`, a handler, a command, a click, a watch callback, the
+  callbacks of a settled promise; all the renders of one pass share one 250 ms).
 
 The message is `mod <name>: <message> (<file>:<line>)`. It shows in the error strip (and as a macOS
 notification when the panel is hidden), goes to the system log, and stays in **Settings > Mods** as the last

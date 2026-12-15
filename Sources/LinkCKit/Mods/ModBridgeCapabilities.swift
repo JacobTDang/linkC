@@ -18,8 +18,9 @@ struct DataCapability: ModCapability {
     }
 }
 
-/// `$.session.list()` (needs `sessions`) and `$.session.send(id, text)` (needs `sessions:send`). A repo mod
-/// sees and reaches only its own project's sessions; the host holds it to that.
+/// `$.session.list()` (needs `sessions`), `$.session.send(id, text)` (needs `sessions:send`), and
+/// `$.session.label(id, { text, tone?, color? })` and `$.session.unlabel(id)` (need `sessions:label`). A repo
+/// mod sees and reaches only its own project's sessions; the host holds it to that.
 struct SessionCapability: ModCapability {
     func install(into api: ModAPI) {
         let session = api.namespace("session")
@@ -40,6 +41,48 @@ struct SessionCapability: ModCapability {
             }
             try arguments.runtime.send(text, toSession: id)
             return nil
+        }
+        api.define("label", on: session, needs: .sessionsLabel) { arguments in
+            let call = "$.session.label"
+            try arguments.runtime.requireNotRendering(call: call)
+            let id = try Self.sessionID(arguments, call: call)
+            guard let options = arguments[1], options.isObject, !options.isArray, !arguments.runtime.isFunction(options),
+                  case .object(let fields) = try arguments.runtime.json(from: options, call: call) else {
+                throw ModAPIError(message: "\(call) needs an object { text, tone?, color? }")
+            }
+            try arguments.runtime.label(session: id, with: try Self.badge(fields, call: call), call: call)
+            return nil
+        }
+        api.define("unlabel", on: session, needs: .sessionsLabel) { arguments in
+            let call = "$.session.unlabel"
+            try arguments.runtime.requireNotRendering(call: call)
+            try arguments.runtime.label(session: try Self.sessionID(arguments, call: call), with: nil, call: call)
+            return nil
+        }
+    }
+
+    private static let labelFields = ["text", "tone", "color"]
+
+    @MainActor
+    private static func sessionID(_ arguments: ModArguments, call: String) throws -> String {
+        guard let raw = arguments[0], raw.isString, let id = raw.toString(), !id.isEmpty else {
+            throw ModAPIError(message: "\(call) needs a session id")
+        }
+        return id
+    }
+
+    /// A label's fields, checked as a `Badge` element's are: a bad one is an error, never dropped.
+    private static func badge(_ fields: [String: JSONValue], call: String) throws -> ModBadge {
+        if let extra = fields.keys.sorted().first(where: { !labelFields.contains($0) }) {
+            throw ModAPIError(message: #"\#(call) has no field "\#(extra)" (it has \#(labelFields.joined(separator: ", ")))"#)
+        }
+        guard case .string(let raw)? = fields["text"] else { throw ModAPIError(message: "\(call) needs text, a string") }
+        do {
+            return ModBadge(
+                text: try ModBadge.text(raw, owner: call), tone: try ModStyleField.tone(fields["tone"], owner: call),
+                color: try ModStyleField.color(fields["color"], owner: call))
+        } catch let error as ModStyleError {
+            throw ModAPIError(message: error.message)
         }
     }
 }

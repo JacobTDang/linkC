@@ -13,38 +13,18 @@ struct InspectorView: View {
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
-                if let header = content.header {
-                    HeaderBlock(header: header)
-                }
-                if let cache = content.cache {
-                    Text(cache).foregroundStyle(Theme.textTertiary).padding(.horizontal, 6)
-                }
+                InspectorSessionRows(content: content)
                 if !content.usage.isEmpty {
                     TUISectionHeader(title: content.usageTitle)
-                    // By position: a meter's id is its label, and two meters can share one.
-                    ForEach(Array(content.usage.enumerated()), id: \.offset) { MeterLine(meter: $0.element) }
+                    InspectorUsageRows(content: content)
                 }
                 if !content.tasks.isEmpty {
                     TUISectionHeader(title: content.tasksTitle)
-                    ForEach(content.tasks) { task in
-                        Line(status: task.status, title: task.title, trailing: task.detail, keepsTrailing: true,
-                             isSelected: false, action: task.openId.map { id in { onOpen(id) } })
-                    }
+                    InspectorTaskRows(content: content, onOpen: onOpen)
                 }
                 if !content.repo.isEmpty || content.repoProblem != nil {
-                    TUISectionHeader(title: "in this repo", qualifier: content.repo.isEmpty ? nil : "\(content.repo.count)")
-                    ForEach(content.repo) { row in
-                        Line(status: row.status, title: row.title, trailing: row.detail,
-                             isSelected: row.isSelected, action: { onOpen(row.id) })
-                    }
-                    if let problem = content.repoProblem {
-                        Text("× " + problem)
-                            .font(Theme.mono(Theme.smallSize))
-                            .foregroundStyle(Theme.error)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                    }
+                    TUISectionHeader(title: "in this repo", qualifier: InspectorRepoRows.qualifier(content))
+                    InspectorRepoRows(content: content, onOpen: onOpen)
                 }
                 ForEach(modSections) { section in
                     TUISectionHeader(title: section.title, qualifier: section.mod.name)
@@ -57,6 +37,69 @@ struct InspectorView: View {
             .padding(.bottom, 10)
         }
         .frame(width: ShellLayout.inspectorWidth)
+    }
+}
+
+/// The session's header and its cache time; nothing with no session.
+struct InspectorSessionRows: View {
+    let content: InspectorContent
+
+    var body: some View {
+        if let header = content.header {
+            HeaderBlock(header: header)
+        }
+        if let cache = content.cache {
+            Text(cache).foregroundStyle(Theme.textTertiary).padding(.horizontal, 6)
+        }
+    }
+}
+
+/// Every agent's usage lines.
+struct InspectorUsageRows: View {
+    let content: InspectorContent
+
+    var body: some View {
+        // By position: a meter's id is its label, and two meters can share one.
+        ForEach(Array(content.usage.enumerated()), id: \.offset) { MeterLine(meter: $0.element) }
+    }
+}
+
+/// The session's tasks, or the open tasks across projects.
+struct InspectorTaskRows: View {
+    let content: InspectorContent
+    let onOpen: (String) -> Void
+
+    var body: some View {
+        ForEach(content.tasks) { task in
+            Line(status: task.status, title: task.title, trailing: task.detail, keepsTrailing: true,
+                 isSelected: false, action: task.openId.map { id in { onOpen(id) } })
+        }
+    }
+}
+
+/// The other sessions of the session's repo, and why they can't be listed when they can't.
+struct InspectorRepoRows: View {
+    let content: InspectorContent
+    let onOpen: (String) -> Void
+
+    /// The count beside `in this repo`.
+    static func qualifier(_ content: InspectorContent) -> String? {
+        content.repo.isEmpty ? nil : "\(content.repo.count)"
+    }
+
+    var body: some View {
+        ForEach(content.repo) { row in
+            Line(status: row.status, title: row.title, trailing: row.detail,
+                 isSelected: row.isSelected, action: { onOpen(row.id) })
+        }
+        if let problem = content.repoProblem {
+            Text("× " + problem)
+                .font(Theme.mono(Theme.smallSize))
+                .foregroundStyle(Theme.error)
+                .textSelection(.enabled)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1)
+        }
     }
 }
 

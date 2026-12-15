@@ -14,7 +14,7 @@ extension AppModel {
         do {
             let directory = ModLoader.defaultUserModsDirectory
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            host = try ModHost(configuration: .init(
+            var configuration = ModHost.Configuration(
                 userModsDirectory: directory,
                 storeDirectory: support.appendingPathComponent("mod-store", isDirectory: true),
                 posts: ModPostLocation(root: support.appendingPathComponent("mod-posts", isDirectory: true)),
@@ -29,7 +29,12 @@ extension AppModel {
                 },
                 askTrust: { await ModTrustPrompt.ask($0) },
                 toast: { [weak self] in self?.show($0) },
-                playSound: { [weak self] in self?.play(sound: $0, for: $1) }))
+                playSound: { [weak self] in self?.play(sound: $0, for: $1) })
+            configuration.connectors = .live(workspace: AppModWorkspace(report: { [weak self] message in
+                NSLog("[linkC] %@", message)
+                self?.surface(error: message)
+            }))
+            host = try ModHost(configuration: configuration)
         } catch {
             let message = "mods are off: \(error.localizedDescription)"
             NSLog("[linkC] %@", message)

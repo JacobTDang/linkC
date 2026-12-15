@@ -1,13 +1,14 @@
 import Foundation
 import JavaScriptCore
 
-/// `$.tab.add(id, title, render)`, `$.inspector.section(id, title, render)`, `$.sidebar.section(id, title, render)`
-/// and `$.bar.widget(id, render)`: each needs the permission of its surface.
+/// `$.tab.add(id, title, render)`, `$.inspector.section(id, title, render)`, `$.sidebar.section(id, title, render)`,
+/// `$.canvas.section(id, title, render)` and `$.bar.widget(id, render)`: each needs the permission of its surface.
 struct SurfacesCapability: ModCapability {
     func install(into api: ModAPI) {
         let calls: [(kind: ModSurface.Kind, namespace: String, method: String, titled: Bool)] = [
             (.tab, "tab", "add", true), (.inspector, "inspector", "section", true),
             (.sidebar, "sidebar", "section", true), (.bar, "bar", "widget", false),
+            (.canvas, "canvas", "section", true),
         ]
         for (kind, namespace, method, titled) in calls {
             api.define(method, on: api.namespace(namespace), needs: kind.permission) { arguments in

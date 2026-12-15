@@ -62,6 +62,11 @@ public final class AppPreferences {
         static let showsInspector = "showsInspector"
         static let selectedTheme = "selectedTheme"
         static let settingsCategory = "settingsCategory"
+        static let inspectorSide = "inspectorSide"
+        static let showsCanvas = "showsCanvas"
+        static let canvasWidth = "canvasWidth"
+        static let leftSectionOrder = "leftSectionOrder"
+        static let hiddenLeftSections = "hiddenLeftSections"
     }
 
     public var hotKeyPreset: HotKeyPreset {
@@ -140,6 +145,48 @@ public final class AppPreferences {
         didSet { defaults.set(settingsCategory.rawValue, forKey: Keys.settingsCategory) }
     }
 
+    /// Where the inspector's sections go: the left column under the tree (beside a mod canvas on the right),
+    /// or the right column as before.
+    public var inspectorSide: InspectorSide {
+        didSet { defaults.set(inspectorSide.rawValue, forKey: Keys.inspectorSide) }
+    }
+
+    /// The mod canvas on the right, while the inspector is on the left.
+    public var showsCanvas: Bool {
+        didSet { defaults.set(showsCanvas, forKey: Keys.showsCanvas) }
+    }
+
+    /// The canvas's width as last dragged; the panel keeps it between `ShellLayout.minimumCanvasWidth` and half
+    /// its own width.
+    public var canvasWidth: CGFloat {
+        didSet { defaults.set(Double(canvasWidth), forKey: Keys.canvasWidth) }
+    }
+
+    /// The left column's sections as `LeftSection.key`s, in the order the user set; empty is their own order.
+    public var leftSectionOrder: [String] {
+        didSet { defaults.set(leftSectionOrder, forKey: Keys.leftSectionOrder) }
+    }
+
+    /// The `LeftSection.key`s of the left column's sections the user hid.
+    public var hiddenLeftSections: [String] {
+        didSet { defaults.set(hiddenLeftSections, forKey: Keys.hiddenLeftSections) }
+    }
+
+    /// Hides or shows `section` in the left column. The tree can't be hidden: asking is a bug.
+    public func setLeftSection(_ section: LeftSection, hidden: Bool) {
+        precondition(section.isHidable, "the \(section.key) section can't be hidden")
+        if hidden {
+            if !hiddenLeftSections.contains(section.key) { hiddenLeftSections.append(section.key) }
+        } else {
+            hiddenLeftSections.removeAll { $0 == section.key }
+        }
+    }
+
+    /// Moves `section` one place up (-1) or down (+1) among the sections Settings lists now.
+    public func moveLeftSection(_ section: LeftSection, by offset: Int, among available: [LeftSection]) {
+        leftSectionOrder = LeftColumnLayout.moving(section, by: offset, in: available, order: leftSectionOrder)
+    }
+
     private let defaults: UserDefaults
     private let modelStore: AgentModelStore
 
@@ -177,6 +224,17 @@ public final class AppPreferences {
         self.selectedTheme = defaults.string(forKey: Keys.selectedTheme)
         self.settingsCategory = defaults.string(forKey: Keys.settingsCategory)
             .flatMap(SettingsCategory.init(rawValue:)) ?? .general
+        let storedSide = defaults.string(forKey: Keys.inspectorSide)
+        let side = storedSide.flatMap(InspectorSide.init(rawValue:))
+        if let storedSide, side == nil {
+            NSLog("[linkC] unknown inspector side %@ in the preferences, using the left", storedSide)
+        }
+        self.inspectorSide = side ?? .left
+        self.showsCanvas = defaults.object(forKey: Keys.showsCanvas) as? Bool ?? true
+        self.canvasWidth = (defaults.object(forKey: Keys.canvasWidth) as? Double).map { CGFloat($0) }
+            ?? ShellLayout.defaultCanvasWidth
+        self.leftSectionOrder = defaults.stringArray(forKey: Keys.leftSectionOrder) ?? []
+        self.hiddenLeftSections = defaults.stringArray(forKey: Keys.hiddenLeftSections) ?? []
         self.linkCApps = apps
     }
 }

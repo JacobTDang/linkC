@@ -54,7 +54,7 @@ final class ModSessionTests: XCTestCase {
     }
 
     private func listed(_ host: ModHost, project: String? = nil) -> [[String: Any]]? {
-        guard case .text(let text, _, _)? = host.surfaces(.tab, project: project).first?.elements.first,
+        guard case .text(let text, _, _, _)? = host.surfaces(.tab, project: project).first?.elements.first,
               let data = text.data(using: .utf8) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
     }
@@ -102,7 +102,7 @@ final class ModSessionTests: XCTestCase {
         harness.sessions = [snapshot("a", project: harness.projectA), snapshot("b", project: harness.projectB)]
         host.run(try XCTUnwrap(host.commands(for: nil).first))
         await host.pendingRender?.value
-        guard case .text(let text, _, _)? = host.surfaces(.tab, project: nil).first?.elements.first else { return XCTFail("no tab") }
+        guard case .text(let text, _, _, _)? = host.surfaces(.tab, project: nil).first?.elements.first else { return XCTFail("no tab") }
         XCTAssertEqual(text, "2")
     }
 
@@ -203,7 +203,7 @@ final class ModSessionTests: XCTestCase {
         await host.start(projects: [])
         XCTAssertEqual(harness.sent.count, 0)
         XCTAssertEqual(status(host, "sender")?.state, .on)
-        guard case .text(let text, _, _)? = host.surfaces(.tab, project: nil).first?.elements.first else { return XCTFail("no tab") }
+        guard case .text(let text, _, _, _)? = host.surfaces(.tab, project: nil).first?.elements.first else { return XCTFail("no tab") }
         XCTAssertEqual(text, [
             "$.session.send needs a text", "$.session.send needs a text", "$.session.send needs a text",
             "$.session.send needs a session id", "$.session.send needs a session id",
