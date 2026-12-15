@@ -842,7 +842,8 @@ public final class AppCoordinator {
         let serverOnlyFolders = mcpFolders.subtracting(sessionFolders)
         let workspaces = sessionFolders.union(serverOnlyFolders)
         let sidebar = sidebarProjects()
-        let knownPaths = KnownProjectsPublisher.paths(sidebar: sidebar, mcpFolders: mcpFolders, sessions: store.sessions)
+        var knownPaths = KnownProjectsPublisher.paths(sidebar: sidebar, mcpFolders: mcpFolders, sessions: store.sessions)
+        knownPaths.formUnion(foldersTasksWereSentTo(from: knownPaths))
         let watched = workspaces.union(knownPaths)
         relayWork.retain(only: watched)
         taskEvents.retain(only: watched)
@@ -886,6 +887,27 @@ public final class AppCoordinator {
             Task { await sharedBrowser.trackTabs(sessions: live) }
         }
         if panelVisible { await panelSweep?() }
+    }
+
+    /// The folders that exist and that the projects in `projects` sent tasks to. A task delegated into a git
+    /// worktree sits in that folder's inbox, and a new worktree has no session, MCP server or sidebar entry to
+    /// make the sweep serve it: the sent-task record in the project that delegated it is what names it. A
+    /// folder is served only while it has open work, so a record whose task is done costs one cached read.
+    private func foldersTasksWereSentTo(from projects: Set<String>) -> Set<String> {
+        var folders: Set<String> = []
+        for project in projects.sorted() {
+            do {
+                for sent in try InboxStore(workspaceRoot: project).sentTasks(timeout: Self.relayLockTimeout) {
+                    folders.insert(ProjectPath.canonical(sent.project))
+                }
+            } catch {
+                // A contended lock is the next tick's to retry; anything else is the project's to be told about.
+                if !isRelayLockTimeout(error) {
+                    LogOnce.shared.say("sweepTick: the tasks \(project) sent could not be read, so the folders they went to are not served — \(error)")
+                }
+            }
+        }
+        return folders.filter(workspaceExists)
     }
 
     /// Test seam: run one sweep pass without waiting on the ticker.
