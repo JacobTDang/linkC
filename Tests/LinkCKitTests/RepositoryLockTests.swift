@@ -45,6 +45,18 @@ final class RepositoryLockTests: XCTestCase {
 
     private var lockFile: URL { RepositoryLock.lockFile(for: root, in: directory) }
 
+    /// The file's lines: the holder's pid, its token, and its command.
+    private func recordLines() throws -> [String] {
+        let text = try String(contentsOf: lockFile, encoding: .utf8)
+        XCTAssertTrue(text.hasSuffix("\n"), "a finished record ends with a newline: \(text.debugDescription)")
+        return String(text.dropLast()).components(separatedBy: "\n")
+    }
+
+    private func token(of lock: RepositoryLock, root: String? = nil) throws -> String {
+        let name = RepositoryLock.tokenVariable(forRoot: root ?? self.root)
+        return try XCTUnwrap(lock.environment[name], "the hold gives its command a token in \(name)")
+    }
+
     /// Holds the lock file the way another holder would, with `record` written into it.
     private func holdRaw(record: String?) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -92,18 +104,37 @@ final class RepositoryLockTests: XCTestCase {
         XCTAssertEqual(RepositoryLock.defaultDirectory, expected)
     }
 
-    func testTheHolderWritesItsPidAndCommandIntoTheFile() async throws {
+    func testTheHolderWritesItsPidItsTokenAndCommandIntoTheFile() async throws {
         let lock = try await acquire("swift test --filter X")
         defer { lock.release() }
 
-        XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "\(getpid())\nswift test --filter X\n")
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: lock), "swift test --filter X"])
+        XCTAssertFalse(try token(of: lock).isEmpty)
     }
 
     func testACommandThatSpansLinesIsRecordedOnOne() async throws {
         let lock = try await acquire("sh -c 'a\nb'")
         defer { lock.release() }
 
-        XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "\(getpid())\nsh -c 'a b'\n")
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: lock), "sh -c 'a b'"])
+    }
+
+    func testEveryHoldHasATokenOfItsOwn() async throws {
+        let first = try await acquire("first")
+        let firstToken = try token(of: first)
+        first.release()
+        let second = try await acquire("second")
+        defer { second.release() }
+
+        XCTAssertNotEqual(firstToken, try token(of: second))
+    }
+
+    /// The token's variable is named for the repository, so a run that goes through two repositories keeps
+    /// the token of each.
+    func testTheTokenVariableIsNamedForTheRepositoryByItsHash() {
+        XCTAssertEqual(RepositoryLock.tokenVariable(forRoot: "/tmp/linkc-repo"),
+                       "LINKC_EXCLUSIVE_HOLD_E56886312999A0DD0193EAD27831AC245CBB2563934674E055CED3F9B3469CEF")
+        XCTAssertNotEqual(RepositoryLock.tokenVariable(forRoot: "/tmp/linkc-repo"), RepositoryLock.tokenVariable(forRoot: "/tmp/other"))
     }
 
     func testReleasingEmptiesTheFileAndIsRepeatable() async throws {
@@ -114,7 +145,7 @@ final class RepositoryLockTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: lockFile), Data())
         let again = try await acquire("second")
         defer { again.release() }
-        XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "\(getpid())\nsecond\n")
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: again), "second"])
     }
 
     // MARK: - Waiting
@@ -139,7 +170,7 @@ final class RepositoryLockTests: XCTestCase {
         let lock = try await second.value
         defer { lock.release() }
         XCTAssertTrue(acquired.isSet)
-        XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "\(getpid())\nsecond\n", "the file names the new holder")
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: lock), "second"], "the file names the new holder")
     }
 
     func testTheWaiterNamesTheHolderOnceHoweverLongItWaits() async throws {
@@ -177,7 +208,7 @@ final class RepositoryLockTests: XCTestCase {
         gone.executableURL = URL(fileURLWithPath: "/usr/bin/true")
         try gone.run()
         gone.waitUntilExit()
-        try holdRaw(record: "\(gone.processIdentifier)\nold run\n")
+        try holdRaw(record: "\(gone.processIdentifier)\nsome-token\nold run\n")
         let waiting = Recorder()
         let locks = locks
         let waiter = Task { try await locks.acquire(unrecordedAfter: .milliseconds(50)) { waiting.add($0) } }
@@ -202,20 +233,44 @@ final class RepositoryLockTests: XCTestCase {
             XCTFail("a cancelled wait must not hand out the lock")
         } catch is CancellationError {
         }
-        XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "\(getpid())\nfirst\n")
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: first), "first"])
         first.release()
     }
 
     // MARK: - A run inside a run
 
+    /// What a command run under `lock` is given, over the environment it inherited.
+    private func environment(of lock: RepositoryLock, over inherited: [String: String] = [:]) -> [String: String] {
+        inherited.merging(lock.environment) { _, new in new }
+    }
+
+    /// Whether a call with `environment` is let through while `outer` holds the lock, within a short time.
+    private func isLetThrough(_ environment: [String: String], holding outer: RepositoryLock) async throws -> Bool {
+        let locks = locks
+        let finished = Flag()
+        let call = Task {
+            let lock = try await locks.acquire("inner", environment: environment)
+            finished.set()
+            return lock
+        }
+        let proceeded = await eventually(timeout: 1) { finished.isSet }
+        if proceeded {
+            try await call.value.release()
+        } else {
+            call.cancel()
+            _ = try? await call.value
+        }
+        return proceeded
+    }
+
     /// A command the holder runs may itself go through the lock (a script that calls `linkc exclusive`):
-    /// the holder says so in the environment it gives the command, and the inner call proceeds.
+    /// the holder gives it the token of its hold in the environment, and the inner call proceeds.
     func testACallInsideTheHoldersOwnRunProceedsWithoutTheLock() async throws {
         let outer = try await acquire("outer")
         let locks = locks
         let finished = Flag()
         let call = Task {
-            let lock = try await locks.acquire("inner", environment: [RepositoryLock.holderVariable: "\(getpid())"])
+            let lock = try await locks.acquire("inner", environment: outer.environment)
             finished.set()
             return lock
         }
@@ -230,7 +285,7 @@ final class RepositoryLockTests: XCTestCase {
         XCTAssertTrue(inner.isInsideHolder)
         XCTAssertFalse(outer.isInsideHolder)
         inner.release()
-        XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "\(getpid())\nouter\n", "the inner call changed nothing")
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: outer), "outer"], "the inner call changed nothing")
         let probe = open(lockFile.path, O_RDWR)
         defer { close(probe) }
         XCTAssertEqual(flock(probe, LOCK_EX | LOCK_NB), -1, "the outer holder still holds the lock")
@@ -238,29 +293,79 @@ final class RepositoryLockTests: XCTestCase {
         outer.release()
     }
 
-    func testAHolderVariableNamingSomeoneElseDoesNotLetACallThrough() async throws {
+    func testATokenThatIsNotTheHoldersDoesNotLetACallThrough() async throws {
         let outer = try await acquire("outer")
-        let acquired = Flag()
-        let locks = locks
-        let inner = Task {
-            let lock = try await locks.acquire("inner", environment: [RepositoryLock.holderVariable: "1"])
-            acquired.set()
-            return lock
-        }
+        defer { outer.release() }
 
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertFalse(acquired.isSet, "pid 1 is not the holder")
-        inner.cancel()
-        _ = try? await inner.value
-        outer.release()
+        let letThrough = try await isLetThrough([RepositoryLock.tokenVariable(forRoot: root): "not-the-token"], holding: outer)
+
+        XCTAssertFalse(letThrough)
     }
 
-    func testAHolderVariableWithNoHolderDoesNotBypassAnythingEither() async throws {
-        let lock = try await acquire("alone", environment: [RepositoryLock.holderVariable: "\(getpid())"])
+    /// The pid of the holder is not a key: only the token the holder wrote in the file is.
+    func testTheHoldersPidAloneDoesNotLetACallThrough() async throws {
+        let outer = try await acquire("outer")
+        defer { outer.release() }
+
+        let letThrough = try await isLetThrough([RepositoryLock.tokenVariable(forRoot: root): "\(getpid())"], holding: outer)
+
+        XCTAssertFalse(letThrough)
+    }
+
+    /// A process left over from an earlier run still has that run's token. The next holder has a new one.
+    func testATokenOfAnEarlierHoldDoesNotLetACallThroughALaterHold() async throws {
+        let earlier = try await acquire("earlier")
+        let leftover = earlier.environment
+        earlier.release()
+        let later = try await acquire("later")
+        defer { later.release() }
+
+        let letThrough = try await isLetThrough(leftover, holding: later)
+
+        XCTAssertFalse(letThrough, "the earlier run's token is not the later holder's")
+    }
+
+    /// The token is for one repository: the right value under another repository's name opens nothing.
+    func testAHoldersTokenUnderAnotherRepositorysNameDoesNotLetACallThrough() async throws {
+        let outer = try await acquire("outer")
+        defer { outer.release() }
+        let value = try token(of: outer)
+
+        let letThrough = try await isLetThrough([RepositoryLock.tokenVariable(forRoot: "/tmp/another-repo"): value], holding: outer)
+
+        XCTAssertFalse(letThrough)
+    }
+
+    func testATokenWithNoHolderDoesNotBypassAnythingEither() async throws {
+        let earlier = try await acquire("earlier")
+        let leftover = earlier.environment
+        earlier.release()
+
+        let lock = try await acquire("alone", environment: leftover)
         defer { lock.release() }
 
         XCTAssertFalse(lock.isInsideHolder, "nobody held the lock, so this call took it")
-        XCTAssertEqual(try String(contentsOf: lockFile, encoding: .utf8), "\(getpid())\nalone\n")
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: lock), "alone"])
+    }
+
+    /// A run in repository A runs a command in B, which runs one in A again. B's hold gives its command B's
+    /// token and keeps A's, so the last call is inside A's run and goes ahead.
+    func testARunThroughAnotherRepositoryAndBackIsStillInsideTheFirst() async throws {
+        let otherRoot = "/tmp/linkc-other-repo"
+        let holdA = try await acquire("in A")
+        defer { holdA.release() }
+        let envInA = environment(of: holdA)
+        let holdB = try await RepositoryLock.acquire(
+            root: otherRoot, command: "in B", in: directory, environment: envInA, pollInterval: .milliseconds(10))
+        defer { holdB.release() }
+        XCTAssertFalse(holdB.isInsideHolder, "B was free")
+        let envInB = environment(of: holdB, over: envInA)
+
+        let letThrough = try await isLetThrough(envInB, holding: holdA)
+
+        XCTAssertTrue(letThrough, "A's token survived inside B")
+        let onlyB = try await isLetThrough(holdB.environment, holding: holdA)
+        XCTAssertFalse(onlyB, "B's token alone is not A's")
     }
 
     // MARK: - Failing loudly

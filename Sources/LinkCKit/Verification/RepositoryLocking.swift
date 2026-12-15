@@ -2,6 +2,9 @@ import Foundation
 
 /// A taken repository lock, to give back.
 public protocol RepositoryHold: Sendable {
+    /// What a command run under the hold is given in its environment: the token that tells a
+    /// `linkc exclusive` inside it that it is part of this run.
+    var environment: [String: String] { get }
     func release()
 }
 

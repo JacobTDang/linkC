@@ -128,10 +128,11 @@ final class ExclusiveCommandTests: XCTestCase {
         private var open = 2
         private let input = Pipe()
 
-        init(executable: URL, arguments: [String], in folder: URL) {
+        init(executable: URL, arguments: [String], in folder: URL, environment: [String: String]? = nil) {
             process.executableURL = executable
             process.arguments = arguments
             process.currentDirectoryURL = folder
+            if let environment { process.environment = environment }
             process.standardInput = input
             let outPipe = Pipe()
             let errPipe = Pipe()
@@ -177,8 +178,10 @@ final class ExclusiveCommandTests: XCTestCase {
         }
     }
 
-    private func start(_ arguments: [String], in folder: URL) throws -> Run {
-        let run = Run(executable: try cli(), arguments: ["exclusive"] + arguments, in: folder)
+    /// `environment` is added to this process's own, as a command that kept a token from an earlier run has it.
+    private func start(_ arguments: [String], in folder: URL, environment: [String: String]? = nil) throws -> Run {
+        let inherited = environment.map { ProcessInfo.processInfo.environment.merging($0) { _, new in new } }
+        let run = Run(executable: try cli(), arguments: ["exclusive"] + arguments, in: folder, environment: inherited)
         runs.append(run)
         try run.process.run()
         return run
@@ -334,8 +337,11 @@ final class ExclusiveCommandTests: XCTestCase {
         XCTAssertTrue(held, "the run started: \(holder.stderr)")
 
         let file = RepositoryLock.lockFile(for: repo.root, in: RepositoryLock.defaultDirectory)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
-                       "\(holder.pid)\n/bin/sh -c touch '\(started.path)'; exec sleep 120\n")
+        let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+        XCTAssertEqual(lines.count, 4, "pid, token, command, and the newline that ends it: \(lines)")
+        XCTAssertEqual(lines.first, "\(holder.pid)")
+        XCTAssertFalse(lines.dropFirst().first?.isEmpty ?? true, "the token is written")
+        XCTAssertEqual(lines.dropFirst(2).first, "/bin/sh -c touch '\(started.path)'; exec sleep 120")
         kill(holder.pid, SIGTERM)
         _ = await holder.status()
         XCTAssertEqual(try Data(contentsOf: file), Data(), "a finished run clears it")
@@ -421,5 +427,58 @@ final class ExclusiveCommandTests: XCTestCase {
         XCTAssertEqual(status, 0, "a run inside a run waits for no one: \(run.stderr)")
         XCTAssertEqual(run.stdout, "inner\n")
         XCTAssertEqual(run.stderr, "")
+    }
+
+    /// A process left over from an earlier run keeps that run's token; the next holder has a new one.
+    func testATokenLeftOverFromAnEarlierRunDoesNotBypassTheLock() async throws {
+        let repo = try makeRepository()
+        let sandbox = repo.folder.deletingLastPathComponent()
+        let variable = RepositoryLock.tokenVariable(forRoot: repo.root)
+        let tokenFile = sandbox.appendingPathComponent("token")
+        let earlier = try start(shell("printenv \(variable) > '\(tokenFile.path)'"), in: repo.folder)
+        let earlierStatus = await earlier.status()
+        XCTAssertEqual(earlierStatus, 0, earlier.stderr)
+        let leftover = try String(contentsOf: tokenFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertFalse(leftover.isEmpty, "the earlier run's command was given its token")
+        let started = sandbox.appendingPathComponent("started")
+        let ran = sandbox.appendingPathComponent("ran")
+        let holder = try start(shell("touch '\(started.path)'; exec sleep 120"), in: repo.folder)
+        let held = await eventually { self.exists(started) }
+        XCTAssertTrue(held, "the next holder started: \(holder.stderr)")
+
+        let straggler = try start(shell("touch '\(ran.path)'"), in: repo.folder, environment: [variable: leftover])
+
+        let said = await eventually { !straggler.stderr.isEmpty }
+        XCTAssertTrue(said, "it waits and says so")
+        XCTAssertTrue(straggler.stderr.hasPrefix("linkc exclusive: waiting for \(holder.pid) ("), straggler.stderr)
+        XCTAssertFalse(exists(ran), "the old token let nothing through")
+        kill(holder.pid, SIGTERM)
+        let status = await straggler.status()
+        XCTAssertEqual(status, 0, straggler.stderr)
+        XCTAssertTrue(exists(ran))
+    }
+
+    /// A run in repository A that runs a command in B that runs one in A again: the last is still inside A's run.
+    func testARunThroughAnotherRepositoryAndBackDoesNotWaitForItself() async throws {
+        let a = try makeRepository()
+        let b = try makeRepository()
+        let sandbox = a.folder.deletingLastPathComponent()
+        let cli = try cli().path
+        let leaf = sandbox.appendingPathComponent("leaf.sh")
+        let middle = sandbox.appendingPathComponent("middle.sh")
+        try "cd '\(a.folder.path)' && exec '\(cli)' exclusive -- /bin/echo deep\n".write(to: leaf, atomically: true, encoding: .utf8)
+        try "cd '\(b.folder.path)' && exec '\(cli)' exclusive -- /bin/sh '\(leaf.path)'\n".write(to: middle, atomically: true, encoding: .utf8)
+
+        let run = try start(["--", "/bin/sh", middle.path], in: a.folder)
+
+        let status = await run.status(within: 20)
+        XCTAssertEqual(status, 0, "A, then B, then A again waits for no one: \(run.stderr)")
+        XCTAssertEqual(run.stdout, "deep\n")
+        XCTAssertEqual(run.stderr, "")
+    }
+
+    func testTheHelpSaysWhatAScrubbedEnvironmentDoes() {
+        XCTAssertTrue(ExclusiveCommand.usage.contains("scrubbed environment"), ExclusiveCommand.usage)
+        XCTAssertTrue(ExclusiveCommand.usage.contains("waits for the run it is part of"), ExclusiveCommand.usage)
     }
 }

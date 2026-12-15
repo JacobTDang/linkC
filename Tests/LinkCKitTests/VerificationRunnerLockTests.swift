@@ -18,9 +18,13 @@ final class VerificationRunnerLockTests: XCTestCase {
         var all: [String] { lock.withLock { items } }
     }
 
+    /// What a hold gives the command it runs: the token of the repository, as a real hold would.
+    private static let holdEnvironment = ["LINKC_EXCLUSIVE_HOLD_TEST": "token-1"]
+
     private struct Hold: RepositoryHold {
         let events: Events
         let git: ScriptedGit
+        var environment: [String: String] { VerificationRunnerLockTests.holdEnvironment }
         func release() { events.add("release after \(git.workspaces.count) git calls") }
     }
 
@@ -183,13 +187,14 @@ final class VerificationRunnerLockTests: XCTestCase {
         XCTAssertEqual(verdict.reason, "cancelled while waiting for the repository lock")
     }
 
-    /// A command that goes through `linkc exclusive` itself is part of this run, not a second one.
-    func testTheCommandIsToldItRunsInsideTheHoldersRun() async {
+    /// A command that goes through `linkc exclusive` itself is part of this run, not a second one: it gets
+    /// what the hold gives, the token that names this hold.
+    func testTheCommandIsGivenWhatTheHoldGives() async {
         let s = setup(heads: [base], command: exits(1))
 
         _ = await s.runner.gate(verification, in: root)
 
-        XCTAssertEqual(s.environments.all, [[RepositoryLock.holderVariable: "\(getpid())"]])
+        XCTAssertEqual(s.environments.all, [Self.holdEnvironment])
     }
 }
 
@@ -231,8 +236,11 @@ final class LiveRepositoryLockingTests: XCTestCase {
         let repo = folder.appendingPathComponent("repo")
 
         let first = try await locking.acquire(repositoryOf: repo, command: "swift test")
-        let file = RepositoryLock.lockFile(for: ProjectPath.canonical(repo.path), in: locks)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "\(getpid())\nlinkC verification: swift test\n")
+        let root = ProjectPath.canonical(repo.path)
+        let file = RepositoryLock.lockFile(for: root, in: locks)
+        let token = try XCTUnwrap(first.environment[RepositoryLock.tokenVariable(forRoot: root)], "the hold's token is named for the root")
+        XCTAssertEqual(first.environment.count, 1)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "\(getpid())\n\(token)\nlinkC verification: swift test\n")
 
         let got = Flag()
         let second = Task {

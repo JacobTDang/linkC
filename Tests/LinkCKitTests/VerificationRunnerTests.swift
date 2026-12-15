@@ -87,6 +87,7 @@ final class CommandStub: ProcessRunner, @unchecked Sendable {
 /// A lock nothing else holds: the tests that are not about locking take it without touching the machine's real locks.
 struct FreeLocking: RepositoryLocking {
     private struct Hold: RepositoryHold {
+        var environment: [String: String] { [:] }
         func release() {}
     }
 

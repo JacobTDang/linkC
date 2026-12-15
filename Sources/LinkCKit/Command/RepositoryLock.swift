@@ -7,8 +7,10 @@ import Foundation
 /// by any means, so a crashed holder never leaves it stuck. Both `linkc exclusive` and the app's
 /// verification take it here.
 ///
-/// The holder writes its pid and command into the file, for the notice a waiter prints. The record is
-/// only a note for people: the lock is the `flock`, never the record.
+/// The holder writes its pid, a token of its own and its command into the file. The pid and command are
+/// for the notice a waiter prints; the lock is the `flock`, never the record. The token is for the
+/// commands the holder runs: it gives them the token in their environment, and a `linkc exclusive` in one
+/// of them, which finds its own token in the file, knows it is part of the run that holds the lock.
 public final class RepositoryLock: @unchecked Sendable {
     /// Who holds a lock, as its file says.
     public struct Holder: Equatable, Sendable {
@@ -29,24 +31,38 @@ public final class RepositoryLock: @unchecked Sendable {
         case unrecorded
     }
 
-    /// The variable a holder sets in the environment of the command it runs, to its own pid. A command
-    /// that goes through the lock again (a script that calls `linkc exclusive`, a verification command
-    /// that does) would otherwise wait for the run it is part of, forever.
-    public static let holderVariable = "LINKC_EXCLUSIVE_HOLDER"
+    /// The variable that carries the token of the hold on the repository at `root`. It is named for the
+    /// repository, so a command that passes through a second repository keeps the token of the first: a
+    /// run in A that runs a command in B that runs one in A again is still inside A's run.
+    public static func tokenVariable(forRoot root: String) -> String {
+        "LINKC_EXCLUSIVE_HOLD_" + BrowserFiles.digest(of: root).uppercased()
+    }
 
     /// Longest command, in characters, kept in the file.
     private static let commandLimit = 200
 
-    /// True when this call took nothing: the lock was held by the process `holderVariable` names, and
-    /// this call runs inside that holder's command.
+    /// True when this call took nothing: the lock is held by the run whose token the environment carried,
+    /// and this call runs inside that run's command.
     public let isInsideHolder: Bool
 
+    private let root: String
+    /// This hold's token; nil for a call inside a holder, which has none of its own.
+    private let token: String?
     private let state = NSLock()
     private var descriptor: Int32?
 
-    private init(descriptor: Int32?) {
+    private init(descriptor: Int32?, root: String, token: String?) {
         self.descriptor = descriptor
+        self.root = root
+        self.token = token
         isInsideHolder = descriptor == nil
+    }
+
+    /// What a command run under this hold is given, over the environment it inherits: the token of this
+    /// hold, under the name of its repository. Empty for a call inside a holder: the command inherits the
+    /// holder's token already.
+    public var environment: [String: String] {
+        token.map { [Self.tokenVariable(forRoot: root): $0] } ?? [:]
     }
 
     deinit { release() }
@@ -63,7 +79,9 @@ public final class RepositoryLock: @unchecked Sendable {
     }
 
     /// Takes the lock for the repository at `root`, waiting for its holder when it is held. `command` is
-    /// what the holder runs, for the file. `onWait` is called once, when the lock is found held. The wait
+    /// what the holder runs, for the file. `environment` is the caller's own: a token in it that is the
+    /// holder's means the caller runs inside the holder's command, and the call takes nothing and returns
+    /// at once. `onWait` is called once, when the lock is found held. The wait
     /// is a poll every `pollInterval` (a held lock is minutes long, so the delay costs nothing) and ends
     /// with `CancellationError` when the calling task is cancelled.
     public static func acquire(
@@ -79,28 +97,32 @@ public final class RepositoryLock: @unchecked Sendable {
             throw LinkCError.process("linkC's lock folder \(directory.path) cannot be created — \(error.localizedDescription)")
         }
         // Not inherited by what the holder runs: a command that outlives its holder must not keep the lock.
-        let descriptor = open(file.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
+        let descriptor = open(file.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else {
             throw LinkCError.process("linkC's lock file \(file.path) cannot be opened — \(String(cString: strerror(errno)))")
         }
         var kept = false
         defer { if !kept { close(descriptor) } }
 
-        let insideHolder = environment[holderVariable].flatMap { Int32($0) }
+        let presentedToken = environment[tokenVariable(forRoot: root)]
+        let token = UUID().uuidString
         let started = ContinuousClock.now
         var announced = false
         while true {
             if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
-                try record(command: command, in: descriptor, file: file)
+                try record(command: command, token: token, in: descriptor, file: file)
                 kept = true
-                return RepositoryLock(descriptor: descriptor)
+                return RepositoryLock(descriptor: descriptor, root: root, token: token)
             }
             let error = errno
             guard error == EWOULDBLOCK || error == EINTR else {
                 throw LinkCError.process("linkC's lock file \(file.path) cannot be locked — \(String(cString: strerror(error)))")
             }
-            let holder = readHolder(in: descriptor)
-            if let holder, holder.pid == insideHolder { return RepositoryLock(descriptor: nil) }
+            let held = readRecord(in: descriptor)
+            let holder = held?.holder
+            if let held, let presentedToken, held.token == presentedToken {
+                return RepositoryLock(descriptor: nil, root: root, token: nil)
+            }
             if !announced {
                 if let holder {
                     onWait(.holder(holder))
@@ -130,10 +152,10 @@ public final class RepositoryLock: @unchecked Sendable {
 
     // MARK: - The record
 
-    private static func record(command: String, in descriptor: Int32, file: URL) throws {
+    private static func record(command: String, token: String, in descriptor: Int32, file: URL) throws {
         let oneLine = command.split(whereSeparator: \.isNewline).joined(separator: " ")
         let shown = oneLine.count > commandLimit ? String(oneLine.prefix(commandLimit)) + "…" : oneLine
-        let bytes = Array("\(getpid())\n\(shown)\n".utf8)
+        let bytes = Array("\(getpid())\n\(token)\n\(shown)\n".utf8)
         guard ftruncate(descriptor, 0) == 0 else {
             throw LinkCError.process("linkC's lock file \(file.path) cannot be written — \(String(cString: strerror(errno)))")
         }
@@ -147,17 +169,18 @@ public final class RepositoryLock: @unchecked Sendable {
         }
     }
 
-    /// The live process the file names, or nil when it names none: empty (its holder has not written yet,
-    /// or released), cut short, or a pid that is gone (a holder killed before it cleared the file).
-    private static func readHolder(in descriptor: Int32) -> Holder? {
+    /// The live holder the file names, with its token, or nil when it names none: empty (its holder has
+    /// not written yet, or released), cut short, or a pid that is gone (a holder killed before it cleared
+    /// the file).
+    private static func readRecord(in descriptor: Int32) -> (holder: Holder, token: String)? {
         var buffer = [UInt8](repeating: 0, count: 4096)
         let count = pread(descriptor, &buffer, buffer.count, 0)
         guard count > 0 else { return nil }
         let text = String(decoding: buffer[..<count], as: UTF8.self)
-        let lines = text.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
+        let lines = text.split(separator: "\n", maxSplits: 3, omittingEmptySubsequences: false)
         // A finished record ends with a newline after the command.
-        guard lines.count == 3, let pid = Int32(lines[0]), pid > 0 else { return nil }
+        guard lines.count == 4, let pid = Int32(lines[0]), pid > 0, !lines[1].isEmpty, lines[3].isEmpty else { return nil }
         guard kill(pid, 0) == 0 || errno == EPERM else { return nil }
-        return Holder(pid: pid, command: String(lines[1]))
+        return (Holder(pid: pid, command: String(lines[2])), String(lines[1]))
     }
 }

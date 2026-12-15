@@ -37,17 +37,19 @@ public struct VerificationRunner: TaskVerifier {
     private static let harnessProtectedPaths = ["Package.swift", "*.xcodeproj/project.pbxproj"]
 
     public func gate(_ v: Verification, in root: URL) async -> Verdict {
-        await exclusively(in: root, command: v.command, ifNotTaken: "gate failed: ") { await self.runGate(v, in: root) }
+        await exclusively(in: root, command: v.command, ifNotTaken: "gate failed: ") { await self.runGate(v, in: root, environment: $0) }
     }
 
     public func verify(_ v: Verification, sha: String, in root: URL) async -> Verdict {
-        await exclusively(in: root, command: v.command, ifNotTaken: "") { await self.runVerify(v, sha: sha, in: root) }
+        await exclusively(in: root, command: v.command, ifNotTaken: "") { await self.runVerify(v, sha: sha, in: root, environment: $0) }
     }
 
     /// Everything a gate or verification does runs under its repository's lock, checks included: a worker
     /// that commits while this waits for another run is found by the checks that follow, not before them.
     /// The lock is the one `linkc exclusive` takes, so a verification never runs beside a worker's full suite.
-    private func exclusively(in root: URL, command: String, ifNotTaken prefix: String, _ run: () async -> Verdict) async -> Verdict {
+    private func exclusively(
+        in root: URL, command: String, ifNotTaken prefix: String, _ run: ([String: String]) async -> Verdict
+    ) async -> Verdict {
         let hold: any RepositoryHold
         do {
             hold = try await locking.acquire(repositoryOf: root, command: command)
@@ -57,10 +59,10 @@ public struct VerificationRunner: TaskVerifier {
             return .notRun(reason: "\(prefix)could not take the repository lock: \(Self.describe(error))")
         }
         defer { hold.release() }
-        return await run()
+        return await run(hold.environment)
     }
 
-    private func runGate(_ v: Verification, in root: URL) async -> Verdict {
+    private func runGate(_ v: Verification, in root: URL, environment: [String: String]) async -> Verdict {
         let workspace: URL
         switch await checkoutHolding(v.branch, in: root) {
         case .success(let found): workspace = found
@@ -72,7 +74,7 @@ public struct VerificationRunner: TaskVerifier {
         }
         let result: ProcessResult
         do {
-            result = try await execute(v, in: workspace)
+            result = try await execute(v, in: workspace, environment: environment)
         } catch {
             return .notRun(reason: "gate failed: \(Self.describe(error))", sha: v.baseSha)
         }
@@ -96,7 +98,7 @@ public struct VerificationRunner: TaskVerifier {
         }
     }
 
-    private func runVerify(_ v: Verification, sha: String, in root: URL) async -> Verdict {
+    private func runVerify(_ v: Verification, sha: String, in root: URL, environment: [String: String]) async -> Verdict {
         let workspace: URL
         switch await checkoutHolding(v.branch, in: root) {
         case .success(let found): workspace = found
@@ -124,7 +126,7 @@ public struct VerificationRunner: TaskVerifier {
         }
         let result: ProcessResult
         do {
-            result = try await execute(v, in: workspace)
+            result = try await execute(v, in: workspace, environment: environment)
         } catch {
             return .notRun(reason: Self.describe(error), sha: sha)
         }
@@ -208,11 +210,12 @@ public struct VerificationRunner: TaskVerifier {
         }
     }
 
-    private func execute(_ v: Verification, in workspace: URL) async throws -> ProcessResult {
+    private func execute(_ v: Verification, in workspace: URL, environment: [String: String]) async throws -> ProcessResult {
         // A login shell loads PATH and dotfiles; a GUI app's inherited PATH cannot find `swift`. The command
-        // runs inside this run's hold of the repository, and says so: a `linkc exclusive` in it goes ahead.
+        // runs inside this run's hold of the repository, and is given its token: a `linkc exclusive` in it
+        // goes ahead.
         try await runner.runCapturing(shell, args: ["-l", "-c", v.command], cwd: workspace,
-                                      env: [RepositoryLock.holderVariable: "\(getpid())"],
+                                      env: environment,
                                       timeout: TimeInterval(v.timeoutSeconds))
     }
 

@@ -17,6 +17,10 @@ public enum ExclusiveCommand {
         sent to linkc go on to the command. While it waits, it says once on stderr which run it
         waits for.
 
+        A `linkc exclusive` that the command itself runs (a script that calls it) goes ahead: the
+        command is given a token for the repository in its environment. A command started with a
+        scrubbed environment (env -i) has no token, and waits for the run it is part of.
+
         Exit status 2: a usage error, not in a git repository, or the lock could not be taken.
         Exit status 127: the command could not be started.
           --        the rest is the command, even words that start with -
@@ -105,8 +109,8 @@ public enum ExclusiveCommand {
         }
         defer { lock.release() }
 
-        var childEnvironment = environment
-        if !lock.isInsideHolder { childEnvironment[RepositoryLock.holderVariable] = "\(getpid())" }
+        // The command is told it runs inside this hold, so a `linkc exclusive` in it goes ahead.
+        let childEnvironment = environment.merging(lock.environment) { _, held in held }
         return await run(executable: executable, argv: [command] + commandArguments, environment: childEnvironment)
     }
 
