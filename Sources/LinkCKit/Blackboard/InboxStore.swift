@@ -648,18 +648,70 @@ public final class InboxStore: Sendable {
     /// Points the record of a sent task at its reroute copy, keeping the project, the asking session and
     /// the time it was sent. False, and nothing written, when no record names `taskId`.
     @discardableResult
-    public func replaceSent(taskId: String, with newTaskId: String, timeout: TimeInterval = 5.0) throws -> Bool {
+    public func replaceSent(taskId: String, with newTaskId: String, toAgent: AgentKind? = nil, timeout: TimeInterval = 5.0) throws -> Bool {
         try withFileLock(timeout: timeout) {
             var inbox = try loadUnlocked()
             inbox.sentTasks.removeAll { $0.taskId == newTaskId }
             guard let index = inbox.sentTasks.firstIndex(where: { $0.taskId == taskId }) else { return false }
             let old = inbox.sentTasks[index]
+            // A copy is a new task, open again: what was seen of the old one does not carry over.
             inbox.sentTasks[index] = SentTask(
-                taskId: newTaskId, project: old.project, fromSessionId: old.fromSessionId, createdAt: old.createdAt
+                taskId: newTaskId, project: old.project, fromSessionId: old.fromSessionId, createdAt: old.createdAt,
+                fromAgent: old.fromAgent, toAgent: toAgent ?? old.toAgent
             )
             inbox.updatedAt = Date()
             try saveUnlocked(inbox)
             return true
+        }
+    }
+
+    /// Notes that the task `taskId` was seen to end. False, and nothing written, when no record names it or
+    /// it was noted already.
+    @discardableResult
+    public func markSentEnded(taskId: String, timeout: TimeInterval = 5.0) throws -> Bool {
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let index = inbox.sentTasks.firstIndex(where: { $0.taskId == taskId }),
+                  inbox.sentTasks[index].ended != true else { return false }
+            inbox.sentTasks[index].ended = true
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+            return true
+        }
+    }
+
+    /// What `markSentLost` did.
+    public enum SentLoss: Equatable, Sendable {
+        /// Marked lost, and its delegator was told through a completion notice.
+        case told
+        /// Marked lost, but the record names no agents, so no notice can be addressed.
+        case unaddressed
+        /// Marked lost by an earlier call: nothing was done.
+        case alreadyLost
+        /// No record names the task.
+        case noRecord
+    }
+
+    /// Marks the task `taskId` lost, because the folder it was sent to is gone, and queues a completion notice
+    /// with `body` for the agent that delegated it: the line linkC types into that agent's session, as for a
+    /// task that failed. Done under one lock, so a task is told once however often the sweep asks.
+    public func markSentLost(taskId: String, body: String, timeout: TimeInterval = 5.0) throws -> SentLoss {
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let index = inbox.sentTasks.firstIndex(where: { $0.taskId == taskId }) else { return .noRecord }
+            let sent = inbox.sentTasks[index]
+            guard sent.lostAt == nil else { return .alreadyLost }
+            inbox.sentTasks[index].lostAt = Date()
+            let outcome: SentLoss
+            if let delegator = sent.fromAgent, let worker = sent.toAgent {
+                appendCompletion(to: &inbox, taskId: taskId, from: worker, to: delegator, report: nil, body: body)
+                outcome = .told
+            } else {
+                outcome = .unaddressed
+            }
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+            return outcome
         }
     }
 
@@ -1000,17 +1052,23 @@ public final class InboxStore: Sendable {
     /// as `enqueue(kind: .completion)`. Used only from inside a region already holding the file
     /// lock — `enqueue` itself cannot be called there without deadlocking on the same lock.
     private func appendCompletion(to inbox: inout Inbox, task: TaskRecord, body: String) {
-        let prompt = LinkCFrame.completionPrompt(taskId: task.id, body: body, report: task.report, from: task.toAgent)
-        let hash = LinkCFrame.contentHash(from: task.toAgent, to: task.fromAgent, kind: .completion, prompt: prompt)
+        appendCompletion(to: &inbox, taskId: task.id, from: task.toAgent, to: task.fromAgent, report: task.report, body: body)
+    }
+
+    private func appendCompletion(
+        to inbox: inout Inbox, taskId: String, from worker: AgentKind, to delegator: AgentKind, report: TaskReport?, body: String
+    ) {
+        let prompt = LinkCFrame.completionPrompt(taskId: taskId, body: body, report: report, from: worker)
+        let hash = LinkCFrame.contentHash(from: worker, to: delegator, kind: .completion, prompt: prompt)
         let dedupeCutoff = Date().addingTimeInterval(-24 * 3600)
         let alreadyQueued = inbox.messages.contains {
-            $0.contentHash == hash && $0.fromAgent == task.toAgent && $0.toAgent == task.fromAgent
+            $0.contentHash == hash && $0.fromAgent == worker && $0.toAgent == delegator
                 && $0.createdAt >= dedupeCutoff && $0.status == .queued
         }
         guard !alreadyQueued else { return }
         inbox.messages.append(PendingMessage(
-            fromAgent: task.toAgent, toAgent: task.fromAgent, prompt: prompt,
-            kind: .completion, taskId: task.id, contentHash: hash
+            fromAgent: worker, toAgent: delegator, prompt: prompt,
+            kind: .completion, taskId: taskId, contentHash: hash
         ))
     }
 

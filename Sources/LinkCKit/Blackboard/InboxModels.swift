@@ -655,12 +655,29 @@ public struct SentTask: Codable, Equatable, Sendable {
     public let project: String
     public let fromSessionId: String?
     public let createdAt: Date
+    /// The agent that delegated the task and the one it was for: who a notice about it is from and to. nil in a
+    /// record written before they were kept, which a notice cannot be addressed from.
+    public let fromAgent: AgentKind?
+    public let toAgent: AgentKind?
+    /// True once the sweep saw the task end, or its completion come home. A folder removed after that holds
+    /// nothing that was lost. nil until seen.
+    public var ended: Bool?
+    /// When the sweep found the folder gone with the task not known to have ended: the task is lost, and
+    /// its delegator was told then. nil while it is not.
+    public var lostAt: Date?
 
-    public init(taskId: String, project: String, fromSessionId: String? = nil, createdAt: Date = Date()) {
+    public init(
+        taskId: String, project: String, fromSessionId: String? = nil, createdAt: Date = Date(),
+        fromAgent: AgentKind? = nil, toAgent: AgentKind? = nil, ended: Bool? = nil, lostAt: Date? = nil
+    ) {
         self.taskId = taskId
         self.project = project
         self.fromSessionId = fromSessionId
         self.createdAt = createdAt
+        self.fromAgent = fromAgent
+        self.toAgent = toAgent
+        self.ended = ended
+        self.lostAt = lostAt
     }
 
     /// True when the folder the task was sent to is no longer a directory. The inbox the task lived in went
