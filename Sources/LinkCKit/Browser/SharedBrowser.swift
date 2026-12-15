@@ -702,10 +702,27 @@ public enum BrowserState: Equatable, Sendable {
     case failed(String)
 
     /// What a Browser pane shows: its repository's Chrome once the repository is known and has one; why
-    /// the repository could not be found, when it could not; else that Chrome is starting.
-    public static func shown(root: String?, status: BrowserState?, rootFailure: String?) -> BrowserState {
-        if root != nil, let status { return status }
-        if root == nil, let rootFailure { return .failed(rootFailure) }
-        return .starting
+    /// the repository could not be found, when it could not; else that Chrome is starting. A repository
+    /// nothing was asked to start (`asked` false) has no Chrome coming, so it is never "starting".
+    public static func shown(root: String?, status: BrowserState?, rootFailure: String?, asked: Bool) -> BrowserState {
+        guard let root else { return rootFailure.map(BrowserState.failed) ?? .starting }
+        if let status { return status }
+        return asked ? .starting : .failed("linkC has not started a browser for \(root).")
+    }
+}
+
+/// What a project's Browser does once its repository root is found.
+public enum BrowserRootStep: Equatable, Sendable {
+    /// `+ → Browser` came before the root was found: the add finishes now, flag set and Chrome started.
+    case finishAdd
+    /// Added earlier, and no Chrome started yet: it starts now.
+    case start
+    case nothing
+
+    /// `adding`: the project's `+ → Browser` waits for its root. `added`: the repository's Browser is
+    /// added. `hasState`: its Chrome is starting, running or failed already.
+    public static func afterRootFound(adding: Bool, added: Bool, hasState: Bool) -> BrowserRootStep {
+        if adding { return .finishAdd }
+        return added && !hasState ? .start : .nothing
     }
 }

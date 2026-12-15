@@ -486,11 +486,38 @@ final class SharedBrowserTests: XCTestCase {
     /// The Browser pane shows its repository's Chrome; before the repository is known it is starting,
     /// unless finding the repository failed, which it shows instead of starting forever.
     func testThePaneShowsWhyItsRepositoryCouldNotBeFound() {
-        XCTAssertEqual(BrowserState.shown(root: "/r", status: .running(port: 1), rootFailure: nil), .running(port: 1))
-        XCTAssertEqual(BrowserState.shown(root: "/r", status: .failed("gone"), rootFailure: nil), .failed("gone"))
-        XCTAssertEqual(BrowserState.shown(root: nil, status: nil, rootFailure: nil), .starting)
-        XCTAssertEqual(BrowserState.shown(root: nil, status: nil, rootFailure: "not a repository"), .failed("not a repository"))
-        XCTAssertEqual(BrowserState.shown(root: "/r", status: nil, rootFailure: nil), .starting)
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: .running(port: 1), rootFailure: nil, asked: true), .running(port: 1))
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: .failed("gone"), rootFailure: nil, asked: true), .failed("gone"))
+        XCTAssertEqual(BrowserState.shown(root: nil, status: nil, rootFailure: nil, asked: false), .starting)
+        XCTAssertEqual(BrowserState.shown(root: nil, status: nil, rootFailure: "not a repository", asked: false), .failed("not a repository"))
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: nil, rootFailure: nil, asked: true), .starting)
+    }
+
+    /// A repository nothing was asked to start has no Chrome coming: the pane says so, with `reconnect`,
+    /// instead of "starting" for good.
+    func testThePaneIsNeverStartingForARepositoryNothingAskedToStart() {
+        guard case .failed(let reason) = BrowserState.shown(root: "/r", status: nil, rootFailure: nil, asked: false) else {
+            return XCTFail("a repository nothing asked to start must not show as starting")
+        }
+        XCTAssertTrue(reason.contains("/r"), reason)
+        XCTAssertEqual(BrowserState.shown(root: "/r", status: .running(port: 1), rootFailure: nil, asked: false), .running(port: 1))
+    }
+
+    /// `+ → Browser` before the repository is found, then the repository is found by the project coming
+    /// on screen again: the add is finished there, not left for the `+` that failed.
+    func testFindingTheRepositoryOfAProjectBeingAddedFinishesTheAdd() {
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: true, added: false, hasState: false), .finishAdd)
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: true, added: true, hasState: true), .finishAdd)
+    }
+
+    func testFindingTheRepositoryOfAnAddedBrowserWithNoChromeStartsIt() {
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: false, added: true, hasState: false), .start)
+    }
+
+    func testFindingTheRepositoryOfAnythingElseDoesNothing() {
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: false, added: false, hasState: false), .nothing, "never added, or closed meanwhile")
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: false, added: true, hasState: true), .nothing, "already starting or started")
+        XCTAssertEqual(BrowserRootStep.afterRootFound(adding: false, added: false, hasState: true), .nothing)
     }
 
     /// A Chrome that died and could not start again is not left "starting": it failed, saying why.

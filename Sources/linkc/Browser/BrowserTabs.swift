@@ -61,18 +61,18 @@ final class BrowserTabs {
     /// What `project`'s Browser pane shows.
     func shown(in project: String) -> BrowserState {
         let root = roots[project]
-        return BrowserState.shown(root: root, status: root.flatMap { status[$0] }, rootFailure: rootFailures[project])
+        let asked = root.map { preferences?.browserAdded(repository: $0) == true } ?? false
+        return BrowserState.shown(root: root, status: root.flatMap { status[$0] }, rootFailure: rootFailures[project], asked: asked)
     }
 
     /// The root of `project`'s repository, once known.
     func root(of project: String) -> String? { roots[project] }
 
     /// A project came on screen: its repository is looked up once, and a Browser added earlier gets
-    /// its Chrome back.
+    /// its Chrome back, or a `+ → Browser` that could not find the repository then finishes.
     func projectShown(_ project: String, onError: (String) -> Void) async {
         guard let root = await resolveRoot(of: project, onError: onError) else { return }
-        guard preferences?.browserAdded(repository: root) == true, status[root] == nil else { return }
-        await start(root)
+        await rootFound(project, root)
     }
 
     /// `+ → Browser`: marks the repository, starts its Chrome and returns its root; nil when the
@@ -80,10 +80,9 @@ final class BrowserTabs {
     /// closed while it was looked up.
     func add(in project: String, onError: (String) -> Void) async -> String? {
         adding.insert(project)
-        guard let root = await resolveRoot(of: project, onError: onError), adding.remove(project) != nil else { return nil }
-        preferences?.setBrowserAdded(true, repository: root)
-        await start(root)
-        return root
+        guard let root = await resolveRoot(of: project, onError: onError) else { return nil }
+        await rootFound(project, root)
+        return preferences?.browserAdded(repository: root) == true ? root : nil
     }
 
     /// The pane's `reconnect`: starts the repository's Chrome again, or looks for the repository again
@@ -122,6 +121,24 @@ final class BrowserTabs {
 
     func owners(in root: String) -> [String: Set<String>] {
         browser?.owners(in: root) ?? [:]
+    }
+
+    /// `project`'s repository is known: finishes its add or starts its Chrome (`BrowserRootStep`). The add
+    /// and `projectShown` both come here, so whichever finds the root first finishes the add, and the
+    /// other does nothing.
+    private func rootFound(_ project: String, _ root: String) async {
+        switch BrowserRootStep.afterRootFound(
+            adding: adding.contains(project), added: preferences?.browserAdded(repository: root) == true,
+            hasState: status[root] != nil) {
+        case .finishAdd:
+            adding.remove(project)
+            preferences?.setBrowserAdded(true, repository: root)
+            await start(root)
+        case .start:
+            await start(root)
+        case .nothing:
+            break
+        }
     }
 
     private func start(_ root: String) async {
