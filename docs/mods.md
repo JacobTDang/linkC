@@ -110,6 +110,7 @@ A call without its permission throws `permission "<name>" not declared in mod.js
 | `data` | `$.data.on`, `$.data.latest`, and being the target of `linkc_mod_post` | receive agent data |
 | `sessions` | `$.session.list` | read your sessions |
 | `sessions:send` | `$.session.send` (a separate grant: it does not include `sessions`) | send text to your sessions |
+| `sessions:label` | `$.session.label`, `$.session.unlabel` (a separate grant: it does not include `sessions`) | label your sessions in the project tree |
 | `theme` | `$.theme.define` | restyle linkC |
 
 No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `Image`, `Video` and `Audio` elements.
@@ -144,12 +145,14 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.data.latest()` | `data` | The newest post, or `null`. |
 | `$.session.list()` | `sessions` | `[{ id, agent, title, project, state, since }]`. |
 | `$.session.send(id, text)` | `sessions:send` | Queues a note to a session. |
+| `$.session.label(id, { text, tone?, color? })` | `sessions:label` | Shows a badge on the session's row in the project tree. |
+| `$.session.unlabel(id)` | `sessions:label` | Takes the mod's badge off the session's row. |
 | `$.tab.add(id, title, render)` | `tab` | A tab beside "board". |
 | `$.inspector.section(id, title, render)` | `inspector` | A section of the right column. |
 | `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column. |
 | `$.bar.widget(id, render)` | `bar` | One line in the bottom bar. |
 | `$.ui.refresh()` | none | Draws the mod again soon. |
-| `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Divider` | none | Build elements. |
+| `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Badge`, `Divider` | none | Build elements. |
 | `$.fs.read(path)` | `fs:read` | UTF-8 text, at most 2 MB. |
 | `$.fs.list(path)` | `fs:read` | `[{ name, isDirectory, size }]`, sorted by name, at most 5000. |
 | `$.fs.watch(path, fn)` | `fs:read` | Calls `fn()` after changes in a folder. At most 8 per mod. |
@@ -157,8 +160,8 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 
 ### Messages: `$.toast`
 
-- `tone` is `primary` (the default), `secondary`, `tertiary`, `attention`, `error` or `success`. Any other
-  value throws `unknown tone "<x>"`. The `error` tone uses the error strip.
+- `tone` is `primary` (the default), `secondary`, `tertiary`, `attention`, `error`, `success` or `working`. Any
+  other value throws `unknown tone "<x>"`. The `error` tone uses the error strip.
 - The text is one line, at most 200 characters, and always starts with `mod <name>:`.
 - A mod may show 3 messages in 10 seconds. The rest go to the log.
 - Errors: `$.toast needs a text string`, and `a render must be pure: $.toast is not allowed inside it`.
@@ -194,7 +197,31 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 - `list()` gives `state` as `working`, `waiting`, `idle` or `ended`, and `since` as an ISO time.
 - `send(id, text)` queues 1 to 4000 characters. linkC delivers them as `[Peer Note from mod <name>]` when the
   session can take input. It throws for an unknown, ended or (for a repo mod) other-project session.
+- `label(id, { text, tone?, color? })` shows a badge on the session's row in the project tree, between the
+  title and the age, beside the `orch` tag (**Label as orchestrator**). Its fields are a `Badge`'s: `text` is
+  one line of 1 to 24 characters, `tone` and `color` as below. Labelling a session again replaces the mod's
+  earlier label on it, so a mod has at most one label per session. A row shows at most 2 labels, in the order
+  of Settings > Mods, then `+n` for the rest (their names are in its help).
+- `unlabel(id)` takes the mod's label off the session. A session the mod never labelled is fine.
+- Labels belong to the mod that set them: they go away when it is turned off, reloaded, fails or is declined.
+  Keep what you need in `$.store` and set the labels again in `register`.
+- `label` and `unlabel` throw for an unknown or (for a repo mod) other-project session:
+  `$.session.label: no session "<id>"`. A bad label throws and nothing is shown: `$.session.label needs text, a
+  string`, `$.session.label text must not be empty`, `$.session.label text is <n> characters, over the 24 limit`,
+  `$.session.label tone must be one of ...`, `$.session.label color must be "#RRGGBB", six hex digits, not "<x>"`,
+  `$.session.label has no field "<x>" (it has text, tone, color)`. Neither is allowed inside a render.
 - A user mod sees every session. A repo mod sees only sessions whose folder is exactly its project.
+
+```ts
+// mod.json: "permissions": ["sessions", "sessions:label"]
+export function register($: LinkC): void {
+  const roles = $.store.get<Record<string, string>>("roles") ?? {}
+  for (const s of $.session.list()) {
+    if (roles[s.id] === "orchestrator") $.session.label(s.id, { text: "orchestrator", tone: "attention" })
+    if (roles[s.id] === "tutor") $.session.label(s.id, { text: "tutor", color: "#2A9D8F" })
+  }
+}
+```
 
 ### Files: `$.fs`
 
@@ -211,7 +238,8 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 - A user mod's surfaces show for every project. A repo mod's show only while its project is selected.
 - linkC draws when the mod loads, after `$.ui.refresh()` and after `$.store.set`. Event handlers, data handlers,
   watch callbacks, clicks and commands do not draw by themselves: call `$.ui.refresh()`.
-- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast`, `$.sound` and `$.theme.define` throw inside it.
+- A render must be pure. `$.ui.refresh()`, `$.store.set`, `$.toast`, `$.sound`, `$.theme.define`, `$.session.label`
+  and `$.session.unlabel` throw inside it.
 - Ids are unique per kind, and a mod may add at most 16 surfaces of one kind.
 - A tab can share the screen with terminals in the project's split. Drag its tab onto the edge of a terminal (or
   a terminal's tab onto the edge of the mod tab), as you split two terminals. The pane draws the same elements as
@@ -225,20 +253,34 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 ## Elements
 
 Build them with `$.ui.<Name>({ ... })`. linkC draws them in its own monospace style. There is no field for a
-font, a size or a color besides `tone`. A field that is not listed is an error.
+font or a size; colour is `tone?` or `color?`. A field that is not listed is an error.
 
 | Element | Fields |
 |---|---|
-| `Text` | `text`, `tone?`, `bold?` |
-| `Meter` | `label`, `value` (0 to 1, else an error), `detail?` |
-| `List` | `items`: `{ glyph?, title, detail?, onClick? }`. A glyph is at most 4 characters. |
+| `Text` | `text`, `tone?`, `bold?`, `color?` |
+| `Meter` | `label`, `value` (0 to 1, else an error), `detail?`, `tone?`, `color?` |
+| `List` | `items`: `{ glyph?, title, detail?, tone?, color?, onClick? }`. A glyph is at most 4 characters. |
 | `Image` | `path`, `maxHeight?` (whole rows, 1 to 100) |
 | `Video` | `path`, `maxHeight?` (whole rows, 1 to 100) |
 | `Audio` | `path`, `title?` (one line, shown in place of the file's name) |
 | `Markdown` | `text`: headings, `-` or `*` bullets, `code` and emphasis |
-| `Row`, `Column` | `children` |
-| `Button` | `title`, `onClick` |
+| `Row`, `Column` | `children`, `tone?` |
+| `Button` | `title`, `onClick`, `tone?`, `color?` |
+| `Badge` | `text` (one line, 1 to 24 characters), `tone?`, `color?` |
 | `Divider` | none |
+
+- `tone` is one of `primary`, `secondary`, `tertiary`, `attention`, `error`, `success` and `working`. On a
+  `Text` it colours the text, on a `List` item its title, on a `Meter` its bar and detail, on a `Button` its
+  label. Any other value throws `<Element> tone must be one of ...`.
+- A `tone` on a `Row` or `Column` applies to its children, and theirs, unless a child sets its own: a
+  `Column` with `tone: "error"` makes every `Text`, `Meter`, `Button`, `Badge` and `List` item in it red.
+- `color` is `"#RRGGBB"` (either case) and nothing else: `red`, `#fff` or `#2a9d8f00` throw
+  `<Element> color must be "#RRGGBB", six hex digits, not "<x>"`. It wins over `tone`, the inherited one
+  included, and is drawn as given, whatever the theme. It is never passed down: `Row` and `Column` have no
+  `color`.
+- `Badge` is one short label in a pill: the colour (its `color`, else its `tone`, else `secondary`) fills it,
+  faint, and writes the text. A text over 24 characters throws `Badge text is <n> characters, over the 24
+  limit`; it is never cut. An empty one throws `Badge text must not be empty`.
 
 - `Image` reads a file inside what `$.fs` reaches. A mod with `data` may also show the `image` of a post it
   received. The file is read at each render, so call `$.ui.refresh()` after it changes. The picture is decoded
@@ -264,7 +306,7 @@ font, a size or a color besides `tone`. A field that is not listed is an error.
   while starts where it was left; a file that is rewritten starts from the beginning. A file that is missing,
   not audio, too big or unplayable shows `× <reason>` in its place, such as `× no audio at <name>` or
   `× <name> is not an MP3, WAV, M4A, AAC or FLAC file`.
-- A bottom-bar widget is one line: only `Text`, `Meter`, `Button` and `Row` of those. Each widget has a slot
+- A bottom-bar widget is one line: only `Text`, `Meter`, `Button`, `Badge` and `Row` of those. Each widget has a slot
   of its own, left of linkC's counts, at most 40 characters wide; a longer line is cut with `…`, and what
   cannot be cut (a meter, a button) is clipped at the slot's edge. linkC's own items come first: the focus
   badge, the counts and the inspector toggle never shrink, and an error or a toast takes its room before
