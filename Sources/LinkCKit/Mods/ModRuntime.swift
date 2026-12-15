@@ -144,7 +144,7 @@ final class ModRuntime {
     private let connectors: ModConnectors
     /// Each `exec` command, by the name `mod.json` gives it, with the absolute path it runs: pinned as the mod
     /// loaded, and what the trust prompt showed.
-    private let commands: [String: String]
+    private let commands: [String: ModPinnedProgram]
     /// The `PATH` the programs it runs get: the login shell's, when linkC read it.
     private let execPath: String?
     private(set) var context: JSContext?
@@ -162,6 +162,8 @@ final class ModRuntime {
     private var uncaughtRejection: ModFailure?
     /// True while a render runs: a render is pure, so it may not ask to be drawn again.
     private(set) var rendering = false
+    /// True while a click or a command runs: the user asked for something, so `$.open` may open it.
+    private var gesture = false
     /// The functions the drawn elements hold, by `ModActionID`. The ids never repeat, so a click on an
     /// element that has since been drawn over finds nothing instead of the wrong function.
     private var actions: [Int: JSValue] = [:]
@@ -175,7 +177,7 @@ final class ModRuntime {
     private var latestPost: ModPost?
 
     init(id: ModID, manifest: ModManifest, folder: URL, snapshot: ModCodeSnapshot, machine: ModMachine, transformer: ModTransformer,
-         store: ModStore, postFolder: URL, connectors: ModConnectors, commands: [String: String] = [:], execPath: String? = nil,
+         store: ModStore, postFolder: URL, connectors: ModConnectors, commands: [String: ModPinnedProgram] = [:], execPath: String? = nil,
          sinks: Sinks) {
         self.id = id
         self.manifest = manifest
@@ -291,7 +293,7 @@ final class ModRuntime {
     /// Runs the command with this id.
     func runCommand(_ commandID: String) throws {
         guard let command = registrations.commands.first(where: { $0.info.id == commandID }) else { return }
-        try enter { _ = command.run.call(withArguments: []) }
+        try whileUserAsks { try enter { _ = command.run.call(withArguments: []) } }
     }
 
     // MARK: - Files
@@ -508,9 +510,12 @@ final class ModRuntime {
     private var nextPending = 0
 
     /// `$.open(target)`: an http(s) link, a file or folder `$.fs` reaches whose opening cannot run code, or
-    /// `app:<bundle id>`. Anything else throws, and nothing is opened.
+    /// `app:<bundle id>`, while a click or a command runs. Anything else throws, and nothing is opened.
     func open(_ target: String) throws {
         let call = "$.open"
+        guard gesture else {
+            throw ModAPIError(message: "\(call) works only while a click or a command runs: it opens what the user asked for")
+        }
         if target.hasPrefix("app:") {
             let bundleID = String(target.dropFirst(4))
             guard ModOpenRules.isValidBundleID(bundleID) else {
@@ -528,7 +533,7 @@ final class ModRuntime {
         }
         let (url, isFolder) = try fsPath(target, call: call)
         guard let isFolder else { throw ModAPIError(message: #"\#(call): no such file "\#(target)""#) }
-        guard !ModOpenRules.couldRun(url, isFolder: isFolder) else {
+        guard !ModOpenRules.couldRun(url, isFolder: isFolder, isPackage: connectors.workspace.isPackage) else {
             throw ModAPIError(message: #"\#(call): "\#(target)" could run code when opened, so it is not opened"#)
         }
         guard isFolder || ModOpenRules.isOpenableContent(url) else {
@@ -538,7 +543,7 @@ final class ModRuntime {
     }
 
     private func reach(_ target: ModOpenTarget, call: String) throws {
-        do { try connectors.open(target) } catch {
+        do { try ModOpener.open(target, workspace: connectors.workspace, roots: connectors.appRoots) } catch {
             throw ModAPIError(message: "\(call): \((error as? ModFailure)?.message ?? error.localizedDescription)")
         }
     }
@@ -552,13 +557,16 @@ final class ModRuntime {
     static let headerLimit = 64
 
     /// `$.http.fetch(url, { method, headers, body })`: a Promise of `{ status, headers, text }`. The URL must be
-    /// https and its host one `mod.json` lists exactly; so must every redirect.
+    /// https on port 443 and its host one `mod.json` lists exactly; so must every redirect.
     func fetch(_ raw: String, method: String, headers: [String: String], body: String?) throws -> JSValue {
         let call = "$.http.fetch"
         guard let url = URL(string: raw), let scheme = url.scheme?.lowercased() else {
             throw ModAPIError(message: #"\#(call): "\#(raw)" is not a URL"#)
         }
         guard scheme == "https" else { throw ModAPIError(message: #"\#(call): only https is fetched, not "\#(raw)""#) }
+        guard url.port == nil || url.port == 443 else {
+            throw ModAPIError(message: #"\#(call): only port 443 is fetched, not "\#(raw)""#)
+        }
         let host = url.host?.lowercased() ?? ""
         let hosts = Set(manifest.netHosts)
         guard hosts.contains(host) else {
@@ -592,7 +600,8 @@ final class ModRuntime {
         let limits = connectors.limits
         return try promise(.fetch, call: call, limit: limits.fetchesInFlight, noun: "requests") {
             let allow: @Sendable (URL) -> Bool = { target in
-                target.scheme?.lowercased() == "https" && hosts.contains(target.host?.lowercased() ?? "")
+                target.scheme?.lowercased() == "https" && (target.port == nil || target.port == 443)
+                    && hosts.contains(target.host?.lowercased() ?? "")
             }
             let response = try await transport.send(request, limits: limits, allowRedirect: allow)
             guard let text = String(data: response.body, encoding: .utf8) else {
@@ -607,11 +616,14 @@ final class ModRuntime {
     static let argumentLimit = 256 * 1024
 
     /// `$.exec(command, args)`: a Promise of `{ code, stdout, stderr }`. `command` is one `mod.json` lists, and
-    /// runs from the path pinned for it, with `args` as its argument array.
+    /// runs from the path pinned for it, with `args` as its argument array: arguments one of its entries allows.
     func exec(_ command: String, arguments: [String]) throws -> JSValue {
         let call = "$.exec"
-        guard let executable = commands[command] else {
+        guard let program = commands[command] else {
             throw ModAPIError(message: #"\#(call): "\#(command)" is not in mod.json's "exec" list"#)
+        }
+        guard manifest.allowsExec(command, arguments: arguments) else {
+            throw ModAPIError(message: #"\#(call): mod.json's "exec" list does not allow "\#(command)" with these arguments"#)
         }
         guard arguments.allSatisfy({ !$0.utf8.contains(0) }) else { throw ModAPIError(message: "\(call): an argument holds a NUL character") }
         guard arguments.reduce(0, { $0 + $1.utf8.count + 1 }) <= Self.argumentLimit else {
@@ -625,8 +637,18 @@ final class ModRuntime {
         let launcher = connectors.exec
         let limits = connectors.limits
         let path = execPath
+        let executable = program.path
         let name = (executable as NSString).lastPathComponent
         return try promise(.exec, call: call, limit: limits.execsAtOnce, noun: "programs") {
+            // The program trusted is the one pinned as the mod loaded: other bytes at its path do not run.
+            let now: String
+            do { now = try ModCommandResolver.digest(of: executable) } catch {
+                throw ModFailure(message: "\(executable) could not be read: \(error.localizedDescription)")
+            }
+            guard now == program.digest else {
+                throw ModFailure(
+                    message: "\(executable) changed since the mod loaded, so it was not run: turn the mod off and on to use the new one")
+            }
             let result = try await launcher.run(executable, arguments: arguments, in: folder, path: path, limits: limits)
             guard let stdout = String(data: result.stdout, encoding: .utf8) else {
                 throw ModFailure(message: "what \(name) wrote to stdout is not UTF-8 text")
@@ -890,8 +912,15 @@ final class ModRuntime {
     /// Runs what a click on an element asked for. False when the element has been drawn over since.
     func perform(_ action: ModActionID) throws -> Bool {
         guard let function = actions[action.raw] else { return false }
-        try enter { _ = function.call(withArguments: []) }
+        try whileUserAsks { try enter { _ = function.call(withArguments: []) } }
         return true
+    }
+
+    /// Runs `work`, a click or a command, as what the user asked for.
+    private func whileUserAsks(_ work: () throws -> Void) rethrows {
+        gesture = true
+        defer { gesture = false }
+        try work()
     }
 
     // MARK: - Entering JavaScript

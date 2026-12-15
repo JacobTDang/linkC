@@ -73,8 +73,8 @@ public final class ModTrustStore {
 
     /// The answer for exactly this version, permission set and code of `manifest` in `project`, or nil when
     /// the user has not been asked about it.
-    /// `commands` are the paths the mod's `exec` commands were found at: an answer holds for those only.
-    public func answer(for manifest: ModManifest, codeHash: String, in project: String, pinning commands: [String: String] = [:]) -> Answer? {
+    /// `commands` are the programs the mod's `exec` commands were found at: an answer holds for those only.
+    public func answer(for manifest: ModManifest, codeHash: String, in project: String, pinning commands: [String: ModPinnedProgram] = [:]) -> Answer? {
         guard let record = stored.answers[ProjectPath.canonical(project)]?[manifest.name],
               record.version == manifest.version, record.permissionsHash == manifest.permissionsHash(pinning: commands),
               record.codeHash == codeHash else { return nil }
@@ -91,7 +91,7 @@ public final class ModTrustStore {
     }
 
     public func record(
-        _ answer: Answer, for manifest: ModManifest, codeHash: String, in project: String, pinning commands: [String: String] = [:]
+        _ answer: Answer, for manifest: ModManifest, codeHash: String, in project: String, pinning commands: [String: ModPinnedProgram] = [:]
     ) {
         stored.answers[ProjectPath.canonical(project), default: [:]][manifest.name] = Record(
             version: manifest.version, permissionsHash: manifest.permissionsHash(pinning: commands), codeHash: codeHash, answer: answer)

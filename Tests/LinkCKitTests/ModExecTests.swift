@@ -65,8 +65,9 @@ final class ModExecTests: XCTestCase {
         try ModStore(file: ModStore.file(in: harness.storeDirectory, for: ModID(scope: scope, name: "ops"))).get(key)
     }
 
-    private func write(_ body: String, exec: [String] = ["tool"], permissions: [String] = ["exec"], in directory: URL? = nil) throws {
-        let list = exec.map { "\"\($0)\"" }.joined(separator: ", ")
+    /// `exec` entries are JSON: a quoted command, or an object with its argument rules.
+    private func write(_ body: String, exec: [String] = [#""tool""#], permissions: [String] = ["exec"], in directory: URL? = nil) throws {
+        let list = exec.joined(separator: ", ")
         let asked = permissions.map { "\"\($0)\"" }.joined(separator: ", ")
         try harness.writeMod("ops", in: directory, manifest: #"{ "name": "ops", "version": "1.0.0", "permissions": [\#(asked)], "exec": [\#(list)] }"#,
                              index: "export function register($: LinkC): void {\n\(body)\n}\n")
@@ -118,8 +119,48 @@ final class ModExecTests: XCTestCase {
         XCTAssertThrowsError(try ModCommandResolver.resolve([bin.path], path: ""), "a folder is not a program")
     }
 
+    func testPinningFingerprintsEachProgramsBytes() throws {
+        let tool = bin.appendingPathComponent("tool").path
+        let pinned = try ModCommandResolver.pin(["tool": tool])
+        XCTAssertEqual(pinned, ["tool": ModPinnedProgram(path: tool, digest: CryptoSHA.hex(try Data(contentsOf: URL(fileURLWithPath: tool))))])
+    }
+
+    func testAProgramThatCannotBeReadFailsTheMod() async throws {
+        let tool = bin.appendingPathComponent("tool")
+        try FileManager.default.setAttributes([.posixPermissions: 0o111], ofItemAtPath: tool.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path) }
+        try write(#"  $.exec("tool")"#)
+        let host = try await start()
+        XCTAssertEqual(status(host)?.state, .error)
+        XCTAssertTrue(status(host)?.lastError?.hasPrefix(#"mod ops: exec command "tool" at \#(tool.path) could not be read: "#) == true,
+                      status(host)?.lastError ?? "")
+        XCTAssertEqual(launcher.runs, [])
+    }
+
+    func testAProgramWhoseBytesChangedAsksForTrustAgain() async throws {
+        try write(#"  $.store.set("x", 1)"#, in: harness.repoMods(harness.projectA))
+        let first = try await start([harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+        first.stop()
+        try Data("#!/bin/sh\necho changed\n".utf8).write(to: bin.appendingPathComponent("tool"))
+        _ = try await start([harness.projectA])
+        XCTAssertEqual(harness.asked.count, 2, "the same path with other bytes is not the program that was trusted")
+    }
+
+    func testAProgramChangedAfterTheModLoadedIsNotRun() async throws {
+        try write(#"  $.command.add({ id: "go", title: "Go", run: () => { $.exec("tool").catch((e) => $.store.set("why", (e as Error).message)) } })"#,
+                  permissions: ["exec", "commands"])
+        let host = try await start()
+        try Data("#!/bin/sh\necho changed\n".utf8).write(to: bin.appendingPathComponent("tool"))
+        host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await harness.settle { (try? self.stored("why")) != nil }
+        XCTAssertEqual(try stored("why"), .string(
+            "$.exec: \(bin.path)/tool changed since the mod loaded, so it was not run: turn the mod off and on to use the new one"))
+        XCTAssertEqual(launcher.runs, [])
+    }
+
     func testACommandThatIsNotThereFailsTheMod() async throws {
-        try write(#"  $.exec("nope")"#, exec: ["nope"])
+        try write(#"  $.exec("nope")"#, exec: [#""nope""#])
         let host = try await start()
         XCTAssertEqual(status(host)?.lastError, #"mod ops: exec command "nope" is not on your login shell's PATH (mod.json)"#)
         XCTAssertEqual(launcher.runs, [])
@@ -138,7 +179,7 @@ final class ModExecTests: XCTestCase {
         try write(#"  $.store.set("x", 1)"#, in: harness.repoMods(harness.projectA))
         let first = try await start([harness.projectA])
         XCTAssertEqual(harness.asked.count, 1)
-        XCTAssertEqual(harness.asked.first?.detail, "It can: run these programs: tool (\(bin.path)/tool).")
+        XCTAssertEqual(harness.asked.first?.detail, "It can: run these programs: tool (\(bin.path)/tool) — any arguments.")
         first.stop()
         let again = try await start([harness.projectA])
         XCTAssertEqual(harness.asked.count, 1, "the same program needs no second answer")
@@ -149,7 +190,7 @@ final class ModExecTests: XCTestCase {
         harness.loginPath = { path }
         _ = try await start([harness.projectA])
         XCTAssertEqual(harness.asked.count, 2)
-        XCTAssertEqual(harness.asked.last?.detail, "It can: run these programs: tool (\(elsewhere.path)/tool).")
+        XCTAssertEqual(harness.asked.last?.detail, "It can: run these programs: tool (\(elsewhere.path)/tool) — any arguments.")
     }
 
     func testARepoModRunsInItsProject() async throws {
@@ -175,6 +216,23 @@ final class ModExecTests: XCTestCase {
         XCTAssertEqual(try stored("third"), .string("$.exec: a mod may have at most 2 programs at once"))
     }
 
+    func testOnlyArgumentsARuleAllowsRun() async throws {
+        try write("""
+          for (const args of [["pr", "list", "--json=number"], ["auth", "token"], ["pr", "list"], ["extension", "install", "x/y"]]) {
+            try { $.exec("tool", args) } catch (e) { $.store.set(args.join(" "), (e as Error).message) }
+          }
+        """, exec: [#"{ "command": "tool", "args": ["pr", "list", "*"] }"#])
+        let host = try await start()
+        XCTAssertEqual(status(host)?.state, .on, status(host)?.lastError ?? "")
+        let refused = #"$.exec: mod.json's "exec" list does not allow "tool" with these arguments"#
+        XCTAssertEqual(try stored("auth token"), .string(refused))
+        XCTAssertEqual(try stored("pr list"), .string(refused))
+        XCTAssertEqual(try stored("extension install x/y"), .string(refused))
+        XCTAssertNil(try stored("pr list --json=number"))
+        await harness.settle { self.launcher.runs.count == 1 }
+        XCTAssertEqual(launcher.runs.map(\.arguments), [["pr", "list", "--json=number"]])
+    }
+
     func testExecIsNotAllowedInARender() async throws {
         try write(#"  $.tab.add("t", "T", () => { $.exec("tool"); return [] })"#, permissions: ["exec", "tab"])
         let host = try await start()
@@ -188,10 +246,11 @@ final class LiveModProcessLauncherTests: XCTestCase {
     private let launcher = LiveModProcessLauncher()
     private let folder = FileManager.default.temporaryDirectory
 
-    private func limits(timeout: TimeInterval = 10, output: Int = 1024 * 1024) -> ModConnectorLimits {
+    private func limits(timeout: TimeInterval = 10, output: Int = 1024 * 1024, grace: TimeInterval = 2) -> ModConnectorLimits {
         var limits = ModConnectorLimits()
         limits.execTimeout = timeout
         limits.execOutputLimit = output
+        limits.execGrace = grace
         return limits
     }
 
@@ -259,6 +318,48 @@ final class LiveModProcessLauncherTests: XCTestCase {
             XCTAssertEqual((error as? ModFailure)?.message, "cancelled: the mod stopped, so /bin/sleep was killed")
         }
         XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    func testAProgramThatIgnoresSIGTERMIsStillKilledInTime() async {
+        let started = Date()
+        let message = await failure("/bin/sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], limits: limits(timeout: 0.3, grace: 0.5))
+        XCTAssertEqual(message, "sh ran longer than 0.3 s, so it was killed")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
+    func testSomethingThatLeftTheGroupAndHoldsTheOutputDoesNotHangTheCall() async {
+        // The leader starts a program in a session of its own, which ignores SIGTERM and keeps stdout open, and
+        // exits at once: no kill of the group reaches it.
+        let script = #"perl -e 'use POSIX qw(setsid); $SIG{TERM} = "IGNORE"; setsid(); sleep 8' & exit 0"#
+        let started = Date()
+        let message = await failure("/bin/sh", ["-c", script], limits: limits(timeout: 5, grace: 0.4))
+        XCTAssertEqual(message, "sh exited, but something it started kept its output open")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2, "it settles within the grace, not when the holder exits")
+    }
+
+    func testTheProgramGetsOnlyTheAllowedEnvironment() async throws {
+        setenv("LINKC_EXEC_TEST_SECRET", "s3cret", 1)
+        defer { unsetenv("LINKC_EXEC_TEST_SECRET") }
+        let result = try await launcher.run("/usr/bin/env", arguments: [], in: folder, path: "/opt/x/bin:/usr/bin", limits: limits())
+        let lines = String(decoding: result.stdout, as: UTF8.self).split(separator: "\n").map(String.init)
+        let names = Set(lines.compactMap { $0.split(separator: "=", maxSplits: 1).first.map(String.init) })
+        let allowed: Set<String> = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM"]
+        XCTAssertEqual(names.filter { !allowed.contains($0) && !$0.hasPrefix("LC_") }, [], lines.joined(separator: "\n"))
+        XCTAssertTrue(lines.contains("TERM=dumb"))
+        XCTAssertTrue(lines.contains("PATH=/opt/x/bin:/usr/bin"))
+    }
+
+    func testTheEnvironmentKeepsOnlyItsAllowList() {
+        let inherited = [
+            "PATH": "/usr/bin", "HOME": "/Users/me", "USER": "me", "LOGNAME": "me", "SHELL": "/bin/zsh", "TMPDIR": "/tmp/x",
+            "LANG": "en_US.UTF-8", "LC_ALL": "C", "LC_CTYPE": "UTF-8", "TERM": "xterm-256color", "GITHUB_TOKEN": "ghp_x",
+            "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib", "SSH_AUTH_SOCK": "/tmp/agent", "LCX": "no", "OPENAI_API_KEY": "sk-x",
+        ]
+        XCTAssertEqual(LiveModProcessLauncher.environment(from: inherited, path: "/login/bin"), [
+            "PATH": "/login/bin", "HOME": "/Users/me", "USER": "me", "LOGNAME": "me", "SHELL": "/bin/zsh", "TMPDIR": "/tmp/x",
+            "LANG": "en_US.UTF-8", "LC_ALL": "C", "LC_CTYPE": "UTF-8", "TERM": "dumb",
+        ])
+        XCTAssertEqual(LiveModProcessLauncher.environment(from: ["PATH": "/usr/bin"], path: nil), ["PATH": "/usr/bin", "TERM": "dumb"])
     }
 
     func testTheLoginShellsAnswerIsReadAfterItsMarker() throws {

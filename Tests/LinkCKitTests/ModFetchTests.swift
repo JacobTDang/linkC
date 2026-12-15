@@ -130,6 +130,25 @@ final class ModFetchTests: XCTestCase {
         XCTAssertEqual(network.requests, [])
     }
 
+    func testOnlyPort443IsFetched() async throws {
+        let host = try await start(#"  $.http.fetch("https://api.github.com:8443/user")"#)
+        XCTAssertEqual(status(host)?.lastError,
+                       #"mod gh: $.http.fetch: only port 443 is fetched, not "https://api.github.com:8443/user" (index.ts:2)"#)
+        XCTAssertEqual(network.requests, [])
+        host.stop()
+        harness.cleanSurfaces()
+        let named = try await start(#"  $.http.fetch("https://api.github.com:443/user").then(() => $.store.set("done", true))"#)
+        await harness.settle { (try? stored("done")) == .bool(true) }
+        XCTAssertEqual(status(named)?.state, .on, status(named)?.lastError ?? "")
+    }
+
+    func testARedirectToAnotherPortIsRefused() async throws {
+        network.redirects = [URL(string: "https://api.github.com:443/a")!, URL(string: "https://api.github.com:22/b")!]
+        _ = try await start(#"  $.http.fetch("https://api.github.com/").catch(() => $.store.set("refused", true))"#)
+        await harness.settle { (try? stored("refused")) == .bool(true) }
+        XCTAssertEqual(network.redirectChecks.map(\.1), [true, false])
+    }
+
     func testAHostIsMatchedWhateverItsCase() async throws {
         let host = try await start(#"  $.http.fetch("https://API.GitHub.com/user").then(() => $.store.set("done", true))"#)
         await harness.settle { (try? stored("done")) == .bool(true) }
