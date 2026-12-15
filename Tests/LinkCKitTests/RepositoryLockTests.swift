@@ -237,6 +237,72 @@ final class RepositoryLockTests: XCTestCase {
         first.release()
     }
 
+    // MARK: - Trying
+
+    private func tryOnce(_ command: String = "swift test", environment: [String: String] = [:]) throws -> RepositoryLock.Attempt {
+        try RepositoryLock.tryAcquire(root: root, command: command, in: directory, environment: environment)
+    }
+
+    func testATryTakesAFreeLockAndWritesTheRecord() throws {
+        guard case .acquired(let lock) = try tryOnce("swift test") else { return XCTFail("nothing held the lock") }
+        defer { lock.release() }
+
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: lock), "swift test"])
+        XCTAssertFalse(lock.isInsideHolder)
+    }
+
+    /// The caller's answer comes at once, whoever holds the lock: a try never waits.
+    func testATryAtAHeldLockNamesTheHolderAndTakesNothing() async throws {
+        let first = try await acquire("swift test")
+        defer { first.release() }
+        let started = ContinuousClock.now
+
+        let attempt = try tryOnce("second")
+
+        guard case .held(let waiting) = attempt else { return XCTFail("the lock is held: \(attempt)") }
+        XCTAssertEqual(waiting, .holder(RepositoryLock.Holder(pid: getpid(), command: "swift test")))
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1), "it did not wait")
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: first), "swift test"], "the record is still the holder's")
+    }
+
+    func testATryAtALockWhoseHolderLeftNoRecordIsHeldByAnotherRun() throws {
+        try holdRaw(record: nil)
+
+        guard case .held(let waiting) = try tryOnce() else { return XCTFail("the lock is held") }
+
+        XCTAssertEqual(waiting, .unrecorded)
+    }
+
+    func testATryDoesNotNameAProcessThatIsGone() throws {
+        let gone = Process()
+        gone.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try gone.run()
+        gone.waitUntilExit()
+        try holdRaw(record: "\(gone.processIdentifier)\nsome-token\nold run\n")
+
+        guard case .held(let waiting) = try tryOnce() else { return XCTFail("the lock is held") }
+
+        XCTAssertEqual(waiting, .unrecorded)
+    }
+
+    func testATryInsideTheHoldersOwnRunTakesNothingAndIsLetThrough() async throws {
+        let outer = try await acquire("outer")
+        defer { outer.release() }
+
+        guard case .acquired(let inner) = try tryOnce("inner", environment: outer.environment) else {
+            return XCTFail("a call inside the holder's run is let through")
+        }
+
+        XCTAssertTrue(inner.isInsideHolder)
+        inner.release()
+        XCTAssertEqual(try recordLines(), ["\(getpid())", try token(of: outer), "outer"])
+    }
+
+    func testAHolderIsNamedByItsPidAndCommand() {
+        XCTAssertEqual(RepositoryLock.Waiting.holder(RepositoryLock.Holder(pid: 1234, command: "swift test")).named, "1234 (swift test)")
+        XCTAssertEqual(RepositoryLock.Waiting.unrecorded.named, "another run")
+    }
+
     // MARK: - A run inside a run
 
     /// What a command run under `lock` is given, over the environment it inherited.

@@ -29,6 +29,21 @@ public final class RepositoryLock: @unchecked Sendable {
         case holder(Holder)
         /// Held, but the file named no live process within `unrecordedAfter`.
         case unrecorded
+
+        /// Who holds it, as a sentence names them: "1234 (swift test)", or "another run".
+        public var named: String {
+            switch self {
+            case .holder(let holder): return "\(holder.pid) (\(holder.command))"
+            case .unrecorded: return "another run"
+            }
+        }
+    }
+
+    /// What one try at the lock came to.
+    public enum Attempt: Sendable {
+        case acquired(RepositoryLock)
+        /// Held by someone else; nothing was taken or waited for.
+        case held(Waiting)
     }
 
     /// The variable that carries the token of the hold on the repository at `root`. It is named for the
@@ -78,18 +93,68 @@ public final class RepositoryLock: @unchecked Sendable {
         directory.appendingPathComponent("\(BrowserFiles.digest(of: root)).lock", isDirectory: false)
     }
 
+    /// Takes the lock for the repository at `root` if it is free right now, and says who holds it if it is
+    /// not. Never waits. `command` is what the holder runs, for the file. `environment` is the caller's own:
+    /// a token in it that is the holder's means the caller runs inside the holder's command, and the call
+    /// takes nothing and returns `.acquired` at once.
+    public static func tryAcquire(
+        root: String, command: String, in directory: URL = defaultDirectory,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> Attempt {
+        let (descriptor, file) = try openLockFile(for: root, in: directory)
+        let attempt: Attempt
+        do {
+            attempt = try tryOnce(descriptor: descriptor, file: file, root: root, command: command, environment: environment)
+        } catch {
+            close(descriptor)
+            throw error
+        }
+        // A lock that was taken keeps the descriptor; anything else gives it back.
+        if case .acquired(let lock) = attempt, !lock.isInsideHolder { return attempt }
+        close(descriptor)
+        return attempt
+    }
+
     /// Takes the lock for the repository at `root`, waiting for its holder when it is held. `command` is
-    /// what the holder runs, for the file. `environment` is the caller's own: a token in it that is the
-    /// holder's means the caller runs inside the holder's command, and the call takes nothing and returns
-    /// at once. `onWait` is called once, when the lock is found held. The wait
-    /// is a poll every `pollInterval` (a held lock is minutes long, so the delay costs nothing) and ends
-    /// with `CancellationError` when the calling task is cancelled.
+    /// what the holder runs, for the file. `environment` is the caller's own, as for `tryAcquire`.
+    /// `onWait` is called once, when the lock is found held. The wait is a poll every `pollInterval` (a
+    /// held lock is minutes long, so the delay costs nothing) and ends with `CancellationError` when the
+    /// calling task is cancelled.
     public static func acquire(
         root: String, command: String, in directory: URL = defaultDirectory,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         pollInterval: Duration = .milliseconds(100), unrecordedAfter: Duration = .seconds(2),
         onWait: @Sendable (Waiting) -> Void = { _ in }
     ) async throws -> RepositoryLock {
+        let (descriptor, file) = try openLockFile(for: root, in: directory)
+        var kept = false
+        defer { if !kept { close(descriptor) } }
+
+        let started = ContinuousClock.now
+        var announced = false
+        while true {
+            switch try tryOnce(descriptor: descriptor, file: file, root: root, command: command, environment: environment) {
+            case .acquired(let lock):
+                // Taking nothing (inside the holder's run) leaves the descriptor to be closed here.
+                kept = !lock.isInsideHolder
+                return lock
+            case .held(let waiting):
+                if !announced {
+                    if case .holder = waiting {
+                        onWait(waiting)
+                        announced = true
+                    } else if ContinuousClock.now - started >= unrecordedAfter {
+                        onWait(waiting)
+                        announced = true
+                    }
+                }
+            }
+            try await Task.sleep(for: pollInterval)
+        }
+    }
+
+    /// Opens the lock file of the repository at `root`, making its folder.
+    private static func openLockFile(for root: String, in directory: URL) throws -> (descriptor: Int32, file: URL) {
         let file = lockFile(for: root, in: directory)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -101,39 +166,30 @@ public final class RepositoryLock: @unchecked Sendable {
         guard descriptor >= 0 else {
             throw LinkCError.process("linkC's lock file \(file.path) cannot be opened — \(String(cString: strerror(errno)))")
         }
-        var kept = false
-        defer { if !kept { close(descriptor) } }
+        return (descriptor, file)
+    }
 
-        let presentedToken = environment[tokenVariable(forRoot: root)]
-        let token = UUID().uuidString
-        let started = ContinuousClock.now
-        var announced = false
-        while true {
-            if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
-                try record(command: command, token: token, in: descriptor, file: file)
-                kept = true
-                return RepositoryLock(descriptor: descriptor, root: root, token: token)
-            }
-            let error = errno
-            guard error == EWOULDBLOCK || error == EINTR else {
-                throw LinkCError.process("linkC's lock file \(file.path) cannot be locked — \(String(cString: strerror(error)))")
-            }
-            let held = readRecord(in: descriptor)
-            let holder = held?.holder
-            if let held, let presentedToken, held.token == presentedToken {
-                return RepositoryLock(descriptor: nil, root: root, token: nil)
-            }
-            if !announced {
-                if let holder {
-                    onWait(.holder(holder))
-                    announced = true
-                } else if ContinuousClock.now - started >= unrecordedAfter {
-                    onWait(.unrecorded)
-                    announced = true
-                }
-            }
-            try await Task.sleep(for: pollInterval)
+    /// One try at the lock on an open lock file. A taken lock owns `descriptor`; a call inside the
+    /// holder's run and a held lock leave it to the caller.
+    private static func tryOnce(
+        descriptor: Int32, file: URL, root: String, command: String, environment: [String: String]
+    ) throws -> Attempt {
+        var locked = flock(descriptor, LOCK_EX | LOCK_NB)
+        while locked != 0, errno == EINTR { locked = flock(descriptor, LOCK_EX | LOCK_NB) }
+        if locked == 0 {
+            let token = UUID().uuidString
+            try record(command: command, token: token, in: descriptor, file: file)
+            return .acquired(RepositoryLock(descriptor: descriptor, root: root, token: token))
         }
+        let error = errno
+        guard error == EWOULDBLOCK else {
+            throw LinkCError.process("linkC's lock file \(file.path) cannot be locked — \(String(cString: strerror(error)))")
+        }
+        let held = readRecord(in: descriptor)
+        if let held, let presented = environment[tokenVariable(forRoot: root)], held.token == presented {
+            return .acquired(RepositoryLock(descriptor: nil, root: root, token: nil))
+        }
+        return .held(held.map { .holder($0.holder) } ?? .unrecorded)
     }
 
     /// Gives the lock up. The next holder may take it at once; calling this again does nothing.
