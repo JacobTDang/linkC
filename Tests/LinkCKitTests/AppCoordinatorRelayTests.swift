@@ -6418,6 +6418,58 @@ final class AppCoordinatorRelayTests: XCTestCase {
         }, iterations: iterations)
     }
 
+    /// The record of a task sent to another folder stays open until its report or end has gone home, and
+    /// closes then: a folder removed afterwards lost nothing.
+    @MainActor
+    func testTheRecordOfASentTaskClosesWhenItsReportGoesHome() throws {
+        let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let task = try awayInbox.createTask(from: .claude, to: .codex, fromSessionId: "D1", prompt: "Do it", files: [], fromProject: home)
+        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: "D1", fromAgent: .claude, toAgent: .codex, open: true))
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "W1")
+        try awayInbox.reportTask(taskId: task.id, report: TaskReport(status: "done", summary: "did it"))
+        XCTAssertFalse(coordinator.settleResolvableTasks(workspacePath: away, inboxStore: awayInbox))
+        XCTAssertEqual(try homeInbox.sentTasks().first?.open, true, "its report has not gone home yet")
+
+        XCTAssertFalse(coordinator.forwardNoticesHome(workspacePath: away, inboxStore: awayInbox))
+
+        XCTAssertEqual(try homeInbox.sentTasks().first?.open, false)
+        XCTAssertEqual(try homeInbox.fetchPending().filter { $0.taskId == task.id }.count, 1, "the report is home")
+    }
+
+    @MainActor
+    func testTheRecordOfASentTaskClosesWhenItsFailureGoesHome() throws {
+        let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let task = try awayInbox.createTask(from: .claude, to: .codex, fromSessionId: "D1", prompt: "Do it", files: [], fromProject: home)
+        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: "D1", fromAgent: .claude, toAgent: .codex, open: true))
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "W1")
+        try awayInbox.failTaskAndNotify(taskId: task.id, reason: "the session ended", notifyBody: "failed — the session ended")
+
+        XCTAssertFalse(coordinator.forwardNoticesHome(workspacePath: away, inboxStore: awayInbox))
+
+        XCTAssertEqual(try homeInbox.sentTasks().first?.open, false)
+    }
+
+    /// A notice about a task that is still working (a stuck one) says nothing of its end.
+    @MainActor
+    func testANoticeAboutATaskStillOpenLeavesItsRecordOpen() throws {
+        let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let task = try awayInbox.createTask(from: .claude, to: .codex, fromSessionId: "D1", prompt: "Do it", files: [], fromProject: home)
+        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: "D1", fromAgent: .claude, toAgent: .codex, open: true))
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "W1")
+        _ = try awayInbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "stuck — still working")
+
+        XCTAssertFalse(coordinator.forwardNoticesHome(workspacePath: away, inboxStore: awayInbox))
+
+        XCTAssertEqual(try homeInbox.sentTasks().first?.open, true)
+        XCTAssertEqual(try homeInbox.fetchPending().filter { $0.taskId == task.id }.count, 1, "the notice itself went home")
+    }
+
     /// A rerouted copy is the same question from the same project, and the sender's pointer follows it, so
     /// its answer still finds the session that asked.
     @MainActor

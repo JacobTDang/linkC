@@ -138,9 +138,25 @@ extension AppCoordinator {
             } catch {
                 if isRelayLockTimeout(error) { return true }
                 NSLog("[linkC relay] forwardNoticesHome: mark delivered — %@", String(describing: error))
+                continue
             }
+            // A notice about a task that is over is its report or end: the delegator has it now, so its record of
+            // the task is closed, and the folder is no longer watched for it.
+            if !task.state.isOpen { closeSentRecord(of: task, inProject: fromProject) }
         }
         return false
+    }
+
+    /// Closes `home`'s record of `task`, which sent it. A contended lock is left to the sweep, which closes the
+    /// record of a task it finds over with nothing in its folder still to forward; any other failure is logged.
+    private func closeSentRecord(of task: TaskRecord, inProject home: String) {
+        do {
+            try InboxStore(workspaceRoot: home).markSentClosed(taskId: task.id, timeout: Self.relayLockTimeout)
+        } catch {
+            if isRelayLockTimeout(error) { return }
+            NSLog("[linkC relay] forwardNoticesHome: task %@ is over, but %@'s record of it could not be closed — %@",
+                  task.shortId, home, String(describing: error))
+        }
     }
 
     /// Marks a notice that cannot go home as failed, so it leaves the queue. True when the lock was
