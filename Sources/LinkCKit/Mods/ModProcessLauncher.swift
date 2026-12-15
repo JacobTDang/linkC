@@ -106,14 +106,15 @@ public struct LiveModProcessLauncher: ModProcessLauncher {
             throw control.why ?? ModFailure(message: "\(name) was killed before it started")
         }
 
-        let limitMB = Double(limits.execOutputLimit) / 1_048_576
+        let limit = limits.execOutputLimit
+        let size = limit % 1_048_576 == 0 ? "\(limit / 1_048_576) MB" : "\(limit) bytes"
         let out = Drain()
         let err = Drain()
         out.read(stdout.fileHandleForReading, limit: limits.execOutputLimit) {
-            control.kill(because: ModFailure(message: "\(name) wrote more than \(limitMB.formatted()) MB to stdout, so it was killed"))
+            control.kill(because: ModFailure(message: "\(name) wrote more than \(size) to stdout, so it was killed"))
         }
         err.read(stderr.fileHandleForReading, limit: limits.execOutputLimit) {
-            control.kill(because: ModFailure(message: "\(name) wrote more than \(limitMB.formatted()) MB to stderr, so it was killed"))
+            control.kill(because: ModFailure(message: "\(name) wrote more than \(size) to stderr, so it was killed"))
         }
 
         let exited = DispatchSemaphore(value: 0)
@@ -123,7 +124,7 @@ public struct LiveModProcessLauncher: ModProcessLauncher {
             exited.signal()
         }
         if exited.wait(timeout: .now() + limits.execTimeout) == .timedOut {
-            control.kill(because: ModFailure(message: "\(name) ran longer than \(Int(limits.execTimeout)) s, so it was killed"))
+            control.kill(because: ModFailure(message: "\(name) ran longer than \(limits.execTimeout.formatted()) s, so it was killed"))
             exited.wait()
         }
         // What the program started may still hold its pipes after it exits: the group goes too, then.

@@ -1,0 +1,269 @@
+import XCTest
+@testable import LinkCKit
+
+/// A launcher that records what it was asked to run and answers as the test says, holding runs when asked.
+final class RecordingLauncher: ModProcessLauncher, @unchecked Sendable {
+    struct Run: Equatable { let executable: String; let arguments: [String]; let folder: String; let path: String? }
+    private let lock = NSLock()
+    private var _runs: [Run] = []
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var held = false
+    var result = ModExecResult(code: 0, stdout: Data("out\n".utf8), stderr: Data())
+
+    var runs: [Run] { lock.withLock { _runs } }
+    var waitingCount: Int { lock.withLock { waiting.count } }
+    func hold() { lock.withLock { held = true } }
+    func release() {
+        let all: [CheckedContinuation<Void, Never>] = lock.withLock { held = false; defer { waiting = [] }; return waiting }
+        for continuation in all { continuation.resume() }
+    }
+
+    func run(_ executable: String, arguments: [String], in folder: URL, path: String?, limits: ModConnectorLimits) async throws -> ModExecResult {
+        lock.withLock { _runs.append(Run(executable: executable, arguments: arguments, folder: folder.path, path: path)) }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let wait: Bool = lock.withLock { if held { waiting.append(continuation) }; return held }
+            if !wait { continuation.resume() }
+        }
+        return result
+    }
+}
+
+/// `$.exec(command, args)`: only the programs `mod.json` lists, found once and pinned, run with an argument array.
+@MainActor
+final class ModExecTests: XCTestCase {
+    nonisolated(unsafe) private var harness: ModHostHarness!
+    nonisolated(unsafe) private var launcher: RecordingLauncher!
+    nonisolated(unsafe) private var bin: URL!
+
+    override func setUp() async throws {
+        harness = try ModHostHarness()
+        launcher = RecordingLauncher()
+        harness.launcher = launcher
+        bin = harness.root.appendingPathComponent("bin")
+        try program("tool", in: bin)
+        let path = "relative/bin::\(bin.path):/usr/bin:/bin"
+        harness.loginPath = { path }
+    }
+
+    override func tearDown() async throws {
+        launcher.release()
+        harness.cleanUp()
+    }
+
+    @discardableResult
+    private func program(_ name: String, in folder: URL, executable: Bool = true) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent(name)
+        try Data("#!/bin/sh\necho hi\n".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: executable ? 0o755 : 0o644], ofItemAtPath: file.path)
+        return file
+    }
+
+    private func status(_ host: ModHost, _ name: String = "ops") -> ModStatus? { host.mods.first { $0.name == name } }
+
+    private func stored(_ key: String, scope: ModScope = .user) throws -> JSONValue? {
+        try ModStore(file: ModStore.file(in: harness.storeDirectory, for: ModID(scope: scope, name: "ops"))).get(key)
+    }
+
+    private func write(_ body: String, exec: [String] = ["tool"], permissions: [String] = ["exec"], in directory: URL? = nil) throws {
+        let list = exec.map { "\"\($0)\"" }.joined(separator: ", ")
+        let asked = permissions.map { "\"\($0)\"" }.joined(separator: ", ")
+        try harness.writeMod("ops", in: directory, manifest: #"{ "name": "ops", "version": "1.0.0", "permissions": [\#(asked)], "exec": [\#(list)] }"#,
+                             index: "export function register($: LinkC): void {\n\(body)\n}\n")
+    }
+
+    private func start(_ projects: [String] = []) async throws -> ModHost {
+        let host = try harness.makeHost()
+        await host.start(projects: projects)
+        return host
+    }
+
+    func testExecNeedsItsPermission() async throws {
+        try harness.writeMod("ops", index: "export function register($: LinkC): void {\n  $.exec(\"tool\")\n}\n")
+        let host = try await start()
+        XCTAssertEqual(status(host)?.lastError, #"mod ops: permission "exec" not declared in mod.json (index.ts:2)"#)
+    }
+
+    func testOnlyAListedCommandRuns() async throws {
+        try write(#"  try { $.exec("/bin/sh", ["-c", "id"]) } catch (e) { $.store.set("why", (e as Error).message) }"#)
+        _ = try await start()
+        XCTAssertEqual(try stored("why"), .string(#"$.exec: "/bin/sh" is not in mod.json's "exec" list"#))
+        XCTAssertEqual(launcher.runs, [])
+    }
+
+    func testABareNameRunsFromThePathFoundOnTheLoginShellsPATH() async throws {
+        try write(#"  $.exec("tool", ["--flag", "$(id); rm -rf ~"]).then((r) => $.store.set("result", r))"#)
+        _ = try await start()
+        await harness.settle { (try? self.stored("result")) != nil }
+        XCTAssertEqual(try stored("result"), .object(["code": .int(0), "stdout": .string("out\n"), "stderr": .string("")]))
+        XCTAssertEqual(launcher.runs, [RecordingLauncher.Run(
+            executable: bin.appendingPathComponent("tool").path, arguments: ["--flag", "$(id); rm -rf ~"],
+            folder: FileManager.default.homeDirectoryForCurrentUser.path, path: "relative/bin::\(bin.path):/usr/bin:/bin")])
+    }
+
+    func testARelativeOrEmptyPATHEntryIsNotSearched() async throws {
+        let relative = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("relative/bin")
+        defer { try? FileManager.default.removeItem(at: relative.deletingLastPathComponent()) }
+        try program("only-here", in: relative)
+        XCTAssertThrowsError(try ModCommandResolver.resolve(["only-here"], path: "relative/bin::/usr/bin")) { error in
+            XCTAssertEqual((error as? ModFailure)?.message, #"exec command "only-here" is not on your login shell's PATH"#)
+        }
+    }
+
+    func testAFileThatIsNotAProgramIsSkipped() throws {
+        let other = harness.root.appendingPathComponent("bin2")
+        try program("tool", in: other, executable: false)
+        XCTAssertEqual(try ModCommandResolver.resolve(["tool"], path: "\(other.path):\(bin.path)"), ["tool": bin.appendingPathComponent("tool").path])
+        XCTAssertThrowsError(try ModCommandResolver.resolve([other.appendingPathComponent("tool").path], path: ""))
+        XCTAssertThrowsError(try ModCommandResolver.resolve([bin.path], path: ""), "a folder is not a program")
+    }
+
+    func testACommandThatIsNotThereFailsTheMod() async throws {
+        try write(#"  $.exec("nope")"#, exec: ["nope"])
+        let host = try await start()
+        XCTAssertEqual(status(host)?.lastError, #"mod ops: exec command "nope" is not on your login shell's PATH (mod.json)"#)
+        XCTAssertEqual(launcher.runs, [])
+    }
+
+    func testTheLoginShellIsAskedOnceForAllMods() async throws {
+        try write(#"  $.store.set("x", 1)"#)
+        try harness.writeMod("ops2", manifest: #"{ "name": "ops2", "version": "1", "permissions": ["exec"], "exec": ["tool"] }"#,
+                             index: "export function register($: LinkC): void {}")
+        let host = try await start()
+        XCTAssertEqual(host.mods.map(\.state), [.on, .on])
+        XCTAssertEqual(harness.loginPathReads, 1)
+    }
+
+    func testTheTrustPromptShowsThePinnedPathAndAnotherPathAsksAgain() async throws {
+        try write(#"  $.store.set("x", 1)"#, in: harness.repoMods(harness.projectA))
+        let first = try await start([harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+        XCTAssertEqual(harness.asked.first?.detail, "It can: run these programs: tool (\(bin.path)/tool).")
+        first.stop()
+        let again = try await start([harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1, "the same program needs no second answer")
+        again.stop()
+        let elsewhere = harness.root.appendingPathComponent("elsewhere")
+        try program("tool", in: elsewhere)
+        let path = "\(elsewhere.path):\(bin.path)"
+        harness.loginPath = { path }
+        _ = try await start([harness.projectA])
+        XCTAssertEqual(harness.asked.count, 2)
+        XCTAssertEqual(harness.asked.last?.detail, "It can: run these programs: tool (\(elsewhere.path)/tool).")
+    }
+
+    func testARepoModRunsInItsProject() async throws {
+        try write(#"  $.exec("tool").then(() => $.store.set("ran", true))"#, in: harness.repoMods(harness.projectA))
+        _ = try await start([harness.projectA])
+        await harness.settle { (try? self.stored("ran", scope: .repo(project: self.harness.projectA))) == .bool(true) }
+        XCTAssertEqual(launcher.runs.first?.folder, harness.projectA)
+    }
+
+    func testArgumentsMustBeStrings() async throws {
+        try write(#"  try { $.exec("tool", ["a", 2]) } catch (e) { $.store.set("why", (e as Error).message) }"#)
+        _ = try await start()
+        XCTAssertEqual(try stored("why"), .string("$.exec needs its arguments as an array of strings"))
+    }
+
+    func testAtMostTwoProgramsRunAtOnce() async throws {
+        launcher.hold()
+        try write("""
+          $.exec("tool"); $.exec("tool")
+          try { $.exec("tool") } catch (e) { $.store.set("third", (e as Error).message) }
+        """)
+        _ = try await start()
+        XCTAssertEqual(try stored("third"), .string("$.exec: a mod may have at most 2 programs at once"))
+    }
+
+    func testExecIsNotAllowedInARender() async throws {
+        try write(#"  $.tab.add("t", "T", () => { $.exec("tool"); return [] })"#, permissions: ["exec", "tab"])
+        let host = try await start()
+        XCTAssertEqual(status(host)?.lastError, "mod ops: a render must be pure: $.exec is not allowed inside it (index.ts:2)")
+        XCTAssertEqual(launcher.runs, [])
+    }
+}
+
+/// The live launcher, with real programs: argv as given, no shell, killed at its limits or when cancelled.
+final class LiveModProcessLauncherTests: XCTestCase {
+    private let launcher = LiveModProcessLauncher()
+    private let folder = FileManager.default.temporaryDirectory
+
+    private func limits(timeout: TimeInterval = 10, output: Int = 1024 * 1024) -> ModConnectorLimits {
+        var limits = ModConnectorLimits()
+        limits.execTimeout = timeout
+        limits.execOutputLimit = output
+        return limits
+    }
+
+    private func failure(_ executable: String, _ arguments: [String], limits: ModConnectorLimits) async -> String? {
+        do {
+            let result = try await launcher.run(executable, arguments: arguments, in: folder, path: nil, limits: limits)
+            XCTFail("expected a failure, got code \(result.code)")
+            return nil
+        } catch {
+            return (error as? ModFailure)?.message ?? "\(error)"
+        }
+    }
+
+    func testArgumentsReachTheProgramAsGivenWithNoShell() async throws {
+        let result = try await launcher.run("/bin/echo", arguments: ["$(id)", "; rm -rf ~", "*"], in: folder, path: nil, limits: limits())
+        XCTAssertEqual(result, ModExecResult(code: 0, stdout: Data("$(id) ; rm -rf ~ *\n".utf8), stderr: Data()))
+    }
+
+    func testTheExitCodeAndStderrComeBack() async throws {
+        let result = try await launcher.run("/bin/ls", arguments: ["/no/such/place"], in: folder, path: nil, limits: limits())
+        XCTAssertNotEqual(result.code, 0)
+        XCTAssertFalse(result.stderr.isEmpty)
+    }
+
+    func testItRunsInTheFolderWithThePATHGivenAndNoInput() async throws {
+        let place = folder.appendingPathComponent("exec-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: place) }
+        try Data().write(to: place.appendingPathComponent("marker-file"))
+        let listed = try await launcher.run("/bin/ls", arguments: [], in: place, path: nil, limits: limits())
+        XCTAssertEqual(String(decoding: listed.stdout, as: UTF8.self), "marker-file\n")
+        let env = try await launcher.run("/usr/bin/env", arguments: [], in: place, path: "/opt/x/bin:/usr/bin", limits: limits())
+        XCTAssertTrue(String(decoding: env.stdout, as: UTF8.self).contains("PATH=/opt/x/bin:/usr/bin\n"))
+        let input = try await launcher.run("/bin/cat", arguments: [], in: place, path: nil, limits: limits(timeout: 5))
+        XCTAssertEqual(input.stdout, Data(), "stdin is /dev/null, so cat ends at once")
+    }
+
+    func testAProgramThatRunsTooLongIsKilled() async {
+        let started = Date()
+        let message = await failure("/bin/sleep", ["30"], limits: limits(timeout: 0.3))
+        XCTAssertEqual(message, "sleep ran longer than 0.3 s, so it was killed")
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    func testTooMuchOutputKillsTheProgram() async {
+        let message = await failure("/usr/bin/yes", [], limits: limits(output: 1000))
+        XCTAssertEqual(message, "yes wrote more than 1000 bytes to stdout, so it was killed")
+    }
+
+    func testAProgramEndedByASignalSaysSo() async {
+        let message = await failure("/bin/sh", ["-c", "kill -9 $$"], limits: limits())
+        XCTAssertEqual(message, "sh was ended by signal 9")
+    }
+
+    func testCancellingKillsTheProgram() async {
+        let (launcher, folder, limits) = (launcher, folder, limits())
+        let started = Date()
+        let task = Task { try await launcher.run("/bin/sleep", arguments: ["30"], in: folder, path: nil, limits: limits) }
+        try? await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("expected a failure")
+        } catch {
+            XCTAssertEqual((error as? ModFailure)?.message, "cancelled: the mod stopped, so /bin/sleep was killed")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+    }
+
+    func testTheLoginShellsAnswerIsReadAfterItsMarker() throws {
+        XCTAssertEqual(try LoginShellPath.parse("welcome!\n\(LoginShellPath.marker)/opt/homebrew/bin:/usr/bin", shell: "/bin/zsh"),
+                       "/opt/homebrew/bin:/usr/bin")
+        XCTAssertThrowsError(try LoginShellPath.parse("no marker", shell: "/bin/zsh"))
+    }
+}
