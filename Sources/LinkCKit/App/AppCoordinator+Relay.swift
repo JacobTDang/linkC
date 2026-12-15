@@ -1470,7 +1470,9 @@ extension AppCoordinator {
     /// For each open task assigned to `sessionId`, the first turn that ends without a report types one line into
     /// the worker, the way a task is delivered (`UnreportedTurnEnd.nudge`); the next one sends the delegator one
     /// short line with the commits made since the task started. A nudge that is not typed, or is typed but not
-    /// recorded, tells the delegator at once instead: nothing would try it again. Once per task each.
+    /// recorded, tells the delegator at once instead: nothing would try it again. Once per task each. Acts only
+    /// while the session is idle: one Stop can reach here twice (`checkLimitsAndReroute` calls this when a held
+    /// reroute's banner has gone, then `handle` does), and the nudge the first call typed sets the worker going.
     /// Reads no terminal output. Returns the number of tasks nudged or told.
     /// A task whose reroute is held back for a limit match is skipped: it is about to move, and the
     /// line would be stale by the time the delegator reads it. `checkLimitsAndReroute` sends it if
@@ -1485,7 +1487,7 @@ extension AppCoordinator {
     /// `relayTurnEnd` with the inbox it reads and writes given, so a test can make a write fail.
     @discardableResult
     func relayTurnEnd(sessionId: String, workspacePath: String, inboxStore: InboxStore) -> Int {
-        guard let session = store.session(id: sessionId), session.agentKind != .shell else { return 0 }
+        guard let session = store.session(id: sessionId), session.agentKind != .shell, isIdle(session.state) else { return 0 }
         let norm = ProjectPath.canonical(workspacePath)
         let open: [TaskRecord]
         do {

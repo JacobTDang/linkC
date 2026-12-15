@@ -2997,6 +2997,29 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(sink.deliveries.filter { $0.title == "linkC: Codex turn ended" }.count, 1)
     }
 
+    /// One Stop can reach `relayTurnEnd` twice: `checkLimitsAndReroute` calls it when a held reroute's banner has gone,
+    /// then `handle` calls it again. The first call nudges and sets the worker going; the second must not take the same
+    /// turn as a second silent one and tell the delegator.
+    @MainActor
+    func testAStopThatEndsAHeldRerouteNudgesOnceAndTellsTheDelegatorNothing() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator(git: ScriptedGit(heads: ["unused"]))
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+        let (worker, task) = try await makeWorkerShowingABanner(coordinator, inbox: inbox, state: .working)
+        XCTAssertFalse(coordinator.checkLimitsAndReroute(for: worker.id), "held: the worker is still working")
+        try showCodexScreen("codex-0.159-turn-finished", on: worker.id, of: coordinator)
+
+        coordinator.handle(HookEvent(kind: .stop, linkcSessionId: worker.id, claudeSessionId: "c1", cwd: ws))
+
+        let saved = try XCTUnwrap(inbox.task(id: task.id))
+        XCTAssertEqual(saved.state, .started, "no banner, no reroute")
+        XCTAssertNotNil(saved.unreportedTurnEndNudgedAt, "the turn that ended during the hold nudges the worker")
+        XCTAssertFalse(saved.unreportedTurnEndNotified, "and the same Stop does not also tell the delegator")
+        XCTAssertFalse(try inbox.load().messages.contains { $0.prompt.contains("turn ended without a report") })
+    }
+
     /// A report after the nudge ends it: the next turn end tells no one anything.
     @MainActor
     func testAReportAfterTheNudgeEndsIt() throws {
