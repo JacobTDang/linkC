@@ -124,6 +124,9 @@ public final class SharedBrowser {
     /// How many times each repository was stopped. A start that waited for the prune has no instance
     /// for `stop` to cancel, so it compares this with what it saw when it was asked.
     private var stops: [String: Int] = [:]
+    /// Set by `stopAll` at quit: a start still waiting for the prune then launches nothing, since nothing
+    /// may run after linkC quits.
+    private var quitting = false
 
     /// Runs whenever a repository's Chrome starts, stops or dies, with its root.
     public var onChange: (String) -> Void = { _ in }
@@ -160,6 +163,9 @@ public final class SharedBrowser {
     public func start(repository root: String) async throws -> Int {
         let stopsAtAsk = stops[root, default: 0]
         if let pruning { await pruning.value }
+        guard !quitting else {
+            throw LinkCError.process(StartFailure.quitting.message(project: root))
+        }
         guard stops[root, default: 0] == stopsAtAsk else {
             throw LinkCError.process(StartFailure.stoppedWhileStarting.message(project: root))
         }
@@ -233,6 +239,7 @@ public final class SharedBrowser {
     /// after linkC quits, so a Chrome still starting is stopped here too, and one that was told to
     /// stop and has not exited is killed.
     public func stopAll() {
+        quitting = true
         // Forgotten first, so an exit reported at once is not taken for a crash and restarted.
         let all = instances
         instances.removeAll()
@@ -488,6 +495,8 @@ public final class SharedBrowser {
 
         /// A start whose repository was stopped before Chrome came up.
         static let stoppedWhileStarting = StartFailure.other("it was stopped while it started")
+        /// A start still waiting when linkC quit.
+        static let quitting = StartFailure.other("linkC is quitting")
 
         func message(project: String) -> String {
             switch self {

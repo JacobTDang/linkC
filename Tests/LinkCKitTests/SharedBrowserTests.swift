@@ -238,6 +238,31 @@ final class SharedBrowserTests: XCTestCase {
         XCTAssertTrue(error?.contains("stopped while it started") == true, error ?? "the start did not fail")
     }
 
+    /// Quitting while a start waits for the prune: nothing may run after linkC quits, so the start
+    /// launches no Chrome, writes no browser file, and says why.
+    func testQuittingWhileAStartWaitsForThePruneLaunchesNothing() async throws {
+        try files.write(BrowserFile(root: "/tmp/dead", port: 1111))
+        let reached = TestGate(), release = TestGate()
+        devTools.onAnswers = {
+            await reached.open()
+            await release.wait()
+        }
+        let browser = makeBrowser()
+        let pruning = browser.pruneStaleFiles()
+        await reached.wait()
+        let starting = Task { await self.startError(browser) }
+        for _ in 0..<50 { await Task.yield() }
+
+        browser.stopAll()
+        await release.open()
+        await pruning.value
+        let error = await starting.value
+
+        XCTAssertEqual(launcher.launches.count, 0, "no Chrome starts while linkC quits")
+        XCTAssertNil(try files.read(root: "/tmp/project"))
+        XCTAssertTrue(error?.contains("linkC is quitting") == true, error ?? "the start did not fail")
+    }
+
     /// A stop that came before a later start is not that start's: closing a Browser and adding it again
     /// while the prune runs starts the new one.
     func testAStartAskedAfterAStopWhileThePruneRunsStillLaunches() async throws {
