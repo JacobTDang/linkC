@@ -253,6 +253,20 @@ final class GitWorktreesTests: XCTestCase {
         XCTAssertTrue(script.worktreeAdds.isEmpty)
     }
 
+    /// A bare repository keeps no checkout of its own, but its worktrees are found like any: only making one needs
+    /// a main worktree to keep `.worktrees` in.
+    func testABranchAlreadyInAWorktreeIsFoundEvenWhenTheRepositoryIsBare() throws {
+        let listing = "worktree /repo.git\nbare\n\nworktree /wts/a\nHEAD abc\nbranch refs/heads/a\n\nworktree /wts/b\nHEAD abc\nbranch refs/heads/b\n"
+        let script = Script(answer: repoAnswers(branchExists: true, listing: listing))
+        let git = ScriptedGit(heads: ["a"])
+        git.worktrees["b"] = URL(fileURLWithPath: "/wts/b")
+
+        let placed = try subject(script, git: git).provide(branch: "b", base: nil, in: "/wts/a")
+
+        XCTAssertEqual(placed, ProvidedWorktree(path: ProjectPath.canonical("/wts/b"), created: false))
+        XCTAssertTrue(script.worktreeAdds.isEmpty)
+    }
+
     func testAListingWithNoCheckoutInItIsRefusedNotGuessedAt() {
         let script = Script(answer: repoAnswers(listing: ""))
 
@@ -399,6 +413,23 @@ final class GitWorktreesTests: XCTestCase {
             XCTAssertEqual($0 as? WorktreeRefusal, .notARepository(plain.path))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".worktrees").path))
+    }
+
+    func testRealGitABareRepositoryFindsItsWorktreesButHasNowhereToMakeOne() throws {
+        let (repo, _) = try makeRepo()
+        let bare = tempDir.appendingPathComponent("bare.git")
+        try runGit(["clone", "-q", "--bare", repo.path, bare.path], in: tempDir)
+        let first = tempDir.appendingPathComponent("wt-first")
+        let second = tempDir.appendingPathComponent("wt-second")
+        try runGit(["worktree", "add", "-q", "-b", "feat/first", first.path, "main"], in: bare)
+        try runGit(["worktree", "add", "-q", "-b", "feat/second", second.path, "main"], in: bare)
+
+        let found = try GitWorktrees().provide(branch: "feat/second", base: nil, in: first.path)
+
+        XCTAssertEqual(found, ProvidedWorktree(path: ProjectPath.canonical(second.path), created: false))
+        XCTAssertThrowsError(try GitWorktrees().provide(branch: "feat/third", base: nil, in: first.path)) {
+            XCTAssertEqual($0 as? WorktreeRefusal, .bareRepository(ProjectPath.canonical(bare.path)))
+        }
     }
 
     // MARK: - Real git: from inside a worktree

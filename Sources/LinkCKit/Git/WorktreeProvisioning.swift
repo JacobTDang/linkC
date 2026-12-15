@@ -115,7 +115,6 @@ public struct GitWorktrees: WorktreeProvisioning {
             if toplevel.stderr.contains("not a git repository") { throw WorktreeRefusal.notARepository(projectRoot) }
             throw Self.failure("git rev-parse --show-toplevel", toplevel)
         }
-        let main = try mainWorktree(in: root)
 
         if let held = try git.worktree(holding: branch, in: root) {
             let heldPath = ProjectPath.canonical(held.path)
@@ -123,8 +122,9 @@ public struct GitWorktrees: WorktreeProvisioning {
             guard heldPath != canonicalRoot else {
                 throw WorktreeRefusal.branchInProjectRoot(branch: branch, root: canonicalRoot)
             }
-            guard heldPath != main else {
-                throw WorktreeRefusal.branchInMainWorktree(branch: branch, root: main)
+            let main = try mainWorktree(in: root)
+            guard main.isBare || heldPath != main.path else {
+                throw WorktreeRefusal.branchInMainWorktree(branch: branch, root: main.path)
             }
             if let base { throw WorktreeRefusal.baseForExistingBranch(base: base, branch: branch) }
             return ProvidedWorktree(path: heldPath, created: false)
@@ -133,7 +133,10 @@ public struct GitWorktrees: WorktreeProvisioning {
         let exists = try branchExists(branch, in: root)
         if exists, let base { throw WorktreeRefusal.baseForExistingBranch(base: base, branch: branch) }
 
-        let target = URL(fileURLWithPath: main, isDirectory: true).appendingPathComponent(".worktrees", isDirectory: true)
+        // Only making a worktree needs somewhere to keep it: finding one needs no main checkout.
+        let main = try mainWorktree(in: root)
+        guard !main.isBare else { throw WorktreeRefusal.bareRepository(main.path) }
+        let target = URL(fileURLWithPath: main.path, isDirectory: true).appendingPathComponent(".worktrees", isDirectory: true)
             .appendingPathComponent(branch.replacingOccurrences(of: "/", with: "-"), isDirectory: true).path
         guard !pathExists(target) else { throw WorktreeRefusal.pathTaken(path: target, branch: branch) }
 
@@ -150,8 +153,9 @@ public struct GitWorktrees: WorktreeProvisioning {
     }
 
     /// The repository's main worktree, canonical: the first entry `git worktree list --porcelain` gives, which is
-    /// the same whichever worktree it is asked from. A bare repository has no checkout to keep `.worktrees` in.
-    private func mainWorktree(in root: URL) throws -> String {
+    /// the same whichever worktree it is asked from. A bare repository has no checkout to keep `.worktrees` in,
+    /// which `isBare` says.
+    private func mainWorktree(in root: URL) throws -> (path: String, isBare: Bool) {
         let command = "git worktree list --porcelain"
         let listing = try run(["worktree", "list", "--porcelain"], root)
         guard listing.status == 0 else { throw Self.failure(command, listing) }
@@ -160,9 +164,7 @@ public struct GitWorktrees: WorktreeProvisioning {
         guard let entry = lines.first(where: { $0.hasPrefix("worktree ") }) else {
             throw WorktreeRefusal.gitFailed(command: command, status: listing.status, stderr: "no worktree in its output")
         }
-        let path = String(entry.dropFirst("worktree ".count))
-        if lines.contains("bare") { throw WorktreeRefusal.bareRepository(path) }
-        return ProjectPath.canonical(path)
+        return (ProjectPath.canonical(String(entry.dropFirst("worktree ".count))), lines.contains("bare"))
     }
 
     /// Whether the local branch `branch` exists. `rev-parse --verify --quiet` exits 1 for a ref it does not
