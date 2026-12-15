@@ -375,6 +375,25 @@ final class DelegateWorktreeTests: XCTestCase {
         }
     }
 
+    /// The worktree's folder is served only through the delegator's record of the task, so a task made there when
+    /// that record cannot be written would sit in a folder nothing looks at. It is cancelled, and the delegator told.
+    func testATaskWhoseRecordCannotBeWrittenIsCancelledNotLeftInTheWorktree() throws {
+        let placed = newWorktree()
+        // The project has no inbox yet, so reading it needs no lock; writing it does, and its lock file is a folder.
+        let lockPath = root.appendingPathComponent(".linkc/.inbox.lock")
+        try FileManager.default.createDirectory(at: lockPath, withIntermediateDirectories: true)
+
+        let result = try delegate(server(FakeWorktrees(.success(placed))), ["worktree": "feat/x"])
+
+        XCTAssertTrue(result.isError, result.text)
+        XCTAssertTrue(result.text.contains("cancelled"), "says what became of the task: \(result.text)")
+        let tasks = try InboxStore(workspaceRoot: placed.path).load().tasks
+        XCTAssertEqual(tasks.count, 1)
+        XCTAssertEqual(tasks.first?.state, .cancelled, "the task is not left queued in a folder nothing serves")
+        XCTAssertTrue(tasks.first?.cancelReason?.contains("could not record") == true, tasks.first?.cancelReason ?? "")
+        XCTAssertTrue(try InboxStore(workspaceRoot: placed.path).openTasks().isEmpty)
+    }
+
     // MARK: - Real git
 
     private func makeRepo() throws -> (url: URL, head: String) {

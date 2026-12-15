@@ -2711,6 +2711,24 @@ public final class MCPServer: Sendable {
                     fromSessionId: callerSessionId(), fromAgent: caller.agent, toAgent: toAgent
                 ))
             } catch {
+                if placed != nil {
+                    // A worktree is served only through this record, so a task left in it would never be started
+                    // or reported. The record needs the task's id, which `createTask` makes, so it cannot come
+                    // first: the task is cancelled instead of stranded.
+                    let reason = "its delegator could not record it: \(error.localizedDescription)"
+                    do {
+                        try taskStore.cancelTask(taskId: task.id, reason: reason)
+                    } catch let cancelError {
+                        return toolResultResponse(
+                            id: id,
+                            text: "Error: task \(task.id) was created in \(sentTo.name) but this project could not record it (\(error.localizedDescription)), and cancelling it failed too (\(cancelError.localizedDescription)): it is stranded in \(task.worktreePath ?? sentTo.path).",
+                            isError: true)
+                    }
+                    return toolResultResponse(
+                        id: id,
+                        text: "Error: this project could not record the task (\(error.localizedDescription)), so it was cancelled in \(sentTo.name) and nothing will run. The worktree is kept.",
+                        isError: true)
+                }
                 return toolResultResponse(
                     id: id,
                     text: "Error: task \(task.id) was created in \(sentTo.name) but this project won't track it: \(error.localizedDescription)",
