@@ -1113,6 +1113,9 @@ public final class MCPServer: Sendable {
                         return toolResultResponse(id: id, text: "Error: Unknown agent '\(toStr)'. Supported agents: \(AgentKind.peerList).", isError: true)
                     }
                     named = parsed
+                } else if Self.taskIdGiven(args), args["to"] != nil, !(args["to"] is String), !(args["to"] is NSNull) {
+                    // Not a name and not absent: ignoring it would send to whoever the task names instead.
+                    return toolResultResponse(id: id, text: "Error: to must be a string.", isError: true)
                 } else if Self.taskIdGiven(args) {
                     named = nil
                 } else {
@@ -1120,7 +1123,8 @@ public final class MCPServer: Sendable {
                 }
 
                 do {
-                    let worker = try taskWorker(args, agent: named)
+                    // A `to` left to the task is only as good as the task: one that is over has no worker to reach.
+                    let worker = try taskWorker(args, agent: named, requireOpen: named == nil)
                     guard let toAgent = named ?? worker?.task.toAgent else {
                         throw LinkCError.server("Missing required argument 'to'.")
                     }
@@ -1933,9 +1937,12 @@ public final class MCPServer: Sendable {
     }
 
     /// The task `args["task_id"]` names and the session holding it, or nil when no task is named. Throws
-    /// when the task does not exist, no worker holds it yet, or it is for another agent than `agent`.
+    /// when the task does not exist, no worker holds it yet, or it is for another agent than `agent`; with
+    /// `requireOpen`, also when the task is over, naming its state and the copy it was rerouted to.
     /// Follows a `sentTasks` pointer so a message or model switch reaches the worker in the other project.
-    private func taskWorker(_ args: [String: Any], agent: AgentKind?) throws -> (task: TaskRecord, sessionId: String, store: InboxStore, root: String)? {
+    private func taskWorker(
+        _ args: [String: Any], agent: AgentKind?, requireOpen: Bool = false
+    ) throws -> (task: TaskRecord, sessionId: String, store: InboxStore, root: String)? {
         guard let taskId = (args["task_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !taskId.isEmpty else {
             return nil
         }
@@ -1943,6 +1950,10 @@ public final class MCPServer: Sendable {
         let task = resolved.task
         if let agent, agent != task.toAgent {
             throw LinkCError.server("Task \(task.shortId) is for \(task.toAgent.displayName), not \(agent.displayName).")
+        }
+        if requireOpen, !task.state.isOpen {
+            let carried = task.reroutedTo.map { " It was rerouted: task \($0) carries on with its work, so send to that task." } ?? ""
+            throw LinkCError.server("Task \(task.shortId) is \(task.state.rawValue), so its worker is no longer on it and a message would reach no one.\(carried)")
         }
         guard let sessionId = task.assigneeSessionId else {
             throw LinkCError.server("Task \(task.shortId) has no worker yet (it is \(task.state.rawValue)). Send this once the task has started.")

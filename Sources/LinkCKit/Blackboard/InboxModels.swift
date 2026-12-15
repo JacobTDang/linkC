@@ -192,6 +192,9 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     /// the project this task's inbox belongs to. nil for a task delegated to a project's own folder. Optional
     /// for the same reason as `tier`: an older row has no such key and must still decode.
     public let worktreePath: String?
+    /// For a task cancelled because its agent hit a limit: the id of the copy that carries on with the same work
+    /// on another agent. nil for every other task. Optional for the same reason as `tier`.
+    public var reroutedTo: String?
 
     public var shortId: String { String(id.prefix(8)) }
     public var isQuestion: Bool { question == true }

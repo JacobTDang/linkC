@@ -668,6 +668,18 @@ public final class InboxStore: Sendable {
         }
     }
 
+    /// Records that the cancelled task `taskId` was rerouted to the task `copyId`, so a message addressed to the
+    /// original can say where its work went. Throws when no task has that id.
+    public func markRerouted(taskId: String, to copyId: String, timeout: TimeInterval = 5.0) throws {
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let index = inbox.tasks.firstIndex(where: { $0.id == taskId }) else { throw InboxError.taskNotFound(taskId) }
+            inbox.tasks[index].reroutedTo = copyId
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+        }
+    }
+
     /// Notes that the task `taskId` was seen to end. False, and nothing written, when no record names it or
     /// it was noted already.
     @discardableResult

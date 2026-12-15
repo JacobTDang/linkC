@@ -3581,6 +3581,34 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(copy.worktreePath, ws)
     }
 
+    /// The cancelled original says where its work went, so a message addressed to it can name the copy.
+    @MainActor
+    func testARerouteRecordsItsCopyOnTheCancelledOriginal() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = try makeLimitedClaudeCoordinator(banner: "Rate limit reached. Please try again later.")
+        defer { coordinator.shutdown() }
+
+        let source = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let peer = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: peer.id, to: .working)
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Carry on", files: [])
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+
+        let outputReady = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(outputReady, "the mock agent never printed its banner")
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
+        let cancelled = try XCTUnwrap(inbox.task(id: original.id))
+        XCTAssertEqual(cancelled.state, .cancelled)
+        XCTAssertEqual(cancelled.reroutedTo, copy.id)
+        XCTAssertNil(copy.reroutedTo)
+    }
+
     /// Only a hand-edited inbox holds a gating task with no verification. It is cancelled with
     /// one line and never blocks the other runs in its workspace.
     @MainActor

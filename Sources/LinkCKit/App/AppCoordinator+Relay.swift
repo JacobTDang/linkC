@@ -1829,6 +1829,15 @@ extension AppCoordinator {
             } catch {
                 NSLog("[linkC relay] checkLimitsAndReroute: task %@ cancel/hop %d copy — %@", currentTask.shortId, hop + 1, String(describing: error))
             }
+            // The cancelled original says where its work went, so a message addressed to it can name the copy.
+            if let copyId {
+                do {
+                    try inboxStore.markRerouted(taskId: currentTask.id, to: copyId)
+                } catch {
+                    NSLog("[linkC relay] checkLimitsAndReroute: task %@ rerouted to %@, but could not record the copy on it — %@",
+                          currentTask.shortId, String(copyId.prefix(8)), String(describing: error))
+                }
+            }
             // Whoever sent the task waits on it, whatever kind of agent it is. With no session named, a sender
             // of the limited agent's own kind cannot be told apart from the session that hit the limit.
             if cancelled, currentTask.fromSessionId.map({ $0 != session.id }) ?? (currentTask.fromAgent != session.agentKind) {
