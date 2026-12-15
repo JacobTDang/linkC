@@ -2657,6 +2657,14 @@ public final class MCPServer: Sendable {
             return toolResultResponse(id: id, text: "Error: \(refusal)", isError: true)
         }
 
+        // What recording the task would refuse in the task itself, asked now: a worktree made first would be left
+        // behind by a request that is then refused, and nothing here makes one until the task is sure to be made.
+        let hop = try newTaskHop()
+        guard hop <= InboxStore.maxHop else { throw InboxError.hopLimit(hop) }
+        _ = try InboxStore.checkedBrief(prompt: prompt, isQuestion: isQuestion, context: briefFields["context"],
+                                        outputFormat: briefFields["output_format"])
+        if let reason = verification?.validationError { throw InboxError.invalidVerification(reason) }
+
         // Last, so a request refused above leaves no worktree behind. A worker started in the worktree reads
         // the inbox of that folder, so the task is created there and followed from here like one sent to
         // another project; the limit check above looked in the project's own inbox, where limits are kept.
@@ -2689,7 +2697,7 @@ public final class MCPServer: Sendable {
             fromSessionId: callerSessionId(),
             tier: tier, model: model, effort: effort,
             prompt: prompt, files: files,
-            hop: try newTaskHop(),
+            hop: hop,
             force: force, verification: verification,
             fromProject: fromProject, isQuestion: isQuestion,
             context: briefFields["context"], outputFormat: briefFields["output_format"],

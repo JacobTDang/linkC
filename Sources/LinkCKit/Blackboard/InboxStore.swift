@@ -547,6 +547,9 @@ public final class InboxStore: Sendable {
         return stored
     }
 
+    /// The deepest delegation chain `createTask` takes: a task made by a task made by a task.
+    public static let maxHop = 2
+
     /// What `createTask` refuses in a task's own text, with nothing stored: a prompt that begins with a frame
     /// marker or has no text left once it is made safe to paste, and a `context` or `outputFormat` that begins
     /// with a marker or is past its cap. A caller that would start an agent for the task asks first, so a brief
@@ -587,7 +590,7 @@ public final class InboxStore: Sendable {
         worktreePath: String? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> TaskRecord {
-        guard hop <= 2 else { throw InboxError.hopLimit(hop) }
+        guard hop <= Self.maxHop else { throw InboxError.hopLimit(hop) }
         let (context, outputFormat) = try Self.checkedBrief(prompt: prompt, isQuestion: isQuestion, context: context,
                                                             outputFormat: outputFormat)
         if let reason = verification?.validationError { throw InboxError.invalidVerification(reason) }
