@@ -41,6 +41,8 @@ public protocol SharedBrowserDevTools: Sendable {
     func closeTarget(_ id: String, port: Int) async throws
     /// Whether a Chrome answers `/json/version` on `port`.
     func answers(port: Int) async -> Bool
+    /// The browser's DevTools socket on `port`.
+    func browserSocket(port: Int) async throws -> URL
 }
 
 /// Other processes, for the Chrome a crashed linkC left behind.

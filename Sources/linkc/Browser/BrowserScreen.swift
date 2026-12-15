@@ -73,7 +73,7 @@ struct BrowserScreen: View {
     private func connect(size: CGSize) async {
         socketError = nil
         do {
-            let socket = try await LiveSharedBrowserDevTools().browserSocket(port: port)
+            let socket = try await model.browsers.browserSocket(port: port)
             guard !Task.isCancelled else { return }
             viewer.connect(transport: DevToolsConnection(url: socket),
                            screencast: BrowserGeometry.screencastSize(pane: size, scale: displayScale))

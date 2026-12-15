@@ -211,6 +211,16 @@ final class SharedBrowserTests: XCTestCase {
         XCTAssertEqual(try files.read(root: "/tmp/project")?.port, 43117)
     }
 
+    /// The Browser tab's socket comes through the browser's own DevTools client, not a new one each time.
+    func testTheBrowserSocketIsAskedOfTheBrowsersOwnDevToolsClient() async throws {
+        let browser = makeBrowser()
+
+        let socket = try await browser.browserSocket(port: 43117)
+
+        XCTAssertEqual(socket.absoluteString, "ws://127.0.0.1:43117/devtools/browser/x")
+        XCTAssertEqual(devTools.socketRequests, [43117])
+    }
+
     // MARK: - Starts that fail
 
     /// The port file a dead Chrome left behind names a port nobody listens on; it is removed before

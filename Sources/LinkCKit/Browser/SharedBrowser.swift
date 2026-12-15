@@ -204,6 +204,11 @@ public final class SharedBrowser {
         return running.port
     }
 
+    /// The browser DevTools socket of the Chrome on `port`, through this browser's one DevTools client.
+    public func browserSocket(port: Int) async throws -> URL {
+        try await devTools.browserSocket(port: port)
+    }
+
     /// The linkC sessions each of `root`'s tabs belongs to, as the sweep last saw them.
     public func owners(in root: String) -> [String: Set<String>] {
         guard case .running(let running)? = instances[root] else { return [:] }

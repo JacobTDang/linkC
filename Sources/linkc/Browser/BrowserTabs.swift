@@ -89,6 +89,12 @@ final class BrowserTabs {
         return nil
     }
 
+    /// The browser DevTools socket of the Chrome on `port`, through the one DevTools client linkC keeps.
+    func browserSocket(port: Int) async throws -> URL {
+        guard let browser else { throw LinkCError.process("linkC has no browser service") }
+        return try await browser.browserSocket(port: port)
+    }
+
     func owners(in root: String) -> [String: Set<String>] {
         browser?.owners(in: root) ?? [:]
     }

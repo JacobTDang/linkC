@@ -162,6 +162,15 @@ final class FakeDevTools: SharedBrowserDevTools, @unchecked Sendable {
     var closeAttempts: [String] { lock.withLock { _closeAttempts } }
     var lists: Int { lock.withLock { _lists } }
 
+    /// The ports whose browser socket was asked for.
+    var socketRequests: [Int] { lock.withLock { _socketRequests } }
+    private var _socketRequests: [Int] = []
+
+    func browserSocket(port: Int) async throws -> URL {
+        lock.withLock { _socketRequests.append(port) }
+        return URL(string: "ws://127.0.0.1:\(port)/devtools/browser/x")!
+    }
+
     func pageTargets(port: Int) async throws -> [PageTarget] {
         lock.withLock {
             _lists += 1
