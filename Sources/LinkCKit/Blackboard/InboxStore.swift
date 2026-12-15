@@ -1028,6 +1028,7 @@ public final class InboxStore: Sendable {
     /// Records when the assignee was nudged after a turn that ended without a report. One locked
     /// read-modify-write, like the turn-end mark above.
     public func markUnreportedTurnEndNudged(taskId: String, at date: Date, timeout: TimeInterval = 5.0) throws {
+        if let error = failureInjector?(taskId) { throw error }
         try withFileLock(timeout: timeout) {
             var inbox = try loadUnlocked()
             guard let idx = inbox.tasks.firstIndex(where: { $0.id == taskId }) else {

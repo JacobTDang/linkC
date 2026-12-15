@@ -796,9 +796,9 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertNotNil(coordinator.lastInjectionAt[id])
     }
 
-    /// A silent turn's nudge is typed the way a task is: not while the user is at the adopted terminal. The turn
-    /// end that comes after they stop nudges.
-    func testANudgeWaitsForTheUserToStopTypingInAnAdoptedTerminal() async throws {
+    /// A silent turn's nudge is typed the way a task is: not while the user is at the adopted terminal. Nothing would
+    /// try it again, so the delegator is told now, with why there was no nudge.
+    func testANudgeHeldByTheUserAtAnAdoptedTerminalTellsTheDelegatorInstead() async throws {
         let world = try makeWorld(shellPath: try pasteEnabledShell())
         let coordinator = world.coordinator
         let (id, terminal) = try await adoptedAgent(world, .codex)
@@ -806,16 +806,18 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         let task = try inbox.createTask(from: .claude, to: .codex, targetSessionId: id, prompt: "carry on", files: [])
         try inbox.markTaskDelivered(taskId: task.id, sessionId: id)
         try inbox.markTaskStarted(taskId: task.id)
+        coordinator.store.updateState(id: id, to: .finished)
         terminal.onUserInput?()
 
-        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: id, workspacePath: world.folder), 0)
-        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing is typed within moments of the user's key")
-        XCTAssertNil(try inbox.task(id: task.id)?.unreportedTurnEndNudgedAt, "the task was not marked nudged")
-
-        coordinator.remoteControl.lastUserInput[id] = Date().addingTimeInterval(-RemoteControl.userQuiet - 1)
         XCTAssertEqual(coordinator.relayTurnEnd(sessionId: id, workspacePath: world.folder), 1)
-        XCTAssertNotNil(coordinator.lastInjectionAt[id])
-        XCTAssertNotNil(try inbox.task(id: task.id)?.unreportedTurnEndNudgedAt)
+
+        XCTAssertNil(coordinator.lastInjectionAt[id], "nothing is typed within moments of the user's key")
+        let saved = try XCTUnwrap(inbox.task(id: task.id))
+        XCTAssertNil(saved.unreportedTurnEndNudgedAt, "the task was not marked nudged")
+        XCTAssertTrue(saved.unreportedTurnEndNotified)
+        let line = try XCTUnwrap(inbox.load().messages.first { $0.taskId == task.id }).prompt
+        XCTAssertTrue(line.contains("linkC did not nudge it because the user is at its terminal"), line)
+        XCTAssertTrue(line.contains("since it started"), "the line carries the commit summary: \(line)")
     }
 
     /// Text the user has typed in the agent's prompt is not run over, however long ago their last key was: what is
