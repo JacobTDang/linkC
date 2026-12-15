@@ -3,7 +3,7 @@ import Foundation
 /// One page of Settings, chosen from the switcher at its top. Settings shows one page at a time and
 /// opens on the last one chosen (`AppPreferences.settingsCategory`).
 public enum SettingsCategory: String, CaseIterable, Sendable, Identifiable {
-    /// Launch at login, the shortcut, the shared browser, the code graph and the theme.
+    /// Launch at login, the shortcut, the code graph and the theme.
     case general
     /// Where the inspector goes, the left column's section order, and the mod canvas.
     case layout
@@ -42,6 +42,5 @@ public enum SettingsCategory: String, CaseIterable, Sendable, Identifiable {
             ("theme", .general),
             ("code graph", .general),
             ("shortcut", .general),
-            ("shared browser", .general),
         ]
 }
