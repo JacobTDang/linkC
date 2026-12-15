@@ -839,6 +839,42 @@ final class InboxStoreTests: XCTestCase {
         XCTAssertNil(try store.task(id: task.id)?.verificationHeldBy)
     }
 
+    /// The note says what the verification waits for; a verdict ends the wait, whatever recorded it.
+    func testRecordingAVerdictTakesTheHeldByNoteWithIt() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        let base = String(repeating: "b", count: 40)
+        let verification = Verification(branch: "task/x", baseSha: base, command: "./check.sh", testPaths: ["check.sh"])
+        let passing = Verdict(passed: true, sha: base, exitStatus: 1, reason: nil, stdoutTail: "", stderrTail: "")
+        let failing = Verdict(passed: false, sha: base, exitStatus: 0, reason: "tests already pass", stdoutTail: "", stderrTail: "")
+
+        func gating(_ name: String) throws -> TaskRecord {
+            let task = try store.createTask(from: .claude, to: .codex, prompt: name, files: [], verification: verification)
+            try store.setVerificationHeldBy(taskId: task.id, "4242 (swift test)")
+            return task
+        }
+        func reported(_ name: String) throws -> TaskRecord {
+            let task = try gating(name)
+            try store.resolveGate(taskId: task.id, verdict: passing)
+            try store.markTaskDelivered(taskId: task.id, sessionId: "s1")
+            try store.reportTask(taskId: task.id, report: TaskReport(status: "done", summary: "did it", sha: String(repeating: "c", count: 40)))
+            try store.setVerificationHeldBy(taskId: task.id, "4242 (swift test)")
+            return task
+        }
+
+        let gate = try gating("gate")
+        try store.resolveGate(taskId: gate.id, verdict: passing)
+        let refusedGate = try gating("refused gate")
+        try store.resolveGateAndNotify(taskId: refusedGate.id, verdict: failing, notifyBody: "cancelled")
+        let verified = try reported("verify")
+        try store.adjudicate(taskId: verified.id, verdict: passing)
+        let adjudicated = try reported("adjudicate")
+        try store.adjudicateAndNotify(taskId: adjudicated.id, verdict: failing, notifyBody: "failed")
+
+        for task in [gate, refusedGate, verified, adjudicated] {
+            XCTAssertNil(try store.task(id: task.id)?.verificationHeldBy, "\(task.prompt)")
+        }
+    }
+
     func testTheStuckMarkIsSetClearedAndOptionalOnOldRows() throws {
         let store = InboxStore(workspaceRoot: tempDir.path)
         let task = try store.createTask(from: .claude, to: .codex, prompt: "Refactor migrations", files: [])

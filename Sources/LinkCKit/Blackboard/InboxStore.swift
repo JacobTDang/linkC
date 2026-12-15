@@ -789,6 +789,7 @@ public final class InboxStore: Sendable {
             return next
         }, mutate: { task in
             task.gate = verdict
+            task.verificationHeldBy = nil
             if verdict.passed {
                 task.queuedAt = Date()
             } else {
@@ -807,6 +808,7 @@ public final class InboxStore: Sendable {
             return next
         }, mutate: { task in
             task.verdict = verdict
+            task.verificationHeldBy = nil
             task.finishedAt = Date()
         })
     }
@@ -924,6 +926,7 @@ public final class InboxStore: Sendable {
             return next
         }, mutate: { task in
             task.gate = verdict
+            task.verificationHeldBy = nil
             if verdict.passed {
                 task.queuedAt = Date()
             } else {
@@ -943,6 +946,7 @@ public final class InboxStore: Sendable {
             return next
         }, mutate: { task in
             task.verdict = verdict
+            task.verificationHeldBy = nil
             task.finishedAt = Date()
         }, notifyBody: notifyBody)
     }
