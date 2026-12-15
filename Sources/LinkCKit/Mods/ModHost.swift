@@ -75,10 +75,10 @@ public struct ModTrustRequest: Equatable, Sendable {
     public let mod: ModID
     public let manifest: ModManifest
     public let reason: Reason
-    /// Each `exec` command with the absolute path it was found at: what runs if the mod is trusted.
-    public let commands: [String: String]
+    /// Each `exec` command with the program it was found at: what runs if the mod is trusted.
+    public let commands: [String: ModPinnedProgram]
 
-    public init(mod: ModID, manifest: ModManifest, reason: Reason = .firstAsk, commands: [String: String] = [:]) {
+    public init(mod: ModID, manifest: ModManifest, reason: Reason = .firstAsk, commands: [String: ModPinnedProgram] = [:]) {
         self.mod = mod
         self.manifest = manifest
         self.reason = reason
@@ -100,7 +100,7 @@ public struct ModTrustRequest: Equatable, Sendable {
     public var title: String { #"Trust mod "\#(manifest.name)" from \#(projectName)?"# }
 
     /// "It can: add a tab, read files in this repo, receive agent data."
-    public var detail: String { manifest.capabilitySummary(pinning: commands) }
+    public var detail: String { manifest.capabilitySummary(pinning: commands.mapValues(\.path)) }
 
     /// The body of the prompt: why it asks (when it is not the first time), what the mod is and can do, and
     /// what trusting means.
@@ -405,16 +405,20 @@ public final class ModHost {
 
     /// Where a mod's `exec` commands are, and the `PATH` they run with.
     private struct Programs {
-        var commands: [String: String] = [:]
+        var commands: [String: ModPinnedProgram] = [:]
         var path: String?
     }
 
-    /// Finds each `exec` command of `manifest`, as the mod loads: the paths found are what the trust prompt
-    /// shows and what runs. A command that is not there fails the mod. The login shell's `PATH` is read once.
+    /// Finds each `exec` command of `manifest`, as the mod loads, and pins it with the SHA-256 of its bytes: the
+    /// programs found are what the trust prompt shows and what runs. A command that is not there, or cannot be
+    /// read, fails the mod. The login shell's `PATH` is read once.
     private func programs(for manifest: ModManifest) async throws -> Programs {
         guard manifest.permissions.contains(.exec) else { return Programs() }
         let path = try await readLoginPath()
-        return Programs(commands: try ModCommandResolver.resolve(manifest.execCommands, path: path), path: path)
+        let found = try ModCommandResolver.resolve(manifest.execCommands, path: path)
+        // A program can be large: its bytes are read off the main thread.
+        let pinned = try await Task.detached(priority: .userInitiated) { try ModCommandResolver.pin(found) }.value
+        return Programs(commands: pinned, path: path)
     }
 
     private func readLoginPath() async throws -> String {

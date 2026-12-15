@@ -119,6 +119,46 @@ final class ModExecTests: XCTestCase {
         XCTAssertThrowsError(try ModCommandResolver.resolve([bin.path], path: ""), "a folder is not a program")
     }
 
+    func testPinningFingerprintsEachProgramsBytes() throws {
+        let tool = bin.appendingPathComponent("tool").path
+        let pinned = try ModCommandResolver.pin(["tool": tool])
+        XCTAssertEqual(pinned, ["tool": ModPinnedProgram(path: tool, digest: CryptoSHA.hex(try Data(contentsOf: URL(fileURLWithPath: tool))))])
+    }
+
+    func testAProgramThatCannotBeReadFailsTheMod() async throws {
+        let tool = bin.appendingPathComponent("tool")
+        try FileManager.default.setAttributes([.posixPermissions: 0o111], ofItemAtPath: tool.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool.path) }
+        try write(#"  $.exec("tool")"#)
+        let host = try await start()
+        XCTAssertEqual(status(host)?.state, .error)
+        XCTAssertTrue(status(host)?.lastError?.hasPrefix(#"mod ops: exec command "tool" at \#(tool.path) could not be read: "#) == true,
+                      status(host)?.lastError ?? "")
+        XCTAssertEqual(launcher.runs, [])
+    }
+
+    func testAProgramWhoseBytesChangedAsksForTrustAgain() async throws {
+        try write(#"  $.store.set("x", 1)"#, in: harness.repoMods(harness.projectA))
+        let first = try await start([harness.projectA])
+        XCTAssertEqual(harness.asked.count, 1)
+        first.stop()
+        try Data("#!/bin/sh\necho changed\n".utf8).write(to: bin.appendingPathComponent("tool"))
+        _ = try await start([harness.projectA])
+        XCTAssertEqual(harness.asked.count, 2, "the same path with other bytes is not the program that was trusted")
+    }
+
+    func testAProgramChangedAfterTheModLoadedIsNotRun() async throws {
+        try write(#"  $.command.add({ id: "go", title: "Go", run: () => { $.exec("tool").catch((e) => $.store.set("why", (e as Error).message)) } })"#,
+                  permissions: ["exec", "commands"])
+        let host = try await start()
+        try Data("#!/bin/sh\necho changed\n".utf8).write(to: bin.appendingPathComponent("tool"))
+        host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await harness.settle { (try? self.stored("why")) != nil }
+        XCTAssertEqual(try stored("why"), .string(
+            "$.exec: \(bin.path)/tool changed since the mod loaded, so it was not run: turn the mod off and on to use the new one"))
+        XCTAssertEqual(launcher.runs, [])
+    }
+
     func testACommandThatIsNotThereFailsTheMod() async throws {
         try write(#"  $.exec("nope")"#, exec: [#""nope""#])
         let host = try await start()

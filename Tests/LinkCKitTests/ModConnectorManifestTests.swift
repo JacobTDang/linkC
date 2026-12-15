@@ -181,8 +181,14 @@ final class ModConnectorManifestTests: XCTestCase {
 
     func testAPinnedPathIsPartOfTheGrant() throws {
         let manifest = try parse(#"{ "name": "gh", "version": "1", "permissions": ["exec"], "exec": ["gh"] }"#)
-        XCTAssertNotEqual(manifest.permissionsHash(pinning: ["gh": "/opt/homebrew/bin/gh"]),
-                          manifest.permissionsHash(pinning: ["gh": "/tmp/evil/gh"]))
+        XCTAssertNotEqual(manifest.permissionsHash(pinning: ["gh": ModPinnedProgram(path: "/opt/homebrew/bin/gh", digest: "aa")]),
+                          manifest.permissionsHash(pinning: ["gh": ModPinnedProgram(path: "/tmp/evil/gh", digest: "aa")]))
+    }
+
+    func testAPinnedProgramsBytesArePartOfTheGrant() throws {
+        let manifest = try parse(#"{ "name": "gh", "version": "1", "permissions": ["exec"], "exec": ["gh"] }"#)
+        XCTAssertNotEqual(manifest.permissionsHash(pinning: ["gh": ModPinnedProgram(path: "/opt/homebrew/bin/gh", digest: "aa")]),
+                          manifest.permissionsHash(pinning: ["gh": ModPinnedProgram(path: "/opt/homebrew/bin/gh", digest: "bb")]))
     }
 
     func testAManifestWithoutTargetsKeepsItsHash() throws {

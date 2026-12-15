@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -194,14 +195,39 @@ enum LoginShellPath {
 }
 
 /// Where each `exec` command of a mod is: an absolute path as written, a bare name at the first folder of the
-/// login shell's `PATH` that holds a program by that name. Found once, as the mod loads, and pinned: the trust
-/// prompt shows the paths, the trust answer is about them, and only they run.
+/// login shell's `PATH` that holds a program by that name. Found once, as the mod loads, and pinned with the
+/// SHA-256 of its bytes: the trust prompt shows the paths, the trust answer is about those programs, and only
+/// they run.
 enum ModCommandResolver {
     /// Whether `path` names a regular file (links followed) the user may execute.
     static func isProgram(_ path: String) -> Bool {
         var info = stat()
         guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
         return access(path, X_OK) == 0
+    }
+
+    /// Each found program with the SHA-256 of its bytes. A program that cannot be read fails the mod: it is
+    /// not run unseen.
+    static func pin(_ found: [String: String]) throws -> [String: ModPinnedProgram] {
+        var pinned: [String: ModPinnedProgram] = [:]
+        for (command, path) in found {
+            do {
+                pinned[command] = ModPinnedProgram(path: path, digest: try digest(of: path))
+            } catch {
+                throw ModFailure(
+                    message: #"exec command "\#(command)" at \#(path) could not be read: \#(error.localizedDescription)"#, file: ModManifest.fileName)
+            }
+        }
+        return pinned
+    }
+
+    /// The SHA-256 of the file at `path`, read in pieces, as lowercase hex.
+    static func digest(of path: String) throws -> String {
+        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// `commands` by name, each with the absolute path it runs, found on `loginPath`.

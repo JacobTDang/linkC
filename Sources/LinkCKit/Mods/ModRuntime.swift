@@ -139,7 +139,7 @@ final class ModRuntime {
     private let connectors: ModConnectors
     /// Each `exec` command, by the name `mod.json` gives it, with the absolute path it runs: pinned as the mod
     /// loaded, and what the trust prompt showed.
-    private let commands: [String: String]
+    private let commands: [String: ModPinnedProgram]
     /// The `PATH` the programs it runs get: the login shell's, when linkC read it.
     private let execPath: String?
     private(set) var context: JSContext?
@@ -172,7 +172,7 @@ final class ModRuntime {
     private var latestPost: ModPost?
 
     init(id: ModID, manifest: ModManifest, folder: URL, snapshot: ModCodeSnapshot, machine: ModMachine, transformer: ModTransformer,
-         store: ModStore, postFolder: URL, connectors: ModConnectors, commands: [String: String] = [:], execPath: String? = nil,
+         store: ModStore, postFolder: URL, connectors: ModConnectors, commands: [String: ModPinnedProgram] = [:], execPath: String? = nil,
          sinks: Sinks) {
         self.id = id
         self.manifest = manifest
@@ -589,7 +589,7 @@ final class ModRuntime {
     /// runs from the path pinned for it, with `args` as its argument array: arguments one of its entries allows.
     func exec(_ command: String, arguments: [String]) throws -> JSValue {
         let call = "$.exec"
-        guard let executable = commands[command] else {
+        guard let program = commands[command] else {
             throw ModAPIError(message: #"\#(call): "\#(command)" is not in mod.json's "exec" list"#)
         }
         guard manifest.allowsExec(command, arguments: arguments) else {
@@ -607,8 +607,18 @@ final class ModRuntime {
         let launcher = connectors.exec
         let limits = connectors.limits
         let path = execPath
+        let executable = program.path
         let name = (executable as NSString).lastPathComponent
         return try promise(.exec, call: call, limit: limits.execsAtOnce, noun: "programs") {
+            // The program trusted is the one pinned as the mod loaded: other bytes at its path do not run.
+            let now: String
+            do { now = try ModCommandResolver.digest(of: executable) } catch {
+                throw ModFailure(message: "\(executable) could not be read: \(error.localizedDescription)")
+            }
+            guard now == program.digest else {
+                throw ModFailure(
+                    message: "\(executable) changed since the mod loaded, so it was not run: turn the mod off and on to use the new one")
+            }
             let result = try await launcher.run(executable, arguments: arguments, in: folder, path: path, limits: limits)
             guard let stdout = String(data: result.stdout, encoding: .utf8) else {
                 throw ModFailure(message: "what \(name) wrote to stdout is not UTF-8 text")

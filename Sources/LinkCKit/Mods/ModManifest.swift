@@ -112,6 +112,19 @@ public struct ModExecRule: Equatable, Hashable, Sendable {
     }
 }
 
+/// The program an `exec` command was found at as the mod loaded: its absolute path, and the SHA-256 of its
+/// bytes (lowercase hex). The trust answer is about this program: another path, or other bytes at the same
+/// path, is asked about again.
+public struct ModPinnedProgram: Equatable, Sendable {
+    public let path: String
+    public let digest: String
+
+    public init(path: String, digest: String) {
+        self.path = path
+        self.digest = digest
+    }
+}
+
 /// A mod's `mod.json`: who it is and what it asks for.
 public struct ModManifest: Equatable, Sendable {
     public static let fileName = "mod.json"
@@ -329,10 +342,10 @@ public struct ModManifest: Equatable, Sendable {
     /// for something new is not the mod that was trusted.
     public var permissionsHash: String { permissionsHash(pinning: [:]) }
 
-    /// The fingerprint with the absolute path each `exec` command was found at: a program found somewhere
-    /// else is not the program that was trusted. A manifest with no targets hashes as it did before
-    /// connectors existed, so the answers saved then still hold.
-    public func permissionsHash(pinning commands: [String: String]) -> String {
+    /// The fingerprint with the program each `exec` command was found at, path and bytes: a program found
+    /// somewhere else, or changed, is not the program that was trusted. A manifest with no targets hashes as it
+    /// did before connectors existed, so the answers saved then still hold.
+    public func permissionsHash(pinning commands: [String: ModPinnedProgram]) -> String {
         var canonical = permissions.map(\.rawValue).sorted().joined(separator: "\n")
         if !netHosts.isEmpty { canonical += "\nnet:" + netHosts.sorted().joined(separator: ",") }
         if !execRules.isEmpty {
@@ -341,7 +354,9 @@ public struct ModManifest: Equatable, Sendable {
             })
         }
         if !commands.isEmpty {
-            canonical += "\nexec-paths:" + commands.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
+            canonical += "\nexec-programs:" + Self.canonical(commands.map { command, program in
+                [command, program.path, program.digest].map(ModExecRule.quoted).joined(separator: ",")
+            })
         }
         return SHA256.hash(data: Data(canonical.utf8)).map { String(format: "%02x", $0) }.joined()
     }
