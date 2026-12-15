@@ -84,6 +84,15 @@ final class CommandStub: ProcessRunner, @unchecked Sendable {
     }
 }
 
+/// A lock nothing else holds: the tests that are not about locking take it without touching the machine's real locks.
+struct FreeLocking: RepositoryLocking {
+    private struct Hold: RepositoryHold {
+        func release() {}
+    }
+
+    func acquire(repositoryOf folder: URL, command: String) async throws -> any RepositoryHold { Hold() }
+}
+
 final class VerificationRunnerTests: XCTestCase {
     private let base = String(repeating: "b", count: 40)
     private let head = String(repeating: "c", count: 40)
@@ -100,7 +109,7 @@ final class VerificationRunnerTests: XCTestCase {
     }
 
     private func runner(_ git: ScriptedGit, _ command: CommandStub) -> VerificationRunner {
-        VerificationRunner(git: git, runner: command, shell: "/bin/zsh")
+        VerificationRunner(git: git, runner: command, shell: "/bin/zsh", locking: FreeLocking())
     }
 
     // MARK: gate

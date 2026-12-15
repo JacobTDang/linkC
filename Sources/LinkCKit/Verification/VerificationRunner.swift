@@ -13,15 +13,18 @@ public struct VerificationRunner: TaskVerifier {
     let git: any GitInspecting
     let runner: any ProcessRunner
     let shell: String
+    let locking: any RepositoryLocking
 
     public init(
         git: any GitInspecting = GitClient(),
         runner: any ProcessRunner = LiveProcessRunner(),
-        shell: String = ShellResolver.loginShell()
+        shell: String = ShellResolver.loginShell(),
+        locking: any RepositoryLocking = LiveRepositoryLocking()
     ) {
         self.git = git
         self.runner = runner
         self.shell = shell
+        self.locking = locking
     }
 
     /// Seven characters — the abbreviation every message and reason uses.
@@ -34,6 +37,30 @@ public struct VerificationRunner: TaskVerifier {
     private static let harnessProtectedPaths = ["Package.swift", "*.xcodeproj/project.pbxproj"]
 
     public func gate(_ v: Verification, in root: URL) async -> Verdict {
+        await exclusively(in: root, command: v.command, ifNotTaken: "gate failed: ") { await self.runGate(v, in: root) }
+    }
+
+    public func verify(_ v: Verification, sha: String, in root: URL) async -> Verdict {
+        await exclusively(in: root, command: v.command, ifNotTaken: "") { await self.runVerify(v, sha: sha, in: root) }
+    }
+
+    /// Everything a gate or verification does runs under its repository's lock, checks included: a worker
+    /// that commits while this waits for another run is found by the checks that follow, not before them.
+    /// The lock is the one `linkc exclusive` takes, so a verification never runs beside a worker's full suite.
+    private func exclusively(in root: URL, command: String, ifNotTaken prefix: String, _ run: () async -> Verdict) async -> Verdict {
+        let hold: any RepositoryHold
+        do {
+            hold = try await locking.acquire(repositoryOf: root, command: command)
+        } catch is CancellationError {
+            return .notRun(reason: "\(prefix)cancelled while waiting for the repository lock")
+        } catch {
+            return .notRun(reason: "\(prefix)could not take the repository lock: \(Self.describe(error))")
+        }
+        defer { hold.release() }
+        return await run()
+    }
+
+    private func runGate(_ v: Verification, in root: URL) async -> Verdict {
         let workspace: URL
         switch await checkoutHolding(v.branch, in: root) {
         case .success(let found): workspace = found
@@ -69,7 +96,7 @@ public struct VerificationRunner: TaskVerifier {
         }
     }
 
-    public func verify(_ v: Verification, sha: String, in root: URL) async -> Verdict {
+    private func runVerify(_ v: Verification, sha: String, in root: URL) async -> Verdict {
         let workspace: URL
         switch await checkoutHolding(v.branch, in: root) {
         case .success(let found): workspace = found
@@ -182,8 +209,10 @@ public struct VerificationRunner: TaskVerifier {
     }
 
     private func execute(_ v: Verification, in workspace: URL) async throws -> ProcessResult {
-        // A login shell loads PATH and dotfiles; a GUI app's inherited PATH cannot find `swift`.
+        // A login shell loads PATH and dotfiles; a GUI app's inherited PATH cannot find `swift`. The command
+        // runs inside this run's hold of the repository, and says so: a `linkc exclusive` in it goes ahead.
         try await runner.runCapturing(shell, args: ["-l", "-c", v.command], cwd: workspace,
+                                      env: [RepositoryLock.holderVariable: "\(getpid())"],
                                       timeout: TimeInterval(v.timeoutSeconds))
     }
 
