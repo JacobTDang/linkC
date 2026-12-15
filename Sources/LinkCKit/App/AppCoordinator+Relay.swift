@@ -250,6 +250,7 @@ extension AppCoordinator {
                 work.append("Work on branch \(v.branch). linkC checks your work by running `\(v.command)` at the commit you report, so do not modify: \(v.testPaths.joined(separator: ", ")).")
             }
             work.append("If something you need is missing or unclear, do not guess: report status \"failed\" and say what is missing in the summary, so the sender can resend with it.")
+            work.append("Run full test suites and other repository-wide heavy commands through `linkc exclusive -- <command>`, so two runs never overlap in one repository.")
             // A worker with no verification (no branch, nothing linkC will run) is very often not
             // working in a git checkout at all — asking it for a sha it may have no way to give is
             // demanding proof of something that was never required.
