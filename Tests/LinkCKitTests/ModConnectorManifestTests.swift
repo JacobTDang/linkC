@@ -206,7 +206,7 @@ final class ModConnectorManifestTests: XCTestCase {
         XCTAssertEqual(
             manifest.capabilitySummary(pinning: ["gh": "/opt/homebrew/bin/gh", "/Users/me/run.sh": "/Users/me/run.sh"]),
             "It can: add a tab, open links, files in this repo and apps, "
-                + "reach these hosts over https: api.github.com, "
+                + "reach these hosts over https (port 443): api.github.com, "
                 + "run these programs: gh (/opt/homebrew/bin/gh) — any arguments; /Users/me/run.sh — any arguments.")
     }
 }

@@ -531,13 +531,16 @@ final class ModRuntime {
     static let headerLimit = 64
 
     /// `$.http.fetch(url, { method, headers, body })`: a Promise of `{ status, headers, text }`. The URL must be
-    /// https and its host one `mod.json` lists exactly; so must every redirect.
+    /// https on port 443 and its host one `mod.json` lists exactly; so must every redirect.
     func fetch(_ raw: String, method: String, headers: [String: String], body: String?) throws -> JSValue {
         let call = "$.http.fetch"
         guard let url = URL(string: raw), let scheme = url.scheme?.lowercased() else {
             throw ModAPIError(message: #"\#(call): "\#(raw)" is not a URL"#)
         }
         guard scheme == "https" else { throw ModAPIError(message: #"\#(call): only https is fetched, not "\#(raw)""#) }
+        guard url.port == nil || url.port == 443 else {
+            throw ModAPIError(message: #"\#(call): only port 443 is fetched, not "\#(raw)""#)
+        }
         let host = url.host?.lowercased() ?? ""
         let hosts = Set(manifest.netHosts)
         guard hosts.contains(host) else {
@@ -571,7 +574,8 @@ final class ModRuntime {
         let limits = connectors.limits
         return try promise(.fetch, call: call, limit: limits.fetchesInFlight, noun: "requests") {
             let allow: @Sendable (URL) -> Bool = { target in
-                target.scheme?.lowercased() == "https" && hosts.contains(target.host?.lowercased() ?? "")
+                target.scheme?.lowercased() == "https" && (target.port == nil || target.port == 443)
+                    && hosts.contains(target.host?.lowercased() ?? "")
             }
             let response = try await transport.send(request, limits: limits, allowRedirect: allow)
             guard let text = String(data: response.body, encoding: .utf8) else {

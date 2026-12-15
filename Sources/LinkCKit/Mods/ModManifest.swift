@@ -378,7 +378,7 @@ public struct ModManifest: Equatable, Sendable {
         let parts = permissions.map { permission -> String in
             switch permission {
             case .net:
-                return "reach these hosts over https: " + netHosts.joined(separator: ", ")
+                return "reach these hosts over https (port 443): " + netHosts.joined(separator: ", ")
             case .exec:
                 return "run these programs: " + execCommands.map { command in
                     let program = commands[command].map { $0 == command ? command : "\(command) (\($0))" } ?? command
