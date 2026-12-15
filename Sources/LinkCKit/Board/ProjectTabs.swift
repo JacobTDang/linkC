@@ -84,7 +84,7 @@ public enum ProjectTabs {
     public static func tabs(
         project path: String, sessions: [Session], shells: [ShellRow], filed: [String: String] = [:], titles: [String: String],
         openApps: [OpenApp] = [], modTabs: [(id: String, title: String)] = [], split: ProjectSplit? = nil,
-        boardAdded: Bool = true,
+        boardAdded: Bool,
         subagents: (Session) -> Int = { _ in 0 }
     ) -> [ProjectTab] {
         let folder = standardized(path)
@@ -137,6 +137,12 @@ public enum ProjectTabs {
             case .board, .app, .mod, .split: return nil
             }
         }
+    }
+
+    /// The tab to show after the current one disappears: keep the user's prior tab when it still
+    /// belongs to this project, otherwise use the first tab left in the project's strip.
+    public static func fallback(in tabs: [ProjectTab], preferring id: String?) -> ProjectTab? {
+        tabs.first { $0.id == id } ?? tabs.first
     }
 
     /// ⌘1–⌘9 pick the tabs in strip order.

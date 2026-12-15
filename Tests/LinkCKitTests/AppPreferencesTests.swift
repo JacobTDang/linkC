@@ -56,6 +56,33 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertFalse(AppPreferences(defaults: defaults).isBoardAdded(to: project.path))
     }
 
+    func testAnUnreadableBoardProjectListIsKeptAside() {
+        defaults.set("not a list", forKey: "boardProjects")
+
+        let prefs = AppPreferences(defaults: defaults)
+
+        XCTAssertFalse(prefs.isBoardAdded(to: "/p/alpha"))
+        XCTAssertEqual(defaults.object(forKey: "boardProjects.unreadable") as? String, "not a list")
+    }
+
+    func testStoredBoardProjectsAreCanonicalizedAndDeduplicatedAtLoad() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-board-load-\(UUID().uuidString)")
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let alias = root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: project)
+        defaults.set([alias.path, project.path + "/", alias.path], forKey: "boardProjects")
+
+        let prefs = AppPreferences(defaults: defaults)
+        let second = root.appendingPathComponent("second")
+        prefs.setBoardAdded(true, to: second.path)
+
+        XCTAssertEqual(defaults.stringArray(forKey: "boardProjects"), [
+            ProjectPath.canonical(project.path), ProjectPath.canonical(second.path),
+        ])
+    }
+
     func testEveryPresetHasALabelAndConsistentKeycodes() {
         for preset in AppPreferences.HotKeyPreset.allCases {
             XCTAssertFalse(preset.label.isEmpty)

@@ -27,14 +27,14 @@ final class SplitModTabTests: XCTestCase {
         let a = Session(id: "A", cwd: project, title: "a")
         let tabs = ProjectTabs.tabs(project: project, sessions: [a], shells: [], titles: [:],
                                     modTabs: [(id: roblox, title: "Roblox")],
-                                    split: ProjectSplit(members: ["A", roblox], focused: "A"))
+                                    split: ProjectSplit(members: ["A", roblox], focused: "A"), boardAdded: true)
         XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID(canonical: project), ProjectTabs.splitID(canonical: project), "A", roblox])
     }
 
     func testAModTabItsModNoLongerDrawsLeavesTheGrid() {
         let a = Session(id: "A", cwd: project, title: "a")
         let tabs = ProjectTabs.tabs(project: project, sessions: [a], shells: [], titles: [:],
-                                    split: ProjectSplit(members: ["A", roblox], focused: "A"))
+                                    split: ProjectSplit(members: ["A", roblox], focused: "A"), boardAdded: true)
         XCTAssertFalse(tabs.contains { $0.kind == .split }, "the mod is off, reloading or declined: one live pane is no grid")
     }
 
