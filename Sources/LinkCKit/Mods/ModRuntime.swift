@@ -15,9 +15,9 @@ public struct ModToast: Equatable, Sendable {
     }
 }
 
-/// How a toast reads: the tones of the spec.
+/// How a toast or an element reads: the tones of the spec.
 public enum ModTone: String, CaseIterable, Sendable {
-    case primary, secondary, tertiary, attention, error, success
+    case primary, secondary, tertiary, attention, error, success, working
 }
 
 /// A command a mod added with `$.command.add`.
@@ -73,6 +73,9 @@ struct ModRegistrations {
     var themes: [ModTheme] = []
     /// The functions given to `$.data.on`.
     var dataHandlers: [JSValue] = []
+    /// The badges the mod put on sessions with `$.session.label`, in the order it first labelled each
+    /// session: one per session.
+    var labels: [(session: String, badge: ModBadge)] = []
 }
 
 /// An error a `$` call raises in the mod. Becomes a JavaScript `Error` at the call.
@@ -108,6 +111,8 @@ final class ModRuntime {
         let sendToSession: (_ session: String, _ text: String) throws -> Void
         /// The mod defined a theme after it had started (in a command or a handler).
         let themesChanged: () -> Void
+        /// The mod labelled or unlabelled a session.
+        let labelsChanged: () -> Void
     }
 
     static let entryFile = "index.ts"
@@ -175,6 +180,8 @@ final class ModRuntime {
     var hasSurfaces: Bool { !registrations.surfaces.isEmpty }
 
     var themes: [ModTheme] { registrations.themes }
+
+    var labels: [(session: String, badge: ModBadge)] { registrations.labels }
 
     /// Whether the mod has a handler for `event`.
     func listens(to event: ModEventName) -> Bool { registrations.listeners.contains { $0.event == event } }
@@ -438,6 +445,25 @@ final class ModRuntime {
 
     func send(_ text: String, toSession id: String) throws {
         try sinks.sendToSession(id, text)
+    }
+
+    /// Puts `badge` on the session with this id, in place of the mod's earlier label there. `call` names the
+    /// call in the error for a session the mod cannot see.
+    func label(session id: String, with badge: ModBadge?, call: String) throws {
+        guard sinks.sessions().contains(where: { $0.id == id }) else {
+            let place = self.id.scope.project == nil ? "" : " in this project"
+            throw ModAPIError(message: #"\#(call): no session "\#(ModText.line(id, limit: 80))"\#(place)"#)
+        }
+        if let badge {
+            if let index = registrations.labels.firstIndex(where: { $0.session == id }) {
+                registrations.labels[index].badge = badge
+            } else {
+                registrations.labels.append((id, badge))
+            }
+        } else {
+            registrations.labels.removeAll { $0.session == id }
+        }
+        sinks.labelsChanged()
     }
 
     // MARK: - Drawing

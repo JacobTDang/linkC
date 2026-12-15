@@ -29,7 +29,34 @@ extension ModTone {
         case .attention: return Theme.attention
         case .error: return Theme.error
         case .success: return Theme.statusRunning
+        case .working: return Theme.working
         }
+    }
+
+    /// The colour an element draws in: its own `#RRGGBB` when it has one, else its tone's, else `fallback`.
+    static func color(_ tone: ModTone?, _ color: ModColor?, fallback: Color) -> Color {
+        color?.color ?? tone?.color ?? fallback
+    }
+}
+
+extension ModBadge {
+    /// The label's colour: the fill, faint, and the text.
+    var drawColor: Color { ModTone.color(tone, color, fallback: Theme.textSecondary) }
+}
+
+/// A `Badge`: one short label in a pill filled with its colour, faint, and written in it.
+struct ModBadgeView: View {
+    let badge: ModBadge
+
+    var body: some View {
+        Text(badge.text)
+            .font(Theme.mono(Theme.smallSize, weight: .semibold))
+            .foregroundStyle(badge.drawColor)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 5)
+            .background(Capsule().fill(badge.drawColor.opacity(0.18)))
+            .accessibilityLabel(badge.text)
     }
 }
 
@@ -39,14 +66,15 @@ private struct ModNode: View {
 
     var body: some View {
         switch element {
-        case .text(let text, let tone, let bold):
+        case .text(let text, let tone, let bold, let color):
             Text(text)
                 .font(Theme.mono(weight: bold ? .semibold : .regular))
-                .foregroundStyle(tone.color)
+                .foregroundStyle(ModTone.color(tone, color, fallback: Theme.textPrimary))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-        case .meter(let label, let value, let detail):
-            ModMeterLine(label: label, value: value, detail: detail)
+        case .meter(let label, let value, let detail, let tone, let color):
+            ModMeterLine(label: label, value: value, detail: detail, fill: ModTone.color(tone, color, fallback: Theme.ui),
+                         detailColor: ModTone.color(tone, color, fallback: Theme.textSecondary))
         case .list(let items):
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.offset) { ModListRow(item: $0.element, onClick: onClick) }
@@ -63,25 +91,29 @@ private struct ModNode: View {
             ModElementView(elements: children, inline: true, onClick: onClick)
         case .column(let children):
             ModElementView(elements: children, onClick: onClick)
-        case .button(let title, let action):
-            TUITextButton(label: "[\(title)]", tone: Theme.ui, help: title) { onClick(action) }
+        case .button(let title, let action, let tone, let color):
+            TUITextButton(label: "[\(title)]", tone: ModTone.color(tone, color, fallback: Theme.ui), help: title) { onClick(action) }
+        case .badge(let badge):
+            ModBadgeView(badge: badge)
         case .divider:
             Hairline(axis: .horizontal).padding(.vertical, 3)
         }
     }
 }
 
-/// `label  ████░░░░ detail`, the inspector's meter line.
+/// `label  ████░░░░ detail`, the inspector's meter line. A tone or colour fills the bar and writes the detail.
 private struct ModMeterLine: View {
     let label: String
     let value: Double
     let detail: String?
+    let fill: Color
+    let detailColor: Color
 
     var body: some View {
         HStack(spacing: 0) {
             Text(label.padding(toLength: max(8, label.count + 1), withPad: " ", startingAt: 0)).foregroundStyle(Theme.textSecondary)
-            TUIMeter(percent: Int((value * 100).rounded()))
-            if let detail { Text(" " + detail).foregroundStyle(Theme.textSecondary).lineLimit(1) }
+            TUIMeter(percent: Int((value * 100).rounded()), fill: fill)
+            if let detail { Text(" " + detail).foregroundStyle(detailColor).lineLimit(1) }
             Spacer(minLength: 0)
         }
         .font(Theme.mono())
@@ -99,7 +131,7 @@ private struct ModListRow: View {
     var body: some View {
         let row = HStack(spacing: 0) {
             Text((item.glyph ?? " ") + " ").foregroundStyle(Theme.textSecondary).fixedSize()
-            Text(item.title).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+            Text(item.title).foregroundStyle(ModTone.color(item.tone, item.color, fallback: Theme.textPrimary)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             Spacer(minLength: 6)
             if let detail = item.detail {
                 Text(detail).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.tail)

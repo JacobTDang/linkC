@@ -20,27 +20,38 @@ public enum ModImageSource: Equatable, Sendable {
     case problem(String)
 }
 
-/// One row of a `List` element.
+/// One row of a `List` element. `tone` is its own or the one it took from a row or column around the list;
+/// `color` wins over it.
 public struct ModListItem: Equatable, Sendable {
     public let glyph: String?
     public let title: String
     public let detail: String?
     public let action: ModActionID?
+    public let tone: ModTone?
+    public let color: ModColor?
 
-    public init(glyph: String? = nil, title: String, detail: String? = nil, action: ModActionID? = nil) {
+    public init(
+        glyph: String? = nil, title: String, detail: String? = nil, action: ModActionID? = nil, tone: ModTone? = nil, color: ModColor? = nil
+    ) {
         self.glyph = glyph
         self.title = title
         self.detail = detail
         self.action = action
+        self.tone = tone
+        self.color = color
     }
 }
 
 /// What a mod draws: the spec's elements, as a tree. A mod builds them with `$.ui.*`; linkC draws them in
 /// its own monospace style, so there is no field for a font, a frame or a pixel size.
+///
+/// An element's `tone` is its own, or else the nearest one set on a `Row` or `Column` around it: the decoder
+/// passes it down, so a row or column keeps none of its own. A `color` (`#RRGGBB`) is never passed down, and
+/// wins over the tone where both are set.
 public indirect enum ModElement: Equatable, Sendable {
-    case text(String, tone: ModTone, bold: Bool)
-    /// `value` is 0...1.
-    case meter(label: String, value: Double, detail: String?)
+    case text(String, tone: ModTone, bold: Bool, color: ModColor? = nil)
+    /// `value` is 0...1. With no tone, the label is secondary and the bar the UI accent.
+    case meter(label: String, value: Double, detail: String?, tone: ModTone? = nil, color: ModColor? = nil)
     case list([ModListItem])
     /// `path` is where the file is: the host has already checked it is inside what the mod may show.
     case image(path: String, maxHeight: Int?, source: ModImageSource)
@@ -51,26 +62,28 @@ public indirect enum ModElement: Equatable, Sendable {
     case markdown(String)
     case row([ModElement])
     case column([ModElement])
-    case button(title: String, action: ModActionID)
+    case button(title: String, action: ModActionID, tone: ModTone? = nil, color: ModColor? = nil)
+    case badge(ModBadge)
     case divider
 
     /// The names the spec gives the elements: the `type` of the plain object, and the name of `$.ui.<name>`.
     public enum Kind: String, CaseIterable, Sendable {
         case text = "Text", meter = "Meter", list = "List", image = "Image", video = "Video", audio = "Audio", markdown = "Markdown"
-        case row = "Row", column = "Column", button = "Button", divider = "Divider"
+        case row = "Row", column = "Column", button = "Button", badge = "Badge", divider = "Divider"
 
         /// The fields the element may have: any other is refused, so a misspelled `tone` is an error and
         /// not a mod that quietly looks wrong.
         var fields: [String] {
             switch self {
-            case .text: return ["text", "tone", "bold"]
-            case .meter: return ["label", "value", "detail"]
+            case .text: return ["text", "tone", "bold", "color"]
+            case .meter: return ["label", "value", "detail", "tone", "color"]
             case .list: return ["items"]
             case .image, .video: return ["path", "maxHeight"]
             case .audio: return ["path", "title"]
             case .markdown: return ["text"]
-            case .row, .column: return ["children"]
-            case .button: return ["title", "onClick"]
+            case .row, .column: return ["children", "tone"]
+            case .button: return ["title", "onClick", "tone", "color"]
+            case .badge: return ["text", "tone", "color"]
             case .divider: return []
             }
         }
@@ -91,7 +104,7 @@ public indirect enum ModElement: Equatable, Sendable {
     /// Whether the element fits on one line: what the bottom bar takes.
     public var isInline: Bool {
         switch self {
-        case .text, .meter, .button: return true
+        case .text, .meter, .button, .badge: return true
         case .row(let children): return children.allSatisfy(\.isInline)
         case .list, .image, .video, .audio, .markdown, .column, .divider: return false
         }
@@ -110,9 +123,9 @@ public indirect enum ModElement: Equatable, Sendable {
             throw ModElementError(path: "", message: "a render must return an array of elements, not \(describe(json))")
         }
         var decoder = Decoder(functionCount: functionCount, firstAction: firstAction)
-        let elements = try items.enumerated().map { try decoder.element($0.element, at: "[\($0.offset)]", depth: 1) }
+        let elements = try items.enumerated().map { try decoder.element($0.element, at: "[\($0.offset)]", depth: 1, inherited: nil) }
         if inline, let index = elements.firstIndex(where: { !$0.isInline }) {
-            throw ModElementError(path: "[\(index)]", message: "a bottom-bar widget is one line: only Text, Meter, Button and Row of those")
+            throw ModElementError(path: "[\(index)]", message: "a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those")
         }
         return elements
     }
@@ -120,7 +133,7 @@ public indirect enum ModElement: Equatable, Sendable {
     /// One element, for the `$.ui.*` builders to check what they made. Actions are not kept.
     public static func decodeOne(_ json: JSONValue, functionCount: Int) throws -> ModElement {
         var decoder = Decoder(functionCount: functionCount, firstAction: 0)
-        return try decoder.element(json, at: "", depth: 1)
+        return try decoder.element(json, at: "", depth: 1, inherited: nil)
     }
 
     fileprivate static func describe(_ json: JSONValue) -> String {
@@ -141,7 +154,8 @@ public indirect enum ModElement: Equatable, Sendable {
 
         private func join(_ path: Path, _ part: String) -> Path { path.isEmpty ? part : "\(path).\(part)" }
 
-        mutating func element(_ json: JSONValue, at path: Path, depth: Int) throws -> ModElement {
+        /// `inherited` is the tone of the nearest row or column around the element that set one.
+        mutating func element(_ json: JSONValue, at path: Path, depth: Int, inherited: ModTone?) throws -> ModElement {
             func fail(_ message: String) -> ModElementError { ModElementError(path: path, message: message) }
             guard case .object(let object) = json else {
                 throw fail("an element is an object made with $.ui.*, not \(ModElement.describe(json))")
@@ -156,21 +170,23 @@ public indirect enum ModElement: Equatable, Sendable {
             guard nodes <= ModElement.nodeLimit else { throw fail("a render may have at most \(ModElement.nodeLimit) elements") }
             let fields = Fields(object: object, kind: kind, path: path, decoder: self)
             try fields.refuseUnknown()
+            let tone = try fields.tone() ?? inherited
             switch kind {
             case .text:
                 return .text(
                     ModText.block(try fields.string("text", limit: ModElement.textLimit), limit: ModElement.textLimit),
-                    tone: try fields.tone("tone"), bold: try fields.bool("bold") ?? false)
+                    tone: tone ?? .primary, bold: try fields.bool("bold") ?? false, color: try fields.color())
             case .meter:
                 return .meter(
-                    label: try fields.line("label"), value: try fields.fraction("value"), detail: try fields.optionalLine("detail"))
+                    label: try fields.line("label"), value: try fields.fraction("value"), detail: try fields.optionalLine("detail"),
+                    tone: tone, color: try fields.color())
             case .list:
                 guard case .array(let items)? = object["items"] else { throw fail("List needs items, an array") }
                 var rows: [ModListItem] = []
                 for (index, item) in items.enumerated() {
                     nodes += 1
                     guard nodes <= ModElement.nodeLimit else { throw fail("a render may have at most \(ModElement.nodeLimit) elements") }
-                    rows.append(try listItem(item, at: join(path, "items[\(index)]")))
+                    rows.append(try listItem(item, at: join(path, "items[\(index)]"), inherited: tone))
                 }
                 return .list(rows)
             case .image:
@@ -187,28 +203,35 @@ public indirect enum ModElement: Equatable, Sendable {
                 guard case .array(let children)? = object["children"] else { throw fail("\(kind.rawValue) needs children, an array of elements") }
                 var decoded: [ModElement] = []
                 for (index, child) in children.enumerated() {
-                    decoded.append(try element(child, at: join(path, "children[\(index)]"), depth: depth + 1))
+                    decoded.append(try element(child, at: join(path, "children[\(index)]"), depth: depth + 1, inherited: tone))
                 }
                 return kind == .row ? .row(decoded) : .column(decoded)
             case .button:
                 guard let action = try fields.action("onClick") else { throw fail("Button needs an onClick function") }
-                return .button(title: try fields.line("title"), action: action)
+                return .button(title: try fields.line("title"), action: action, tone: tone, color: try fields.color())
+            case .badge:
+                return .badge(ModBadge(text: try fields.badgeText(), tone: tone, color: try fields.color()))
             case .divider:
                 return .divider
             }
         }
 
-        private func listItem(_ json: JSONValue, at path: Path) throws -> ModListItem {
+        private static let listItemFields = ["glyph", "title", "detail", "tone", "color", "onClick"]
+
+        private func listItem(_ json: JSONValue, at path: Path, inherited: ModTone?) throws -> ModListItem {
             guard case .object(let object) = json else {
-                throw ModElementError(path: path, message: "a list item is an object { glyph?, title, detail?, onClick? }, not \(ModElement.describe(json))")
+                throw ModElementError(
+                    path: path, message: "a list item is an object { glyph?, title, detail?, tone?, color?, onClick? }, not \(ModElement.describe(json))")
             }
-            if let extra = object.keys.sorted().first(where: { !["glyph", "title", "detail", "onClick"].contains($0) }) {
-                throw ModElementError(path: path, message: #"a list item has no field "\#(extra)" (it has glyph, title, detail, onClick)"#)
+            if let extra = object.keys.sorted().first(where: { !Self.listItemFields.contains($0) }) {
+                let has = Self.listItemFields.joined(separator: ", ")
+                throw ModElementError(path: path, message: #"a list item has no field "\#(extra)" (it has \#(has))"#)
             }
             let fields = Fields(object: object, kind: .list, path: path, decoder: self)
             return ModListItem(
                 glyph: try fields.optionalLine("glyph", limit: ModElement.glyphLimit), title: try fields.line("title"),
-                detail: try fields.optionalLine("detail"), action: try fields.action("onClick"))
+                detail: try fields.optionalLine("detail"), action: try fields.action("onClick"),
+                tone: try fields.tone() ?? inherited, color: try fields.color())
         }
     }
 
@@ -249,13 +272,20 @@ public indirect enum ModElement: Equatable, Sendable {
             return flag
         }
 
-        func tone(_ key: String) throws -> ModTone {
-            guard let value = object[key] else { return .primary }
-            let names = ModTone.allCases.map(\.rawValue).joined(separator: ", ")
-            guard case .string(let name) = value, let tone = ModTone(rawValue: name) else {
-                throw fail("\(kind.rawValue) tone must be one of \(names)")
-            }
-            return tone
+        /// The element's own tone; nil when it sets none.
+        func tone() throws -> ModTone? {
+            do { return try ModStyleField.tone(object["tone"], owner: kind.rawValue) } catch let error as ModStyleError { throw fail(error.message) }
+        }
+
+        /// The element's own `#RRGGBB` colour; nil when it sets none.
+        func color() throws -> ModColor? {
+            do { return try ModStyleField.color(object["color"], owner: kind.rawValue) } catch let error as ModStyleError { throw fail(error.message) }
+        }
+
+        /// A badge's text: one line, 1 to `ModBadge.textLimit` characters, never cut.
+        func badgeText() throws -> String {
+            let raw = try string("text", limit: ModBadge.textLimit)
+            do { return try ModBadge.text(raw, owner: kind.rawValue) } catch let error as ModStyleError { throw fail(error.message) }
         }
 
         func fraction(_ key: String) throws -> Double {

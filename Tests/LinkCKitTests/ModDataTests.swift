@@ -39,7 +39,7 @@ final class ModDataTests: XCTestCase {
 
     private func tabText(_ host: ModHost, _ mod: ModID? = nil) -> String? {
         let surface = host.surfaces(.tab, project: harness.projectA).first { mod == nil || $0.mod == mod }
-        guard case .text(let text, _, _)? = surface?.elements.first else { return nil }
+        guard case .text(let text, _, _, _)? = surface?.elements.first else { return nil }
         return text
     }
 

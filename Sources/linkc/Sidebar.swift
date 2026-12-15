@@ -407,11 +407,9 @@ private struct SessionTreeRow: View {
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
                 if row.isOrchestrator {
-                    Text("orch")
-                        .font(Theme.mono(Theme.smallSize))
-                        .foregroundStyle(Theme.ui)
-                        .help("Labelled orchestrator")
+                    SessionRowTag(text: "orch", color: Theme.ui, help: "Labelled orchestrator")
                 }
+                SessionLabelTags(labels: model.modHost?.labels(forSession: row.id) ?? [])
                 SessionStatusLabel(status: row.status)
                 if hovering {
                     TUITextButton(label: "×", help: row.adopted ? "Close this terminal" : "Stop this session") {
