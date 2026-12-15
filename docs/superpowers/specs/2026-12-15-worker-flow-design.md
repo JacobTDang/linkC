@@ -26,9 +26,9 @@ Two full `swift test` runs at once in two worktrees of one repository exhausted 
 
 `linkc_delegate_task` has no way to say where the worker works. Briefs said "work ONLY in .worktrees/x"; a worker that missed that line would edit the main checkout.
 
-- New optional argument **`worktree`**: a branch name. linkC finds the git worktree that has the branch checked out; if there is none, it creates `<project>/.worktrees/<branch with / as ->` with `git worktree add -b <branch> <path> <base>` when the branch does not exist, or `git worktree add <path> <branch>` when it does. **`base`** (optional, default `HEAD` of the project root) is the start point of a new branch.
+- New optional argument **`worktree`**: a branch name. linkC finds the git worktree that has the branch checked out; if there is none, it creates `<main worktree>/.worktrees/<branch with / as ->` with `git worktree add -b <branch> <path> <base>` when the branch does not exist, or `git worktree add <path> <branch>` when it does. The main worktree is the repository's first (the first entry of `git worktree list --porcelain`), so a worker that is itself in a worktree puts new ones beside its own, not inside it. **`base`** (optional, default `HEAD` of the folder the call is made from) is the start point of a new branch.
 - The worker session starts with that worktree as its working folder. The task records the worktree path; `linkc_get_task` shows it; file leases and a `verify` on the task use it (a `verify.branch`, when given, must equal `worktree`).
-- Errors are refused before anything is queued, naming the cause: not a git repository, the branch checked out in the project root itself, the path taken by something that is not that branch's worktree, `git worktree add` failing (its stderr).
+- Errors are refused before anything is queued, naming the cause: not a git repository (git's own words say so; any other git failure is reported as git's), the branch checked out in the folder the call is made from or in the repository's main worktree, a bare repository, the path taken by something that is not that branch's worktree, `git worktree add` failing (its stderr).
 - Without `worktree`, nothing changes.
 
 ## 4. `linkc_send_message` with `task_id` needs no `to` (same branch as 3)
