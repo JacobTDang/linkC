@@ -786,6 +786,28 @@ final class ExclusiveCommandTests: XCTestCase {
         XCTAssertEqual(status, 0, "the lock is free: \(next.stderr)")
     }
 
+    /// A signal that comes after the terminal has hung up is still passed on: judging an interrupt means
+    /// asking the terminal, and a terminal that has hung up must answer "none" and not make linkc wait, which
+    /// would hold back every signal behind it, SIGTERM included.
+    func testASignalAfterTheTerminalHungUpIsStillPassedOn() async throws {
+        let repo = try makeRepository()
+        let command = try counter(in: repo.folder.deletingLastPathComponent())
+        let terminal = try startOnTerminal(try cli().path, ["exclusive", "--"] + command.arguments, in: repo.folder)
+        let up = await eventually { self.exists(command.ready) }
+        XCTAssertTrue(up, "the command started: \(terminal.output)")
+        terminal.closeTerminal()
+        let hungUp = await eventually { self.signalsCounted(in: command.counts) == ["hup"] }
+        XCTAssertTrue(hungUp, "the command was hung up first")
+
+        kill(terminal.pid, SIGINT)
+
+        let got = await eventually { self.signalsCounted(in: command.counts) == ["hup", "int"] }
+        XCTAssertTrue(got, "the interrupt after the hangup reached the command: \(self.signalsCounted(in: command.counts))")
+        kill(terminal.pid, SIGTERM)
+        let ended = await terminal.exitStatus()
+        XCTAssertEqual(ended, 0, "and so does SIGTERM, which ends the command")
+    }
+
     /// `kill -INT` and `kill -HUP` sent to linkc are a process's own signals, not the terminal's, even when
     /// linkc is in the terminal's foreground group: the command has had nothing from the terminal.
     func testASignalSentToLinkcInTheForegroundGroupReachesTheCommand() async throws {
