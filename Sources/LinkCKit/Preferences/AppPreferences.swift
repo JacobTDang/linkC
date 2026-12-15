@@ -67,6 +67,8 @@ public final class AppPreferences {
         static let canvasWidth = "canvasWidth"
         static let leftSectionOrder = "leftSectionOrder"
         static let hiddenLeftSections = "hiddenLeftSections"
+        static let boardProjects = "boardProjects"
+        static let boardProjectsUnreadable = "boardProjects.unreadable"
     }
 
     public var hotKeyPreset: HotKeyPreset {
@@ -172,6 +174,24 @@ public final class AppPreferences {
         didSet { defaults.set(hiddenLeftSections, forKey: Keys.hiddenLeftSections) }
     }
 
+    /// Canonical project folders whose Board tab was added from the strip's + menu.
+    private var boardProjects: [String] {
+        didSet { defaults.set(boardProjects, forKey: Keys.boardProjects) }
+    }
+
+    public func isBoardAdded(to project: String) -> Bool {
+        boardProjects.contains(ProjectPath.canonical(project))
+    }
+
+    public func setBoardAdded(_ added: Bool, to project: String) {
+        let canonical = ProjectPath.canonical(project)
+        if added {
+            if !boardProjects.contains(canonical) { boardProjects.append(canonical) }
+        } else {
+            boardProjects.removeAll { $0 == canonical }
+        }
+    }
+
     /// Hides or shows `section` in the left column. The tree can't be hidden: asking is a bug.
     public func setLeftSection(_ section: LeftSection, hidden: Bool) {
         precondition(section.isHidable, "the \(section.key) section can't be hidden")
@@ -236,5 +256,14 @@ public final class AppPreferences {
         self.leftSectionOrder = defaults.stringArray(forKey: Keys.leftSectionOrder) ?? []
         self.hiddenLeftSections = defaults.stringArray(forKey: Keys.hiddenLeftSections) ?? []
         self.linkCApps = apps
+        let storedBoardProjects = defaults.object(forKey: Keys.boardProjects)
+        if let storedBoardProjects, !(storedBoardProjects is [String]) {
+            defaults.set(storedBoardProjects, forKey: Keys.boardProjectsUnreadable)
+            NSLog("[linkC] the projects with an added Board are unreadable, starting with none")
+        }
+        self.boardProjects = (storedBoardProjects as? [String] ?? []).reduce(into: []) { canonical, project in
+            let project = ProjectPath.canonical(project)
+            if !canonical.contains(project) { canonical.append(project) }
+        }
     }
 }

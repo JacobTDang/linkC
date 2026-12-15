@@ -491,7 +491,7 @@ final class AppModel {
                 terminals.select(lastId)
             }
             if let path = UserDefaults.standard.string(forKey: "LinkCLastBoardProject"),
-               FileManager.default.fileExists(atPath: path) {
+               FileManager.default.fileExists(atPath: path), preferences.isBoardAdded(to: path) {
                 showBoard(path)
             }
             if coordinator.terminals.selectedId != nil {
@@ -923,12 +923,18 @@ final class AppModel {
 
     var projectTabs: [ProjectTab] {
         guard let project = currentProject else { return [] }
+        return projectTabs(in: project)
+    }
+
+    /// The strip entries for an explicit project, also usable while closing the view that supplies `currentProject`.
+    private func projectTabs(in project: String) -> [ProjectTab] {
         let canonicalProject = ProjectTabs.standardized(project)
         return ProjectTabs.tabs(
             project: canonicalProject, sessions: sessions, shells: visibleShellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
             openApps: sidebarState.openApps(in: canonicalProject),
             modTabs: modTabEntries(in: canonicalProject),
             split: sidebarState.split(for: canonicalProject),
+            boardAdded: preferences.isBoardAdded(to: canonicalProject),
             subagents: { usage.runningSubagents($0.id) })
     }
 
@@ -967,6 +973,12 @@ final class AppModel {
         modTabRef = nil
         activeScreen = nil
         recordNavigationVisit()
+    }
+
+    /// Adds a project's Board tab from + and selects it, preserving any saved board file.
+    func addBoard(to path: String) {
+        preferences.setBoardAdded(true, to: path)
+        showBoard(path)
     }
 
     /// Shows an app tab: picked from the strip's + menu, or a restored tab the user selected.
@@ -1295,14 +1307,21 @@ final class AppModel {
         }
     }
 
-    /// Stops the tab's session. When that leaves this project showing nothing — including when
-    /// the session manager's fallback jumped to a different project's terminal — this project's
-    /// Board shows instead, so the strip does not vanish, or jump elsewhere, from under the
-    /// pointer.
+    /// Closes the tab. Closing the Board only removes it from the strip; its file stays on disk.
     func close(_ tab: ProjectTab) {
         let project = currentProject
         switch tab.kind {
-        case .board: return
+        case .board:
+            guard let project else { return }
+            let wasShowing = boardProject == ProjectTabs.standardized(project)
+            preferences.setBoardAdded(false, to: project)
+            if wasShowing {
+                if let replacement = projectTabs(in: project).first {
+                    select(replacement)
+                } else {
+                    boardProject = nil
+                }
+            }
         case .split: if let project { dissolveSplit(project) }
         case .agent: stop(tab.id)
         case .terminal: stopShell(tab.id)
@@ -1310,7 +1329,7 @@ final class AppModel {
         case .mod: return
         }
         repairSplitSelection()
-        if let project, currentProject != project { showBoard(project) }
+        if let project, currentProject != project, preferences.isBoardAdded(to: project) { showBoard(project) }
     }
 
     /// Keep the Tool servers screen and the Board's discovered things honest while the panel
