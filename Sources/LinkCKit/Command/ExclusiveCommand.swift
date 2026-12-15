@@ -16,10 +16,11 @@ public enum ExclusiveCommand {
         with its exit status (128 + the signal, when a signal ended it). SIGINT, SIGQUIT, SIGTERM
         and SIGHUP sent to linkc go on to the command, except what the terminal has given it
         already. A terminal's Ctrl-C and Ctrl-\\ go to its whole foreground group, which holds the
-        command too: linkc does not send one on when the command was sent a signal at that
-        moment. The hangup after the end of the session's leader (the shell) goes to the group
-        as well, and is not sent on either; one sent to linkc when it is the leader (ssh -t, a
-        tmux window) is. A signal that comes before the command has started stops it from
+        command too, so while linkc runs in the foreground of a terminal it does not send them
+        on: a `kill -INT` sent to linkc there is not passed on either (use SIGTERM, or signal
+        the command itself). The hangup after the end of the session's leader (the shell) goes
+        to the group as well, and is not sent on; one sent to linkc when it is the leader (ssh
+        -t, a tmux window) is. A signal that comes before the command has started stops it from
         starting: linkc exits with 128 + the signal. While it waits, it says once on stderr
         which run it waits for.
 
@@ -273,7 +274,7 @@ public enum ExclusiveCommand {
 
 /// What `ExclusiveCommand` does with each signal it catches, step by step, with no signals or processes in
 /// it. Before the command exists a signal stops the run; after, it goes on to the command unless the
-/// command has had it already.
+/// terminal has given it the signal already.
 struct SignalCourse {
     /// A signal linkc caught, and the process the kernel names as its sender (`si_pid`). On macOS that is the
     /// process that caused it, a terminal's signal included: the one that wrote Ctrl-C to the terminal, or
@@ -290,8 +291,6 @@ struct SignalCourse {
         /// The session's leader, and whether linkc itself is.
         var sessionLeader: pid_t
         var leadsSession: Bool
-        /// The command was itself sent a signal at that moment (`CommandSignals`).
-        var commandWasSignalled: Bool
     }
 
     enum Phase: Equatable {
@@ -319,15 +318,15 @@ struct SignalCourse {
 
     /// Whether a signal linkc caught goes on to the command. The command shares linkc's process group, so
     /// what the terminal sends its foreground group reaches both, and sending it on would give the command two:
-    /// - Ctrl-C and Ctrl-backslash go to the foreground group. A `kill` of linkc alone does not, and looks the
-    ///   same from here (the kernel gives the same sender and code), so the command is asked: it was sent a
-    ///   signal at that moment, or it was not.
+    /// - Ctrl-C and Ctrl-backslash go to the foreground group. A `kill` of linkc alone looks the same from
+    ///   here (the kernel gives the same sender and code), so in the foreground neither is passed on, and
+    ///   a `kill -INT` of linkc there is lost; anywhere else the terminal sent nothing and both are.
     /// - A hangup goes to the session's leader, and to the foreground group when the leader ends: so it
     ///   comes to linkc from the leader, and the command has it. When linkc leads, the hangup is its alone.
     /// - SIGTERM is no terminal's.
     static func passesOn(_ note: Note, _ context: Context) -> Bool {
         switch note.number {
-        case SIGINT, SIGQUIT: return !(context.foreground && context.commandWasSignalled)
+        case SIGINT, SIGQUIT: return !context.foreground
         case SIGHUP: return context.leadsSession || note.sender != context.sessionLeader
         default: return true
         }
@@ -371,45 +370,10 @@ struct SignalCourse {
     func isRunning(_ pid: pid_t) -> Bool { phase == .running(pid) }
 }
 
-/// When the command was itself sent a signal, as a clock reads it (nanoseconds), so that a signal linkc
-/// caught can be told from one the terminal gave both. The kernel tells a signal's receiver nothing about
-/// whether it came from the terminal or from a `kill`, but it does tell a watcher of the command that the
-/// command was signalled, and a terminal's signal is signalled to linkc and the command in the same instant.
-/// It does not say which signal: a command's children ending signal it too (SIGCHLD), so this is asked of a
-/// signal only when a terminal could have sent it.
-struct CommandSignals {
-    /// How far apart linkc's signal and the command's may be to be the same one.
-    static let window: UInt64 = 25_000_000
-    /// What a signal linkc itself sends the command is not another's: events this soon after one are its own.
-    static let ownSendQuiet: UInt64 = 5_000_000
-    private var signalled: [UInt64] = []
-    private var sent: [UInt64] = []
-
-    mutating func commandWasSignalled(at time: UInt64) {
-        if sent.contains(where: { time >= $0 && time - $0 <= Self.ownSendQuiet }) { return }
-        signalled.append(time)
-        if signalled.count > 64 { signalled.removeFirst(signalled.count - 64) }
-    }
-
-    mutating func linkcSent(at time: UInt64) {
-        sent.append(time)
-        if sent.count > 64 { sent.removeFirst(sent.count - 64) }
-    }
-
-    func commandWasSignalled(near time: UInt64) -> Bool {
-        signalled.contains { ($0 > time ? $0 - time : time - $0) <= Self.window }
-    }
-}
-
 /// Catches the signals linkc is to pass on and applies `SignalCourse` to them. A handler may only do what is
 /// safe in one, so it writes the signal and its sender to a pipe and the course is applied by a reader on a
-/// queue of its own. A signal that goes to a running command waits a moment for the command's own signals to
-/// be seen (`CommandSignals`), then goes on unless the command had it already.
+/// queue of its own.
 final class SignalForwarder: @unchecked Sendable {
-    /// How long a signal waits for the command's own to be seen: the kernel signals the group in one go, and
-    /// the watcher is told within a millisecond or so of that.
-    static let grace: DispatchTimeInterval = .milliseconds(25)
-
     private let numbers: [Int32]
     private let queue = DispatchQueue(label: "com.linkc.exclusive.signals")
     private let state = NSLock()
@@ -420,9 +384,6 @@ final class SignalForwarder: @unchecked Sendable {
     private var source: DispatchSourceRead?
     private let sessionLeader = getsid(0)
     private let leadsSession = getsid(0) == getpid()
-    // Used on `queue` only.
-    private var commandSignals = CommandSignals()
-    private var watcher: DispatchSourceProcess?
 
     init(for numbers: [Int32]) {
         self.numbers = numbers
@@ -472,11 +433,6 @@ final class SignalForwarder: @unchecked Sendable {
     func beginSpawn() -> Int32? { state.withLock { course.beginStart() } }
 
     func forward(to pid: pid_t) {
-        // Watched before it is judged what has come: from here its own signals are seen.
-        let watching = DispatchSource.makeProcessSource(identifier: pid, eventMask: .signal, queue: queue)
-        watching.setEventHandler { [weak self] in self?.commandSignals.commandWasSignalled(at: DispatchTime.now().uptimeNanoseconds) }
-        queue.sync { watcher = watching }
-        watching.resume()
         let backlog = state.withLock { course.started(pid: pid) }
         for note in backlog { consider(note, pid) }
     }
@@ -487,10 +443,6 @@ final class SignalForwarder: @unchecked Sendable {
         for number in numbers { signal(number, SIG_DFL) }
         source?.cancel()
         source = nil
-        queue.sync {
-            watcher?.cancel()
-            watcher = nil
-        }
         signalReports = -1
         close(writing)
     }
@@ -508,20 +460,15 @@ final class SignalForwarder: @unchecked Sendable {
     }
 
     private func consider(_ note: SignalCourse.Note, _ pid: pid_t) {
-        let caught = DispatchTime.now().uptimeNanoseconds
         // Judged as it arrives: the terminal's foreground group can change before it is sent. Only a Ctrl-C
         // and its like depend on it, and a hung-up terminal has nothing to say.
         let foreground = note.number == SIGINT || note.number == SIGQUIT ? ExclusiveCommand.terminalForegroundGroup() == getpgrp() : false
-        queue.asyncAfter(deadline: .now() + Self.grace) { [self] in
-            let context = SignalCourse.Context(foreground: foreground, sessionLeader: sessionLeader, leadsSession: leadsSession,
-                                               commandWasSignalled: commandSignals.commandWasSignalled(near: caught))
-            guard SignalCourse.passesOn(note, context) else { return }
-            guard state.withLock({ course.isRunning(pid) }) else { return }
-            commandSignals.linkcSent(at: DispatchTime.now().uptimeNanoseconds)
-            // A command that has just ended is gone, not a failure.
-            if kill(pid, note.number) != 0, errno != ESRCH {
-                NSLog("[linkC exclusive] signal %d to %d failed — %@", note.number, pid, String(cString: strerror(errno)))
-            }
+        let context = SignalCourse.Context(foreground: foreground, sessionLeader: sessionLeader, leadsSession: leadsSession)
+        guard SignalCourse.passesOn(note, context) else { return }
+        guard state.withLock({ course.isRunning(pid) }) else { return }
+        // A command that has just ended is gone, not a failure.
+        if kill(pid, note.number) != 0, errno != ESRCH {
+            NSLog("[linkC exclusive] signal %d to %d failed — %@", note.number, pid, String(cString: strerror(errno)))
         }
     }
 }

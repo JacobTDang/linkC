@@ -452,22 +452,18 @@ final class ExclusiveCommandTests: XCTestCase {
 
     private func note(_ number: Int32, from sender: pid_t = 4242) -> SignalCourse.Note { SignalCourse.Note(number: number, sender: sender) }
 
-    private func context(foreground: Bool = false, leader: pid_t = 100, leadsSession: Bool = false, commandSignalled: Bool = false)
-        -> SignalCourse.Context {
-        SignalCourse.Context(foreground: foreground, sessionLeader: leader, leadsSession: leadsSession, commandWasSignalled: commandSignalled)
+    private func context(foreground: Bool = false, leader: pid_t = 100, leadsSession: Bool = false) -> SignalCourse.Context {
+        SignalCourse.Context(foreground: foreground, sessionLeader: leader, leadsSession: leadsSession)
     }
 
     /// A terminal's Ctrl-C and Ctrl-backslash go to its whole foreground group, which holds the command as well
-    /// as linkc: when the command was sent the signal at that moment, passing it on would give it two. A `kill`
-    /// of linkc alone looks the same to linkc, and is told apart by the command not having been signalled.
-    func testACtrlCTheCommandHadAlreadyIsNotPassedOnAgain() {
+    /// as linkc: in the foreground neither is passed on, or the command would have each twice. A `kill -INT`
+    /// of linkc alone looks the same to linkc, and is lost there: the one limit. Anywhere else the terminal
+    /// sent nothing, and both are passed on.
+    func testACtrlCInTheForegroundIsNotPassedOnAgainAndElsewhereIs() {
         for number in [SIGINT, SIGQUIT] {
-            XCTAssertFalse(SignalCourse.passesOn(note(number), context(foreground: true, commandSignalled: true)), "signal \(number)")
-            XCTAssertTrue(SignalCourse.passesOn(note(number), context(foreground: true, commandSignalled: false)),
-                          "signal \(number) sent to linkc alone, in the foreground")
-            XCTAssertTrue(SignalCourse.passesOn(note(number), context(foreground: false, commandSignalled: true)),
-                          "signal \(number) with the group in the background: the terminal sent nothing, and the command's signal is another")
-            XCTAssertTrue(SignalCourse.passesOn(note(number), context()), "signal \(number) with no terminal")
+            XCTAssertFalse(SignalCourse.passesOn(note(number), context(foreground: true)), "signal \(number) in the foreground")
+            XCTAssertTrue(SignalCourse.passesOn(note(number), context(foreground: false)), "signal \(number) with the group in the background or no terminal")
         }
     }
 
@@ -476,16 +472,14 @@ final class ExclusiveCommandTests: XCTestCase {
     func testAHangupFromTheSessionLeaderIsNotPassedOnButAnyOtherIs() {
         XCTAssertFalse(SignalCourse.passesOn(note(SIGHUP, from: 100), context(leader: 100)), "from the leader that ended")
         XCTAssertTrue(SignalCourse.passesOn(note(SIGHUP, from: 4242), context(leader: 100)), "from anyone else: a kill of linkc alone")
-        XCTAssertTrue(SignalCourse.passesOn(note(SIGHUP, from: 4242), context(leader: 100, commandSignalled: true)),
-                      "a command's own signals (its children ending) do not stand for a hangup")
         XCTAssertTrue(SignalCourse.passesOn(note(SIGHUP, from: 4242), context(leader: 555, leadsSession: true)), "linkc leads: the terminal's hangup")
         XCTAssertTrue(SignalCourse.passesOn(note(SIGHUP, from: 100), context(leader: 555, leadsSession: true)), "linkc leads, whoever sent it")
     }
 
     func testTerminateIsAlwaysPassedOn() {
-        for signalled in [true, false] {
-            XCTAssertTrue(SignalCourse.passesOn(note(SIGTERM), context(foreground: true, commandSignalled: signalled)), "a terminal never sends it")
-            XCTAssertTrue(SignalCourse.passesOn(note(SIGTERM, from: 100), context(leader: 100, commandSignalled: signalled)))
+        for foreground in [true, false] {
+            XCTAssertTrue(SignalCourse.passesOn(note(SIGTERM), context(foreground: foreground)), "a terminal never sends it")
+            XCTAssertTrue(SignalCourse.passesOn(note(SIGTERM, from: 100), context(foreground: foreground, leader: 100)))
         }
     }
 
@@ -521,29 +515,6 @@ final class ExclusiveCommandTests: XCTestCase {
         course.ended()
         XCTAssertFalse(course.isRunning(777), "its pid may be anyone's")
         XCTAssertEqual(course.received(note(SIGINT)), .nothing)
-    }
-
-    func testTheCommandsOwnSignalsAreMatchedByWhenTheyCame() {
-        var signals = CommandSignals()
-        let ms: UInt64 = 1_000_000
-        XCTAssertFalse(signals.commandWasSignalled(near: 100 * ms), "nothing seen yet")
-        signals.commandWasSignalled(at: 100 * ms)
-        XCTAssertTrue(signals.commandWasSignalled(near: 100 * ms))
-        XCTAssertTrue(signals.commandWasSignalled(near: 90 * ms), "either side: which of the two is seen first varies")
-        XCTAssertTrue(signals.commandWasSignalled(near: 110 * ms))
-        XCTAssertFalse(signals.commandWasSignalled(near: 140 * ms), "a signal long after is another one")
-        XCTAssertFalse(signals.commandWasSignalled(near: 60 * ms), "and long before")
-    }
-
-    /// What linkc sends the command is signalled to it as well: it is not a sign the terminal sent the next one.
-    func testWhatLinkcItselfSendsTheCommandIsNotTakenForTheTerminals() {
-        var signals = CommandSignals()
-        let ms: UInt64 = 1_000_000
-        signals.linkcSent(at: 100 * ms)
-        signals.commandWasSignalled(at: 101 * ms)
-        XCTAssertFalse(signals.commandWasSignalled(near: 105 * ms), "the command's own event from linkc's send")
-        signals.commandWasSignalled(at: 200 * ms)
-        XCTAssertTrue(signals.commandWasSignalled(near: 200 * ms), "one after is not linkc's")
     }
 
     /// The real handler: a signal sent to the process before the start is seen by the forwarder, ends the
@@ -786,32 +757,29 @@ final class ExclusiveCommandTests: XCTestCase {
         XCTAssertEqual(status, 0, "the lock is free: \(next.stderr)")
     }
 
-    /// A signal that comes after the terminal has hung up is still passed on: judging an interrupt means
-    /// asking the terminal, and a terminal that has hung up must answer "none" and not make linkc wait, which
-    /// would hold back every signal behind it, SIGTERM included.
-    func testASignalAfterTheTerminalHungUpIsStillPassedOn() async throws {
+    /// An interrupt that comes as the terminal hangs up makes linkc ask a terminal that is going away. It must
+    /// get an answer and not wait for the terminal, which would hold back every signal behind it, SIGTERM
+    /// included.
+    func testAnInterruptAsTheTerminalHangsUpDoesNotHoldBackTheSignalsAfterIt() async throws {
         let repo = try makeRepository()
         let command = try counter(in: repo.folder.deletingLastPathComponent())
         let terminal = try startOnTerminal(try cli().path, ["exclusive", "--"] + command.arguments, in: repo.folder)
         let up = await eventually { self.exists(command.ready) }
         XCTAssertTrue(up, "the command started: \(terminal.output)")
-        terminal.closeTerminal()
-        let hungUp = await eventually { self.signalsCounted(in: command.counts) == ["hup"] }
-        XCTAssertTrue(hungUp, "the command was hung up first")
 
         kill(terminal.pid, SIGINT)
-
-        let got = await eventually { self.signalsCounted(in: command.counts) == ["hup", "int"] }
-        XCTAssertTrue(got, "the interrupt after the hangup reached the command: \(self.signalsCounted(in: command.counts))")
+        terminal.closeTerminal()
         kill(terminal.pid, SIGTERM)
+
         let ended = await terminal.exitStatus()
-        XCTAssertEqual(ended, 0, "and so does SIGTERM, which ends the command")
+        XCTAssertEqual(ended, 0, "SIGTERM after the interrupt reached the command, which ended: \(signalsCounted(in: command.counts))")
+        XCTAssertTrue(signalsCounted(in: command.counts).contains("term"))
     }
 
-    /// `kill -INT` and `kill -HUP` sent to linkc are a process's own signals, not the terminal's, even when
+    /// `kill -HUP` and `kill -TERM` sent to linkc are a process's own signals, not the terminal's, even when
     /// linkc is in the terminal's foreground group: the command has had nothing from the terminal.
-    func testASignalSentToLinkcInTheForegroundGroupReachesTheCommand() async throws {
-        for (signal, name) in [(SIGINT, "int"), (SIGHUP, "hup")] {
+    func testAHangupOrTerminateSentToLinkcInTheForegroundGroupReachesTheCommand() async throws {
+        for (signal, name) in [(SIGHUP, "hup"), (SIGTERM, "term")] {
             let repo = try makeRepository()
             let command = try counter(in: repo.folder.deletingLastPathComponent())
             let terminal = try startOnTerminal(try cli().path, ["exclusive", "--"] + command.arguments, in: repo.folder)
