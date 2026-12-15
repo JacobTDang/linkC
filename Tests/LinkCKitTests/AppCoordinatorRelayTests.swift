@@ -6072,6 +6072,37 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(served, "sidebar project with open work never got a worker")
     }
 
+    /// A task delegated into a new worktree starts its worker in that worktree, not in the project that sent it,
+    /// even though no session, MCP server or sidebar entry names the worktree yet.
+    @MainActor
+    func testATaskSentToANewWorktreeGetsAWorkerInThatWorktree() async throws {
+        let project = tempDir.appendingPathComponent("wt-project", isDirectory: true)
+        let worktree = project.appendingPathComponent(".worktrees/feat-x", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        let projectPath = ProjectPath.canonical(project.path)
+        let worktreePath = ProjectPath.canonical(worktree.path)
+        let coordinator = makeCoordinator(
+            sweepClock: ManualClock(),
+            sidebarProjects: { [projectPath] }
+        )
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let task = try InboxStore(workspaceRoot: worktreePath).createTask(
+            from: .claude, to: .codex, prompt: "carry", files: [], fromProject: projectPath, worktreePath: worktreePath)
+        try InboxStore(workspaceRoot: projectPath).recordSent(SentTask(taskId: task.id, project: worktreePath))
+
+        try coordinator.start()
+
+        let served = try await waitUntil {
+            coordinator.store.sessions.contains { $0.cwd == worktreePath && $0.agentKind == .codex && $0.isWorker }
+        }
+        XCTAssertTrue(served, "no worker was started in the worktree")
+        XCTAssertFalse(coordinator.store.sessions.contains { $0.cwd == projectPath },
+                       "the project that sent the task gets no worker for it")
+    }
+
     // MARK: - Cross-project notice forwarding (spec 2026-11-11 §5.5)
 
     @MainActor
