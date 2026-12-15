@@ -502,7 +502,7 @@ final class ModRuntime {
         }
         let (url, isFolder) = try fsPath(target, call: call)
         guard let isFolder else { throw ModAPIError(message: #"\#(call): no such file "\#(target)""#) }
-        guard !ModOpenRules.couldRun(url, isFolder: isFolder) else {
+        guard !ModOpenRules.couldRun(url, isFolder: isFolder, isPackage: connectors.workspace.isPackage) else {
             throw ModAPIError(message: #"\#(call): "\#(target)" could run code when opened, so it is not opened"#)
         }
         guard isFolder || ModOpenRules.isOpenableContent(url) else {
@@ -512,7 +512,7 @@ final class ModRuntime {
     }
 
     private func reach(_ target: ModOpenTarget, call: String) throws {
-        do { try connectors.open(target) } catch {
+        do { try ModOpener.open(target, workspace: connectors.workspace, roots: connectors.appRoots) } catch {
             throw ModAPIError(message: "\(call): \((error as? ModFailure)?.message ?? error.localizedDescription)")
         }
     }

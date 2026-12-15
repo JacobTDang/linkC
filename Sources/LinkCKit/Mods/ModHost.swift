@@ -159,7 +159,8 @@ public final class ModHost {
         /// sound that cannot be played is said, naming the mod, not ignored.
         public var playSound: @MainActor (_ sound: String, _ mod: ModID) -> Void
         /// What `$.open`, `$.http.fetch` and `$.exec` reach: the workspace, the network and this Mac's programs.
-        public var connectors: ModConnectors = .live
+        /// The workspace opens nothing until the linkC app hands in its own.
+        public var connectors: ModConnectors = .live(workspace: UnavailableModWorkspace())
         /// Finds the mod folders: every mod of the user's folder and of each project. Only `ModCheck` changes
         /// it, to load the one folder it was asked about.
         var discover: (_ userMods: URL, _ projects: [String]) -> [ModCandidate] = { ModLoader.discover(userMods: $0, projects: $1) }

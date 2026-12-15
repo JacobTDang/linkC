@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
@@ -90,7 +89,10 @@ public protocol ModProcessLauncher: Sendable {
 /// What a mod's connectors reach, as linkC reaches it: the workspace, the network and the programs on this
 /// Mac. Tests hand the host their own.
 public struct ModConnectors: Sendable {
-    public var open: @MainActor (ModOpenTarget) throws -> Void
+    /// What `$.open` opens with. Only the linkC app has a real one.
+    public var workspace: any ModWorkspace
+    /// The folders an app `$.open` starts, or opens a file or link with, must be in.
+    public var appRoots: ModAppRoots
     public var http: any ModHTTPTransport
     public var exec: any ModProcessLauncher
     /// The `PATH` of the user's login shell: where a bare `exec` command is found.
@@ -98,33 +100,20 @@ public struct ModConnectors: Sendable {
     public var limits: ModConnectorLimits
 
     public init(
-        open: @escaping @MainActor (ModOpenTarget) throws -> Void, http: any ModHTTPTransport, exec: any ModProcessLauncher,
+        workspace: any ModWorkspace, appRoots: ModAppRoots = .standard, http: any ModHTTPTransport, exec: any ModProcessLauncher,
         loginPath: @escaping @Sendable () async throws -> String, limits: ModConnectorLimits = ModConnectorLimits()
     ) {
-        self.open = open
+        self.workspace = workspace
+        self.appRoots = appRoots
         self.http = http
         self.exec = exec
         self.loginPath = loginPath
         self.limits = limits
     }
 
-    public static var live: ModConnectors {
-        ModConnectors(open: openInWorkspace, http: URLSessionModTransport(), exec: LiveModProcessLauncher(), loginPath: LoginShellPath.read)
-    }
-
-    /// Opens a checked target with `NSWorkspace`. A target the workspace cannot open throws.
-    @MainActor
-    static func openInWorkspace(_ target: ModOpenTarget) throws {
-        let workspace = NSWorkspace.shared
-        switch target {
-        case .web(let url), .file(let url):
-            guard workspace.open(url) else { throw ModFailure(message: "macOS could not open \(url.absoluteString)") }
-        case .app(let bundleID):
-            guard let app = workspace.urlForApplication(withBundleIdentifier: bundleID) else {
-                throw ModFailure(message: #"no app has the bundle id "\#(bundleID)""#)
-            }
-            guard workspace.open(app) else { throw ModFailure(message: "macOS could not open \(app.path)") }
-        }
+    /// The network and the programs of this Mac, and `workspace` for `$.open`.
+    public static func live(workspace: any ModWorkspace) -> ModConnectors {
+        ModConnectors(workspace: workspace, http: URLSessionModTransport(), exec: LiveModProcessLauncher(), loginPath: LoginShellPath.read)
     }
 }
 
@@ -155,12 +144,14 @@ enum ModOpenRules {
     ]
 
     /// Whether opening the file or folder at `url` (links followed already) could run code: an app or other
-    /// bundle, a script, a program, an installer, a link file, or anything the user may execute.
-    static func couldRun(_ url: URL, isFolder: Bool) -> Bool {
+    /// bundle, a script, a program, an installer, a link file, or anything the user may execute. `isPackage`
+    /// says whether macOS shows a folder as one file.
+    @MainActor
+    static func couldRun(_ url: URL, isFolder: Bool, isPackage: (URL) -> Bool) -> Bool {
         let ext = url.pathExtension.lowercased()
         if runnableExtensions.contains(ext) { return true }
         if let type = UTType(filenameExtension: ext), !ext.isEmpty, runnableTypes.contains(where: type.conforms(to:)) { return true }
-        if isFolder { return NSWorkspace.shared.isFilePackage(atPath: url.path) }
+        if isFolder { return isPackage(url) }
         return FileManager.default.isExecutableFile(atPath: url.path)
     }
 

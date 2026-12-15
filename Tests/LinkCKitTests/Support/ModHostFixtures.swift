@@ -63,10 +63,10 @@ final class ModHostHarness {
     private(set) var plays: [(sound: String, mod: ModID)] = []
     /// The names of the sounds that were played.
     var played: [String] { plays.map(\.sound) }
-    /// What mods opened with `$.open`, as linkC was asked to open it.
-    private(set) var opened: [ModOpenTarget] = []
-    /// Why opening fails, when it does.
-    var openFailure: ModFailure?
+    /// What `$.open` opens with: it records what it was asked to open, and with which app.
+    let workspace = FakeModWorkspace()
+    /// What mods opened with `$.open`, and the app each was opened with.
+    var opened: [FakeModWorkspace.Opened] { workspace.opened }
     /// The network `$.http.fetch` reaches: none, unless a test gives one.
     var http: any ModHTTPTransport = NoNetwork()
     /// What starts the programs `$.exec` runs: nothing, unless a test gives a launcher.
@@ -129,10 +129,7 @@ final class ModHostHarness {
             },
             playSound: { [unowned self] name, mod in plays.append((name, mod)) })
         configuration.connectors = ModConnectors(
-            open: { [unowned self] target in
-                if let openFailure { throw openFailure }
-                opened.append(target)
-            },
+            workspace: workspace,
             http: http, exec: launcher,
             loginPath: { [loginPath, pathReads] in
                 pathReads.add()
@@ -339,4 +336,44 @@ enum ModFixtures {
           $.bar.widget("run", () => [$.ui.Text({ text: "run " + step + "/5", tone: "attention" })])
         }
         """)
+}
+
+/// The macOS workspace as a test sets it up: apps by bundle id, the app that opens each kind of target, and
+/// what was opened with which app.
+@MainActor
+final class FakeModWorkspace: ModWorkspace {
+    struct Opened: Equatable {
+        let url: URL?
+        let app: URL
+    }
+
+    static let browser = URL(fileURLWithPath: "/Applications/Browser.app")
+    static let textEdit = URL(fileURLWithPath: "/System/Applications/TextEdit.app")
+    static let finder = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+    static let calendar = URL(fileURLWithPath: "/System/Applications/Calendar.app")
+
+    var apps: [String: URL] = ["com.apple.iCal": calendar]
+    /// The app that opens a target, by its URL, when not the usual one.
+    var handlers: [URL: URL] = [:]
+    /// Folders macOS shows as one file.
+    var packages: Set<String> = []
+    /// Why opening fails, when it does.
+    var failure: ModFailure?
+    private(set) var opened: [Opened] = []
+
+    func isPackage(_ url: URL) -> Bool { packages.contains(url.path) }
+
+    func app(bundleID: String) -> URL? { apps[bundleID] }
+
+    func handler(for url: URL) -> URL? {
+        if let app = handlers[url] { return app }
+        if !url.isFileURL { return Self.browser }
+        var folder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &folder) && folder.boolValue ? Self.finder : Self.textEdit
+    }
+
+    func open(_ url: URL?, with app: URL) throws {
+        if let failure { throw failure }
+        opened.append(Opened(url: url, app: app))
+    }
 }
