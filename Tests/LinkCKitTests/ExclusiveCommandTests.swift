@@ -1,3 +1,4 @@
+import SwiftTerm
 import XCTest
 @testable import LinkCKit
 
@@ -78,6 +79,7 @@ final class ExclusiveCommandTests: XCTestCase {
         let deadline = Date().addingTimeInterval(5)
         while runs.contains(where: { $0.process.isRunning }), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
         for run in runs where run.process.isRunning { kill(run.pid, SIGKILL) }
+        for terminal in terminals where terminal.exitCode == nil && terminal.pid > 0 { kill(terminal.pid, SIGKILL) }
         for file in pidFiles {
             if let text = try? String(contentsOf: file, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 kill(pid, SIGKILL)
@@ -128,9 +130,16 @@ final class ExclusiveCommandTests: XCTestCase {
         private var open = 2
         private let input = Pipe()
 
-        init(executable: URL, arguments: [String], in folder: URL, environment: [String: String]? = nil) {
-            process.executableURL = executable
-            process.arguments = arguments
+        init(executable: URL, arguments: [String], in folder: URL, environment: [String: String]? = nil, inOwnProcessGroup: Bool = false) {
+            if inOwnProcessGroup {
+                // Moves to a group of its own, then becomes the command: the same process, outside a terminal's
+                // foreground group however the tests were started.
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+                process.arguments = ["-e", "setpgrp(0, 0); exec { $ARGV[0] } @ARGV", executable.path] + arguments
+            } else {
+                process.executableURL = executable
+                process.arguments = arguments
+            }
             process.currentDirectoryURL = folder
             if let environment { process.environment = environment }
             process.standardInput = input
@@ -179,9 +188,10 @@ final class ExclusiveCommandTests: XCTestCase {
     }
 
     /// `environment` is added to this process's own, as a command that kept a token from an earlier run has it.
-    private func start(_ arguments: [String], in folder: URL, environment: [String: String]? = nil) throws -> Run {
+    private func start(_ arguments: [String], in folder: URL, environment: [String: String]? = nil, inOwnProcessGroup: Bool = false) throws -> Run {
         let inherited = environment.map { ProcessInfo.processInfo.environment.merging($0) { _, new in new } }
-        let run = Run(executable: try cli(), arguments: ["exclusive"] + arguments, in: folder, environment: inherited)
+        let run = Run(executable: try cli(), arguments: ["exclusive"] + arguments, in: folder, environment: inherited,
+                      inOwnProcessGroup: inOwnProcessGroup)
         runs.append(run)
         try run.process.run()
         return run
@@ -381,13 +391,15 @@ final class ExclusiveCommandTests: XCTestCase {
         XCTAssertTrue(exists(caught))
     }
 
+    /// Sent to linkc alone, not by a terminal: linkc is in a group of its own, so the terminal's own signals
+    /// cannot have reached the command.
     func testHangupAndInterruptArePassedOnToo() async throws {
         let repo = try makeRepository()
         let sandbox = repo.folder.deletingLastPathComponent()
         for (signal, status) in [(SIGHUP, Int32(6)), (SIGINT, Int32(7))] {
             let ready = sandbox.appendingPathComponent("ready-\(signal)")
             let holder = try start(shell("trap 'exit 6' HUP; trap 'exit 7' INT; touch '\(ready.path)'; while :; do sleep 0.05; done"),
-                                   in: repo.folder)
+                                   in: repo.folder, inOwnProcessGroup: true)
             let up = await eventually { self.exists(ready) }
             XCTAssertTrue(up, "the command started: \(holder.stderr)")
 
@@ -427,6 +439,88 @@ final class ExclusiveCommandTests: XCTestCase {
         XCTAssertEqual(status, 0, "a run inside a run waits for no one: \(run.stderr)")
         XCTAssertEqual(run.stdout, "inner\n")
         XCTAssertEqual(run.stderr, "")
+    }
+
+    // MARK: Signals and the terminal
+
+    /// A terminal's Ctrl-C and hangup go to the whole foreground group, and the command shares linkc's
+    /// group, so the terminal has already given it the signal: passing it on again would deliver it twice.
+    func testASignalTheTerminalAlreadyGaveTheCommandIsNotPassedOnAgain() {
+        for signal in [SIGINT, SIGHUP] {
+            XCTAssertFalse(ExclusiveCommand.passesOn(signal, terminalGroup: 500, ownGroup: 500), "signal \(signal) in the foreground group")
+        }
+    }
+
+    func testASignalIsPassedOnWhenTheTerminalDidNotGiveItToTheCommand() {
+        for signal in [SIGINT, SIGHUP] {
+            XCTAssertTrue(ExclusiveCommand.passesOn(signal, terminalGroup: 600, ownGroup: 500), "signal \(signal) in the background")
+            XCTAssertTrue(ExclusiveCommand.passesOn(signal, terminalGroup: nil, ownGroup: 500), "signal \(signal) with no terminal")
+        }
+    }
+
+    func testTerminateIsAlwaysPassedOn() {
+        XCTAssertTrue(ExclusiveCommand.passesOn(SIGTERM, terminalGroup: 500, ownGroup: 500), "a terminal never sends it")
+        XCTAssertTrue(ExclusiveCommand.passesOn(SIGTERM, terminalGroup: nil, ownGroup: 500))
+    }
+
+    /// A child of linkc on a pseudo-terminal, as a user's shell runs it: a session of its own with the
+    /// terminal as its controlling terminal, and linkc in its foreground group.
+    private final class TerminalRun: LocalProcessDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var text = Data()
+        private var exit: Int32??
+        private var process: LocalProcess?
+        private let queue = DispatchQueue(label: "exclusive-tests.terminal")
+
+        func start(executable: String, arguments: [String], in folder: URL) {
+            let environment = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
+            let started = LocalProcess(delegate: self, dispatchQueue: queue)
+            lock.withLock { process = started }
+            started.startProcess(executable: executable, args: arguments, environment: environment, currentDirectory: folder.path)
+        }
+
+        var pid: pid_t { lock.withLock { process?.shellPid ?? 0 } }
+        var output: String { lock.withLock { String(decoding: text, as: UTF8.self) } }
+        /// nil while it runs; the status the terminal's child ended with after.
+        var exitCode: Int32?? { lock.withLock { exit } }
+
+        /// What typing `bytes` at the terminal sends.
+        func type(_ bytes: [UInt8]) { lock.withLock { process }?.send(data: bytes[...]) }
+
+        func processTerminated(_ source: LocalProcess, exitCode: Int32?) { lock.withLock { exit = .some(exitCode) } }
+        func dataReceived(slice: ArraySlice<UInt8>) { lock.withLock { text.append(contentsOf: slice) } }
+        func getWindowSize() -> winsize { winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0) }
+    }
+
+    private var terminals: [TerminalRun] = []
+
+    /// One Ctrl-C at a terminal gives the command one SIGINT: the terminal sends it to the command, and
+    /// linkc does not send it again. A command that counts what it is sent shows how many arrived.
+    func testOneCtrlCAtTheTerminalReachesTheCommandOnce() async throws {
+        let repo = try makeRepository()
+        let sandbox = repo.folder.deletingLastPathComponent()
+        let ready = sandbox.appendingPathComponent("ready")
+        let counts = sandbox.appendingPathComponent("counts")
+        let perl = "$SIG{INT} = sub { open(my $f, '>>', $ARGV[0]); print $f \"x\\n\"; close $f }; "
+            + "open(my $r, '>', $ARGV[1]); close $r; select(undef, undef, undef, 0.05) while 1;"
+        let terminal = TerminalRun()
+        terminals.append(terminal)
+        terminal.start(executable: try cli().path, arguments: ["exclusive", "--", "/usr/bin/perl", "-e", perl, counts.path, ready.path],
+                       in: repo.folder)
+        let up = await eventually { self.exists(ready) }
+        XCTAssertTrue(up, "the command started: \(terminal.output)")
+
+        terminal.type([0x03])
+
+        let first = await eventually { (try? String(contentsOf: counts, encoding: .utf8))?.isEmpty == false }
+        XCTAssertTrue(first, "the command got the interrupt: \(terminal.output)")
+        try await Task.sleep(for: .milliseconds(700))
+        let received = (try? String(contentsOf: counts, encoding: .utf8)) ?? ""
+        XCTAssertEqual(received.components(separatedBy: "\n").filter { !$0.isEmpty }.count, 1, "one Ctrl-C, one SIGINT: \(received.debugDescription)")
+
+        kill(terminal.pid, SIGTERM)
+        let ended = await eventually { terminal.exitCode != nil }
+        XCTAssertTrue(ended, "SIGTERM still goes on to the command, which ends it: \(terminal.output)")
     }
 
     /// A process left over from an earlier run keeps that run's token; the next holder has a new one.

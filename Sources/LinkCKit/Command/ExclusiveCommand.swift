@@ -14,8 +14,9 @@ public enum ExclusiveCommand {
 
         The command runs without a shell, with this terminal's input and output, and linkc exits
         with its exit status (128 + the signal, when a signal ended it). SIGINT, SIGTERM and SIGHUP
-        sent to linkc go on to the command. While it waits, it says once on stderr which run it
-        waits for.
+        sent to linkc go on to the command, except the Ctrl-C and hangup a terminal sends: those
+        reach the command from the terminal itself. While it waits, it says once on stderr which
+        run it waits for.
 
         A `linkc exclusive` that the command itself runs (a script that calls it) goes ahead: the
         command is given a token for the repository in its environment. A command started with a
@@ -172,6 +173,30 @@ public enum ExclusiveCommand {
         }
     }
 
+    /// Whether a signal linkc received goes on to the command. The command shares linkc's process group, so
+    /// when that group is its terminal's foreground group, the terminal's own SIGINT (Ctrl-C) and SIGHUP
+    /// (hangup) reached the command with linkc's: passing them on again would give it each twice. Anything
+    /// else (SIGTERM, which a terminal never sends; a signal sent to linkc's pid while it is in the
+    /// background or has no terminal) reached linkc alone.
+    static func passesOn(_ signal: Int32, terminalGroup: pid_t?, ownGroup: pid_t) -> Bool {
+        guard signal == SIGINT || signal == SIGHUP else { return true }
+        return terminalGroup != ownGroup
+    }
+
+    /// The foreground process group of this process's controlling terminal, or nil without one. Read from
+    /// the terminal itself, not from standard input, which may be a file or a pipe under a terminal.
+    fileprivate static func terminalForegroundGroup() -> pid_t? {
+        let terminal = open("/dev/tty", O_RDONLY | O_NOCTTY | O_CLOEXEC)
+        guard terminal >= 0 else {
+            // ENXIO: no controlling terminal, which is an answer. Anything else is not.
+            if errno != ENXIO { NSLog("[linkC exclusive] /dev/tty cannot be opened — %@", String(cString: strerror(errno))) }
+            return nil
+        }
+        defer { close(terminal) }
+        let group = tcgetpgrp(terminal)
+        return group > 0 ? group : nil
+    }
+
     /// What a shell reports for a finished command: its exit code, or 128 + the signal that ended it.
     static func exitStatus(of waitStatus: Int32) -> Int32 {
         let signal = waitStatus & 0o177
@@ -221,8 +246,9 @@ public enum ExclusiveCommand {
     }
 }
 
-/// Passes signals this process receives on to its child. A signal that comes before the child exists is
-/// kept and passed on when it does.
+/// Passes signals this process receives on to its child, except the ones its terminal already gave the
+/// child (`ExclusiveCommand.passesOn`). A signal that comes before the child exists is kept and passed on
+/// when it does.
 private final class SignalForwarder: @unchecked Sendable {
     private let numbers: [Int32]
     private let queue = DispatchQueue(label: "com.linkc.exclusive.signals")
@@ -257,6 +283,8 @@ private final class SignalForwarder: @unchecked Sendable {
     }
 
     private func received(_ number: Int32) {
+        // Judged when it arrives: the terminal's foreground group can change before a kept signal is sent.
+        guard ExclusiveCommand.passesOn(number, terminalGroup: ExclusiveCommand.terminalForegroundGroup(), ownGroup: getpgrp()) else { return }
         let target: pid_t? = state.withLock {
             if child == nil { early.append(number) }
             return child
