@@ -251,13 +251,17 @@ final class AppModel {
     @ObservationIgnored var isNavigatingHistory = false
     /// A non-error status from an app-wide navigation key.
     let navigationMessage = FlashMessage()
-    /// The inspector shows as an overlay over the center, when it does not fit beside it.
+    /// The right column (the inspector or the mod canvas) shows as an overlay over the center, when it does
+    /// not fit beside it.
     var inspectorOverlayOpen = false
-    /// `▐`: flips the saved preference where the inspector fits beside the center, else the overlay.
+    /// `▐`: flips the right column's saved preference where it fits beside the center, else the overlay.
     func toggleInspector(_ columns: ShellColumns) {
         switch columns.toggle {
         case .flipPreference:
-            preferences.showsInspector.toggle()
+            switch columns.rightContent {
+            case .inspector: preferences.showsInspector.toggle()
+            case .canvas: preferences.showsCanvas.toggle()
+            }
             inspectorOverlayOpen = false
         case .flipOverlay:
             inspectorOverlayOpen.toggle()

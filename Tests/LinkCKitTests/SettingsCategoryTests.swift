@@ -14,7 +14,7 @@ final class SettingsCategoryTests: XCTestCase {
 
     func testTheCategoriesInTheOrderTheSwitcherShowsThem() {
         XCTAssertEqual(SettingsCategory.allCases.map(\.label),
-                       ["general", "providers", "models", "mods", "apps", "discord"])
+                       ["general", "layout", "providers", "models", "mods", "apps", "discord"])
     }
 
     func testSettingsOpensOnGeneralAtFirstAndRemembersTheLastPage() {
@@ -46,6 +46,7 @@ final class SettingsCategoryTests: XCTestCase {
         XCTAssertEqual(SettingsCategory(referenceIn: "The webhook was deleted. Set it again in Settings > Discord."),
                        .discord)
         XCTAssertEqual(SettingsCategory(referenceIn: "Settings > APPS"), .apps)
+        XCTAssertEqual(SettingsCategory(referenceIn: "Turn the canvas off in Settings > Layout."), .layout)
     }
 
     func testWhatMovedIntoGeneralStillFindsGeneral() {

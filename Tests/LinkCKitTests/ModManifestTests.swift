@@ -38,7 +38,7 @@ final class ModManifestTests: XCTestCase {
     }
 
     func testEveryPermissionInTheSpecIsKnown() throws {
-        let all = ["tab", "inspector", "sidebar", "bar", "events", "commands", "theme", "sessions", "sessions:send", "fs:read", "data"]
+        let all = ["tab", "inspector", "sidebar", "bar", "events", "commands", "theme", "sessions", "sessions:send", "fs:read", "data", "canvas"]
         let manifest = try parse(#"{ "name": "progress", "version": "1", "permissions": [\#(all.map { "\"\($0)\"" }.joined(separator: ","))] }"#)
         XCTAssertEqual(manifest.permissions.map(\.rawValue), all)
     }
@@ -98,6 +98,8 @@ final class ModManifestTests: XCTestCase {
         let manifest = try parse(#"{ "name": "progress", "version": "1", "permissions": ["tab", "fs:read", "data"] }"#)
         XCTAssertEqual(manifest.capabilitySummary, "It can: add a tab, read files in this repo, receive agent data.")
         XCTAssertEqual(try parse(#"{ "name": "progress", "version": "1" }"#).capabilitySummary, "It asks for no permissions.")
+        XCTAssertEqual(try parse(#"{ "name": "progress", "version": "1", "permissions": ["canvas"] }"#).capabilitySummary,
+                       "It can: add a mod canvas section.")
     }
 
     func testTheFailureReadsTheWayTheToastDoes() {

@@ -22,6 +22,7 @@ type LinkCPermission =
   | "sessions:send"
   | "sessions:label"
   | "theme"
+  | "canvas"
 
 /** How a message or an element reads. */
 type LinkCTone = "primary" | "secondary" | "tertiary" | "attention" | "error" | "success" | "working"
@@ -397,12 +398,17 @@ interface LinkC {
   }
 
   inspector: {
-    /** Needs `inspector`. A section of the right column, below the built-in ones. */
+    /** Needs `inspector`. A section of the inspector, below the built-in ones. */
     section(id: string, title: string, render: () => LinkCElement[]): void
   }
 
   sidebar: {
     /** Needs `sidebar`. A block of the left column, under the project's rows. */
+    section(id: string, title: string, render: () => LinkCElement[]): void
+  }
+
+  canvas: {
+    /** Needs `canvas`. A section of the mod canvas, the right column. Sections stack, each with an even share. */
     section(id: string, title: string, render: () => LinkCElement[]): void
   }
 

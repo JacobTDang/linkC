@@ -19,13 +19,15 @@ struct PanelView: View {
                 SetupErrorView(message: error)
             } else {
                 GeometryReader { geo in
+                    let preferences = model.preferences
                     let columns = ShellLayout.columns(
                         width: geo.size.width, grid: TerminalStyle.grid(backingScale: displayScale),
                         // Only the tab row draws `»`, so the left column folds only while that row shows:
                         // on a screen or the launcher the tree stays, and the saved preference is unchanged.
-                        leftCollapsed: model.preferences.leftColumnCollapsed && model.leftColumnCanFold,
-                        inspectorOn: model.preferences.showsInspector,
-                        overlayOpen: model.inspectorOverlayOpen)
+                        leftCollapsed: preferences.leftColumnCollapsed && model.leftColumnCanFold,
+                        overlayOpen: model.inspectorOverlayOpen,
+                        side: preferences.inspectorSide, inspectorOn: preferences.showsInspector,
+                        canvasOn: preferences.showsCanvas, canvasWidth: preferences.canvasWidth)
                     VStack(spacing: 0) {
                         HStack(spacing: 0) {
                             if columns.stacked {
@@ -38,26 +40,31 @@ struct PanelView: View {
                                 }
                             } else {
                                 if columns.showsLeft {
-                                    Sidebar(model: model, isSplit: true)
+                                    Sidebar(model: model, isSplit: true, holdsInspector: columns.leftHoldsInspector)
                                         .frame(width: ShellLayout.leftWidth)
                                     Hairline(axis: .vertical)
                                 }
                                 RightPane(model: model, showsBack: false, showsExpandLeft: !columns.showsLeft)
                             }
-                            if columns.inspector == .beside {
-                                Hairline(axis: .vertical)
-                                InspectorHost(model: model, sessionId: model.panelInspectorSessionId, inWindow: false)
+                            if columns.right == .beside {
+                                if columns.rightContent == .canvas {
+                                    CanvasResizeHandle(preferences: preferences, panelWidth: geo.size.width,
+                                                       width: columns.rightWidth)
+                                } else {
+                                    Hairline(axis: .vertical)
+                                }
+                                RightColumn(model: model, columns: columns)
                             }
                         }
                         .overlay(alignment: .trailing) {
-                            if columns.inspector == .overlay {
+                            if columns.right == .overlay {
                                 ZStack(alignment: .trailing) {
                                     // A click outside closes the overlay.
                                     Color.clear.contentShape(Rectangle())
                                         .onTapGesture { model.inspectorOverlayOpen = false }
                                     HStack(spacing: 0) {
                                         Hairline(axis: .vertical)
-                                        InspectorHost(model: model, sessionId: model.panelInspectorSessionId, inWindow: false)
+                                        RightColumn(model: model, columns: columns)
                                             .background(Theme.surface)
                                     }
                                 }
@@ -69,7 +76,7 @@ struct PanelView: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                     // Room beside the center again: the inspector shows there, so a stale overlay flag
                     // must not reopen it over the center later.
-                    .onChange(of: columns.inspectorFits) { _, fits in
+                    .onChange(of: columns.rightFits) { _, fits in
                         if fits { model.inspectorOverlayOpen = false }
                     }
                     .background(WindowReader { projectListKey.window = $0 })
@@ -86,6 +93,22 @@ struct PanelView: View {
         // otherwise — the panel's controls take the UI periwinkle.
         .tint(Theme.ui)
         .environment(\.panelVisible, model.panelVisible)
+    }
+}
+
+/// The right column, beside the center or over it: the mod canvas with the inspector on the left, else the
+/// inspector.
+private struct RightColumn: View {
+    let model: AppModel
+    let columns: ShellColumns
+
+    var body: some View {
+        switch columns.rightContent {
+        case .canvas:
+            ModCanvasView(model: model).frame(width: columns.rightWidth)
+        case .inspector:
+            InspectorHost(model: model, sessionId: model.panelInspectorSessionId, inWindow: false)
+        }
     }
 }
 

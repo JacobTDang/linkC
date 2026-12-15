@@ -40,21 +40,24 @@ final class ModSurfaceTests: XCTestCase {
     }
 
     func testEverySurfaceKindIsDrawn() async throws {
-        try harness.writeMod("all", permissions: ["tab", "inspector", "sidebar", "bar"], index: """
+        try harness.writeMod("all", permissions: ["tab", "inspector", "sidebar", "bar", "canvas"], index: """
         export function register($: LinkC): void {
           $.tab.add("x", "T", () => [$.ui.Text({ text: "tab" })])
           $.inspector.section("x", "I", () => [$.ui.Text({ text: "inspector" })])
           $.sidebar.section("x", "S", () => [$.ui.Text({ text: "sidebar" })])
           $.bar.widget("x", () => [$.ui.Text({ text: "bar" })])
+          $.canvas.section("x", "C", () => [$.ui.Text({ text: "canvas" })])
         }
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        for (kind, text) in [(ModSurface.Kind.tab, "tab"), (.inspector, "inspector"), (.sidebar, "sidebar"), (.bar, "bar")] {
+        for (kind, text) in [(ModSurface.Kind.tab, "tab"), (.inspector, "inspector"), (.sidebar, "sidebar"), (.bar, "bar"),
+                             (.canvas, "canvas")] {
             XCTAssertEqual(surface(host, kind)?.elements, [.text(text, tone: .primary, bold: false)], "\(kind)")
         }
         XCTAssertEqual(surface(host, .bar)?.title, "", "a bar widget has no title")
         XCTAssertEqual(surface(host, .inspector)?.title, "I")
+        XCTAssertEqual(surface(host, .canvas)?.title, "C")
     }
 
     func testEverySurfaceNamesThePermissionItNeeds() async throws {
@@ -63,6 +66,7 @@ final class ModSurfaceTests: XCTestCase {
             ("inspector", #"$.inspector.section("x", "T", () => [])"#),
             ("sidebar", #"$.sidebar.section("x", "T", () => [])"#),
             ("bar", #"$.bar.widget("x", () => [])"#),
+            ("canvas", #"$.canvas.section("x", "T", () => [])"#),
         ]
         for (index, (permission, call)) in calls.enumerated() {
             try harness.writeMod("none-\(index)", index: "export function register($: LinkC): void {\n  \(call)\n}")

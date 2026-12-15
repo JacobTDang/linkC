@@ -5,6 +5,8 @@ import Foundation
 public enum SettingsCategory: String, CaseIterable, Sendable, Identifiable {
     /// Launch at login, the shortcut, the shared browser, the code graph and the theme.
     case general
+    /// Where the inspector goes, the left column's section order, and the mod canvas.
+    case layout
     case providers
     case models
     case mods

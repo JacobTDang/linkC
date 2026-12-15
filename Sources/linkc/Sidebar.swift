@@ -123,14 +123,16 @@ struct RestorableShellActions {
     }
 }
 
-/// The left column: the attention block while anything needs you, the project tree with one line per
-/// session, unfiled terminals, and the footer. `isSplit`: it sits beside the center, so it can collapse (where
-/// `leftColumnCanFold` says it can); in a narrow panel it fills the panel instead.
+/// The left column: the project tree with one line per session and unfiled terminals, then with the inspector
+/// on the left its sections (`LeftColumnStack`), the attention block while anything needs you, and the footer.
+/// `isSplit`: it sits beside the center, so it can collapse (where `leftColumnCanFold` says it can); in a narrow
+/// panel it fills the panel instead.
 struct Sidebar: View {
     let model: AppModel
     var isSplit: Bool
+    /// The inspector's sections stack under the tree.
+    var holdsInspector = false
 
-    @State private var inspectingWorkspace: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -153,26 +155,7 @@ struct Sidebar: View {
             .padding(.top, 10)
             .padding(.bottom, 2)
             .background(WindowDragHandle().ignoresSafeArea(edges: .top))
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    // Observable state re-renders this on its own; the signal covers what is not
-                    // observable (inbox files, the rate-limit clock).
-                    let _ = model.sidebarSignal.signal
-                    let sections = model.sidebarSections()
-                    TUISectionHeader(title: "projects", qualifier: "\(model.liveSessionCount) live")
-                    ForEach(sections.projects) { project in
-                        ProjectGroupView(project: project, model: model) { inspectingWorkspace = project.path }
-                    }
-                    if !sections.unfiled.isEmpty {
-                        UnfiledTerminalsView(unfiled: sections.unfiled, model: model)
-                    }
-                    if model.currentProject == nil {
-                        ModSidebarBlocks(model: model, project: nil)
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 8)
-            }
+            LeftColumnStack(model: model, holdsInspector: holdsInspector)
             AttentionBlockView(block: attention) { model.openAttentionItem($0) }
                 .zIndex(1)
             Hairline(axis: .horizontal)
@@ -190,14 +173,6 @@ struct Sidebar: View {
         // change, a row added to the block, a count, the tree, does not animate. With Reduce Motion the
         // tree does not move by ease; the block alone fades.
         .animation(reduceMotion ? nil : .easeOut(duration: AttentionBlock.slideDuration), value: attention.isShown)
-        .sheet(isPresented: Binding(
-            get: { inspectingWorkspace != nil },
-            set: { if !$0 { inspectingWorkspace = nil } }
-        )) {
-            if let path = inspectingWorkspace {
-                ProjectDashboardSheet(workspacePath: path, model: model) { inspectingWorkspace = nil }
-            }
-        }
     }
 }
 
@@ -327,7 +302,7 @@ private struct ScreensMenu: View {
 }
 
 /// A project, then its sessions and filed terminals while it is open.
-private struct ProjectGroupView: View {
+struct ProjectGroupView: View {
     let project: SidebarProject
     let model: AppModel
     let onInspect: () -> Void
@@ -537,7 +512,7 @@ private struct TerminalTreeRow: View {
 }
 
 /// Terminals no project owns. Dropping a filed terminal on the header unfiles it.
-private struct UnfiledTerminalsView: View {
+struct UnfiledTerminalsView: View {
     let unfiled: [ShellRow]
     let model: AppModel
 

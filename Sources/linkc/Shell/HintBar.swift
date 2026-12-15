@@ -23,6 +23,8 @@ struct HintBarView: View {
     var modWidgets: [ModSurface] = []
     var onModClick: (ModActionID, ModSurface) -> Void = { _, _ in }
     let inspectorShown: Bool
+    /// What the right column is, for the toggle's help: "the inspector" or "the mod canvas".
+    let rightName: String
     let onToggleInspector: () -> Void
     let onDismissError: () -> Void
     /// Opens the Settings page an error or toast names ("… in Settings > Mods").
@@ -98,7 +100,7 @@ struct HintBarView: View {
                 Text("\(Theme.glyph(.needsYou)) \(needsYou) needs you").foregroundStyle(Theme.attention).fixedSize()
             }
             TUITextButton(label: "▐", tone: inspectorShown ? Theme.ui : Theme.textTertiary,
-                          help: inspectorShown ? "Hide the inspector" : "Show the inspector",
+                          help: (inspectorShown ? "Hide " : "Show ") + rightName,
                           action: onToggleInspector)
                 .fixedSize()
         }
@@ -151,7 +153,8 @@ struct HintBarHost: View {
             toast: navigationToast ?? model.modToast.text.map { ($0, model.modToastTone.color) },
             modWidgets: model.modHost?.surfaces(.bar, project: model.currentProject) ?? [],
             onModClick: { model.modHost?.perform($0, in: $1) },
-            inspectorShown: columns.inspector != .hidden,
+            inspectorShown: columns.right != .hidden,
+            rightName: columns.rightContent == .canvas ? "the mod canvas" : "the inspector",
             onToggleInspector: { model.toggleInspector(columns) },
             onDismissError: { model.dismissError() },
             onOpenSettings: { model.openSettings($0) })
