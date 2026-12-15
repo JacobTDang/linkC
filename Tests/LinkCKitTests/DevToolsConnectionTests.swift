@@ -80,6 +80,7 @@ final class DevToolsConnectionTests: XCTestCase {
 
         XCTAssertEqual(received.messages.withLock { $0 }, [small, frame])
         connection.close()
+        try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(received.closes.withLock { $0 }, [], "closing it is not reported as a drop")
     }
 
