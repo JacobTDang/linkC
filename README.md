@@ -8,13 +8,17 @@ work and which need you. The agents can hand tasks and messages to each other.
 ## Features
 
 - **One panel for every agent.** Click the menu-bar icon, or set a shortcut in Settings. The panel
-  is a monospace terminal UI with three columns: projects, the open tab, and the inspector.
+  is a monospace terminal UI with three columns: projects with the inspector under them, the open
+  tab, and the mod canvas. Settings > Layout puts the inspector back on the right instead.
 - **Sessions by project.** Each session and terminal is one line under its project, with a status
   glyph. A coral ◉ means a session needs you. **attention** lists everything that needs you.
 - **Orchestrator label.** Right-click a session and choose **Label as orchestrator** to mark it with
   an `orch` tag.
 - **Inspector.** Shows the selected session's status, model, tasks and the other sessions in its
-  repo. **▐** in the hint bar turns it on or off.
+  repo, each section with an even share of the left column. Settings > Layout sets their order and
+  hides any of them.
+- **Mod canvas.** The right column, where mods draw with `$.canvas.section`. Drag its left edge to
+  resize it. **▐** in the hint bar turns it on or off.
 - **Usage meters.** The inspector shows each agent's 5-hour and weekly windows as meters. A meter
   turns amber near the limit. An agent at its limit shows a full red bar and when linkC retries it.
 - **Tabs.** Each project has the Board, its Split, then one tab per session, terminal and app
