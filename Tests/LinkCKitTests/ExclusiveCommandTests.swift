@@ -72,7 +72,12 @@ final class ExclusiveCommandTests: XCTestCase {
     private var lockedRoots: [String] = []
 
     override func tearDown() {
-        for run in runs where run.process.isRunning { kill(run.process.processIdentifier, SIGKILL) }
+        // A run still going is asked to stop first, which ends the command it started; a run killed outright
+        // leaves its command behind, so those are ended by the pid files below.
+        for run in runs where run.process.isRunning { kill(run.pid, SIGTERM) }
+        let deadline = Date().addingTimeInterval(5)
+        while runs.contains(where: { $0.process.isRunning }), Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        for run in runs where run.process.isRunning { kill(run.pid, SIGKILL) }
         for file in pidFiles {
             if let text = try? String(contentsOf: file, encoding: .utf8), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 kill(pid, SIGKILL)
