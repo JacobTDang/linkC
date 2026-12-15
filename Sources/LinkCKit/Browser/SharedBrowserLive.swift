@@ -11,7 +11,7 @@ public protocol SharedBrowserProcess: AnyObject, Sendable {
     func kill()
 }
 
-/// Starts Chrome, and agent-browser where nothing may wait for it.
+/// Starts Chrome.
 @MainActor
 public protocol SharedBrowserLaunching: AnyObject {
     func isExecutable(_ path: String) -> Bool
@@ -19,9 +19,6 @@ public protocol SharedBrowserLaunching: AnyObject {
     func launch(
         executable: String, arguments: [String], log: URL, onExit: @escaping @MainActor @Sendable (Int32) -> Void
     ) throws -> any SharedBrowserProcess
-    /// Starts `executable` with `environment` merged into linkC's own and leaves it running
-    /// unwatched, for work at quit.
-    func runDetached(executable: String, arguments: [String], environment: [String: String]) throws
 }
 
 /// A tab of Chrome's.
@@ -104,17 +101,6 @@ public final class LiveSharedBrowserLauncher: SharedBrowserLaunching {
             NSLog("[linkC browser] could not close linkC's copy of %@ — %@", log.path, String(describing: error))
         }
         return LiveSharedBrowserProcess(process)
-    }
-
-    public func runDetached(executable: String, arguments: [String], environment: [String: String]) throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, given in given }
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
     }
 }
 

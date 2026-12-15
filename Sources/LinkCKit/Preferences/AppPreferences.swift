@@ -54,7 +54,7 @@ public final class AppPreferences {
     private enum Keys {
         static let hotKey = "hotKeyPreset"
         static let leftColumnCollapsed = "leftColumnCollapsed"
-        static let sharedBrowser = "sharedBrowserEnabled"
+        static let browserRepositories = "browserRepositories"
         static let linkCApps = "linkCApps"
         static let linkCAppsUnreadable = "linkCApps.unreadable"
         static let discordProjects = "discordWebhookProjects"
@@ -78,8 +78,17 @@ public final class AppPreferences {
         didSet { defaults.set(leftColumnCollapsed, forKey: Keys.leftColumnCollapsed) }
     }
 
-    public var sharedBrowserEnabled: Bool {
-        didSet { defaults.set(sharedBrowserEnabled, forKey: Keys.sharedBrowser) }
+    /// The repository roots the user added a Browser to from the `+` menu. Kept until its tab is closed.
+    public private(set) var browserRepositories: Set<String> {
+        didSet { defaults.set(browserRepositories.sorted(), forKey: Keys.browserRepositories) }
+    }
+
+    public func browserAdded(repository root: String) -> Bool {
+        browserRepositories.contains(root)
+    }
+
+    public func setBrowserAdded(_ added: Bool, repository root: String) {
+        if added { browserRepositories.insert(root) } else { browserRepositories.remove(root) }
     }
 
     /// Tier → model per agent. Backed by `models.json`, not UserDefaults: `linkc-mcp` is a
@@ -196,7 +205,7 @@ public final class AppPreferences {
         self.hotKeyPreset = defaults.string(forKey: Keys.hotKey)
             .flatMap(HotKeyPreset.init(rawValue:)) ?? .none
         self.leftColumnCollapsed = defaults.bool(forKey: Keys.leftColumnCollapsed)
-        self.sharedBrowserEnabled = defaults.object(forKey: Keys.sharedBrowser) as? Bool ?? true
+        self.browserRepositories = Set(defaults.stringArray(forKey: Keys.browserRepositories) ?? [])
         let loaded = modelStore.loaded()
         self.agentModels = loaded.settings
         self.codeGraphProblem = loaded.codeGraphProblem

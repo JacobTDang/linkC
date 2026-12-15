@@ -91,14 +91,6 @@ struct SettingsScreen: View {
         }
         .help("A global shortcut that opens and closes the panel from anywhere.")
         themeRow
-        SettingRow(title: "shared browser",
-                   detail: "One headless Chrome per repository, shared by its agent sessions.") {
-            Toggle("", isOn: Binding(
-                get: { model.preferences.sharedBrowserEnabled },
-                set: { model.preferences.sharedBrowserEnabled = $0 }
-            ))
-            .settingsSwitch()
-        }
         SettingRow(title: "code graph (Graphify)",
                    detail: graphifyChecked ? Graphify.settingsDetail(foundAt: graphifyPath) : "") {
             Toggle("", isOn: Binding(
