@@ -1629,6 +1629,7 @@ public final class MCPServer: Sendable {
         if let s = t.startedAt { text += "- **Started:** \(iso.string(from: s))\n" }
         if let f = t.finishedAt { text += "- **Finished:** \(iso.string(from: f))\n" }
         text += "- **Lease expires:** \(iso.string(from: t.leaseExpiresAt))\n"
+        if let worktree = t.worktreePath { text += "- **Worktree:** \(worktree)\n" }
         if !t.files.isEmpty { text += "- **Files:** \(t.files.joined(separator: ", "))\n" }
         if let r = t.cancelReason { text += "- **Reason:** \(r)\n" }
         if let close = t.closeRequest {

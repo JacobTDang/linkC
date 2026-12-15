@@ -1874,7 +1874,7 @@ extension AppCoordinator {
             files: task.files, hop: hop, force: true,
             verification: task.verification, gate: task.gate,
             fromProject: task.fromProject, isQuestion: task.isQuestion,
-            context: task.context, outputFormat: task.outputFormat
+            context: task.context, outputFormat: task.outputFormat, worktreePath: task.worktreePath
         ).id
     }
 

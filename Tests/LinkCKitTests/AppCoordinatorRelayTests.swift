@@ -3555,6 +3555,32 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(frame.contains("<output_format>\nName the cause first.\n\nReport with linkc_complete_task."), frame)
     }
 
+    /// The copy runs in the same worktree as the task it replaces, and says so.
+    @MainActor
+    func testARerouteCopyKeepsItsWorktree() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = try makeLimitedClaudeCoordinator(banner: "Rate limit reached. Please try again later.")
+        defer { coordinator.shutdown() }
+
+        let source = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let peer = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: peer.id, to: .working) // busy, so the copy waits in the queue
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Carry on", files: [],
+                                            worktreePath: ws)
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+
+        let outputReady = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(outputReady, "the mock agent never printed its banner")
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
+        XCTAssertEqual(copy.worktreePath, ws)
+    }
+
     /// Only a hand-edited inbox holds a gating task with no verification. It is cancelled with
     /// one line and never blocks the other runs in its workspace.
     @MainActor

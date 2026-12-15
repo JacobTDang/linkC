@@ -584,6 +584,7 @@ public final class InboxStore: Sendable {
         isQuestion: Bool = false,
         context: String? = nil,
         outputFormat: String? = nil,
+        worktreePath: String? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> TaskRecord {
         guard hop <= 2 else { throw InboxError.hopLimit(hop) }
@@ -625,7 +626,7 @@ public final class InboxStore: Sendable {
                 state: verification == nil || gate != nil ? .queued : .gating, hop: hop,
                 verification: verification, gate: gate, targetSessionId: targetSessionId,
                 fromProject: fromProject, isQuestion: isQuestion,
-                context: context, outputFormat: outputFormat
+                context: context, outputFormat: outputFormat, worktreePath: worktreePath
             )
             inbox.tasks.append(task)
             inbox.updatedAt = Date()

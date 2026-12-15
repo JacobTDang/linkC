@@ -188,6 +188,10 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public let context: String?
     /// What the sender needs back, and in what shape. Optional for the same reason as `context`.
     public let outputFormat: String?
+    /// The git worktree the task was delegated into, as a canonical path: the folder its worker works in, and
+    /// the project this task's inbox belongs to. nil for a task delegated to a project's own folder. Optional
+    /// for the same reason as `tier`: an older row has no such key and must still decode.
+    public let worktreePath: String?
 
     public var shortId: String { String(id.prefix(8)) }
     public var isQuestion: Bool { question == true }
@@ -223,7 +227,8 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         fromProject: String? = nil,
         isQuestion: Bool = false,
         context: String? = nil,
-        outputFormat: String? = nil
+        outputFormat: String? = nil,
+        worktreePath: String? = nil
     ) {
         self.id = id
         self.fromAgent = fromAgent
@@ -256,6 +261,7 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         self.question = isQuestion ? true : nil
         self.context = context
         self.outputFormat = outputFormat
+        self.worktreePath = worktreePath
     }
 }
 
