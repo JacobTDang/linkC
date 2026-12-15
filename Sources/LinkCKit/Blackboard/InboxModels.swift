@@ -163,6 +163,10 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public var report: TaskReport?
     public var cancelReason: String?
     public var unreportedTurnEndNotified: Bool
+    /// When linkC typed the "your turn ended with this task still open" line into the assignee, the first time
+    /// its turn ended without a report. The next such turn tells the delegator. Optional for the same reason as
+    /// `tier`: a row written before nudges has no such key and must still decode.
+    public var unreportedTurnEndNudgedAt: Date?
     /// When the watchdog last reported this task stuck; cleared when it moves again so a later
     /// stall reports again. Optional for the same reason as `tier`: `loadUnlocked` throws on a
     /// decode error, so a required field would make every task row written before the watchdog
@@ -214,6 +218,7 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         report: TaskReport? = nil,
         cancelReason: String? = nil,
         unreportedTurnEndNotified: Bool = false,
+        unreportedTurnEndNudgedAt: Date? = nil,
         stuckNotifiedAt: Date? = nil,
         verification: Verification? = nil,
         gate: Verdict? = nil,
@@ -246,6 +251,7 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         self.report = report
         self.cancelReason = cancelReason
         self.unreportedTurnEndNotified = unreportedTurnEndNotified
+        self.unreportedTurnEndNudgedAt = unreportedTurnEndNudgedAt
         self.stuckNotifiedAt = stuckNotifiedAt
         self.verification = verification
         self.gate = gate
