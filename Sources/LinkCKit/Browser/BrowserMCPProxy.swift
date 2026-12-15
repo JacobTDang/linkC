@@ -89,6 +89,9 @@ public final class BrowserMCPProxy: @unchecked Sendable {
     /// Tell the agent the tools changed once agent-browser is ready.
     private var announceWhenReady = false
     private var protocolVersion = "2024-11-05"
+    /// Whether agent-browser was started for this session since its session was last closed. With none
+    /// there is no session to close, and when agent-browser is not installed the close can only fail.
+    private var agentBrowserStarted = false
 
     /// `after` runs its work on the queue every other call comes on.
     public init(sessionName: String, spawner: any AgentBrowserSpawning, closer: BrowserTabCloser,
@@ -135,7 +138,7 @@ public final class BrowserMCPProxy: @unchecked Sendable {
             state = .none(problem: problem)
             announce()
             // agent-browser keeps the session's daemon for an hour after its last call otherwise.
-            if current != nil { closeSession() }
+            if current != nil, let failed = closeSessionIfStarted() { log(failed) }
             return
         }
         announceWhenReady = clientInitialized
@@ -225,6 +228,7 @@ public final class BrowserMCPProxy: @unchecked Sendable {
                 port: port, sessionName: sessionName,
                 onLine: { [weak self] line in self?.childLine(line, generation: mine) },
                 onExit: { [weak self] status, stderr in self?.childExited(status: status, stderr: stderr, generation: mine) })
+            agentBrowserStarted = true
             state = .starting(port: port, child: child)
             after(Self.handshakeTimeout) { [weak self] in self?.handshakeTimedOut(generation: mine) }
             child.send(try JSONSerialization.data(withJSONObject: [
@@ -332,11 +336,7 @@ public final class BrowserMCPProxy: @unchecked Sendable {
         // Read before the close, which forgets it.
         let pinned = closer.pinnedTarget(sessionName)
         var problems: [String] = []
-        do {
-            try closer.closeSession(sessionName)
-        } catch {
-            problems.append(closeSessionProblem(error))
-        }
+        if let problem = closeSessionIfStarted() { problems.append(problem) }
         guard let tab = pinned else { return problems }
         do {
             try closer.closeTarget(tab, port)
@@ -346,17 +346,16 @@ public final class BrowserMCPProxy: @unchecked Sendable {
         return problems
     }
 
-    /// The browser went away: its session's daemon goes too.
-    private func closeSession() {
+    /// Closes agent-browser's session, when agent-browser was started for it; returns what went wrong.
+    private func closeSessionIfStarted() -> String? {
+        guard agentBrowserStarted else { return nil }
         do {
             try closer.closeSession(sessionName)
+            agentBrowserStarted = false
+            return nil
         } catch {
-            log(closeSessionProblem(error))
+            return "agent-browser could not close session \(sessionName) — \(error.localizedDescription)"
         }
-    }
-
-    private func closeSessionProblem(_ error: any Error) -> String {
-        "agent-browser could not close session \(sessionName) — \(error.localizedDescription)"
     }
 
     // MARK: - Writing

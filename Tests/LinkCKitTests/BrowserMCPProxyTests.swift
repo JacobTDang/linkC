@@ -359,6 +359,59 @@ final class BrowserMCPProxyTests: XCTestCase {
         XCTAssertTrue(logs.contains { $0.contains("daemon refused") }, "\(logs)")
     }
 
+    /// agent-browser is not installed: no session was ever made, and `agent-browser close` could only
+    /// fail, so the agent's closing the server closes no session and reports no problem.
+    func testEndingWhenAgentBrowserNeverStartedClosesNoSession() {
+        spawner.failure = LinkCError.process("agent-browser was not found in /usr/bin")
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        closeSessionError = LinkCError.process("agent-browser was not found in /usr/bin")
+
+        let problems = proxy.end()
+
+        XCTAssertFalse(steps.contains("close linkc-S1"), "\(steps)")
+        XCTAssertEqual(problems, [])
+    }
+
+    func testTheBrowserFileGoingWhenAgentBrowserNeverStartedClosesNoSessionAndLogsNothing() {
+        spawner.failure = LinkCError.process("agent-browser was not found in /usr/bin")
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        closeSessionError = LinkCError.process("agent-browser was not found in /usr/bin")
+        logs = []
+
+        proxy.browserFile(.success(nil))
+
+        XCTAssertFalse(steps.contains("close linkc-S1"), "\(steps)")
+        XCTAssertEqual(logs, [])
+    }
+
+    /// agent-browser ran once and exited by itself: its session's daemon may still be there, so the end
+    /// closes it.
+    func testEndingAfterAgentBrowserExitedStillClosesItsSession() throws {
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        let child = try XCTUnwrap(spawner.children.first)
+        child.completeHandshake()
+        child.onExit(1, "")
+
+        let problems = proxy.end()
+
+        XCTAssertTrue(steps.contains("close linkc-S1"), "\(steps)")
+        XCTAssertEqual(problems, [])
+    }
+
+    /// A session once closed is not closed again for a browser agent-browser never started for.
+    func testASessionClosedWhenTheFileWentIsNotClosedAgainForABrowserItNeverStartedFor() throws {
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43117)))
+        proxy.browserFile(.success(nil))
+        XCTAssertEqual(steps.filter { $0 == "close linkc-S1" }.count, 1)
+        spawner.failure = LinkCError.process("agent-browser was not found in /usr/bin")
+        proxy.browserFile(.success(BrowserFile(root: "/repo", port: 43118)))
+
+        let problems = proxy.end()
+
+        XCTAssertEqual(steps.filter { $0 == "close linkc-S1" }.count, 1, "\(steps)")
+        XCTAssertEqual(problems, [])
+    }
+
     // MARK: - agent-browser does not get ready
 
     /// The agent listed no tools before the browser came; agent-browser then could not start. The agent
