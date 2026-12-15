@@ -2,7 +2,7 @@ import XCTest
 @testable import LinkCKit
 
 /// A verification takes the repository's lock around everything it does, so it never runs beside a
-/// worker's own full suite.
+/// worker's own full suite. It only tries for it: when another run holds it, nothing starts and nothing waits.
 final class VerificationRunnerLockTests: XCTestCase {
     private let base = String(repeating: "b", count: 40)
     private let head = String(repeating: "c", count: 40)
@@ -32,6 +32,8 @@ final class VerificationRunnerLockTests: XCTestCase {
         let events: Events
         let git: ScriptedGit
         var failure: Error?
+        /// When set, the lock is held by this run.
+        var heldBy: RepositoryLock.Waiting?
         /// The folder and command each `acquire` was asked for.
         let asked: Asked
 
@@ -42,11 +44,12 @@ final class VerificationRunnerLockTests: XCTestCase {
             var all: [(folder: URL, command: String)] { lock.withLock { items } }
         }
 
-        func acquire(repositoryOf folder: URL, command: String) async throws -> any RepositoryHold {
+        func tryAcquire(repositoryOf folder: URL, command: String) async throws -> RepositoryLockAttempt {
             asked.add(folder, command)
             if let failure { throw failure }
+            if let heldBy { return .held(heldBy) }
             events.add("acquire after \(git.workspaces.count) git calls")
-            return Hold(events: events, git: git)
+            return .acquired(Hold(events: events, git: git))
         }
     }
 
@@ -83,15 +86,22 @@ final class VerificationRunnerLockTests: XCTestCase {
         let environments: LoggingRunner.Environments
     }
 
-    private func setup(heads: [String], command: Result<ProcessResult, Error>, lockFailure: Error? = nil) -> Setup {
+    private func setup(
+        heads: [String], command: Result<ProcessResult, Error>, lockFailure: Error? = nil, heldBy: RepositoryLock.Waiting? = nil
+    ) -> Setup {
         let events = Events()
         let git = ScriptedGit(heads: heads)
         let asked = ScriptedLocking.Asked()
         let environments = LoggingRunner.Environments()
         let runner = VerificationRunner(
             git: git, runner: LoggingRunner(events: events, git: git, result: command, environments: environments), shell: "/bin/zsh",
-            locking: ScriptedLocking(events: events, git: git, failure: lockFailure, asked: asked))
+            locking: ScriptedLocking(events: events, git: git, failure: lockFailure, heldBy: heldBy, asked: asked))
         return Setup(runner: runner, events: events, git: git, asked: asked, environments: environments)
+    }
+
+    /// The run's `onStart` calls, as events: "start after N git calls".
+    private func startMarker(_ events: Events, _ git: ScriptedGit) -> @Sendable () -> Void {
+        { events.add("start after \(git.workspaces.count) git calls") }
     }
 
     private func exits(_ status: Int32) -> Result<ProcessResult, Error> {
@@ -110,11 +120,13 @@ final class VerificationRunnerLockTests: XCTestCase {
     func testAGateHoldsTheLockFromBeforeItsFirstCheckToAfterTheCommand() async {
         let s = setup(heads: [base], command: exits(1))
 
-        let verdict = await s.runner.gate(verification, in: root)
+        let attempt = await s.runner.gate(verification, in: root, onStart: startMarker(s.events, s.git))
 
+        guard case .finished(let verdict) = attempt else { return XCTFail("the lock was free: \(attempt)") }
         XCTAssertTrue(verdict.passed, verdict.reason ?? "")
-        XCTAssertEqual(steps(s.events.all), ["acquire", "run", "release"])
+        XCTAssertEqual(steps(s.events.all), ["acquire", "start", "run", "release"])
         XCTAssertEqual(gitCalls(in: s.events.all.first), 0, "taken before git is asked anything")
+        XCTAssertEqual(gitCalls(in: s.events.all[1]), 0, "the run says it started before its first check")
         XCTAssertEqual(gitCalls(in: s.events.all.last), s.git.workspaces.count, "kept until the last check after the command")
         XCTAssertGreaterThan(s.git.workspaces.count, 0)
     }
@@ -122,10 +134,11 @@ final class VerificationRunnerLockTests: XCTestCase {
     func testAVerifyHoldsTheLockFromBeforeItsFirstCheckToAfterTheCommand() async {
         let s = setup(heads: [head], command: exits(0))
 
-        let verdict = await s.runner.verify(verification, sha: head, in: root)
+        let attempt = await s.runner.verify(verification, sha: head, in: root, onStart: startMarker(s.events, s.git))
 
+        guard case .finished(let verdict) = attempt else { return XCTFail("the lock was free: \(attempt)") }
         XCTAssertTrue(verdict.passed, verdict.reason ?? "")
-        XCTAssertEqual(steps(s.events.all), ["acquire", "run", "release"])
+        XCTAssertEqual(steps(s.events.all), ["acquire", "start", "run", "release"])
         XCTAssertEqual(gitCalls(in: s.events.all.first), 0, "taken before git is asked anything")
         XCTAssertEqual(gitCalls(in: s.events.all.last), s.git.workspaces.count)
     }
@@ -133,7 +146,7 @@ final class VerificationRunnerLockTests: XCTestCase {
     func testTheLockIsForTheRepositoryOfTheRootAndNamesTheCommand() async {
         let s = setup(heads: [base], command: exits(1))
 
-        _ = await s.runner.gate(verification, in: root)
+        _ = await s.runner.gateVerdict(verification, in: root)
 
         XCTAssertEqual(s.asked.all.map(\.folder), [root])
         XCTAssertEqual(s.asked.all.map(\.command), ["run-tests"])
@@ -143,7 +156,7 @@ final class VerificationRunnerLockTests: XCTestCase {
     func testTheLockIsGivenBackWhenACheckStopsTheRun() async {
         let s = setup(heads: [head], command: exits(1))
 
-        let verdict = await s.runner.gate(verification, in: root)
+        let verdict = await s.runner.gateVerdict(verification, in: root)
 
         XCTAssertFalse(verdict.passed)
         XCTAssertEqual(steps(s.events.all), ["acquire", "release"], "the command never ran, and the lock was released")
@@ -152,17 +165,50 @@ final class VerificationRunnerLockTests: XCTestCase {
     func testTheLockIsGivenBackWhenTheCommandTimesOut() async {
         let s = setup(heads: [head], command: .failure(ProcessRunnerError.timedOut(seconds: 5)))
 
-        let verdict = await s.runner.verify(verification, sha: head, in: root)
+        let verdict = await s.runner.verifyVerdict(verification, sha: head, in: root)
 
         XCTAssertEqual(verdict.reason, "timed out after 5s")
         XCTAssertEqual(steps(s.events.all), ["acquire", "run", "release"])
     }
 
+    // MARK: A lock another run holds
+
+    /// Waiting would keep the run in its workspace's slot for as long as the holder runs, and the workspace
+    /// with it. So it says who holds the lock and does nothing else.
+    func testAGateThatFindsTheLockHeldStartsNothingAndNamesTheHolder() async {
+        let holder = RepositoryLock.Holder(pid: 4242, command: "swift test")
+        let s = setup(heads: [base], command: exits(1), heldBy: .holder(holder))
+
+        let attempt = await s.runner.gate(verification, in: root, onStart: startMarker(s.events, s.git))
+
+        XCTAssertEqual(attempt, .repositoryHeld(holder: "4242 (swift test)"))
+        XCTAssertEqual(s.events.all, [], "nothing started, not even the start notice")
+        XCTAssertEqual(s.git.workspaces.count, 0, "and git was not asked anything")
+    }
+
+    func testAVerifyThatFindsTheLockHeldStartsNothingAndNamesTheHolder() async {
+        let s = setup(heads: [head], command: exits(0), heldBy: .holder(RepositoryLock.Holder(pid: 7, command: "linkc exclusive swift test")))
+
+        let attempt = await s.runner.verify(verification, sha: head, in: root, onStart: startMarker(s.events, s.git))
+
+        XCTAssertEqual(attempt, .repositoryHeld(holder: "7 (linkc exclusive swift test)"))
+        XCTAssertEqual(s.events.all, [])
+    }
+
+    func testAHolderTheFileDoesNotNameIsAnotherRun() async {
+        let s = setup(heads: [base], command: exits(1), heldBy: .unrecorded)
+
+        let attempt = await s.runner.gate(verification, in: root, onStart: {})
+
+        XCTAssertEqual(attempt, .repositoryHeld(holder: "another run"))
+    }
+
     func testAGateThatCannotTakeTheLockRunsNothingAndSaysWhy() async {
         let s = setup(heads: [base], command: exits(1), lockFailure: LinkCError.process("the lock file cannot be opened"))
 
-        let verdict = await s.runner.gate(verification, in: root)
+        let attempt = await s.runner.gate(verification, in: root, onStart: startMarker(s.events, s.git))
 
+        guard case .finished(let verdict) = attempt else { return XCTFail("a failure is a verdict, not a held lock: \(attempt)") }
         XCTAssertFalse(verdict.passed)
         XCTAssertEqual(verdict.reason, "gate failed: could not take the repository lock: the lock file cannot be opened")
         XCTAssertEqual(s.events.all, [], "nothing ran")
@@ -172,19 +218,11 @@ final class VerificationRunnerLockTests: XCTestCase {
     func testAVerifyThatCannotTakeTheLockRunsNothingAndSaysWhy() async {
         let s = setup(heads: [head], command: exits(0), lockFailure: LinkCError.process("the lock file cannot be opened"))
 
-        let verdict = await s.runner.verify(verification, sha: head, in: root)
+        let verdict = await s.runner.verifyVerdict(verification, sha: head, in: root)
 
         XCTAssertFalse(verdict.passed)
         XCTAssertEqual(verdict.reason, "could not take the repository lock: the lock file cannot be opened")
         XCTAssertEqual(s.events.all, [])
-    }
-
-    func testAWaitThatIsCancelledSaysSo() async {
-        let s = setup(heads: [head], command: exits(0), lockFailure: CancellationError())
-
-        let verdict = await s.runner.verify(verification, sha: head, in: root)
-
-        XCTAssertEqual(verdict.reason, "cancelled while waiting for the repository lock")
     }
 
     /// A command that goes through `linkc exclusive` itself is part of this run, not a second one: it gets
@@ -192,7 +230,7 @@ final class VerificationRunnerLockTests: XCTestCase {
     func testTheCommandIsGivenWhatTheHoldGives() async {
         let s = setup(heads: [base], command: exits(1))
 
-        _ = await s.runner.gate(verification, in: root)
+        _ = await s.runner.gateVerdict(verification, in: root)
 
         XCTAssertEqual(s.environments.all, [Self.holdEnvironment])
     }
@@ -220,13 +258,6 @@ final class LiveRepositoryLockingTests: XCTestCase {
         XCTAssertEqual(result.status, 0, "git \(arguments): \(result.stderr)")
     }
 
-    private final class Flag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-        func set() { lock.withLock { value = true } }
-        var isSet: Bool { lock.withLock { value } }
-    }
-
     func testAWorktreeAndItsMainCheckoutShareOneLockWhoseFileNamesTheVerification() async throws {
         try git(["init", "-q"])
         try git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"])
@@ -235,25 +266,43 @@ final class LiveRepositoryLockingTests: XCTestCase {
         let locking = LiveRepositoryLocking(directory: locks)
         let repo = folder.appendingPathComponent("repo")
 
-        let first = try await locking.acquire(repositoryOf: repo, command: "swift test")
+        guard case .acquired(let first) = try await locking.tryAcquire(repositoryOf: repo, command: "swift test") else {
+            return XCTFail("nothing held the lock")
+        }
         let root = ProjectPath.canonical(repo.path)
         let file = RepositoryLock.lockFile(for: root, in: locks)
         let token = try XCTUnwrap(first.environment[RepositoryLock.tokenVariable(forRoot: root)], "the hold's token is named for the root")
         XCTAssertEqual(first.environment.count, 1)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "\(getpid())\n\(token)\nlinkC verification: swift test\n")
 
-        let got = Flag()
-        let second = Task {
-            let hold = try await locking.acquire(repositoryOf: worktree, command: "swift test")
-            got.set()
-            return hold
-        }
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertFalse(got.isSet, "the worktree's verification waits for the main checkout's")
+        let fromTheWorktree = try await locking.tryAcquire(repositoryOf: worktree, command: "swift test")
+        guard case .held(let waiting) = fromTheWorktree else { return XCTFail("the worktree's try took the main checkout's lock") }
+        XCTAssertEqual(waiting, .holder(RepositoryLock.Holder(pid: getpid(), command: "linkC verification: swift test")))
 
         first.release()
-        let hold = try await second.value
-        XCTAssertTrue(got.isSet)
-        hold.release()
+        guard case .acquired(let second) = try await locking.tryAcquire(repositoryOf: worktree, command: "swift test") else {
+            return XCTFail("the lock was released")
+        }
+        second.release()
+    }
+
+    /// linkC itself may have been started from a command that holds the repository. The verification does
+    /// not read its own process's environment, so it never passes for part of that run.
+    func testAVerificationIsNeverInsideAnotherRunEvenIfLinkCWasStartedInsideOne() async throws {
+        try git(["init", "-q"])
+        try git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x"])
+        let repo = folder.appendingPathComponent("repo")
+        let root = ProjectPath.canonical(repo.path)
+        guard case .acquired(let outer) = try RepositoryLock.tryAcquire(root: root, command: "outer", in: locks, environment: [:]) else {
+            return XCTFail("nothing held the lock")
+        }
+        defer { outer.release() }
+        let variable = RepositoryLock.tokenVariable(forRoot: root)
+        setenv(variable, try XCTUnwrap(outer.environment[variable]), 1)
+        defer { unsetenv(variable) }
+
+        let attempt = try await LiveRepositoryLocking(directory: locks).tryAcquire(repositoryOf: repo, command: "swift test")
+
+        guard case .held = attempt else { return XCTFail("a verification passed for part of the outer run") }
     }
 }

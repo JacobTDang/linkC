@@ -10,12 +10,20 @@ public protocol RepositoryHold: Sendable {
 
 extension RepositoryLock: RepositoryHold {}
 
+/// What one try at a repository's lock came to.
+public enum RepositoryLockAttempt: Sendable {
+    case acquired(any RepositoryHold)
+    /// Another run holds it; nothing was taken.
+    case held(RepositoryLock.Waiting)
+}
+
 /// How a verification takes its repository's lock. The runner depends on this protocol so tests can
 /// script a held lock, a failure, and the order of events.
 public protocol RepositoryLocking: Sendable {
-    /// Waits until no other run holds the lock of the repository `folder` is in, then holds it.
-    /// `command` is what will run, for the holder record other waiters read.
-    func acquire(repositoryOf folder: URL, command: String) async throws -> any RepositoryHold
+    /// Takes the lock of the repository `folder` is in if no other run holds it, and says who does if one
+    /// does. Never waits: a verification that waited would sit on its workspace's slot for as long as the
+    /// holder runs. `command` is what will run, for the holder record other runs read.
+    func tryAcquire(repositoryOf folder: URL, command: String) async throws -> RepositoryLockAttempt
 }
 
 /// The lock `linkc exclusive` takes, for the repository's root found with git.
@@ -33,18 +41,12 @@ public struct LiveRepositoryLocking: RepositoryLocking {
         self.git = git
     }
 
-    public func acquire(repositoryOf folder: URL, command: String) async throws -> any RepositoryHold {
+    public func tryAcquire(repositoryOf folder: URL, command: String) async throws -> RepositoryLockAttempt {
         let root = try await SharedBrowser.repositoryRoot(of: folder.path, runner: runner, git: git)
-        // No inherited holder: nothing linkC verifies is part of someone else's run.
-        return try await RepositoryLock.acquire(
-            root: root, command: "linkC verification: \(command)", in: directory, environment: [:],
-            onWait: { waiting in
-                switch waiting {
-                case .holder(let holder):
-                    NSLog("[linkC verify] waiting for %d (%@) in %@", holder.pid, holder.command, root)
-                case .unrecorded:
-                    NSLog("[linkC verify] waiting for another run in %@", root)
-                }
-            })
+        // No inherited token: nothing linkC verifies is part of someone else's run.
+        switch try RepositoryLock.tryAcquire(root: root, command: "linkC verification: \(command)", in: directory, environment: [:]) {
+        case .acquired(let lock): return .acquired(lock)
+        case .held(let waiting): return .held(waiting)
+        }
     }
 }

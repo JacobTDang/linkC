@@ -1402,17 +1402,60 @@ extension AppCoordinator {
         verificationsInFlight[norm] = next.id
         let verifier = self.verifier
         let workspace = URL(fileURLWithPath: norm)
+        // The note that the repository was held goes when the run starts, not when it ends. A task with no
+        // note has nothing to clear.
+        let started: @Sendable () -> Void
+        if next.verificationHeldBy == nil {
+            started = {}
+        } else {
+            started = { [weak self] in
+                Task { @MainActor in self?.clearVerificationHeldNote(of: next, workspacePath: norm) }
+            }
+        }
         Task { [weak self] in
-            let verdict: Verdict
+            let attempt: VerificationAttempt
             switch run {
             case .gate(let verification):
-                verdict = await verifier.gate(verification, in: workspace)
+                attempt = await verifier.gate(verification, in: workspace, onStart: started)
             case .verify(let verification, let sha):
-                verdict = await verifier.verify(verification, sha: sha, in: workspace)
+                attempt = await verifier.verify(verification, sha: sha, in: workspace, onStart: started)
             }
-            self?.finishVerification(of: next, verdict: verdict, workspacePath: norm)
+            switch attempt {
+            case .finished(let verdict):
+                self?.finishVerification(of: next, verdict: verdict, workspacePath: norm)
+            case .repositoryHeld(let holder):
+                self?.deferVerification(of: next, heldBy: holder, workspacePath: norm)
+            }
         }
         return false
+    }
+
+    /// A gate or verification found the repository held by another run, and did not start. It gives the
+    /// workspace's slot back at once, so the workspace keeps moving (expiry, delivery and briefs all wait on
+    /// that slot), and the task says who is in the way. The next sweep tries again; the task's own budgets
+    /// still run out as they would for any task that waits.
+    func deferVerification(of task: TaskRecord, heldBy holder: String, workspacePath: String) {
+        let norm = ProjectPath.canonical(workspacePath)
+        defer { verificationsInFlight.removeValue(forKey: norm) }
+        // Said once per holder: every sweep tries again, and the same answer is not news.
+        guard workspaceExists(norm), task.verificationHeldBy != holder else { return }
+        NSLog("[linkC relay] task %@ waits to be verified — the repository is held by %@", task.shortId, holder)
+        do {
+            try InboxStore(workspaceRoot: norm).setVerificationHeldBy(taskId: task.id, holder, timeout: Self.relayLockTimeout)
+        } catch {
+            NSLog("[linkC relay] task %@ could not be marked as waiting for the repository — %@", task.shortId, String(describing: error))
+        }
+    }
+
+    /// The run for `task` has the repository: nothing is in the way any more.
+    func clearVerificationHeldNote(of task: TaskRecord, workspacePath: String) {
+        let norm = ProjectPath.canonical(workspacePath)
+        guard workspaceExists(norm) else { return }
+        do {
+            try InboxStore(workspaceRoot: norm).setVerificationHeldBy(taskId: task.id, nil, timeout: Self.relayLockTimeout)
+        } catch {
+            NSLog("[linkC relay] task %@ could not be cleared of its wait for the repository — %@", task.shortId, String(describing: error))
+        }
     }
 
     private func settle(_ task: TaskRecord, reason: String, inboxStore: InboxStore, timeout: TimeInterval = 5.0) throws {

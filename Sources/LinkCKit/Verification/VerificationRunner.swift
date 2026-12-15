@@ -1,12 +1,23 @@
 import Foundation
 
-/// Runs a task's verification and turns every outcome into a `Verdict`. The relay depends on
+/// What starting a gate or a verification came to.
+public enum VerificationAttempt: Equatable, Sendable {
+    /// It ran, or could not run for a reason of its own; the verdict says which.
+    case finished(Verdict)
+    /// Another run holds the repository, so nothing started and nothing was waited for. `holder` names the
+    /// run, for the task's status; the same call later may find it free.
+    case repositoryHeld(holder: String)
+}
+
+/// Runs a task's verification and turns every outcome into a `VerificationAttempt`. The relay depends on
 /// this protocol so tests can script verdicts.
 public protocol TaskVerifier: Sendable {
     /// Checks that the tests fail at base. `passed` means they ran and failed (exit 1–125).
-    func gate(_ verification: Verification, in workspace: URL) async -> Verdict
+    /// `onStart` is called once the run has the repository, before it does anything: never when the
+    /// repository is held.
+    func gate(_ verification: Verification, in workspace: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt
     /// Checks that the tests pass at `sha`, unchanged since base.
-    func verify(_ verification: Verification, sha: String, in workspace: URL) async -> Verdict
+    func verify(_ verification: Verification, sha: String, in workspace: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt
 }
 
 public struct VerificationRunner: TaskVerifier {
@@ -36,30 +47,39 @@ public struct VerificationRunner: TaskVerifier {
     /// against any project in the workspace.
     private static let harnessProtectedPaths = ["Package.swift", "*.xcodeproj/project.pbxproj"]
 
-    public func gate(_ v: Verification, in root: URL) async -> Verdict {
-        await exclusively(in: root, command: v.command, ifNotTaken: "gate failed: ") { await self.runGate(v, in: root, environment: $0) }
+    public func gate(_ v: Verification, in root: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt {
+        await exclusively(in: root, command: v.command, ifNotTaken: "gate failed: ", onStart: onStart) {
+            await self.runGate(v, in: root, environment: $0)
+        }
     }
 
-    public func verify(_ v: Verification, sha: String, in root: URL) async -> Verdict {
-        await exclusively(in: root, command: v.command, ifNotTaken: "") { await self.runVerify(v, sha: sha, in: root, environment: $0) }
+    public func verify(_ v: Verification, sha: String, in root: URL, onStart: @escaping @Sendable () -> Void) async -> VerificationAttempt {
+        await exclusively(in: root, command: v.command, ifNotTaken: "", onStart: onStart) {
+            await self.runVerify(v, sha: sha, in: root, environment: $0)
+        }
     }
 
     /// Everything a gate or verification does runs under its repository's lock, checks included: a worker
-    /// that commits while this waits for another run is found by the checks that follow, not before them.
+    /// that commits while another run holds the lock is found by the checks that follow, not before them.
     /// The lock is the one `linkc exclusive` takes, so a verification never runs beside a worker's full suite.
+    /// It is tried once, never waited for: a verification that waited would hold its workspace's slot for as
+    /// long as the other run lasts, and the workspace would stand still behind it.
     private func exclusively(
-        in root: URL, command: String, ifNotTaken prefix: String, _ run: ([String: String]) async -> Verdict
-    ) async -> Verdict {
+        in root: URL, command: String, ifNotTaken prefix: String, onStart: @Sendable () -> Void,
+        _ run: ([String: String]) async -> Verdict
+    ) async -> VerificationAttempt {
         let hold: any RepositoryHold
         do {
-            hold = try await locking.acquire(repositoryOf: root, command: command)
-        } catch is CancellationError {
-            return .notRun(reason: "\(prefix)cancelled while waiting for the repository lock")
+            switch try await locking.tryAcquire(repositoryOf: root, command: command) {
+            case .acquired(let taken): hold = taken
+            case .held(let waiting): return .repositoryHeld(holder: waiting.named)
+            }
         } catch {
-            return .notRun(reason: "\(prefix)could not take the repository lock: \(Self.describe(error))")
+            return .finished(.notRun(reason: "\(prefix)could not take the repository lock: \(Self.describe(error))"))
         }
         defer { hold.release() }
-        return await run(hold.environment)
+        onStart()
+        return .finished(await run(hold.environment))
     }
 
     private func runGate(_ v: Verification, in root: URL, environment: [String: String]) async -> Verdict {
