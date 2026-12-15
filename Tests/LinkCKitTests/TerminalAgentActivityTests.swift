@@ -205,7 +205,7 @@ final class TerminalAgentActivityTests: XCTestCase {
 
     func testAWorkingConvertedTerminalTabAsksBeforeClosing() {
         let tabs = ProjectTabs.tabs(project: "/p", sessions: [], shells: [row(agent: .claude, activity: activity(.working))],
-                                    filed: ["t1": "/p"], titles: [:])
+                                    filed: ["t1": "/p"], titles: [:], boardAdded: true)
         let tab = tabs.first { $0.id == "t1" }
         XCTAssertEqual(tab?.isWorking, true)
         XCTAssertEqual(tab?.title, AgentKind.claude.shortName)

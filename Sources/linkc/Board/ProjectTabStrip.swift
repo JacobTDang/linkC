@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import LinkCKit
 
-/// The strip above the right pane, tabs as words: the project's Board, then its Split when it has one
+/// The strip above the right pane, tabs as words: the project's optional Board, its Split when it has one
 /// showing, then a tab per session, then +, and the selected session's line on the right. ⌘1–⌘9 pick a
 /// tab, ⌃Tab cycles and ⌘K opens the prompt block below, through a local key monitor that exists only
 /// while the strip does.
@@ -33,7 +33,7 @@ struct ProjectTabStrip: View {
                                 isSelected: tab.id == selected,
                                 windowActions: windowActions(for: tab),
                                 onSelect: { model.select(tab) },
-                                onClose: tab.kind == .board || tab.kind == .mod ? nil : { requestClose(tab) })
+                                onClose: tab.kind == .mod ? nil : { requestClose(tab) })
                     }
                     Menu {
                         ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
@@ -46,13 +46,16 @@ struct ProjectTabStrip: View {
                             if let project = model.currentProject { model.newTerminal(in: project) }
                         }
                         if let project = model.currentProject {
+                            if !model.preferences.isBoardAdded(to: project) {
+                                Button("Board") { model.addBoard(to: project) }
+                            }
                             AppsMenuSection(model: model, project: project)
                         }
                     } label: {
                         Text(" + ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("Add an agent to this project")
+                    .help("Add to this project")
                 }
                 .background(WindowDragHandle())
             }

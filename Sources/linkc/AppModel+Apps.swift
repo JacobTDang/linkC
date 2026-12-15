@@ -66,8 +66,14 @@ extension AppModel {
     /// full `AppTabRef`, the way both `select` (a click in the strip) and `closeApp` need to.
     /// Nil when there is no current project or no open app tab matches.
     func openAppRef(forTab id: String) -> AppTabRef? {
-        guard let project = currentProject,
-              let open = sidebarState.openApps(in: project)
+        guard let project = currentProject else { return nil }
+        return openAppRef(forTab: id, in: project)
+    }
+
+    /// The open app tab for `id` in an explicit project, whichever project is current.
+    func openAppRef(forTab id: String, in project: String) -> AppTabRef? {
+        let project = ProjectTabs.standardized(project)
+        guard let open = sidebarState.openApps(in: project)
                   .first(where: { ProjectTabs.appTabID(project: project, folder: $0.folder) == id })
         else { return nil }
         return AppTabRef(id: id, project: project, folder: open.folder, name: open.name)

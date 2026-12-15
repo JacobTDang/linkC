@@ -12,12 +12,133 @@ final class ProjectTabsTests: XCTestCase {
         ShellRow(id: id, cwd: cwd, title: "shell-\(id)", state: .running)
     }
 
+    func testTheBoardAppearsOnlyWhenItWasAdded() {
+        let session = session("a", "/p")
+        let withoutBoard = ProjectTabs.tabs(
+            project: "/p", sessions: [session], shells: [], titles: [:], boardAdded: false)
+        let withBoard = ProjectTabs.tabs(
+            project: "/p", sessions: [session], shells: [], titles: [:], boardAdded: true)
+
+        XCTAssertEqual(withoutBoard.map(\.id), ["a"])
+        XCTAssertEqual(withBoard.map(\.id), [ProjectTabs.boardID("/p"), "a"])
+    }
+
+    func testDigitsAndCyclingUseStripOrderWithoutABoard() {
+        let tabs = ProjectTabs.tabs(
+            project: "/p", sessions: [session("a", "/p"), session("b", "/p")], shells: [], titles: [:],
+            boardAdded: false)
+
+        XCTAssertEqual(ProjectTabs.tab(forDigit: 1, in: tabs)?.id, "a")
+        XCTAssertEqual(ProjectTabs.tab(forDigit: 2, in: tabs)?.id, "b")
+        XCTAssertNil(ProjectTabs.tab(forDigit: 1, in: []))
+        XCTAssertEqual(ProjectTabs.cycle(from: "b", in: tabs, backwards: false)?.id, "a")
+        XCTAssertEqual(ProjectTabs.cycle(from: "a", in: tabs, backwards: true)?.id, "b")
+        XCTAssertEqual(ProjectTabs.cycle(from: "gone", in: tabs, backwards: false)?.id, "b",
+                       "an unknown current counts as the first tab")
+    }
+
+    func testFallbackPrefersThePreviouslySelectedTabWhenItRemains() {
+        let tabs = [
+            ProjectTab(id: "a", kind: .agent(.claude), title: "a", isWorking: false),
+            ProjectTab(id: "b", kind: .terminal, title: "b", isWorking: false),
+        ]
+
+        XCTAssertEqual(ProjectTabs.fallback(in: tabs, preferring: "b")?.id, "b")
+        XCTAssertEqual(ProjectTabs.fallback(in: tabs, preferring: "gone")?.id, "a")
+        XCTAssertEqual(ProjectTabs.fallback(in: [], preferring: "b"), nil)
+    }
+
+    private func agentTab(_ id: String) -> ProjectTab {
+        ProjectTab(id: id, kind: .agent(.claude), title: id, isWorking: false)
+    }
+
+    func testClosingTheSelectedTabPicksTheProjectsFirstRemainingTab() {
+        let tabs = [agentTab("a"), agentTab("b"), agentTab("c")]
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "a")?.id, "b",
+                       "the rule's first remaining tab, not the last one the terminal manager would fall to")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "b", in: tabs, selected: "b")?.id, "a")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "c", in: tabs, selected: "c")?.id, "a")
+    }
+
+    func testTheReplacementIsAlwaysATabOfTheProjectNeverOneFromElsewhere() {
+        let tabs = ProjectTabs.tabs(
+            project: "/p", sessions: [session("a", "/p"), session("b", "/p"), session("z", "/other")], shells: [],
+            titles: [:], boardAdded: false)
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "b", in: tabs, selected: "b")?.id, "a")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "a")?.id, "b",
+                       "z is the manager's last session, but it is not one of this project's tabs")
+    }
+
+    func testClosingATabThatIsNotSelectedKeepsTheSelection() {
+        let tabs = [agentTab("a"), agentTab("b"), agentTab("c")]
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "c")?.id, "c")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "c", in: tabs, selected: "b")?.id, "b")
+    }
+
+    func testASelectionOutsideTheProjectFallsToTheFirstRemainingTab() {
+        let tabs = [agentTab("a"), agentTab("b")]
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "elsewhere")?.id, "b")
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: nil)?.id, "b")
+    }
+
+    func testClosingTheOnlyTabHasNoReplacement() {
+        XCTAssertNil(ProjectTabs.replacement(afterClosing: "a", in: [agentTab("a")], selected: "a"))
+        XCTAssertNil(ProjectTabs.replacement(afterClosing: "a", in: [], selected: nil))
+    }
+
+    func testTheClosingTabIsNeverTheReplacement() {
+        let tabs = [agentTab("a"), agentTab("b")]
+
+        for closing in ["a", "b"] {
+            for selected in [nil, "a", "b", "gone"] {
+                XCTAssertNotEqual(ProjectTabs.replacement(afterClosing: closing, in: tabs, selected: selected)?.id, closing)
+            }
+        }
+    }
+
+    func testTheBoardIsTheReplacementWhenItIsTheFirstTabLeft() {
+        let tabs = ProjectTabs.tabs(
+            project: "/p", sessions: [session("a", "/p"), session("b", "/p")], shells: [shell("s", "/p")], titles: [:],
+            boardAdded: true)
+
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: "a")?.kind, .board)
+        XCTAssertEqual(ProjectTabs.replacement(afterClosing: ProjectTabs.boardID("/p"), in: tabs,
+                                               selected: ProjectTabs.boardID("/p"))?.id, "a")
+    }
+
+    /// The order close() follows: the replacement is selected while the closing session still exists, so removing it
+    /// leaves the selection alone and the manager's own fall-through to its last session never runs.
+    @MainActor
+    func testSelectingTheReplacementFirstLeavesNothingElseSelectedWhenTheSessionIsRemoved() {
+        let manager = TerminalSessionManager()
+        for (id, cwd) in [("a", "/p"), ("b", "/p"), ("c", "/p"), ("z", "/other")] {
+            manager.makeSession(id: id, cwd: cwd, title: id, agentKind: .claude)
+        }
+        manager.select("a")
+        var selectionsLeft: [String?] = []
+        manager.onSelectionWillChange = { selectionsLeft.append(manager.selectedId) }
+        let tabs = ProjectTabs.tabs(
+            project: "/p", sessions: [session("a", "/p"), session("b", "/p"), session("c", "/p"), session("z", "/other")],
+            shells: [], titles: [:], boardAdded: false)
+
+        let replacement = ProjectTabs.replacement(afterClosing: "a", in: tabs, selected: manager.selectedId)
+        if let replacement { manager.select(replacement.id) }
+        manager.remove("a")
+
+        XCTAssertEqual(manager.selectedId, "b")
+        XCTAssertEqual(selectionsLeft, ["a"], "only the closing session was ever left: the other project's z was never selected")
+    }
+
     func testTheBoardComesFirstThenAgentsThenTerminals() {
         let tabs = ProjectTabs.tabs(
             project: "/p/june",
             sessions: [session("a1", "/p/june"), session("x", "/p/other"), session("a2", "/p/june/", agent: .codex)],
             shells: [shell("s1", "/p/june"), shell("s2", "/p/other")],
-            titles: ["a1": "audio pipeline"])
+            titles: ["a1": "audio pipeline"], boardAdded: true)
         XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID("/p/june"), "a1", "a2", "s1"])
         XCTAssertEqual(tabs[0].kind, .board)
         XCTAssertEqual(tabs[1].title, "audio pipeline", "a live title wins")
@@ -26,11 +147,11 @@ final class ProjectTabsTests: XCTestCase {
     }
 
     func testAProjectWithNoSessionsHasOnlyItsBoard() {
-        XCTAssertEqual(ProjectTabs.tabs(project: "/p/empty", sessions: [], shells: [], titles: [:]).map(\.kind), [.board])
+        XCTAssertEqual(ProjectTabs.tabs(project: "/p/empty", sessions: [], shells: [], titles: [:], boardAdded: true).map(\.kind), [.board])
     }
 
     func testAWorkingSessionIsMarked() {
-        let tabs = ProjectTabs.tabs(project: "/p", sessions: [session("a", "/p", .working), session("b", "/p", .finished)], shells: [], titles: [:])
+        let tabs = ProjectTabs.tabs(project: "/p", sessions: [session("a", "/p", .working), session("b", "/p", .finished)], shells: [], titles: [:], boardAdded: true)
         XCTAssertEqual(tabs.map(\.isWorking), [false, true, false])
     }
 
@@ -41,7 +162,7 @@ final class ProjectTabsTests: XCTestCase {
             session("d", "/p", .error), session("e", "/p", .working),
         ]
         func marks(running: Int) -> [Bool] {
-            ProjectTabs.tabs(project: "/p", sessions: sessions, shells: [], titles: [:],
+            ProjectTabs.tabs(project: "/p", sessions: sessions, shells: [], titles: [:], boardAdded: true,
                              subagents: { $0.id == "b" ? 0 : running }).map(\.isWorking)
         }
         // The Board, then a finished with subagents, b finished without, a permission wait, an error, a working turn.
@@ -50,7 +171,7 @@ final class ProjectTabsTests: XCTestCase {
     }
 
     func testDigitsPickTabsInOrder() {
-        let tabs = ProjectTabs.tabs(project: "/p", sessions: [session("a", "/p")], shells: [], titles: [:])
+        let tabs = ProjectTabs.tabs(project: "/p", sessions: [session("a", "/p")], shells: [], titles: [:], boardAdded: true)
         XCTAssertEqual(ProjectTabs.tab(forDigit: 1, in: tabs)?.kind, .board)
         XCTAssertEqual(ProjectTabs.tab(forDigit: 2, in: tabs)?.id, "a")
         XCTAssertNil(ProjectTabs.tab(forDigit: 3, in: tabs))
@@ -58,7 +179,7 @@ final class ProjectTabsTests: XCTestCase {
     }
 
     func testCyclingWrapsBothWays() {
-        let tabs = ProjectTabs.tabs(project: "/p", sessions: [session("a", "/p"), session("b", "/p")], shells: [], titles: [:])
+        let tabs = ProjectTabs.tabs(project: "/p", sessions: [session("a", "/p"), session("b", "/p")], shells: [], titles: [:], boardAdded: true)
         XCTAssertEqual(ProjectTabs.cycle(from: "b", in: tabs, backwards: false)?.kind, .board)
         XCTAssertEqual(ProjectTabs.cycle(from: ProjectTabs.boardID("/p"), in: tabs, backwards: true)?.id, "b")
         XCTAssertEqual(ProjectTabs.cycle(from: "gone", in: tabs, backwards: false)?.id, "a", "an unknown current starts from the Board")
@@ -70,7 +191,7 @@ final class ProjectTabsTests: XCTestCase {
             sessions: [],
             shells: [shell("s1", "/Users/j/school")],
             filed: ["s1": "/p/june"],
-            titles: [:])
+            titles: [:], boardAdded: true)
         XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID("/p/june"), "s1"])
     }
 
@@ -82,7 +203,7 @@ final class ProjectTabsTests: XCTestCase {
             sessions: [],
             shells: [shell("s1", "/p/linkc")],
             filed: ["s1": "/p/june"],
-            titles: [:])
+            titles: [:], boardAdded: true)
         XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID("/p/linkc")])
     }
 
@@ -90,10 +211,10 @@ final class ProjectTabsTests: XCTestCase {
         let adopted = Session(id: "t1", cwd: "/p/linkc", title: "t", agentKind: .codex, adoptedTerminal: true)
         let filed = ["t1": "/p/june"]
         XCTAssertEqual(
-            ProjectTabs.tabs(project: "/p/june", sessions: [adopted], shells: [], filed: filed, titles: [:]).map(\.id),
+            ProjectTabs.tabs(project: "/p/june", sessions: [adopted], shells: [], filed: filed, titles: [:], boardAdded: true).map(\.id),
             [ProjectTabs.boardID("/p/june"), "t1"])
         XCTAssertEqual(
-            ProjectTabs.tabs(project: "/p/linkc", sessions: [adopted], shells: [], filed: filed, titles: [:]).map(\.id),
+            ProjectTabs.tabs(project: "/p/linkc", sessions: [adopted], shells: [], filed: filed, titles: [:], boardAdded: true).map(\.id),
             [ProjectTabs.boardID("/p/linkc")], "filed elsewhere, it is not a tab of its folder's project")
     }
 
@@ -101,7 +222,7 @@ final class ProjectTabsTests: XCTestCase {
     func testTheCloseButtonOfAnAdoptedTabSaysItClosesTheTerminal() {
         let adopted = Session(id: "t1", cwd: "/p/linkc", title: "t", agentKind: .codex, adoptedTerminal: true)
         let launched = Session(id: "l1", cwd: "/p/linkc", title: "l", agentKind: .codex)
-        let tabs = ProjectTabs.tabs(project: "/p/linkc", sessions: [adopted, launched], shells: [], titles: [:])
+        let tabs = ProjectTabs.tabs(project: "/p/linkc", sessions: [adopted, launched], shells: [], titles: [:], boardAdded: true)
         XCTAssertEqual(tabs.first { $0.id == "t1" }?.closeHelp, "Close this terminal")
         XCTAssertEqual(tabs.first { $0.id == "l1" }?.closeHelp, "Stop this session")
         XCTAssertEqual(ProjectTab(id: "s", kind: .split, title: "Split", isWorking: false).closeHelp, "Close the split")
@@ -110,13 +231,13 @@ final class ProjectTabsTests: XCTestCase {
     func testAnAdoptedTerminalIsOneTabAcrossItsAdoption() {
         // The same id is a terminal tab before the agent starts and the session's tab while it runs.
         let row = shell("t1", "/p/linkc")
-        let before = ProjectTabs.tabs(project: "/p/linkc", sessions: [], shells: [row], titles: [:])
+        let before = ProjectTabs.tabs(project: "/p/linkc", sessions: [], shells: [row], titles: [:], boardAdded: true)
         XCTAssertEqual(before.map(\.id), [ProjectTabs.boardID("/p/linkc"), "t1"])
         XCTAssertEqual(before.last?.kind, .terminal)
 
         let adopted = Session(id: "t1", cwd: "/p/linkc", title: "t", agentKind: .codex, adoptedTerminal: true)
         let during = ProjectTabs.tabs(
-            project: "/p/linkc", sessions: [adopted], shells: TerminalAdoption.visible(shells: [row], sessions: [adopted]), titles: [:])
+            project: "/p/linkc", sessions: [adopted], shells: TerminalAdoption.visible(shells: [row], sessions: [adopted]), titles: [:], boardAdded: true)
         XCTAssertEqual(during.map(\.id), [ProjectTabs.boardID("/p/linkc"), "t1"])
         XCTAssertEqual(during.last?.kind, .agent(.codex))
     }
@@ -127,7 +248,8 @@ final class ProjectTabsTests: XCTestCase {
             sessions: [session("a1", "/p/circuit")],
             shells: [shell("s1", "/p/circuit")],
             titles: [:],
-            openApps: [OpenApp(folder: "/p/circuit", name: "Circuit MCP"), OpenApp(folder: "/tools/notes/", name: "Notes")])
+            openApps: [OpenApp(folder: "/p/circuit", name: "Circuit MCP"), OpenApp(folder: "/tools/notes/", name: "Notes")],
+            boardAdded: true)
         XCTAssertEqual(tabs.map(\.id), [
             ProjectTabs.boardID("/p/circuit"), "a1", "s1",
             "app:/p/circuit#/p/circuit", "app:/p/circuit#/tools/notes",
@@ -141,7 +263,8 @@ final class ProjectTabsTests: XCTestCase {
         let tabs = ProjectTabs.tabs(
             project: "/p/circuit", sessions: [session("a1", "/p/circuit")], shells: [], titles: [:],
             openApps: [OpenApp(folder: "/p/circuit", name: "Circuit MCP")],
-            modTabs: [(id: ProjectTabs.modTabID(surfaceID: "user/progress#tab#overview"), title: "Progress")])
+            modTabs: [(id: ProjectTabs.modTabID(surfaceID: "user/progress#tab#overview"), title: "Progress")],
+            boardAdded: true)
         XCTAssertEqual(tabs.map(\.id), [
             ProjectTabs.boardID("/p/circuit"), "a1", "app:/p/circuit#/p/circuit", "mod:user/progress#tab#overview",
         ])
@@ -178,7 +301,7 @@ final class ProjectTabsTests: XCTestCase {
         XCTAssertEqual(session.cwd, canonicalReal)
         XCTAssertNotEqual(session.cwd, symlink.path)
 
-        let tabs = ProjectTabs.tabs(project: canonicalReal, sessions: [session], shells: [], titles: [:])
+        let tabs = ProjectTabs.tabs(project: canonicalReal, sessions: [session], shells: [], titles: [:], boardAdded: true)
         XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID(canonicalReal), "s1"])
     }
 
@@ -191,7 +314,7 @@ final class ProjectTabsTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: realFolder)
 
         for path in [symlink.path, realFolder.path, realFolder.path + "/"] {
-            let tabs = ProjectTabs.tabs(project: path, sessions: [], shells: [], titles: [:])
+            let tabs = ProjectTabs.tabs(project: path, sessions: [], shells: [], titles: [:], boardAdded: true)
             XCTAssertEqual(tabs.first?.id, ProjectTabs.boardID(path), "written as \(path)")
         }
     }
@@ -201,18 +324,29 @@ final class ProjectTabsTests: XCTestCase {
         let a = Session(id: "A", cwd: project, title: "a")
         let b = Session(id: "B", cwd: project, title: "b")
         let tabs = ProjectTabs.tabs(project: project, sessions: [a, b], shells: [], titles: [:],
-                                    split: ProjectSplit(members: ["A", "B"], focused: "A"))
+                                    split: ProjectSplit(members: ["A", "B"], focused: "A"), boardAdded: true)
         XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID(canonical: project), ProjectTabs.splitID(canonical: project), "A", "B"])
         XCTAssertEqual(tabs[1].kind, .split)
         XCTAssertEqual(tabs[1].title, "Split")
         XCTAssertFalse(tabs[1].isWorking, "closing a split stops nothing, so it never asks first")
     }
 
+    func testAnActiveSplitComesFirstWithoutTheBoard() {
+        let project = ProjectPath.canonical(NSTemporaryDirectory())
+        let a = Session(id: "A", cwd: project, title: "a")
+        let b = Session(id: "B", cwd: project, title: "b")
+        let tabs = ProjectTabs.tabs(project: project, sessions: [a, b], shells: [], titles: [:],
+                                    split: ProjectSplit(members: ["A", "B"], focused: "A"), boardAdded: false)
+
+        XCTAssertEqual(tabs.map(\.id), [ProjectTabs.splitID(canonical: project), "A", "B"])
+        XCTAssertEqual(tabs.first?.kind, .split)
+    }
+
     func testASplitWithFewerThanTwoLiveMembersHasNoTab() {
         let project = ProjectPath.canonical(NSTemporaryDirectory())
         let a = Session(id: "A", cwd: project, title: "a")
         let tabs = ProjectTabs.tabs(project: project, sessions: [a], shells: [], titles: [:],
-                                    split: ProjectSplit(members: ["A", "GONE"]))
+                                    split: ProjectSplit(members: ["A", "GONE"]), boardAdded: true)
         XCTAssertFalse(tabs.contains { $0.kind == .split })
     }
 
@@ -250,7 +384,7 @@ final class ProjectTabsTests: XCTestCase {
 
         let elapsed = ThreadCPUTime.elapsed {
             for _ in 0..<500 {
-                _ = ProjectTabs.tabs(project: canonical, sessions: sessions, shells: [], titles: [:])
+                _ = ProjectTabs.tabs(project: canonical, sessions: sessions, shells: [], titles: [:], boardAdded: true)
             }
         }
         XCTAssertLessThan(elapsed, baseline / 2, "500 calls over 20 sessions should avoid per-session syscalls, took \(elapsed)s vs baseline \(baseline)s")

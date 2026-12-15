@@ -40,6 +40,7 @@ extension AppModel {
     }
 
     private func isNavigationDestinationAlive(_ destination: NavigationDestination) -> Bool {
+        guard destination.isBoardAvailable({ preferences.isBoardAdded(to: $0) }) else { return false }
         switch destination {
         case .session(let id):
             return sessions.contains { $0.id == id && $0.state != .ended } || shellRows.contains { $0.id == id }

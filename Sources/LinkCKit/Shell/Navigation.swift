@@ -75,6 +75,12 @@ public enum NavigationDestination: Equatable, Sendable {
     case app(id: String, project: String, folder: String, name: String)
     case modTab(surfaceID: String, project: String)
     case split(project: String)
+
+    /// Whether this destination is not a Board, or its project's Board still appears in the strip.
+    public func isBoardAvailable(_ boardAdded: (String) -> Bool) -> Bool {
+        guard case .board(let project) = self else { return true }
+        return boardAdded(project)
+    }
 }
 
 /// The three app-wide Option shortcuts. Matching key positions keeps them stable across keyboard layouts.
