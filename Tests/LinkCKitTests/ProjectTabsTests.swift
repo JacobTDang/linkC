@@ -291,6 +291,39 @@ final class ProjectTabsTests: XCTestCase {
         XCTAssertFalse(ProjectTabs.tabs(project: "/p", sessions: [], shells: [], titles: [:], boardAdded: true).contains { $0.kind == .browser })
     }
 
+    /// Every kind of tab, for checks that must hold for each one.
+    private let everyKind: [ProjectTab] = [
+        ProjectTab(id: "board:/p", kind: .board, title: "Board", isWorking: false),
+        ProjectTab(id: "split:/p", kind: .split, title: "Split", isWorking: false),
+        ProjectTab(id: "a", kind: .agent(.claude), title: "a", isWorking: false),
+        ProjectTab(id: "t", kind: .terminal, title: "t", isWorking: false),
+        ProjectTab(id: "app:/p#/p/a", kind: .app, title: "App", isWorking: false),
+        ProjectTab(id: "mod:m.t", kind: .mod, title: "Mod", isWorking: false),
+        ProjectTab(id: "browser:/p", kind: .browser, title: "Browser", isWorking: false),
+    ]
+
+    /// A chip that opens in its own window is dragged out through an AppKit source, which needs something
+    /// to carry: a kind with a window and nothing to drag trapped linkC as soon as its chip drew.
+    func testEveryChipThatOpensInAWindowHasSomethingToDrag() {
+        for tab in everyKind where ProjectTabs.windowItem(for: tab, in: "/p") != nil {
+            XCTAssertNotNil(tab.drag, "\(tab.kind) opens in a window, so its chip must carry a drag")
+        }
+    }
+
+    /// The Browser chip tears off into the Browser's window and drops on a terminal's edge to split, like a terminal.
+    func testTheBrowserChipDragsLikeATerminalAndOpensTheBrowsersWindow() {
+        let browser = ProjectTab(id: "browser:/p", kind: .browser, title: "Browser", isWorking: false)
+        XCTAssertEqual(browser.drag, .terminal("browser:/p"))
+        XCTAssertEqual(ProjectTabs.windowItem(for: browser, in: "/p"), .browser("/p"))
+    }
+
+    func testEachKindCarriesItsOwnDragAndWindow() {
+        let drags = everyKind.map(\.drag)
+        XCTAssertEqual(drags, [nil, .split("split:/p"), .terminal("a"), .terminal("t"), nil, .terminal("mod:m.t"), .terminal("browser:/p")])
+        let windows = everyKind.map { ProjectTabs.windowItem(for: $0, in: "/p") }
+        XCTAssertEqual(windows, [nil, .split("/p"), .terminal("a"), .terminal("t"), nil, nil, .browser("/p")])
+    }
+
     func testAModTabIDRoundTrips() {
         let id = ProjectTabs.modTabID(surfaceID: "repo:/p/a/progress#tab#overview")
         XCTAssertEqual(ProjectTabs.modSurfaceID(fromTab: id), "repo:/p/a/progress#tab#overview")

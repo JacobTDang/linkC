@@ -37,6 +37,25 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
         if kind == .browser { return "Close the browser" }
         return adopted ? "Close this terminal" : "Stop this session"
     }
+
+    /// What dragging this tab's chip carries: a terminal, a mod tab or the Browser carries its id the way
+    /// a terminal does, so it drops on a terminal's edge to split with it; the Split carries its own type,
+    /// which nothing accepts, so only dragging it out does anything. nil for the Board and apps.
+    public var drag: TabDrag? {
+        switch kind {
+        case .agent, .terminal, .mod, .browser: .terminal(id)
+        case .split: .split(id)
+        case .board, .app: nil
+        }
+    }
+}
+
+/// What a tab chip's drag carries.
+public enum TabDrag: Equatable, Sendable {
+    /// A tab's id, as a terminal's chip carries it: split edges, the strip and the sidebar accept it.
+    case terminal(String)
+    /// A Split chip's id, under a type of its own.
+    case split(String)
 }
 
 /// A project's tabs and how keys move between them. Pure: sessions and terminals come in as values.
@@ -80,6 +99,17 @@ public enum ProjectTabs {
 
     public static func isBrowserTab(_ id: String) -> Bool {
         id.hasPrefix("browser:")
+    }
+
+    /// What `tab`, in canonical project `project`, opens in its own window: a session or terminal, the
+    /// project's Split or its Browser. nil for the Board, apps and mod tabs, which have no window of their own.
+    public static func windowItem(for tab: ProjectTab, in project: String) -> TornOffItem? {
+        switch tab.kind {
+        case .agent, .terminal: .terminal(tab.id)
+        case .split: .split(project)
+        case .browser: .browser(project)
+        case .board, .app, .mod: nil
+        }
     }
 
     /// The surface id a mod tab's id was made from; nil for any other tab.
