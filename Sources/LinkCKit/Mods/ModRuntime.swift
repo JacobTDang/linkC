@@ -111,6 +111,8 @@ final class ModRuntime {
         /// The mod failed outside any call into it: a promise rejected with nothing to catch it, seen after
         /// the call that rejected it had ended.
         let failedLater: (ModFailure) -> Void
+        /// A `$.http.fetch` or `$.exec` with this token has finished: the host has the runtime settle its promise.
+        let settled: (Int) -> Void
     }
 
     static let entryFile = "index.ts"
@@ -133,6 +135,13 @@ final class ModRuntime {
     private let sinks: Sinks
     /// Where agents' posts to this mod are written.
     private let postFolder: URL
+    /// What the connectors reach.
+    private let connectors: ModConnectors
+    /// Each `exec` command, by the name `mod.json` gives it, with the absolute path it runs: pinned as the mod
+    /// loaded, and what the trust prompt showed.
+    private let commands: [String: String]
+    /// The `PATH` the programs it runs get: the login shell's, when linkC read it.
+    private let execPath: String?
     private(set) var context: JSContext?
     private(set) var registrations = ModRegistrations()
     private var modules: [String: JSValue] = [:]
@@ -161,7 +170,8 @@ final class ModRuntime {
     private var latestPost: ModPost?
 
     init(id: ModID, manifest: ModManifest, folder: URL, snapshot: ModCodeSnapshot, machine: ModMachine, transformer: ModTransformer,
-         store: ModStore, postFolder: URL, sinks: Sinks) {
+         store: ModStore, postFolder: URL, connectors: ModConnectors, commands: [String: String] = [:], execPath: String? = nil,
+         sinks: Sinks) {
         self.id = id
         self.manifest = manifest
         self.folder = folder.resolvingSymlinksInPath()
@@ -170,6 +180,9 @@ final class ModRuntime {
         self.transformer = transformer
         self.store = store
         self.postFolder = postFolder
+        self.connectors = connectors
+        self.commands = commands
+        self.execPath = execPath
         self.sinks = sinks
     }
 
@@ -186,6 +199,11 @@ final class ModRuntime {
 
     /// Drops the context and everything registered: nothing of the mod can run any more.
     func dispose() {
+        // A request still in flight is cancelled and a program still running is killed: nothing of the mod
+        // goes on after it.
+        for call in pending.values { call.task?.cancel() }
+        pending = [:]
+        outcomes = [:]
         for watch in registrations.watches { watch.handle.stop() }
         postWatch?.stop()
         postWatch = nil
@@ -444,6 +462,210 @@ final class ModRuntime {
 
     func send(_ text: String, toSession id: String) throws {
         try sinks.sendToSession(id, text)
+    }
+
+    // MARK: - Connectors
+
+    private enum Connector { case fetch, exec }
+
+    /// A `$.http.fetch` or `$.exec` whose promise is not settled yet.
+    private struct Pending {
+        let kind: Connector
+        let resolve: JSValue
+        let reject: JSValue
+        var task: Task<Void, Never>?
+    }
+
+    private var pending: [Int: Pending] = [:]
+    /// How the finished ones ended, until their promises are settled.
+    private var outcomes: [Int: Result<JSONValue, ModFailure>] = [:]
+    private var nextPending = 0
+
+    /// `$.open(target)`: an http(s) link, a file or folder `$.fs` reaches whose opening cannot run code, or
+    /// `app:<bundle id>`. Anything else throws, and nothing is opened.
+    func open(_ target: String) throws {
+        let call = "$.open"
+        if target.hasPrefix("app:") {
+            let bundleID = String(target.dropFirst(4))
+            guard ModOpenRules.isValidBundleID(bundleID) else {
+                throw ModAPIError(message: #"\#(call): "\#(target)" is not app:<bundle id>, such as app:com.apple.iCal"#)
+            }
+            try reach(.app(bundleID: bundleID), call: call)
+            return
+        }
+        if let scheme = ModOpenRules.scheme(of: target) {
+            guard scheme == "https" || scheme == "http", let url = URL(string: target), let host = url.host, !host.isEmpty else {
+                throw ModAPIError(message: #"\#(call): "\#(target)" is not an http(s) link, a file this mod can read, or app:<bundle id>"#)
+            }
+            try reach(.web(url), call: call)
+            return
+        }
+        let (url, isFolder) = try fsPath(target, call: call)
+        guard let isFolder else { throw ModAPIError(message: #"\#(call): no such file "\#(target)""#) }
+        guard !ModOpenRules.couldRun(url, isFolder: isFolder) else {
+            throw ModAPIError(message: #"\#(call): "\#(target)" could run code when opened, so it is not opened"#)
+        }
+        guard isFolder || ModOpenRules.isOpenableContent(url) else {
+            throw ModAPIError(message: #"\#(call): "\#(target)" is not a kind of file linkC opens: text, pictures, sound, video or documents"#)
+        }
+        try reach(.file(url), call: call)
+    }
+
+    private func reach(_ target: ModOpenTarget, call: String) throws {
+        do { try connectors.open(target) } catch {
+            throw ModAPIError(message: "\(call): \((error as? ModFailure)?.message ?? error.localizedDescription)")
+        }
+    }
+
+    /// Header names linkC or the network sets, never a mod.
+    static let reservedHeaders: Set<String> = [
+        "host", "content-length", "connection", "transfer-encoding", "upgrade", "keep-alive", "te", "trailer", "expect",
+        "proxy-authorization", "proxy-connection",
+    ]
+    static let fetchMethods: Set<String> = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+    static let headerLimit = 64
+
+    /// `$.http.fetch(url, { method, headers, body })`: a Promise of `{ status, headers, text }`. The URL must be
+    /// https and its host one `mod.json` lists exactly; so must every redirect.
+    func fetch(_ raw: String, method: String, headers: [String: String], body: String?) throws -> JSValue {
+        let call = "$.http.fetch"
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased() else {
+            throw ModAPIError(message: #"\#(call): "\#(raw)" is not a URL"#)
+        }
+        guard scheme == "https" else { throw ModAPIError(message: #"\#(call): only https is fetched, not "\#(raw)""#) }
+        let host = url.host?.lowercased() ?? ""
+        let hosts = Set(manifest.netHosts)
+        guard hosts.contains(host) else {
+            throw ModAPIError(message: #"\#(call): "\#(host)" is not in mod.json's "net" list"#)
+        }
+        guard Self.fetchMethods.contains(method) else {
+            throw ModAPIError(message: #"\#(call): method "\#(method)" is not one of \#(Self.fetchMethods.sorted().joined(separator: ", "))"#)
+        }
+        guard headers.count <= Self.headerLimit else { throw ModAPIError(message: "\(call): at most \(Self.headerLimit) headers") }
+        for (name, value) in headers {
+            guard name.range(of: #"^[!#$%&'*+.^_`|~0-9A-Za-z-]+\z"#, options: .regularExpression) != nil else {
+                throw ModAPIError(message: #"\#(call): "\#(name)" is not a header name"#)
+            }
+            guard !Self.reservedHeaders.contains(name.lowercased()) else {
+                throw ModAPIError(message: #"\#(call): the "\#(name)" header is set by linkC, not by a mod"#)
+            }
+            // By scalar: "\r\n" is one Character, equal to neither "\r" nor "\n".
+            guard !value.unicodeScalars.contains(where: { $0 == "\r" || $0 == "\n" || $0 == "\0" }) else {
+                throw ModAPIError(message: #"\#(call): the "\#(name)" header has a line break in its value"#)
+            }
+        }
+        let data = body.map { Data($0.utf8) }
+        if let data {
+            guard method != "GET", method != "HEAD" else { throw ModAPIError(message: "\(call): a \(method) request has no body") }
+            guard data.count <= connectors.limits.fetchBodyLimit else {
+                throw ModAPIError(message: "\(call): the body is over the \(connectors.limits.fetchBodyLimit / 1_048_576) MB limit")
+            }
+        }
+        let request = ModHTTPRequest(url: url, method: method, headers: headers, body: data)
+        let transport = connectors.http
+        let limits = connectors.limits
+        return try promise(.fetch, call: call, limit: limits.fetchesInFlight, noun: "requests") {
+            let allow: @Sendable (URL) -> Bool = { target in
+                target.scheme?.lowercased() == "https" && hosts.contains(target.host?.lowercased() ?? "")
+            }
+            let response = try await transport.send(request, limits: limits, allowRedirect: allow)
+            guard let text = String(data: response.body, encoding: .utf8) else {
+                throw ModFailure(message: "the response from \(host) is not UTF-8 text")
+            }
+            return .object([
+                "status": .int(response.status), "headers": .object(response.headers.mapValues { .string($0) }), "text": .string(text),
+            ])
+        }
+    }
+
+    static let argumentLimit = 256 * 1024
+
+    /// `$.exec(command, args)`: a Promise of `{ code, stdout, stderr }`. `command` is one `mod.json` lists, and
+    /// runs from the path pinned for it, with `args` as its argument array.
+    func exec(_ command: String, arguments: [String]) throws -> JSValue {
+        let call = "$.exec"
+        guard let executable = commands[command] else {
+            throw ModAPIError(message: #"\#(call): "\#(command)" is not in mod.json's "exec" list"#)
+        }
+        guard arguments.allSatisfy({ !$0.utf8.contains(0) }) else { throw ModAPIError(message: "\(call): an argument holds a NUL character") }
+        guard arguments.reduce(0, { $0 + $1.utf8.count + 1 }) <= Self.argumentLimit else {
+            throw ModAPIError(message: "\(call): the arguments are over \(Self.argumentLimit / 1024) KB")
+        }
+        let folder: URL
+        switch id.scope {
+        case .user: folder = FileManager.default.homeDirectoryForCurrentUser
+        case .repo(let project): folder = URL(fileURLWithPath: project)
+        }
+        let launcher = connectors.exec
+        let limits = connectors.limits
+        let path = execPath
+        let name = (executable as NSString).lastPathComponent
+        return try promise(.exec, call: call, limit: limits.execsAtOnce, noun: "programs") {
+            let result = try await launcher.run(executable, arguments: arguments, in: folder, path: path, limits: limits)
+            guard let stdout = String(data: result.stdout, encoding: .utf8) else {
+                throw ModFailure(message: "what \(name) wrote to stdout is not UTF-8 text")
+            }
+            guard let stderr = String(data: result.stderr, encoding: .utf8) else {
+                throw ModFailure(message: "what \(name) wrote to stderr is not UTF-8 text")
+            }
+            return .object(["code": .int(Int(result.code)), "stdout": .string(stdout), "stderr": .string(stderr)])
+        }
+    }
+
+    /// A Promise in the mod's context for `work`, which runs off the main thread. Its outcome is settled on the
+    /// mod's queue: the host calls `settle`, which enters the mod like any other call.
+    private func promise(
+        _ kind: Connector, call: String, limit: Int, noun: String, work: @escaping @Sendable () async throws -> JSONValue
+    ) throws -> JSValue {
+        guard let context else { throw ModAPIError(message: "the mod is not running") }
+        let running = pending.values.filter { $0.kind == kind }.count
+        guard running < limit else {
+            throw ModAPIError(message: "\(call): a mod may have at most \(limit) \(noun) at once")
+        }
+        var settle: (resolve: JSValue, reject: JSValue)?
+        let promise = JSValue(newPromiseIn: context) { resolve, reject in
+            if let resolve, let reject { settle = (resolve, reject) }
+        }
+        guard let promise, let settle else { throw ModAPIError(message: "\(call) could not make a promise") }
+        let token = nextPending
+        nextPending += 1
+        pending[token] = Pending(kind: kind, resolve: settle.resolve, reject: settle.reject)
+        pending[token]?.task = Task { [weak self] in
+            let outcome: Result<JSONValue, ModFailure>
+            do {
+                outcome = .success(try await work())
+            } catch {
+                let said = (error as? ModFailure)?.message ?? (error is CancellationError ? "cancelled: the mod stopped" : "\(error)")
+                outcome = .failure(ModFailure(message: "\(call): \(said)"))
+            }
+            self?.finish(token, outcome)
+        }
+        return promise
+    }
+
+    private func finish(_ token: Int, _ outcome: Result<JSONValue, ModFailure>) {
+        guard context != nil, pending[token] != nil else { return }
+        outcomes[token] = outcome
+        sinks.settled(token)
+    }
+
+    /// Resolves or rejects the promise of `token` in the mod: its callbacks run now, under the time limit, and
+    /// one that throws, or a rejection nothing catches, fails the call.
+    func settle(_ token: Int) throws {
+        guard let call = pending.removeValue(forKey: token), let outcome = outcomes.removeValue(forKey: token) else { return }
+        try enter {
+            guard let context else { return }
+            switch outcome {
+            case .success(let json):
+                guard let value = toJS(json) else { throw ModFailure(message: "linkC could not hand the result to the mod") }
+                _ = call.resolve.call(withArguments: [value])
+            case .failure(let failure):
+                guard let error = JSValue(newErrorFromMessage: failure.message, in: context) else {
+                    throw ModFailure(message: "linkC could not hand the error to the mod: \(failure.message)")
+                }
+                _ = call.reject.call(withArguments: [error])
+            }
+        }
     }
 
     // MARK: - Drawing

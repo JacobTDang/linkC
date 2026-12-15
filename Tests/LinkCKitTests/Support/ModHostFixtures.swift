@@ -63,6 +63,20 @@ final class ModHostHarness {
     private(set) var plays: [(sound: String, mod: ModID)] = []
     /// The names of the sounds that were played.
     var played: [String] { plays.map(\.sound) }
+    /// What mods opened with `$.open`, as linkC was asked to open it.
+    private(set) var opened: [ModOpenTarget] = []
+    /// Why opening fails, when it does.
+    var openFailure: ModFailure?
+    /// The network `$.http.fetch` reaches: none, unless a test gives one.
+    var http: any ModHTTPTransport = NoNetwork()
+    /// What starts the programs `$.exec` runs: nothing, unless a test gives a launcher.
+    var launcher: any ModProcessLauncher = NoPrograms()
+    /// The login shell's `PATH`, as linkC would read it; a throw is a shell that cannot say.
+    var loginPath: @Sendable () async throws -> String = { "/usr/bin:/bin" }
+    /// How many times linkC asked the login shell for its `PATH`.
+    var loginPathReads: Int { pathReads.count }
+    private let pathReads = PathReads()
+    var connectorLimits = ModConnectorLimits()
     /// What the trust prompt answers.
     var trustAnswer = true
     /// Runs while the trust prompt is open: for a test where the files change under the question.
@@ -88,12 +102,12 @@ final class ModHostHarness {
         /// The host does not exist yet when its configuration is made.
         final class Box { var host: ModHost? }
         let box = Box()
-        let made = try ModHost(configuration: .init(
+        var configuration = ModHost.Configuration(
             userModsDirectory: userMods,
             storeDirectory: storeDirectory,
             posts: posts,
             trust: ModTrustStore(defaults: defaults),
-            transformer: ModTransformer.bundled(),
+            transformer: try ModTransformer.bundled(),
             clock: clock,
             uptime: { [unowned self] in uptime },
             log: { [unowned self] line in logged.append(line) },
@@ -113,9 +127,42 @@ final class ModHostHarness {
                 toasts.append(toast)
                 if let onToast, let host = box.host { onToast(host, toast) }
             },
-            playSound: { [unowned self] name, mod in plays.append((name, mod)) }))
+            playSound: { [unowned self] name, mod in plays.append((name, mod)) })
+        configuration.connectors = ModConnectors(
+            open: { [unowned self] target in
+                if let openFailure { throw openFailure }
+                opened.append(target)
+            },
+            http: http, exec: launcher,
+            loginPath: { [loginPath, pathReads] in
+                pathReads.add()
+                return try await loginPath()
+            },
+            limits: connectorLimits)
+        let made = try ModHost(configuration: configuration)
         box.host = made
         return made
+    }
+
+    /// A network that refuses every request: a test that fetches gives the harness a transport of its own.
+    struct NoNetwork: ModHTTPTransport {
+        func send(_ request: ModHTTPRequest, limits: ModConnectorLimits, allowRedirect: @escaping @Sendable (URL) -> Bool) async throws -> ModHTTPResponse {
+            throw ModFailure(message: "no network in this test")
+        }
+    }
+
+    /// A launcher that starts nothing: a test that runs programs gives the harness a launcher of its own.
+    struct NoPrograms: ModProcessLauncher {
+        func run(_ executable: String, arguments: [String], in folder: URL, path: String?, limits: ModConnectorLimits) async throws -> ModExecResult {
+            throw ModFailure(message: "no programs in this test")
+        }
+    }
+
+    private final class PathReads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
     }
 
     private let postTicks = PostTicks()
