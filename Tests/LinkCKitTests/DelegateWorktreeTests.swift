@@ -468,4 +468,25 @@ final class DelegateWorktreeTests: XCTestCase {
         XCTAssertEqual(task.verification?.branch, "feat/verified")
         XCTAssertEqual(task.state, .gating)
     }
+
+    /// A worker in a worktree delegates too: its worktrees go beside its own, under the repository's main
+    /// checkout, and the branch the main checkout holds is not one it can be handed.
+    func testRealGitADelegationFromInsideAWorktreeMakesTheWorktreeBesideItAndRefusesTheMainBranch() throws {
+        let (repo, _) = try makeRepo()
+        let callerFolder = repo.appendingPathComponent(".worktrees/feat-x")
+        try runGit(["worktree", "add", "-q", "-b", "feat/x", callerFolder.path, "HEAD"], in: repo)
+        let server = realServer(project: callerFolder)
+
+        let made = try delegate(server, ["worktree": "feat/y"])
+        let refused = try delegate(server, ["worktree": "main"])
+
+        XCTAssertFalse(made.isError, made.text)
+        let beside = ProjectPath.canonical(repo.appendingPathComponent(".worktrees/feat-y").path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: beside))
+        XCTAssertNotNil(try InboxStore(workspaceRoot: beside).openTasks().first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: callerFolder.appendingPathComponent(".worktrees").path))
+        XCTAssertTrue(refused.isError, refused.text)
+        XCTAssertTrue(refused.text.contains("main worktree"), refused.text)
+        XCTAssertEqual(try inbox.openTasks().count, 0, "nothing queued in the caller's own folder")
+    }
 }

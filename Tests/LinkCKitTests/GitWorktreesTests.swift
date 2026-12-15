@@ -43,12 +43,15 @@ final class GitWorktreesTests: XCTestCase {
     }
 
     /// A repository where `feat/x` does not exist yet.
-    private func repoAnswers(branchExists: Bool = false, addFails: String? = nil) -> @Sendable ([String]) -> ProcessResult? {
+    private func repoAnswers(
+        branchExists: Bool = false, addFails: String? = nil, listing: String = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n"
+    ) -> @Sendable ([String]) -> ProcessResult? {
         { args in
             switch args.first {
             case "check-ref-format": return Self.ok()
             case "rev-parse" where args.contains("--show-toplevel"): return Self.ok("/repo\n")
             case "rev-parse" where args.contains("--verify"): return branchExists ? Self.ok("abc\n") : Self.failed(1)
+            case "worktree" where args.starts(with: ["worktree", "list"]): return Self.ok(listing)
             case "worktree": return addFails.map { Self.failed(128, $0) } ?? Self.ok()
             default: return nil
             }
@@ -202,6 +205,106 @@ final class GitWorktreesTests: XCTestCase {
         XCTAssertTrue(script.worktreeAdds.isEmpty)
     }
 
+    // MARK: - Where the worktree goes: the repository's main checkout, not the caller's folder
+
+    func testAWorktreeGoesUnderTheMainCheckoutWhenTheCallerIsInAnotherWorktree() throws {
+        let listing = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /repo/.worktrees/x\nHEAD def\nbranch refs/heads/x\n"
+        let script = Script(answer: repoAnswers(listing: listing))
+
+        let placed = try subject(script).provide(branch: "feat/y", base: nil, in: "/repo/.worktrees/x")
+
+        XCTAssertEqual(script.worktreeAdds, [["worktree", "add", "-b", "feat/y", "/repo/.worktrees/feat-y", "HEAD"]])
+        XCTAssertEqual(placed.path, ProjectPath.canonical("/repo/.worktrees/feat-y"))
+    }
+
+    func testTheBranchTheMainCheckoutHasIsRefusedToACallerInAnotherWorktree() {
+        let listing = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /repo/.worktrees/x\nHEAD def\nbranch refs/heads/x\n"
+        let script = Script(answer: repoAnswers(branchExists: true, listing: listing))
+        let git = ScriptedGit(heads: ["a"])
+        git.worktrees["main"] = URL(fileURLWithPath: "/repo")
+
+        XCTAssertThrowsError(try subject(script, git: git).provide(branch: "main", base: nil, in: "/repo/.worktrees/x")) {
+            XCTAssertEqual($0 as? WorktreeRefusal, .branchInMainWorktree(branch: "main", root: ProjectPath.canonical("/repo")))
+            XCTAssertTrue($0.localizedDescription.contains("main worktree"), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.contains("/repo"), $0.localizedDescription)
+        }
+        XCTAssertTrue(script.worktreeAdds.isEmpty)
+    }
+
+    func testTheBranchTheCallersOwnFolderHasIsStillRefused() {
+        let listing = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /repo/.worktrees/x\nHEAD def\nbranch refs/heads/x\n"
+        let script = Script(answer: repoAnswers(branchExists: true, listing: listing))
+        let git = ScriptedGit(heads: ["a"])
+        git.worktrees["x"] = URL(fileURLWithPath: "/repo/.worktrees/x")
+
+        XCTAssertThrowsError(try subject(script, git: git).provide(branch: "x", base: nil, in: "/repo/.worktrees/x")) {
+            XCTAssertEqual($0 as? WorktreeRefusal, .branchInProjectRoot(branch: "x", root: ProjectPath.canonical("/repo/.worktrees/x")))
+        }
+        XCTAssertTrue(script.worktreeAdds.isEmpty)
+    }
+
+    func testARepositoryWhoseFirstCheckoutIsBareHasNowhereToPutAWorktree() {
+        let script = Script(answer: repoAnswers(listing: "worktree /repo.git\nbare\n"))
+
+        XCTAssertThrowsError(try subject(script).provide(branch: "feat/y", base: nil, in: root)) {
+            XCTAssertEqual($0 as? WorktreeRefusal, .bareRepository("/repo.git"))
+            XCTAssertTrue($0.localizedDescription.contains("/repo.git"), $0.localizedDescription)
+        }
+        XCTAssertTrue(script.worktreeAdds.isEmpty)
+    }
+
+    func testAListingWithNoCheckoutInItIsRefusedNotGuessedAt() {
+        let script = Script(answer: repoAnswers(listing: ""))
+
+        XCTAssertThrowsError(try subject(script).provide(branch: "feat/y", base: nil, in: root)) {
+            guard case .gitFailed(let command, _, _)? = $0 as? WorktreeRefusal else { return XCTFail("\($0)") }
+            XCTAssertEqual(command, "git worktree list --porcelain")
+        }
+        XCTAssertTrue(script.worktreeAdds.isEmpty)
+    }
+
+    // MARK: - A git failure is reported as git's
+
+    func testAGitFailureThatIsNotAMissingRepositoryIsReportedWithGitsWords() {
+        let stderr = "fatal: detected dubious ownership in repository at '/repo'"
+        let script = Script(answer: { args in
+            switch args.first {
+            case "check-ref-format": return Self.ok()
+            case "rev-parse": return Self.failed(128, stderr + "\n")
+            default: return nil
+            }
+        })
+
+        XCTAssertThrowsError(try subject(script).provide(branch: "feat/x", base: nil, in: root)) {
+            XCTAssertEqual($0 as? WorktreeRefusal, .gitFailed(command: "git rev-parse --show-toplevel", status: 128, stderr: stderr))
+            XCTAssertTrue($0.localizedDescription.contains("dubious ownership"), $0.localizedDescription)
+            XCTAssertFalse($0.localizedDescription.contains("not a git repository"), $0.localizedDescription)
+        }
+        XCTAssertTrue(script.worktreeAdds.isEmpty)
+    }
+
+    func testAFailureWithNothingToSayIsReportedWithItsStatusNotAsAMissingRepository() {
+        let script = Script(answer: { args in
+            switch args.first {
+            case "check-ref-format": return Self.ok()
+            case "rev-parse": return Self.failed(1)
+            default: return nil
+            }
+        })
+
+        XCTAssertThrowsError(try subject(script).provide(branch: "feat/x", base: nil, in: root)) {
+            XCTAssertEqual($0 as? WorktreeRefusal, .gitFailed(command: "git rev-parse --show-toplevel", status: 1, stderr: ""))
+        }
+    }
+
+    func testAFailureOfTheBranchNameCheckThatIsNotAnInvalidNameIsReportedAsGits() {
+        let script = Script(answer: { args in args.first == "check-ref-format" ? Self.failed(129, "usage: git check-ref-format") : nil })
+
+        XCTAssertThrowsError(try subject(script).provide(branch: "feat/x", base: nil, in: root)) {
+            XCTAssertEqual($0 as? WorktreeRefusal, .gitFailed(command: "git check-ref-format", status: 129, stderr: "usage: git check-ref-format"))
+        }
+    }
+
     // MARK: - Real git
 
     private func makeRepo() throws -> (url: URL, head: String) {
@@ -273,7 +376,7 @@ final class GitWorktreesTests: XCTestCase {
         try FileManager.default.createDirectory(at: taken, withIntermediateDirectories: true)
 
         XCTAssertThrowsError(try GitWorktrees().provide(branch: "feat/taken", base: nil, in: repo.path)) {
-            XCTAssertEqual($0 as? WorktreeRefusal, .pathTaken(path: taken.path, branch: "feat/taken"))
+            XCTAssertEqual($0 as? WorktreeRefusal, .pathTaken(path: ProjectPath.canonical(taken.path), branch: "feat/taken"))
         }
         let branches = try runGit(["branch", "--list", "feat/taken"], in: repo)
         XCTAssertEqual(branches, "", "a refused request leaves no branch behind")
@@ -296,5 +399,52 @@ final class GitWorktreesTests: XCTestCase {
             XCTAssertEqual($0 as? WorktreeRefusal, .notARepository(plain.path))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: plain.appendingPathComponent(".worktrees").path))
+    }
+
+    // MARK: - Real git: from inside a worktree
+
+    func testRealGitAWorktreeRequestedFromInsideAWorktreeIsMadeBesideItNotInsideIt() throws {
+        let (repo, _) = try makeRepo()
+        let caller = try GitWorktrees().provide(branch: "feat/x", base: nil, in: repo.path)
+        let callerFolder = URL(fileURLWithPath: caller.path)
+        try "x\n".write(to: callerFolder.appendingPathComponent("x.txt"), atomically: true, encoding: .utf8)
+        try runGit(["add", "-A"], in: callerFolder)
+        try runGit(["commit", "-q", "-m", "on x"], in: callerFolder)
+
+        let placed = try GitWorktrees().provide(branch: "feat/y", base: nil, in: caller.path)
+
+        XCTAssertEqual(placed.path, ProjectPath.canonical(repo.appendingPathComponent(".worktrees/feat-y").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: callerFolder.appendingPathComponent(".worktrees").path))
+        XCTAssertEqual(try runGit(["rev-parse", "HEAD"], in: URL(fileURLWithPath: placed.path)),
+                       try runGit(["rev-parse", "HEAD"], in: callerFolder), "a new branch still starts where the caller is")
+    }
+
+    func testRealGitTheMainCheckoutsBranchIsRefusedToACallerInAWorktree() throws {
+        let (repo, _) = try makeRepo()
+        let caller = try GitWorktrees().provide(branch: "feat/x", base: nil, in: repo.path)
+
+        XCTAssertThrowsError(try GitWorktrees().provide(branch: "main", base: nil, in: caller.path)) {
+            XCTAssertEqual($0 as? WorktreeRefusal, .branchInMainWorktree(branch: "main", root: ProjectPath.canonical(repo.path)))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repo.appendingPathComponent(".worktrees/main").path))
+    }
+
+    func testRealGitTheCallersOwnBranchIsRefusedToACallerInAWorktree() throws {
+        let (repo, _) = try makeRepo()
+        let caller = try GitWorktrees().provide(branch: "feat/x", base: nil, in: repo.path)
+
+        XCTAssertThrowsError(try GitWorktrees().provide(branch: "feat/x", base: nil, in: caller.path)) {
+            XCTAssertEqual($0 as? WorktreeRefusal, .branchInProjectRoot(branch: "feat/x", root: caller.path))
+        }
+    }
+
+    func testRealGitAnotherWorktreesBranchIsFoundByACallerInAWorktree() throws {
+        let (repo, _) = try makeRepo()
+        let caller = try GitWorktrees().provide(branch: "feat/x", base: nil, in: repo.path)
+        let other = try GitWorktrees().provide(branch: "feat/other", base: nil, in: repo.path)
+
+        let found = try GitWorktrees().provide(branch: "feat/other", base: nil, in: caller.path)
+
+        XCTAssertEqual(found, ProvidedWorktree(path: other.path, created: false))
     }
 }
