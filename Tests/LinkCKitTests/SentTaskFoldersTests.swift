@@ -42,7 +42,9 @@ final class SentTaskFoldersTests: XCTestCase {
 
     /// A project with a live session, and a worktree under it that nothing but a sent task names, holding a
     /// task old enough that serving the folder expires it.
-    private func projectWithAStaleTaskInANewWorktree(_ coordinator: AppCoordinator) throws -> (task: String, worktree: InboxStore) {
+    private func projectWithAStaleTaskInANewWorktree(
+        _ coordinator: AppCoordinator, agents: (from: AgentKind, to: AgentKind)? = (.claude, .codex)
+    ) throws -> (task: String, worktree: InboxStore) {
         let project = tempDir.appendingPathComponent("project")
         let worktree = project.appendingPathComponent(".worktrees/feat-x")
         try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
@@ -60,7 +62,8 @@ final class SentTaskFoldersTests: XCTestCase {
         try worktreeInbox.saveRaw(seeded)
 
         try InboxStore(workspaceRoot: project.path).recordSent(
-            SentTask(taskId: created.id, project: ProjectPath.canonical(worktree.path), fromSessionId: "D1"))
+            SentTask(taskId: created.id, project: ProjectPath.canonical(worktree.path), fromSessionId: "D1",
+                     fromAgent: agents?.from, toAgent: agents?.to))
         return (created.id, worktreeInbox)
     }
 
@@ -75,27 +78,73 @@ final class SentTaskFoldersTests: XCTestCase {
         XCTAssertEqual(task.state, .expired, "the worktree's queue was not worked: nothing served its folder")
     }
 
-    /// The worktree was removed while its task was open: the sweep does not crash, does not bring the folder
-    /// back by writing into it, keeps the record so the delegator can still ask, and says where the task was.
-    func testTheSweepReportsATaskWhoseWorktreeWasRemovedWithoutRecreatingIt() async throws {
+    private var project: URL { tempDir.appendingPathComponent("project") }
+    private var worktree: URL { project.appendingPathComponent(".worktrees/feat-x") }
+
+    /// The worktree was removed while its task was open: the sweep does not bring the folder back, marks the
+    /// task lost, and tells the delegator once, with the line it types into a delegator for a task that failed.
+    func testTheSweepMarksATaskLostWhenItsWorktreeIsRemovedAndTellsItsDelegatorOnce() async throws {
         let coordinator = makeCoordinator()
         defer { coordinator.shutdown() }
-        let said = OSAllocatedUnfairLock<[String]>(initialState: [])
-        coordinator.logOnce = LogOnce { line in said.withLock { $0.append(line) } }
         let (taskId, _) = try projectWithAStaleTaskInANewWorktree(coordinator)
-        let project = tempDir.appendingPathComponent("project")
-        let worktree = project.appendingPathComponent(".worktrees/feat-x")
         try FileManager.default.removeItem(at: worktree)
 
         await coordinator.runSweepTickForTests()
         await coordinator.runSweepTickForTests()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: worktree.path), "the sweep must not recreate a removed folder")
-        XCTAssertEqual(try InboxStore(workspaceRoot: project.path).sentTasks().map(\.taskId), [taskId], "the record stays")
-        let lines = said.withLock { $0 }.filter { $0.contains(worktree.path) || $0.contains(ProjectPath.canonical(worktree.path)) }
-        XCTAssertEqual(lines.count, 1, "reported once, naming the folder: \(said.withLock { $0 })")
+        let home = InboxStore(workspaceRoot: project.path)
+        let record = try XCTUnwrap(home.sentTasks().first)
+        XCTAssertEqual(record.taskId, taskId, "the record stays, so get_task can still name the folder")
+        XCTAssertNotNil(record.lostAt, "marked lost")
+        let notices = try home.load().messages.filter { $0.taskId == taskId }
+        XCTAssertEqual(notices.count, 1, "told once, however often it sweeps: \(notices.map(\.prompt))")
+        let notice = try XCTUnwrap(notices.first)
+        XCTAssertEqual(notice.kind, .completion)
+        XCTAssertEqual(notice.toAgent, .claude)
+        XCTAssertEqual(notice.fromAgent, .codex)
+        XCTAssertTrue(notice.prompt.contains("[linkC task \(taskId.prefix(8))] failed"), notice.prompt)
+        XCTAssertTrue(notice.prompt.contains(ProjectPath.canonical(worktree.path)), "names the missing folder: \(notice.prompt)")
+        XCTAssertTrue(notice.prompt.contains("no longer exists"), notice.prompt)
+    }
+
+    /// A task that ended while its folder was still there, then had the folder removed, lost nothing.
+    func testTheSweepDoesNotCallAFinishedTasksRemovedWorktreeLost() async throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let (taskId, worktreeInbox) = try projectWithAStaleTaskInANewWorktree(coordinator)
+        try worktreeInbox.cancelTask(taskId: taskId, reason: "done with it")
+        await coordinator.runSweepTickForTests()
+        try FileManager.default.removeItem(at: worktree)
+
+        await coordinator.runSweepTickForTests()
+
+        let home = InboxStore(workspaceRoot: project.path)
+        let record = try XCTUnwrap(home.sentTasks().first)
+        XCTAssertEqual(record.ended, true, "seen to end while the folder was there")
+        XCTAssertNil(record.lostAt)
+        XCTAssertTrue(try home.load().messages.isEmpty, "nothing to tell")
+    }
+
+    /// A record written before the agents were kept cannot be addressed: it is marked lost and said so in the
+    /// log, once, rather than left quiet.
+    func testARecordWithNoAgentsIsMarkedLostAndLoggedOnce() async throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let said = OSAllocatedUnfairLock<[String]>(initialState: [])
+        coordinator.logOnce = LogOnce { line in said.withLock { $0.append(line) } }
+        let (taskId, _) = try projectWithAStaleTaskInANewWorktree(coordinator, agents: nil)
+        try FileManager.default.removeItem(at: worktree)
+
+        await coordinator.runSweepTickForTests()
+        await coordinator.runSweepTickForTests()
+
+        let home = InboxStore(workspaceRoot: project.path)
+        XCTAssertNotNil(try home.sentTasks().first?.lostAt)
+        XCTAssertTrue(try home.load().messages.isEmpty, "no agents to address a notice from")
+        let lines = said.withLock { $0 }.filter { $0.contains(ProjectPath.canonical(worktree.path)) }
+        XCTAssertEqual(lines.count, 1, "said once, naming the folder: \(said.withLock { $0 })")
         XCTAssertTrue(lines.first?.contains(String(taskId.prefix(8))) == true, lines.first ?? "")
-        XCTAssertTrue(lines.first?.contains("no longer exists") == true, lines.first ?? "")
     }
 
     func testTheSweepDoesNotServeAFolderNoTaskWasSentTo() async throws {

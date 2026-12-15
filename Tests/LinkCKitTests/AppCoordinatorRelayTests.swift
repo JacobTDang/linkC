@@ -6103,6 +6103,40 @@ final class AppCoordinatorRelayTests: XCTestCase {
                        "the project that sent the task gets no worker for it")
     }
 
+    /// The worktree a task was sent to is removed while the task is open: the delegating session is told through
+    /// the usual completion line, once, though the task's own inbox went with the folder.
+    @MainActor
+    func testTheDelegatorIsToldWhenTheWorktreeItsTaskWasSentToIsRemoved() async throws {
+        let project = tempDir.appendingPathComponent("lost-project", isDirectory: true)
+        let worktree = project.appendingPathComponent(".worktrees/feat-x", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        let projectPath = ProjectPath.canonical(project.path)
+        let worktreePath = ProjectPath.canonical(worktree.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let asker = try coordinator.newSession(cwd: projectPath, agent: .claude)
+        coordinator.store.updateState(id: asker.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: asker.id)
+        let task = try InboxStore(workspaceRoot: worktreePath).createTask(
+            from: .claude, to: .codex, fromSessionId: asker.id, prompt: "Implement it", files: [],
+            fromProject: projectPath, worktreePath: worktreePath)
+        try InboxStore(workspaceRoot: projectPath).recordSent(SentTask(
+            taskId: task.id, project: worktreePath, fromSessionId: asker.id, fromAgent: .claude, toAgent: .codex))
+        try FileManager.default.removeItem(at: worktree)
+
+        await coordinator.runSweepTickForTests()
+        coordinator.processPendingMessages(workspacePath: projectPath)
+
+        let told = try await waitUntil {
+            coordinator.terminals.session(id: asker.id)?.recentOutput(lines: 20)
+                .contains("[linkC task \(task.shortId)] failed") ?? false
+        }
+        XCTAssertTrue(told, "the delegating session was not told its task is gone")
+        let output = coordinator.terminals.session(id: asker.id)?.recentOutput(lines: 20) ?? ""
+        XCTAssertTrue(output.contains("no longer exists"), output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktreePath), "telling it must not bring the folder back")
+    }
+
     // MARK: - Cross-project notice forwarding (spec 2026-11-11 §5.5)
 
     @MainActor
