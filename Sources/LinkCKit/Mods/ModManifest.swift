@@ -6,6 +6,7 @@ import Foundation
 public enum ModPermission: String, CaseIterable, Sendable, Hashable {
     case tab, inspector, sidebar, bar, events, commands, theme, sessions, data
     case sessionsSend = "sessions:send"
+    case sessionsLabel = "sessions:label"
     case fsRead = "fs:read"
 
     /// What the permission lets a mod do, as the trust prompt lists it.
@@ -20,6 +21,7 @@ public enum ModPermission: String, CaseIterable, Sendable, Hashable {
         case .theme: return "restyle linkC"
         case .sessions: return "read your sessions"
         case .sessionsSend: return "send text to your sessions"
+        case .sessionsLabel: return "label your sessions in the project tree"
         case .fsRead: return "read files in this repo"
         case .data: return "receive agent data"
         }

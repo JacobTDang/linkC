@@ -215,6 +215,9 @@ public final class ModHost {
     /// The themes the mods that are on define, by mod name and then theme name. Changes only when a theme
     /// does.
     public private(set) var themes: [ModTheme] = []
+    /// The badges mods that are on put on sessions (`$.session.label`), by session id, in the order of `mods`.
+    /// Changes only when a label does.
+    public private(set) var sessionLabels: [String: [ModSessionLabel]] = [:]
     /// Set while no mod can run because the saved trust answers cannot be read; `resetTrustData()` ends it.
     public private(set) var trustProblem: String?
     /// Whether the first pass over the mod folders has ended: before it, a mod's tab may be missing only because
@@ -448,7 +451,8 @@ public final class ModHost {
                     guard let self else { throw ModFailure(message: "linkC is shutting down") }
                     try self.send(text, toSession: session, from: id)
                 },
-                themesChanged: { [weak self] in self?.publishThemes() }))
+                themesChanged: { [weak self] in self?.publishThemes() },
+                labelsChanged: { [weak self] in self?.publishSessionLabels() }))
         do {
             try runtime.start(capabilities: capabilities)
         } catch {
@@ -782,6 +786,18 @@ public final class ModHost {
         if list != surfaces { surfaces = list }
     }
 
+    /// The labels mods put on the session with this id, for its row in the project tree.
+    public func labels(forSession id: String) -> [ModSessionLabel] { sessionLabels[id] ?? [] }
+
+    private func publishSessionLabels() {
+        var labels: [String: [ModSessionLabel]] = [:]
+        for id in orderedIDs {
+            guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { continue }
+            for (session, badge) in runtime.labels { labels[session, default: []].append(ModSessionLabel(mod: id, badge: badge)) }
+        }
+        if labels != sessionLabels { sessionLabels = labels }
+    }
+
     private func publishThemes() {
         let list = entries.values
             .flatMap { entry -> [ModTheme] in entry.state == .on ? entry.runtime?.themes ?? [] : [] }
@@ -914,6 +930,7 @@ public final class ModHost {
     private func publish() {
         publishSurfaces()
         publishThemes()
+        publishSessionLabels()
         if trustProblem != configuration.trust.unreadable { trustProblem = configuration.trust.unreadable }
         let list = orderedIDs.compactMap { id -> ModStatus? in
             guard let entry = entries[id] else { return nil }
