@@ -197,6 +197,8 @@ public final class AppCoordinator {
     /// access modifier (matches `verificationsInFlight` above) since that setter lives in a
     /// different file in the same module.
     var lastSpawnFailure: SpawnFailure?
+    /// Where the sweep says what it cannot act on, once for each thing. A test swaps it to read what was said.
+    var logOnce: LogOnce = .shared
     /// Per session: the last screen signature seen and when it last changed — the watchdog's
     /// "gone quiet" clock. In memory only, so the clock restarts after a relaunch. Stored here
     /// rather than in the watchdog extension because extensions cannot hold stored properties.
@@ -842,7 +844,8 @@ public final class AppCoordinator {
         let serverOnlyFolders = mcpFolders.subtracting(sessionFolders)
         let workspaces = sessionFolders.union(serverOnlyFolders)
         let sidebar = sidebarProjects()
-        let knownPaths = KnownProjectsPublisher.paths(sidebar: sidebar, mcpFolders: mcpFolders, sessions: store.sessions)
+        var knownPaths = KnownProjectsPublisher.paths(sidebar: sidebar, mcpFolders: mcpFolders, sessions: store.sessions)
+        knownPaths.formUnion(foldersTasksWereSentTo(from: knownPaths))
         let watched = workspaces.union(knownPaths)
         relayWork.retain(only: watched)
         taskEvents.retain(only: watched)
@@ -886,6 +889,110 @@ public final class AppCoordinator {
             Task { await sharedBrowser.trackTabs(sessions: live) }
         }
         if panelVisible { await panelSweep?() }
+    }
+
+    /// The folders that exist and that the projects in `projects` sent tasks to, after following each task.
+    /// A task delegated into a git worktree sits in that folder's inbox, and a new worktree has no session, MCP
+    /// server or sidebar entry to make the sweep serve it: the sent-task record in the project that delegated
+    /// it is what names it. A record whose task is open is followed, so the folders watched shrink as tasks
+    /// finish: a record closes when its report or end goes home (`forwardNoticesHome`), or here when the sweep
+    /// sees its task over with nothing left in the folder to forward. A closed record's folder is still served
+    /// while a message is queued in it, and drops out once that drains.
+    ///
+    /// A folder that is gone (its worktree removed) is not served and is never written to, which would bring it
+    /// back. What was in it is lost with it: an open task is marked lost and its delegator told once
+    /// (`tellDelegatorOfLostTask`); one that had finished lost nothing and is left alone.
+    private func foldersTasksWereSentTo(from projects: Set<String>) -> Set<String> {
+        var folders: Set<String> = []
+        var closedFolders: Set<String> = []
+        for project in projects.sorted() {
+            let home = InboxStore(workspaceRoot: project)
+            let sent: [SentTask]
+            do {
+                sent = try home.sentTasks(timeout: Self.relayLockTimeout)
+            } catch {
+                // A contended lock is the next tick's to retry; anything else is the project's to be told about.
+                if !isRelayLockTimeout(error) {
+                    logOnce.say("sweepTick: the tasks \(project) sent could not be read, so the folders they went to are not served — \(error)")
+                }
+                continue
+            }
+            for record in sent where record.lostAt == nil {
+                guard record.isOpen else {
+                    if !record.folderIsGone { closedFolders.insert(ProjectPath.canonical(record.project)) }
+                    continue
+                }
+                if record.folderIsGone {
+                    tellDelegatorOfLostTask(record, from: project, in: home)
+                    continue
+                }
+                // Served this tick whether or not it closes now, so what is left in it can still go home.
+                folders.insert(ProjectPath.canonical(record.project))
+                noteIfClosed(record, from: project, in: home)
+            }
+        }
+        // A closed record no longer asks for its folder to be served, but what is queued there still needs the
+        // relay: a message for a worker that ended is failed by it, a notice is sent home by it.
+        for folder in closedFolders.subtracting(folders).sorted() where folderHasQueuedMessages(folder) {
+            folders.insert(folder)
+        }
+        return folders
+    }
+
+    /// Whether `folder`'s inbox holds a message still queued. A contended lock counts as yes: serving the folder
+    /// costs one tick, and not serving it could strand the message.
+    private func folderHasQueuedMessages(_ folder: String) -> Bool {
+        do {
+            return !(try InboxStore(workspaceRoot: folder).fetchPending(timeout: Self.relayLockTimeout).isEmpty)
+        } catch {
+            if isRelayLockTimeout(error) { return true }
+            logOnce.say("sweepTick: the messages queued in \(folder) could not be read, so it is not served — \(error)")
+            return false
+        }
+    }
+
+    /// Whether the task a record names is over and has left nothing in its folder to go home: it is closed, or
+    /// the folder no longer holds it, and none of `queued` (the folder's queued messages about it) is still to be
+    /// forwarded home: closing the record would stop the folder being served, and strand them.
+    static func sentTaskIsFinished(task: TaskRecord?, queued: [PendingMessage]) -> Bool {
+        task?.state.isOpen != true && !queued.contains(where: ownsForwardHome)
+    }
+
+    /// Closes `home`'s record of a task that is over, when its own inbox says so or no longer holds it.
+    private func noteIfClosed(_ record: SentTask, from project: String, in home: InboxStore) {
+        do {
+            let folder = InboxStore(workspaceRoot: record.project)
+            let task = try folder.task(id: record.taskId, timeout: Self.relayLockTimeout)
+            let queued = try folder.fetchPending(timeout: Self.relayLockTimeout).filter { $0.taskId == record.taskId }
+            if Self.sentTaskIsFinished(task: task, queued: queued) {
+                try home.markSentClosed(taskId: record.taskId, timeout: Self.relayLockTimeout)
+            }
+        } catch {
+            if !isRelayLockTimeout(error) {
+                logOnce.say("sweepTick: task \(record.taskId.prefix(8)) sent from \(project) to \(record.project) could not be checked for its end — \(error)")
+            }
+        }
+    }
+
+    /// Marks the task lost and queues the notice that its delegator is told, in the line it is told a task
+    /// failed in. Said in the log too, so a task that cannot be told of (a record written before its agents
+    /// were kept) is not lost without a word.
+    private func tellDelegatorOfLostTask(_ record: SentTask, from project: String, in home: InboxStore) {
+        let body = "failed — the folder this task was sent to, \(record.project), no longer exists, so the task is gone and will not report."
+        do {
+            switch try home.markSentLost(taskId: record.taskId, body: body, timeout: Self.relayLockTimeout) {
+            case .told:
+                logOnce.say("sweepTick: \(record.goneNotice) Its delegator (\(project)) was told.")
+            case .unaddressed:
+                logOnce.say("sweepTick: \(record.goneNotice) Its record in \(project) names no agents, so its delegator was not told.")
+            case .alreadyLost, .closed, .noRecord:
+                break
+            }
+        } catch {
+            if !isRelayLockTimeout(error) {
+                logOnce.say("sweepTick: task \(record.taskId.prefix(8)) is gone with \(record.project), but \(project) could not record it — \(error)")
+            }
+        }
     }
 
     /// Test seam: run one sweep pass without waiting on the ticker.
