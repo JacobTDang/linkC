@@ -184,8 +184,18 @@ public final class BrowserViewer {
         frame = nil
         selected = id
         command("Target.attachToTarget", ["targetId": id, "flatten": true]) { [weak self] result in
-            guard let self, self.selected == id, let session = result["sessionId"] as? String else { return }
+            guard let self else { return }
+            guard let session = result["sessionId"] as? String else {
+                self.lastError = "Target.attachToTarget answered without a session for page \(id)"
+                return
+            }
+            // Another page was picked, or this one again, while this attach was answered.
+            guard self.selected == id, self.session == nil else {
+                self.command("Target.detachFromTarget", ["sessionId": session])
+                return
+            }
             self.session = session
+            self.lastError = nil
             self.startScreencast(session)
         }
     }
@@ -258,11 +268,13 @@ public final class BrowserViewer {
         if let next = targets.first { select(next.id) }
     }
 
+    /// Only the shown page's frames are drawn and acknowledged: one of a page detached since it was
+    /// sent would be acknowledged on a session Chrome no longer has.
     private func screencastFrame(_ params: [String: Any], session frameSession: String?) {
-        if let ack = params["sessionId"] as? Int, let frameSession {
+        guard let frameSession, frameSession == session else { return }
+        if let ack = params["sessionId"] as? Int {
             command("Page.screencastFrameAck", ["sessionId": ack], session: frameSession)
         }
-        guard frameSession != nil, frameSession == session else { return }
         guard let text = params["data"] as? String, let jpeg = Data(base64Encoded: text) else {
             lastError = "Chrome sent a screencast frame that is not base64"
             return
@@ -314,6 +326,8 @@ public final class BrowserViewer {
         command("Page.navigate", ["url": address], session: session) { [weak self] result in
             if let failure = result["errorText"] as? String, !failure.isEmpty {
                 self?.lastError = "Could not open \(address): \(failure)"
+            } else {
+                self?.lastError = nil
             }
         }
     }

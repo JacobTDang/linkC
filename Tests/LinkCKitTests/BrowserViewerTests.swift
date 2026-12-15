@@ -136,12 +136,73 @@ final class BrowserViewerTests: XCTestCase {
         XCTAssertEqual(ack["params"] as? [String: Int], ["sessionId": 7])
     }
 
-    /// A frame of a page no longer shown is acknowledged but not drawn.
+    /// A frame of a page no longer shown is neither drawn nor acknowledged.
     func testAFrameFromAnotherSessionIsNotShown() {
         showT1()
         event("Page.screencastFrame", ["data": "AA==", "sessionId": 1, "metadata": ["deviceWidth": 10, "deviceHeight": 10]],
               session: "OLD")
         XCTAssertNil(viewer.frame)
+        XCTAssertNil(transport.last("Page.screencastFrameAck"))
+    }
+
+    /// A frame the old page sent before the switch is not acknowledged on its detached session, which
+    /// Chrome would answer with "session not found".
+    func testAFrameInFlightFromADetachedPageIsNotAcknowledged() {
+        showT1()
+        page("T2")
+        viewer.select("T2")
+
+        event("Page.screencastFrame", ["data": "AA==", "sessionId": 4, "metadata": ["deviceWidth": 10, "deviceHeight": 10]],
+              session: "SESSION-1")
+
+        XCTAssertNil(transport.last("Page.screencastFrameAck"))
+        XCTAssertNil(viewer.frame)
+    }
+
+    /// An attach answered after another page was picked is detached at once, and its screencast never started.
+    func testAnAttachAnsweredForAPageNoLongerPickedIsDetached() throws {
+        showT1()
+        page("T2")
+        viewer.select("T2")
+        let attachT2 = transport.last("Target.attachToTarget")
+        viewer.select("T1")
+        let attachT1 = transport.last("Target.attachToTarget")
+
+        answer(attachT2, ["sessionId": "SESSION-2"])
+
+        let detach = try XCTUnwrap(transport.last("Target.detachFromTarget"))
+        XCTAssertEqual(detach["params"] as? [String: String], ["sessionId": "SESSION-2"])
+        XCTAssertFalse(transport.all("Page.startScreencast").contains { $0["sessionId"] as? String == "SESSION-2" })
+        answer(attachT1, ["sessionId": "SESSION-3"])
+        XCTAssertEqual(transport.last("Page.startScreencast")?["sessionId"] as? String, "SESSION-3")
+    }
+
+    /// The error banner goes once another page is shown.
+    func testAnErrorClearsWhenAnotherPageIsShown() {
+        showT1()
+        viewer.navigate(to: "example.org")
+        viewer.receive(try! JSONSerialization.data(withJSONObject: ["id": transport.last("Page.navigate")!["id"]!,
+                                                                     "error": ["code": -32000, "message": "nope"]]))
+        XCTAssertNotNil(viewer.lastError)
+        page("T2")
+
+        viewer.select("T2")
+        answer(transport.last("Target.attachToTarget"), ["sessionId": "SESSION-2"])
+
+        XCTAssertNil(viewer.lastError)
+    }
+
+    /// The error banner goes once a navigation succeeds.
+    func testAnErrorClearsWhenANavigationSucceeds() {
+        showT1()
+        viewer.navigate(to: "example.org")
+        answer(transport.last("Page.navigate"), ["frameId": "F", "errorText": "net::ERR_NAME_NOT_RESOLVED"])
+        XCTAssertNotNil(viewer.lastError)
+
+        viewer.navigate(to: "example.com")
+        answer(transport.last("Page.navigate"), ["frameId": "F", "loaderId": "L"])
+
+        XCTAssertNil(viewer.lastError)
     }
 
     func testPickingAnotherPageStopsTheFirstScreencastAndAttachesToIt() throws {
