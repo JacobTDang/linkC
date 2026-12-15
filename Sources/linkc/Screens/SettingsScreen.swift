@@ -57,6 +57,8 @@ struct SettingsScreen: View {
     @ViewBuilder private var page: some View {
         switch category {
         case .general: generalPage
+        case .layout: LayoutPage(preferences: model.preferences,
+                                 modSections: (model.modHost?.surfaces ?? []).filter { $0.kind == .inspector })
         case .providers: providersPage
         case .models: modelsPage
         case .mods: ModsPage(model: model)
@@ -642,6 +644,89 @@ private struct DiscordWebhookRow: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+/// Settings > Layout: where the inspector goes, the left column's sections (their order, and which show), and
+/// the mod canvas. Each change takes effect at once.
+private struct LayoutPage: View {
+    let preferences: AppPreferences
+    /// Every mod's inspector section, whichever project it shows for.
+    let modSections: [ModSurface]
+
+    private var sections: [LeftSection] {
+        LeftColumnLayout.ordered(LeftSection.builtIns + modSections.map { .mod($0.id) },
+                                 order: preferences.leftSectionOrder)
+    }
+
+    var body: some View {
+        SettingRow(title: "inspector side",
+                   detail: "Left: the inspector's sections stack under the project tree, and the mod canvas is "
+                       + "on the right. Right: the inspector is the right column, and the canvas is off.") {
+            Picker("", selection: Binding(
+                get: { preferences.inspectorSide },
+                set: { preferences.inspectorSide = $0 }
+            )) {
+                ForEach(InspectorSide.allCases) { side in
+                    Text(side.rawValue).tag(side)
+                }
+            }
+            .settingsMenu()
+        }
+        SettingRow(title: "mod canvas",
+                   detail: "Mods draw here with $.canvas.section. Drag its left edge to resize it.") {
+            Toggle("", isOn: Binding(
+                get: { preferences.showsCanvas },
+                set: { preferences.showsCanvas = $0 }
+            ))
+            .settingsSwitch()
+        }
+        .disabled(preferences.inspectorSide == .right)
+        SectionHeader(title: "LEFT COLUMN")
+            .padding(.top, 10)
+        if preferences.inspectorSide == .right {
+            SettingsNote("With the inspector on the right, the left column holds the project tree alone.")
+        }
+        let all = sections
+        ForEach(Array(all.enumerated()), id: \.element) { index, section in
+            SettingRow(title: name(of: section)) {
+                HStack(spacing: 2) {
+                    TUITextButton(label: "↑", help: "Move up") {
+                        preferences.moveLeftSection(section, by: -1, among: all)
+                    }
+                    .disabled(index == 0)
+                    TUITextButton(label: "↓", help: "Move down") {
+                        preferences.moveLeftSection(section, by: 1, among: all)
+                    }
+                    .disabled(index == all.count - 1)
+                    if section.isHidable {
+                        Toggle("", isOn: Binding(
+                            get: { !preferences.hiddenLeftSections.contains(section.key) },
+                            set: { preferences.setLeftSection(section, hidden: !$0) }
+                        ))
+                        .settingsSwitch()
+                        .help("Show this section")
+                    } else {
+                        Text("always").font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textTertiary)
+                            .help("The project tree always shows")
+                    }
+                }
+            }
+            .disabled(preferences.inspectorSide == .right && section != .tree)
+        }
+    }
+
+    private func name(of section: LeftSection) -> String {
+        switch section {
+        case .tree: return "projects"
+        case .session: return "session"
+        case .usage: return "usage"
+        case .tasks: return "tasks"
+        case .repo: return "in this repo"
+        case .mod(let id):
+            guard let surface = modSections.first(where: { $0.id == id }) else { return id }
+            return "\(surface.title) · \(surface.mod.name)"
         }
     }
 }
