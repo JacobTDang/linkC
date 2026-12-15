@@ -65,8 +65,9 @@ final class ModExecTests: XCTestCase {
         try ModStore(file: ModStore.file(in: harness.storeDirectory, for: ModID(scope: scope, name: "ops"))).get(key)
     }
 
-    private func write(_ body: String, exec: [String] = ["tool"], permissions: [String] = ["exec"], in directory: URL? = nil) throws {
-        let list = exec.map { "\"\($0)\"" }.joined(separator: ", ")
+    /// `exec` entries are JSON: a quoted command, or an object with its argument rules.
+    private func write(_ body: String, exec: [String] = [#""tool""#], permissions: [String] = ["exec"], in directory: URL? = nil) throws {
+        let list = exec.joined(separator: ", ")
         let asked = permissions.map { "\"\($0)\"" }.joined(separator: ", ")
         try harness.writeMod("ops", in: directory, manifest: #"{ "name": "ops", "version": "1.0.0", "permissions": [\#(asked)], "exec": [\#(list)] }"#,
                              index: "export function register($: LinkC): void {\n\(body)\n}\n")
@@ -119,7 +120,7 @@ final class ModExecTests: XCTestCase {
     }
 
     func testACommandThatIsNotThereFailsTheMod() async throws {
-        try write(#"  $.exec("nope")"#, exec: ["nope"])
+        try write(#"  $.exec("nope")"#, exec: [#""nope""#])
         let host = try await start()
         XCTAssertEqual(status(host)?.lastError, #"mod ops: exec command "nope" is not on your login shell's PATH (mod.json)"#)
         XCTAssertEqual(launcher.runs, [])
@@ -138,7 +139,7 @@ final class ModExecTests: XCTestCase {
         try write(#"  $.store.set("x", 1)"#, in: harness.repoMods(harness.projectA))
         let first = try await start([harness.projectA])
         XCTAssertEqual(harness.asked.count, 1)
-        XCTAssertEqual(harness.asked.first?.detail, "It can: run these programs: tool (\(bin.path)/tool).")
+        XCTAssertEqual(harness.asked.first?.detail, "It can: run these programs: tool (\(bin.path)/tool) — any arguments.")
         first.stop()
         let again = try await start([harness.projectA])
         XCTAssertEqual(harness.asked.count, 1, "the same program needs no second answer")
@@ -149,7 +150,7 @@ final class ModExecTests: XCTestCase {
         harness.loginPath = { path }
         _ = try await start([harness.projectA])
         XCTAssertEqual(harness.asked.count, 2)
-        XCTAssertEqual(harness.asked.last?.detail, "It can: run these programs: tool (\(elsewhere.path)/tool).")
+        XCTAssertEqual(harness.asked.last?.detail, "It can: run these programs: tool (\(elsewhere.path)/tool) — any arguments.")
     }
 
     func testARepoModRunsInItsProject() async throws {
@@ -173,6 +174,23 @@ final class ModExecTests: XCTestCase {
         """)
         _ = try await start()
         XCTAssertEqual(try stored("third"), .string("$.exec: a mod may have at most 2 programs at once"))
+    }
+
+    func testOnlyArgumentsARuleAllowsRun() async throws {
+        try write("""
+          for (const args of [["pr", "list", "--json=number"], ["auth", "token"], ["pr", "list"], ["extension", "install", "x/y"]]) {
+            try { $.exec("tool", args) } catch (e) { $.store.set(args.join(" "), (e as Error).message) }
+          }
+        """, exec: [#"{ "command": "tool", "args": ["pr", "list", "*"] }"#])
+        let host = try await start()
+        XCTAssertEqual(status(host)?.state, .on, status(host)?.lastError ?? "")
+        let refused = #"$.exec: mod.json's "exec" list does not allow "tool" with these arguments"#
+        XCTAssertEqual(try stored("auth token"), .string(refused))
+        XCTAssertEqual(try stored("pr list"), .string(refused))
+        XCTAssertEqual(try stored("extension install x/y"), .string(refused))
+        XCTAssertNil(try stored("pr list --json=number"))
+        await harness.settle { self.launcher.runs.count == 1 }
+        XCTAssertEqual(launcher.runs.map(\.arguments), [["pr", "list", "--json=number"]])
     }
 
     func testExecIsNotAllowedInARender() async throws {

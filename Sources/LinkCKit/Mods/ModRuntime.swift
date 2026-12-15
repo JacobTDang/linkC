@@ -586,11 +586,14 @@ final class ModRuntime {
     static let argumentLimit = 256 * 1024
 
     /// `$.exec(command, args)`: a Promise of `{ code, stdout, stderr }`. `command` is one `mod.json` lists, and
-    /// runs from the path pinned for it, with `args` as its argument array.
+    /// runs from the path pinned for it, with `args` as its argument array: arguments one of its entries allows.
     func exec(_ command: String, arguments: [String]) throws -> JSValue {
         let call = "$.exec"
         guard let executable = commands[command] else {
             throw ModAPIError(message: #"\#(call): "\#(command)" is not in mod.json's "exec" list"#)
+        }
+        guard manifest.allowsExec(command, arguments: arguments) else {
+            throw ModAPIError(message: #"\#(call): mod.json's "exec" list does not allow "\#(command)" with these arguments"#)
         }
         guard arguments.allSatisfy({ !$0.utf8.contains(0) }) else { throw ModAPIError(message: "\(call): an argument holds a NUL character") }
         guard arguments.reduce(0, { $0 + $1.utf8.count + 1 }) <= Self.argumentLimit else {
