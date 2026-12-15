@@ -28,6 +28,5 @@ extension AppModel {
         }
         browsers.close(root: root)
         pruneTornOff()
-        if browserProject == canonical { showBoard(canonical) }
     }
 }

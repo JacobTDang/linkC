@@ -492,7 +492,7 @@ final class AppModel {
                 terminals.select(lastId)
             }
             if let path = UserDefaults.standard.string(forKey: "LinkCLastBoardProject"),
-               FileManager.default.fileExists(atPath: path) {
+               FileManager.default.fileExists(atPath: path), preferences.isBoardAdded(to: path) {
                 showBoard(path)
             }
             if coordinator.terminals.selectedId != nil {
@@ -930,6 +930,11 @@ final class AppModel {
 
     var projectTabs: [ProjectTab] {
         guard let project = currentProject else { return [] }
+        return projectTabs(in: project)
+    }
+
+    /// The strip entries for an explicit project, also usable while closing the view that supplies `currentProject`.
+    private func projectTabs(in project: String) -> [ProjectTab] {
         let canonicalProject = ProjectTabs.standardized(project)
         return ProjectTabs.tabs(
             project: canonicalProject, sessions: sessions, shells: visibleShellRows, filed: sidebarState.terminalProjects, titles: sessionTitles,
@@ -937,6 +942,7 @@ final class AppModel {
             modTabs: modTabEntries(in: canonicalProject),
             browser: browsers.isAdded(in: canonicalProject),
             split: sidebarState.split(for: canonicalProject),
+            boardAdded: preferences.isBoardAdded(to: canonicalProject),
             subagents: { usage.runningSubagents($0.id) })
     }
 
@@ -977,6 +983,12 @@ final class AppModel {
         browserProject = nil
         activeScreen = nil
         recordNavigationVisit()
+    }
+
+    /// Adds a project's Board tab from + and selects it, preserving any saved board file.
+    func addBoard(to path: String) {
+        preferences.setBoardAdded(true, to: path)
+        showBoard(path)
     }
 
     /// Shows an app tab: picked from the strip's + menu, or a restored tab the user selected.
@@ -1057,7 +1069,8 @@ final class AppModel {
     func splittableIDs(in project: String) -> Set<String> {
         let tabs = ProjectTabs.tabs(project: project, sessions: sessions, shells: visibleShellRows,
                                     filed: sidebarState.terminalProjects, titles: [:],
-                                    modTabs: modTabEntries(in: project), browser: browsers.isAdded(in: project))
+                                    modTabs: modTabEntries(in: project), browser: browsers.isAdded(in: project),
+                                    boardAdded: preferences.isBoardAdded(to: project))
         return Set(ProjectTabs.splittableIDs(tabs))
     }
 
@@ -1299,13 +1312,19 @@ final class AppModel {
     }
 
     func select(_ tab: ProjectTab) {
+        guard let project = currentProject else { return }
+        select(tab, in: project)
+    }
+
+    /// Selects `tab` as part of `project`, the one it belongs to, without asking which project is current.
+    private func select(_ tab: ProjectTab, in project: String) {
         recordNavigationVisit()
         readingAgent = nil
         switch tab.kind {
         case .board:
-            if let project = currentProject { showBoard(project) }
+            showBoard(project)
         case .split:
-            if let project = currentProject { showSplit(project) }
+            showSplit(project)
         case .agent, .terminal:
             // A member's own tab shows it full-size: say so, or the selection would open its split.
             splitProject = nil
@@ -1313,33 +1332,62 @@ final class AppModel {
             defer { fullSizeRequest = nil }
             focus(tab.id)
         case .app:
-            guard let ref = openAppRef(forTab: tab.id) else { return }
+            guard let ref = openAppRef(forTab: tab.id, in: project) else { return }
             showApp(ref)
         case .mod:
-            guard let surfaceID = ProjectTabs.modSurfaceID(fromTab: tab.id), let project = currentProject else { return }
+            guard let surfaceID = ProjectTabs.modSurfaceID(fromTab: tab.id) else { return }
             showModTab(surfaceID: surfaceID, in: project)
         case .browser:
-            if let project = currentProject { showBrowser(in: project) }
+            showBrowser(in: project)
         }
     }
 
-    /// Stops the tab's session. When that leaves this project showing nothing — including when
-    /// the session manager's fallback jumped to a different project's terminal — this project's
-    /// Board shows instead, so the strip does not vanish, or jump elsewhere, from under the
-    /// pointer.
+    /// Closes the tab. Closing the Board only removes it from the strip; its file stays on disk.
     func close(_ tab: ProjectTab) {
         let project = currentProject
         switch tab.kind {
-        case .board: return
+        case .board:
+            guard let project else { return }
+            moveOff(tab, in: project)
+            preferences.setBoardAdded(false, to: project)
+            // Nothing was left to move to: the Board no longer has a tab to show in.
+            if boardProject == ProjectTabs.standardized(project) { boardProject = nil }
         case .split: if let project { dissolveSplit(project) }
-        case .agent: stop(tab.id)
-        case .terminal: stopShell(tab.id)
-        case .app: closeApp(tab)
+        case .agent:
+            if let project { moveOff(tab, in: project) }
+            stop(tab.id)
+        case .terminal:
+            if let project { moveOff(tab, in: project) }
+            stopShell(tab.id)
+        case .app:
+            if let project { moveOff(tab, in: project) }
+            closeApp(tab)
         case .mod: return
-        case .browser: if let project { closeBrowser(in: project) }
+        case .browser:
+            guard let project else { return }
+            moveOff(tab, in: project)
+            closeBrowser(in: project)
+            // Nothing was left to move to: the Browser no longer has a tab to show in.
+            if browserProject == ProjectTabs.standardized(project) { browserProject = nil }
         }
         repairSplitSelection()
-        if let project, currentProject != project { showBoard(project) }
+    }
+
+    /// Moves the panel off `tab`, about to close, to the project's replacement tab while `tab` still exists.
+    /// Removing the terminal the manager has selected would make it select its last session, in whichever
+    /// project that is: never drawn, but `select(_:in:)` would then record it in the navigation history and
+    /// the selection change would mark its unseen attention seen. The split code selects first for the same
+    /// reason ("so it isn't marked seen").
+    private func moveOff(_ tab: ProjectTab, in project: String) {
+        let showing = selectedTabID == tab.id
+        guard showing || selectedId == tab.id else { return }
+        // With no other tab in the project there is deliberately nowhere to keep the panel.
+        guard let replacement = ProjectTabs.replacement(
+            afterClosing: tab.id, in: projectTabs(in: project), selected: selectedId) else { return }
+        if showing { select(replacement, in: project) }
+        // A replacement that is not a terminal (the Board, an app) leaves the closing terminal selected
+        // underneath it: clear that, or removing it still falls through to another project's session.
+        if selectedId == tab.id { coordinator?.terminals.deselect() }
     }
 
     /// Keep the Tool servers screen and the Board's discovered things honest while the panel

@@ -179,7 +179,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.session.send(id, text)` | `sessions:send` | Queues a note to a session. |
 | `$.session.label(id, { text, tone?, color? })` | `sessions:label` | Shows a badge on the session's row in the project tree. |
 | `$.session.unlabel(id)` | `sessions:label` | Takes the mod's badge off the session's row. |
-| `$.tab.add(id, title, render)` | `tab` | A tab beside "board". |
+| `$.tab.add(id, title, render)` | `tab` | A tab in the project's tab strip. |
 | `$.inspector.section(id, title, render)` | `inspector` | A section of the inspector, under its own sections. |
 | `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column, under the project's rows. |
 | `$.canvas.section(id, title, render)` | `canvas` | A section of the mod canvas, the right column. |

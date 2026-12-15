@@ -32,6 +32,7 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
 
     /// What the tab's close button says it does.
     public var closeHelp: String {
+        if kind == .board { return "Close the Board" }
         if kind == .split { return "Close the split" }
         if kind == .browser { return "Close the browser" }
         return adopted ? "Close this terminal" : "Stop this session"
@@ -91,7 +92,7 @@ public enum ProjectTabs {
         modSurfaceID(fromTab: id) != nil
     }
 
-    /// The Board, then the Split when `split` holds two or more live members (terminals and mod tabs), then the project's agent sessions, then its terminals, then its open apps, then the tabs mods added — each in the order they were opened. `titles` holds live
+    /// The Board when it was added, then the Split when `split` holds two or more live members (terminals and mod tabs), then the project's agent sessions, then its terminals, then its open apps, then the tabs mods added — each in the order they were opened. `titles` holds live
     /// session titles, which win over the stored ones. `subagents` is how many a session runs now.
     ///
     /// - Precondition: Each `Session.cwd` is canonicalized upon creation (`Session.init`), so comparing
@@ -100,10 +101,14 @@ public enum ProjectTabs {
     public static func tabs(
         project path: String, sessions: [Session], shells: [ShellRow], filed: [String: String] = [:], titles: [String: String],
         openApps: [OpenApp] = [], modTabs: [(id: String, title: String)] = [], browser: Bool = false,
-        split: ProjectSplit? = nil, subagents: (Session) -> Int = { _ in 0 }
+        split: ProjectSplit? = nil, boardAdded: Bool,
+        subagents: (Session) -> Int = { _ in 0 }
     ) -> [ProjectTab] {
         let folder = standardized(path)
-        var tabs = [ProjectTab(id: boardID(canonical: folder), kind: .board, title: "Board", isWorking: false)]
+        var tabs: [ProjectTab] = []
+        if boardAdded {
+            tabs.append(ProjectTab(id: boardID(canonical: folder), kind: .board, title: "Board", isWorking: false))
+        }
         for session in sessions where TerminalFiling.project(forSession: session, filed: filed) == folder {
             tabs.append(ProjectTab(
                 id: session.id, kind: .agent(session.agentKind),
@@ -126,7 +131,8 @@ public enum ProjectTabs {
             tabs.append(ProjectTab(id: browserID(canonical: folder), kind: .browser, title: "Browser", isWorking: false))
         }
         if let split, split.isActive(liveIDs: Set(splittableIDs(tabs))) {
-            tabs.insert(ProjectTab(id: splitID(canonical: folder), kind: .split, title: "Split", isWorking: false), at: 1)
+            let index = boardAdded ? 1 : 0
+            tabs.insert(ProjectTab(id: splitID(canonical: folder), kind: .split, title: "Split", isWorking: false), at: index)
         }
         return tabs
     }
@@ -153,13 +159,27 @@ public enum ProjectTabs {
         }
     }
 
-    /// ⌘1 is the Board; ⌘2–⌘9 are the tabs after it in order: the Split first when the project has one, then its sessions.
+    /// The tab to show after the current one disappears: keep the user's prior tab when it still
+    /// belongs to this project, otherwise use the first tab left in the project's strip.
+    public static func fallback(in tabs: [ProjectTab], preferring id: String?) -> ProjectTab? {
+        tabs.first { $0.id == id } ?? tabs.first
+    }
+
+    /// The tab to move to before the tab `closing` goes, so nothing outside the project is ever selected on the
+    /// way: the tab `selected` when it is still one of the project's, otherwise the project's first remaining
+    /// tab. `tabs` is the project's strip as it is now, the closing tab included. Nil when `closing` is the
+    /// project's only tab.
+    public static func replacement(afterClosing closing: String, in tabs: [ProjectTab], selected: String?) -> ProjectTab? {
+        fallback(in: tabs.filter { $0.id != closing }, preferring: selected)
+    }
+
+    /// ⌘1–⌘9 pick the tabs in strip order.
     public static func tab(forDigit digit: Int, in tabs: [ProjectTab]) -> ProjectTab? {
         guard (1...9).contains(digit), digit <= tabs.count else { return nil }
         return tabs[digit - 1]
     }
 
-    /// The next or previous tab, wrapping. An unknown current tab counts as the Board.
+    /// The next or previous tab, wrapping. An unknown current tab counts as the first tab.
     public static func cycle(from current: String?, in tabs: [ProjectTab], backwards: Bool) -> ProjectTab? {
         guard !tabs.isEmpty else { return nil }
         let index = tabs.firstIndex { $0.id == current } ?? 0

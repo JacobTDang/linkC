@@ -21,8 +21,8 @@ work and which need you. The agents can hand tasks and messages to each other.
   resize it. **▐** in the hint bar turns it on or off.
 - **Usage meters.** The inspector shows each agent's 5-hour and weekly windows as meters. A meter
   turns amber near the limit. An agent at its limit shows a full red bar and when linkC retries it.
-- **Tabs.** Each project has the Board, its Split, then one tab per session, terminal and app
-  (⌘1–⌘9). Drag a tab out of the panel to open it in its own window.
+- **Tabs.** Each project has its Split, then one tab per session, terminal and app; add the Board
+  from `+` (⌘1–⌘9). Drag a tab out of the panel to open it in its own window.
 - **Split.** Drag a terminal onto another to show them together, up to eight. Drop on a pane's edge
   to put the new one beside, above or below it. Drag the gaps to resize.
   ![A split of four terminals: Claude Code, Codex, Antigravity waiting on a question, and a dev server](docs/images/split.png)
