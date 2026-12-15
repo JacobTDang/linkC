@@ -57,7 +57,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
     @MainActor
     private func makeCoordinator(
         sink: NotificationSink = RecordingSink(),
-        verifier: any TaskVerifier = VerificationRunner(),
+        verifier: any TaskVerifier = VerificationRunner(locking: FreeLocking()),
         models: AgentModelSettings = .seeded,
         deliverySettle: TimeInterval = 0,
         injectionGap: TimeInterval = 0,
@@ -531,7 +531,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
     @MainActor
     private func makeLimitedClaudeCoordinator(
         banner: String,
-        verifier: any TaskVerifier = VerificationRunner()
+        verifier: any TaskVerifier = VerificationRunner(locking: FreeLocking())
     ) throws -> AppCoordinator {
         let bannerScript = tempDir.appendingPathComponent("limited_claude_agent_\(UUID().uuidString).sh")
         try "#!/bin/sh\nstty -echo 2>/dev/null\nprintf '\\033[?2004h'\nprintf '\(banner)\\r\\n'\nexec /bin/cat\n"
