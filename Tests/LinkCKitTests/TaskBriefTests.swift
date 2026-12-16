@@ -30,8 +30,9 @@ final class TaskBriefTests: XCTestCase {
         <instructions>
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
         2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
-        3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
-        4. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
+        3. Run full test suites and other repository-wide heavy commands through `linkc exclusive -- <command>`, so two runs never overlap in one repository.
+        4. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
+        5. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>
@@ -59,8 +60,9 @@ final class TaskBriefTests: XCTestCase {
         <instructions>
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
         2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
-        3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
-        4. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
+        3. Run full test suites and other repository-wide heavy commands through `linkc exclusive -- <command>`, so two runs never overlap in one repository.
+        4. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
+        5. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>
@@ -87,8 +89,9 @@ final class TaskBriefTests: XCTestCase {
         <instructions>
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
         2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
-        3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
-        4. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
+        3. Run full test suites and other repository-wide heavy commands through `linkc exclusive -- <command>`, so two runs never overlap in one repository.
+        4. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
+        5. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>
@@ -108,8 +111,9 @@ final class TaskBriefTests: XCTestCase {
         <instructions>
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
         2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
-        3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
-        4. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
+        3. Run full test suites and other repository-wide heavy commands through `linkc exclusive -- <command>`, so two runs never overlap in one repository.
+        4. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
+        5. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>
@@ -173,8 +177,9 @@ final class TaskBriefTests: XCTestCase {
         1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
         2. Work on branch task/x. linkC checks your work by running `./check.sh` at the commit you report, so do not modify: check.sh, Tests/a.swift.
         3. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
-        4. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary, sha). linkC reads the result only from that call.
-        5. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
+        4. Run full test suites and other repository-wide heavy commands through `linkc exclusive -- <command>`, so two runs never overlap in one repository.
+        5. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary, sha). linkC reads the result only from that call.
+        6. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
         </instructions>
 
         <task>
@@ -187,6 +192,44 @@ final class TaskBriefTests: XCTestCase {
         Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most 1,000 characters.
         </output_format>
         """)
+    }
+
+    // MARK: - A worker outside a git repository
+
+    /// `linkc exclusive` takes a lock per repository: for a worker whose folder is in none, the line asks for
+    /// something it cannot do, and it is left out. The steps after it renumber.
+    @MainActor
+    func testAnOrdinaryTaskForAWorkerOutsideAGitRepositoryHasNoExclusiveStep() {
+        XCTAssertEqual(AppCoordinator.deliveryFrame(for: task(), inGitRepository: false), """
+        [linkC task abcdef12 from Claude Code]
+        <instructions>
+        1. Call linkc_start_task("\(id)") before you start, so the sender sees the task was picked up.
+        2. If something you need is missing or unclear, do not guess: report status "failed" and say what is missing in the summary, so the sender can resend with it.
+        3. When you finish, commit your work and call linkc_complete_task("\(id)", status, summary). linkC reads the result only from that call.
+        4. Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.
+        </instructions>
+
+        <task>
+        Fix the failing parser test.
+        </task>
+
+        <output_format>
+        Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most 1,000 characters.
+        </output_format>
+        """)
+    }
+
+    @MainActor
+    func testAVerifiedTaskForAWorkerInAGitRepositoryKeepsTheExclusiveStep() {
+        let frame = AppCoordinator.deliveryFrame(for: task(verification: verified()), inGitRepository: true)
+
+        XCTAssertTrue(frame.contains("4. Run full test suites and other repository-wide heavy commands through `linkc exclusive -- <command>`"), frame)
+    }
+
+    @MainActor
+    func testAQuestionNeverHasAnExclusiveStepWhereverTheWorkerIs() {
+        XCTAssertFalse(AppCoordinator.deliveryFrame(for: task(isQuestion: true), inGitRepository: true).contains("linkc exclusive"))
+        XCTAssertFalse(AppCoordinator.deliveryFrame(for: task(isQuestion: true), inGitRepository: false).contains("linkc exclusive"))
     }
 
     // MARK: - Question

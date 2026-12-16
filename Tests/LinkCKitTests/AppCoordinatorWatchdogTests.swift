@@ -216,7 +216,7 @@ final class AppCoordinatorWatchdogTests: XCTestCase {
         let codex = try XCTUnwrap(coordinator.store.sessions.first(where: { $0.agentKind == .codex }))
         coordinator.store.updateState(id: codex.id, to: .ready)
         let ready = try await waitUntil { coordinator.terminals.session(id: codex.id)?.acceptsPaste ?? false }
-        XCTAssertTrue(ready, "the mock agent never negotiated bracketed paste")
+        guard ready else { return XCTFail("the mock agent never negotiated bracketed paste") }
         // `pasteReadySince` is recorded off the real wall clock (see `TerminalSession.acceptsPaste`),
         // not the injected `now`; the controllable clock was frozen before that real negotiation
         // happened, so it must catch up here or dispatch's settle check reads negative and never
@@ -229,9 +229,10 @@ final class AppCoordinatorWatchdogTests: XCTestCase {
         coordinator.processPendingMessages(workspacePath: ws)
 
         let notices = try inbox.load().messages.filter { $0.prompt.contains("looks stuck") }
+        let notice = try XCTUnwrap(notices.first, "the delegator was told nothing, so the task was not delivered or the agent never ran")
         XCTAssertEqual(notices.count, 1, "the delegator is told once")
-        XCTAssertTrue(notices[0].prompt.contains(task.shortId))
-        XCTAssertTrue(notices[0].prompt.contains("never started"))
+        XCTAssertTrue(notice.prompt.contains(task.shortId))
+        XCTAssertTrue(notice.prompt.contains("never started"))
         XCTAssertEqual(sink.deliveries.filter { $0.body.contains("never started") }.count, 1)
         XCTAssertNotNil(try inbox.task(id: task.id)?.stuckNotifiedAt)
 
