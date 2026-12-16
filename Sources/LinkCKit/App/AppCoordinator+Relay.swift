@@ -1427,7 +1427,9 @@ extension AppCoordinator {
                 Task { @MainActor in self?.verificationWaitFoundHeld(id: id, workspacePath: norm, by: holder) }
             },
             mayStart: { [weak self] in
-                await self?.beginVerification(id: id, of: task, workspacePath: norm) ?? false
+                // A coordinator that is gone has no one to run a verification for.
+                guard let self else { return .stop }
+                return await self.beginVerification(id: id, of: task, workspacePath: norm)
             })
         let attempt = Task { [weak self] in
             let result: VerificationAttempt
@@ -1451,14 +1453,32 @@ extension AppCoordinator {
 
     /// The wait `id` holds the repository's lock and asks to start. It starts if it is still wanted and there is
     /// room for another run; the workspace's slot is taken here, in the one main-actor step that checks both.
-    func beginVerification(id: UUID, of task: TaskRecord, workspacePath: String) -> Bool {
+    /// `.stop` when nobody wants the wait any more: it is not the workspace's wait, or its task is not
+    /// gating or reported any more (cancelled from another process, expired since the last sweep). `.notNow`
+    /// when there is no room, or the task cannot be read right now; a wait that is refused has looked at the
+    /// lock and owns nothing, so briefs for its workspace are not held back for as long as the cap is full.
+    func beginVerification(id: UUID, of task: TaskRecord, workspacePath: String) -> VerificationStart {
         let norm = ProjectPath.canonical(workspacePath)
-        guard verificationWaiters[norm]?.id == id,
-              verificationsInFlight[norm] == nil,
-              verificationsInFlight.count < Self.maxConcurrentVerifications else { return false }
+        guard var waiter = verificationWaiters[norm], waiter.id == id else { return .stop }
+        func notNow() -> VerificationStart {
+            waiter.looked = true
+            verificationWaiters[norm] = waiter
+            return .notNow
+        }
+        guard verificationsInFlight[norm] == nil,
+              verificationsInFlight.count < Self.maxConcurrentVerifications else { return notNow() }
+        do {
+            // The row as it is now: the one the wait was made for may have ended since.
+            let current = try InboxStore(workspaceRoot: norm).task(id: task.id, timeout: Self.relayLockTimeout)
+            guard let state = current?.state, state == .gating || state == .reported else { return .stop }
+        } catch {
+            if isRelayLockTimeout(error) { return notNow() }
+            NSLog("[linkC relay] task %@ could not be read before its verification started — %@", task.shortId, String(describing: error))
+            return .stop
+        }
         verificationWaiters.removeValue(forKey: norm)
         verificationsInFlight[norm] = task.id
-        return true
+        return .start
     }
 
     /// The wait `id` found its repository held, by `holder` once the lock file names one. The task's note is
@@ -1466,7 +1486,7 @@ extension AppCoordinator {
     func verificationWaitFoundHeld(id: UUID, workspacePath: String, by holder: String?) {
         let norm = ProjectPath.canonical(workspacePath)
         guard var waiter = verificationWaiters[norm], waiter.id == id else { return }
-        waiter.foundHeld = true
+        waiter.looked = true
         if let holder { waiter.heldBy = holder }
         verificationWaiters[norm] = waiter
     }
@@ -1477,7 +1497,7 @@ extension AppCoordinator {
     /// held owns nothing.
     func verificationHoldsCheckout(_ norm: String, rawPath: String) -> Bool {
         verificationsInFlight[norm] != nil || verificationsInFlight[rawPath] != nil
-            || verificationWaiters[norm]?.foundHeld == false
+            || verificationWaiters[norm]?.looked == false
     }
 
     /// The wait `id` ended without running anything.
@@ -1523,7 +1543,9 @@ extension AppCoordinator {
     /// was in flight rejects the transition; the verdict is logged and dropped.
     func finishVerification(of task: TaskRecord, verdict: Verdict, workspacePath: String) {
         let norm = ProjectPath.canonical(workspacePath)
-        defer { verificationsInFlight.removeValue(forKey: norm) }
+        // Only this task's own slot: a verdict that came without a run (the lock could not be taken) never
+        // had one, and the slot may be another task's by now.
+        defer { if verificationsInFlight[norm] == task.id { verificationsInFlight.removeValue(forKey: norm) } }
         guard workspaceExists(norm) else {
             NSLog("[linkC relay] finishVerification: task %@ workspace is gone; verdict dropped", task.shortId)
             return
@@ -2267,7 +2289,7 @@ struct VerificationWaiter {
     let attempt: Task<Void, Never>
     /// Whether a look has found the repository held. Until then the wait is only starting: a free repository is
     /// taken at the first look.
-    var foundHeld = false
+    var looked = false
     /// Who held the repository the last time the lock file named one, for a person; nil until it did.
     var heldBy: String?
 

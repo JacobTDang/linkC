@@ -135,7 +135,7 @@ final class VerificationRunnerLockTests: XCTestCase {
     /// Writes what the caller hears into the event log: who holds the repository, and the question whether
     /// the run may start, answered by `mayStart`.
     private func progress(
-        _ events: Events, _ git: ScriptedGit, mayStart: @escaping @Sendable () -> Bool = { true }
+        _ events: Events, _ git: ScriptedGit, mayStart: @escaping @Sendable () -> VerificationStart = { .start }
     ) -> VerificationProgress {
         VerificationProgress(
             repositoryHeld: { events.add("held by \($0 ?? "nobody yet")") },
@@ -322,7 +322,7 @@ final class VerificationRunnerLockTests: XCTestCase {
     /// nobody waits behind a run that is not going to start, and the run asks again after a look.
     func testARunTheCallerHasNoRoomForGivesTheLockBackAndAsksAgain() async {
         let s = setup(heads: [base], command: exits(1))
-        let answers = Answers([false, false, true])
+        let answers = Answers([.notNow, .notNow, .start])
 
         let attempt = await s.runner.gate(verification, in: root, progress: progress(s.events, s.git, mayStart: { answers.next() }))
 
@@ -330,11 +330,34 @@ final class VerificationRunnerLockTests: XCTestCase {
         XCTAssertEqual(steps(s.events.all), ["acquire", "start", "release", "acquire", "start", "release", "acquire", "start", "run", "release"])
     }
 
+    /// The caller can say the run is not wanted any more (its task ended, the caller itself is gone): the lock
+    /// goes back and the wait ends, instead of asking again for as long as it lives.
+    func testARunTheCallerDoesNotWantAnyMoreEndsTheWaitAndGivesTheLockBack() async {
+        let s = setup(heads: [base], command: exits(1))
+        let (runner, verification, root) = (s.runner, verification, root)
+        let told = progress(s.events, s.git, mayStart: { .stop })
+
+        // Bounded: a wait that ignores the answer asks again for as long as it lives.
+        let attempt: VerificationAttempt? = await withTaskGroup(of: VerificationAttempt?.self) { group in
+            group.addTask { await runner.gate(verification, in: root, progress: told) }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(5))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+
+        XCTAssertEqual(attempt, .stopped, "the wait ended on its own")
+        XCTAssertEqual(steps(s.events.all), ["acquire", "start", "release"], "asked once, gave the lock back, ran nothing")
+    }
+
     private final class Answers: @unchecked Sendable {
         private let lock = NSLock()
-        private var items: [Bool]
-        init(_ items: [Bool]) { self.items = items }
-        func next() -> Bool { lock.withLock { items.isEmpty ? true : items.removeFirst() } }
+        private var items: [VerificationStart]
+        init(_ items: [VerificationStart]) { self.items = items }
+        func next() -> VerificationStart { lock.withLock { items.isEmpty ? .start : items.removeFirst() } }
     }
 
     func testALockErrorWhileWaitingEndsTheWaitWithAVerdict() async {
@@ -518,7 +541,7 @@ final class VerificationLockFairnessTests: XCTestCase {
         let tookIt = Counted()
         let progress = VerificationProgress(repositoryHeld: { _ in }, mayStart: {
             tookIt.set((try? String(contentsOf: counts, encoding: .utf8))?.split(separator: "\n").count ?? -1)
-            return true
+            return .start
         })
         let verification = Verification(branch: "task/x", baseSha: base, command: "run-tests", testPaths: ["T.swift"], timeoutSeconds: 5)
 

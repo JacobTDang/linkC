@@ -4,8 +4,19 @@ import Foundation
 public enum VerificationAttempt: Equatable, Sendable {
     /// It ran, or could not run for a reason of its own; the verdict says which.
     case finished(Verdict)
-    /// Its wait for the repository was cancelled before it started, so nothing ran.
+    /// Its wait for the repository ended before it started, so nothing ran: it was cancelled, or its caller
+    /// said it is not wanted any more.
     case stopped
+}
+
+/// The caller's answer when a run that holds the repository asks to start.
+public enum VerificationStart: Sendable, Equatable {
+    /// Go ahead.
+    case start
+    /// Not now (no room for another run): the run gives the repository back and asks again after a poll.
+    case notNow
+    /// Never: nobody wants this run any more (its task ended, its caller is gone). The wait ends.
+    case stop
 }
 
 /// What the relay hears of a verification before it has a verdict: who is in its way while it waits for
@@ -16,17 +27,16 @@ public struct VerificationProgress: Sendable {
     /// again when the named holder changes, not at every look; a run that never calls it found the
     /// repository free at its first look.
     public var repositoryHeld: @Sendable (_ holder: String?) -> Void
-    /// The run has the repository. Returns false when it must not start now (no room for another run, or
-    /// nobody wants it any more): the run gives the repository back and asks again after a poll.
-    public var mayStart: @Sendable () async -> Bool
+    /// The run has the repository and asks to start.
+    public var mayStart: @Sendable () async -> VerificationStart
 
-    public init(repositoryHeld: @escaping @Sendable (String?) -> Void, mayStart: @escaping @Sendable () async -> Bool) {
+    public init(repositoryHeld: @escaping @Sendable (String?) -> Void, mayStart: @escaping @Sendable () async -> VerificationStart) {
         self.repositoryHeld = repositoryHeld
         self.mayStart = mayStart
     }
 
     /// For a caller with nothing to hear: it starts as soon as it can.
-    public static let none = VerificationProgress(repositoryHeld: { _ in }, mayStart: { true })
+    public static let none = VerificationProgress(repositoryHeld: { _ in }, mayStart: { .start })
 }
 
 /// Runs a task's verification and turns every outcome into a `VerificationAttempt`. The relay depends on
@@ -112,7 +122,11 @@ public struct VerificationRunner: TaskVerifier {
                 switch try locking.tryAcquire(repository: repository, command: command) {
                 case .acquired(let hold):
                     defer { hold.release() }
-                    if await progress.mayStart() { return .finished(await run(hold.environment)) }
+                    switch await progress.mayStart() {
+                    case .start: return .finished(await run(hold.environment))
+                    case .notNow: break
+                    case .stop: return .stopped
+                    }
                 case .held(let waiting):
                     if let announcement = announcer.look(at: waiting) { progress.repositoryHeld(announcement.holder) }
                 }
