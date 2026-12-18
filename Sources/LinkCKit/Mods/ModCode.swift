@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
 
-/// What a mod's code is, defined once: `mod.json` and every `.ts` file under the mod folder that is not in a
-/// hidden path (a folder or file whose name starts with `.`) or inside `node_modules`.
+/// A mod's code: `mod.json`, every `.ts` file, and all bundled files under `web/` when web is enabled, excluding
+/// hidden paths and `node_modules`.
 ///
 /// The one definition the rest of mods holds to. The code hash and its snapshot read these files, hot reload
 /// notices a change in these files (`ModLoader.fingerprint`, `ModWatchFilter.mods`), and a mod can import
@@ -23,9 +23,13 @@ enum ModCode {
     /// one is for the reader of it to report) and each `.ts` file that is not excluded. A link is looked at,
     /// not followed: it is a file of its own, and reading it refuses one that leads out of the folder. A
     /// folder that cannot be listed is an error: code that cannot be found is not code that does not exist.
-    static func paths(in folder: URL) throws -> [String] {
+    static func paths(in folder: URL, manifest: Data? = nil) throws -> [String] {
         let fileManager = FileManager.default
         var found: Set<String> = [ModManifest.fileName]
+        // Decide from the manifest itself; non-web mods retain their original code boundary.
+        let manifestBytes = try manifest ?? ModCodeSnapshot.read(ModManifest.fileName, in: folder.resolvingSymlinksInPath(), limit: ModCodeSnapshot.fileLimit)
+        let manifestObject = (try? JSONSerialization.jsonObject(with: manifestBytes)) as? [String: Any]
+        let hasWeb = (manifestObject?["permissions"] as? [String])?.contains("web") == true
         func list(_ relative: String) throws {
             let directory = relative.isEmpty ? folder.path : folder.path + "/" + relative
             let names: [String]
@@ -37,9 +41,13 @@ enum ModCode {
             for name in names where !isExcluded(name) {
                 let path = relative.isEmpty ? name : relative + "/" + name
                 let type = (try? fileManager.attributesOfItem(atPath: folder.path + "/" + path))?[.type] as? FileAttributeType
+                let inWeb = hasWeb && (path == "web" || path.hasPrefix("web/"))
+                if inWeb && type == .typeSymbolicLink {
+                    throw ModFailure(message: "web assets must not be symbolic links", file: path)
+                }
                 if type == .typeDirectory {
                     try list(path)
-                } else if name.lowercased().hasSuffix(".ts") {
+                } else if (inWeb && path != "web") || name.lowercased().hasSuffix(".ts") {
                     found.insert(path)
                 }
             }
@@ -86,18 +94,23 @@ struct ModCodeSnapshot: Equatable, Sendable {
         let base = folder.resolvingSymlinksInPath()
         var files: [String: Data] = [:]
         var total = 0
-        for relative in try ModCode.paths(in: base) {
-            let bytes = try read(relative, in: base, limit: fileLimit)
+        let manifest = try read(ModManifest.fileName, in: base, limit: fileLimit)
+        for relative in try ModCode.paths(in: base, manifest: manifest) {
+            let bytes = relative == ModManifest.fileName ? manifest : try read(relative, in: base, limit: fileLimit)
             total += bytes.count
             guard total <= totalLimit else {
                 throw ModFailure(message: "the mod's code is over \(totalLimit / 1_048_576) MB in all", file: relative)
             }
             files[relative] = bytes
         }
+        let object = (try? JSONSerialization.jsonObject(with: manifest)) as? [String: Any]
+        if (object?["permissions"] as? [String])?.contains("web") == true, files["web/index.html"] == nil {
+            throw ModFailure(message: "a web mod needs web/index.html", file: "web/index.html")
+        }
         return ModCodeSnapshot(files: files)
     }
 
-    private static func read(_ relative: String, in base: URL, limit: Int) throws -> Data {
+    fileprivate static func read(_ relative: String, in base: URL, limit: Int) throws -> Data {
         func refuse(_ message: String) -> ModFailure { ModFailure(message: message, file: relative) }
         guard let real = ModFiles.contained(base.appendingPathComponent(relative), in: base) else {
             throw refuse("\(relative) is outside the mod folder (it is a link to somewhere else)")

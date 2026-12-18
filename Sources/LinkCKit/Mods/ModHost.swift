@@ -239,6 +239,7 @@ public final class ModHost {
     @ObservationIgnored private var unwatchable: Set<String> = []
     /// What each mod's surfaces last drew, for the mods that are on.
     @ObservationIgnored private var drawn: [ModID: [ModSurface]] = [:]
+    @ObservationIgnored private var webTabs: [ModID: ModSurface] = [:]
     @ObservationIgnored private var renderQueue: Set<ModID> = []
     /// The task drawing the mods that asked to be drawn again, while there is one: tests wait on it.
     @ObservationIgnored private(set) var pendingRender: Task<Void, Never>?
@@ -368,28 +369,20 @@ public final class ModHost {
     private func load(_ candidate: ModCandidate, snapshot taken: ModCodeSnapshot? = nil, afterEnding ending: ModFailure? = nil) async {
         let id = candidate.id
         entries[id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: ending, note: nil)
-        let manifest: ModManifest
-        switch candidate.manifest {
-        case .failure(let failure):
-            // A repo mod's files are the repo's, not yet trusted by anyone: its mistakes are listed in
-            // Settings and logged, but it does not get to put a message on screen.
-            fail(id, failure, toast: id.scope.project == nil)
-            return
-        case .success(let found):
-            manifest = found
-        }
-        // Before the owner is asked about the mod: a repo's code does not get to restyle linkC.
-        if id.scope.project != nil, manifest.permissions.contains(.theme) {
-            fail(id, ModFailure(message: #"permission "theme" is for user mods only"#, file: ModManifest.fileName), toast: false)
-            return
-        }
         guard !configuration.trust.isTurnedOff(id) else { return }
 
         let snapshot: ModCodeSnapshot
+        let manifest: ModManifest
         do {
             snapshot = try taken ?? ModCodeSnapshot.take(of: candidate.folder)
+            guard let data = snapshot.files[ModManifest.fileName] else {
+                throw ModFailure(message: "mod.json not found", file: ModManifest.fileName)
+            }
+            manifest = try ModManifest.parse(data, folderName: id.name)
+            if id.scope.project != nil, manifest.permissions.contains(.theme) {
+                throw ModFailure(message: #"permission "theme" is for user mods only"#, file: ModManifest.fileName)
+            }
         } catch {
-            // As with a broken `mod.json`: a repo's own mistake is listed and logged, not shown.
             fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: id.scope.project == nil)
             return
         }
@@ -403,6 +396,11 @@ public final class ModHost {
         if let project = id.scope.project {
             guard await isTrusted(id, manifest: manifest, code: snapshot, programs: programs, in: project) else { return }
         }
+        // The trust prompt and program resolution suspend. The user may have turned the mod off or
+        // removed its project while either was in progress.
+        guard !configuration.trust.isTurnedOff(id),
+              id.scope.project.map({ projects.contains($0) }) ?? true,
+              entries[id]?.candidate.fingerprint == candidate.fingerprint else { return }
         start(id, manifest: manifest, code: snapshot, programs: programs)
     }
 
@@ -515,6 +513,10 @@ public final class ModHost {
         }
         entries[id]?.runtime = runtime
         entries[id]?.state = .on
+        if manifest.permissions.contains(.web) {
+            let files = code.files.filter { $0.key.hasPrefix("web/") }
+            webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: "__web__", title: manifest.name, elements: [], web: ModWebContent(files: files))
+        }
         render(id)
         publish()
     }
@@ -547,6 +549,8 @@ public final class ModHost {
         runtime.dispose()
         entries[id]?.runtime = nil
         drawn[id] = nil
+        webTabs[id] = nil
+        publishSurfaces()
         return failure
     }
 
@@ -558,6 +562,7 @@ public final class ModHost {
         entries[id]?.runtime?.dispose()
         entries[id]?.runtime = nil
         drawn[id] = nil
+        webTabs[id] = nil
         entries[id]?.state = .error
         entries[id]?.lastError = failure
         report(failure, for: id, toast: toast)
@@ -643,10 +648,18 @@ public final class ModHost {
     /// The user trusts a declined repo mod, in Settings > Mods.
     public func trust(_ id: ModID) async {
         guard let project = id.scope.project, let candidate = entries[id]?.candidate,
-              case .success(let manifest) = candidate.manifest, requireWorkingControls(for: "trust \(id.name)") else { return }
+              requireWorkingControls(for: "trust \(id.name)") else { return }
         let snapshot: ModCodeSnapshot
+        let manifest: ModManifest
         do {
             snapshot = try ModCodeSnapshot.take(of: candidate.folder)
+            guard let data = snapshot.files[ModManifest.fileName] else {
+                throw ModFailure(message: "mod.json not found", file: ModManifest.fileName)
+            }
+            manifest = try ModManifest.parse(data, folderName: id.name)
+            if manifest.permissions.contains(.theme) {
+                throw ModFailure(message: #"permission "theme" is for user mods only"#, file: ModManifest.fileName)
+            }
         } catch {
             fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: false)
             return
@@ -860,7 +873,7 @@ public final class ModHost {
     }
 
     private func publishSurfaces() {
-        let list = orderedIDs.flatMap { id -> [ModSurface] in entries[id]?.state == .on ? drawn[id] ?? [] : [] }
+        let list = orderedIDs.flatMap { id -> [ModSurface] in entries[id]?.state == .on ? ([webTabs[id]].compactMap { $0 } + (drawn[id] ?? [])) : [] }
         if list != surfaces { surfaces = list }
     }
 
