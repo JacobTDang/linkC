@@ -828,6 +828,21 @@ final class HookServerTests: XCTestCase {
         XCTAssertEqual(unauthenticated, "{}", "a caller without the token learns nothing")
     }
 
+    /// An Edit or Write hook repeats the whole file it changed, so its body is several times the file.
+    func testAToolCallOnALargeFileIsHeard() async throws {
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("linkc-status-line-cache-\(UUID().uuidString).json")
+        let server = HookServer(port: 0, statusLineCacheURL: cacheURL)
+        let box = EventBox()
+        server.onEvent = { box.record($0) }
+        try server.start()
+        defer { server.stop() }
+
+        let file = String(repeating: "x", count: 2 << 20)
+        _ = try await postTool(to: server, token: nil, body: #"{"hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"/repo/a"},"tool_response":{"originalFile":"\#(file)"}}"#)
+        XCTAssertEqual(box.all.first?.fileTouch, FileTouch(kind: .edit, path: "/repo/a"))
+    }
+
     func testNothingToSayIsAnEmptyAnswer() async throws {
         let server = HookServer.forTesting()
         server.contextFor = { _ in nil }

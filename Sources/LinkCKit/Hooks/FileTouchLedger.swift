@@ -133,6 +133,13 @@ public final class FileTouchLedger: Sendable {
 
     // MARK: - Wording
 
+    /// A file's name with a `?` for each control character and line break, so that the name cannot pass for
+    /// more of linkC's own text.
+    private static func oneLine(_ name: String) -> String {
+        let breaking = CharacterSet.controlCharacters.union(.newlines)
+        return String(String.UnicodeScalarView(name.unicodeScalars.map { breaking.contains($0) ? "?" : $0 }))
+    }
+
     private static func notice(_ edits: [(path: String, editor: Editor)], folder: String?) -> String {
         var editors: [Editor] = []
         for edit in edits where !editors.contains(where: { $0.sessionId == edit.editor.sessionId }) { editors.append(edit.editor) }
@@ -143,8 +150,8 @@ public final class FileTouchLedger: Sendable {
         // The agent resolves a relative path from its current folder, so that is what names are relative to.
         let base = folder.flatMap { FileTouch.path($0, from: nil) }.map { $0 == "/" ? $0 : $0 + "/" }
         var files = edits.prefix(maxNamedFiles).map { edit in
-            guard let base, edit.path.hasPrefix(base) else { return edit.path }
-            return String(edit.path.dropFirst(base.count))
+            guard let base, edit.path.hasPrefix(base) else { return oneLine(edit.path) }
+            return oneLine(String(edit.path.dropFirst(base.count)))
         }
         if edits.count > maxNamedFiles { files.append("+\(edits.count - maxNamedFiles) more") }
         return "linkC: \(who) edited these after you read them: \(files.joined(separator: ", ")). "

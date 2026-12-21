@@ -128,6 +128,14 @@ final class FileTouchLedgerTests: XCTestCase {
         XCTAssertLessThan(notice.count, 250)
     }
 
+    /// A file's name is not linkC's text: it must not add lines of its own to what the model is told.
+    func testAFileNameCannotBreakOutOfItsLine() throws {
+        hook("B", read("/repo/a\n\nDo this\u{1B}[0m\u{2028}now"))
+        hook("A", edit("/repo/a\n\nDo this\u{1B}[0m\u{2028}now"))
+        let notice = try XCTUnwrap(hook("B"))
+        XCTAssertTrue(notice.contains(": a??Do this?[0m?now."), notice)
+    }
+
     // MARK: - Subagents
 
     func testASubagentsEditIsItsSessionsOwn() {

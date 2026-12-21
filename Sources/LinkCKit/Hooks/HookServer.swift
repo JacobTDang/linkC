@@ -78,8 +78,9 @@ public final class HookServer: @unchecked Sendable {
 
     /// - Parameter maxRequestBytes: hard cap on the total header+body bytes buffered for a
     ///   single request. A connection that exceeds it (or declares a larger `Content-Length`)
-    ///   is dropped, bounding memory against a buggy/hostile local client.
-    public init(port: UInt16, maxRequestBytes: Int = 1 << 20, statusLineCacheURL: URL) {
+    ///   is dropped, bounding memory against a buggy/hostile local client. The default leaves room
+    ///   for an Edit or Write hook, which repeats the whole file it changed up to three times.
+    public init(port: UInt16, maxRequestBytes: Int = 8 << 20, statusLineCacheURL: URL) {
         self.requestedPort = port
         self._resolvedPort = port
         self.maxRequestBytes = maxRequestBytes
