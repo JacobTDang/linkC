@@ -64,6 +64,12 @@ final class ComposerScreenTests: XCTestCase {
         XCTAssertEqual(read(codex("› 1. Yes, proceed (y)"), .codex), .menu)
     }
 
+    /// A draft pushes its first row, the one with the pointer, up the screen.
+    func testALongCodexDraftIsADraft() {
+        let draft = ["› first line"] + (2...25).map { "  line \($0)" }
+        XCTAssertEqual(read(["• done"] + draft + ["  GPT-5.6-Luna low · ~/work"], .codex), .draft)
+    }
+
     func testCodexsCapturedScreensHoldNoDraft() throws {
         for name in ["codex-0.159-turn-finished", "codex-0.159-working-narrow", "codex-0.163-working-limit-warning"] {
             XCTAssertEqual(read(try CodexScreenFixture.rows(name), .codex), .empty, name)
@@ -74,10 +80,11 @@ final class ComposerScreenTests: XCTestCase {
 
     func testOpenCodesAndKilosCapturedScreensHoldNoDraft() throws {
         for name in ["opencode-2.2.5-idle", "opencode-2.2.5-working", "opencode-2.2.5-done", "opencode-2.2.5-working-narrow",
+                     "opencode-2.2.5-idle-wide", "opencode-2.2.5-working-wide", "opencode-2.2.5-done-wide",
                      "opencode-1.18.19-idle", "opencode-1.18.19-working", "opencode-1.18.19-done"] {
             XCTAssertEqual(read(try CodexScreenFixture.rows(name), .opencode), .empty, name)
         }
-        for name in ["kilo-idle", "kilo-working"] {
+        for name in ["kilo-idle", "kilo-working", "kilo-rate-limit"] {
             XCTAssertEqual(read(try CodexScreenFixture.rows(name), .kilo), .empty, name)
         }
     }
@@ -87,6 +94,31 @@ final class ComposerScreenTests: XCTestCase {
                     "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀", "  ~/work  tab agents"]
         XCTAssertEqual(read(rows, .opencode), .draft)
         XCTAssertEqual(read(rows, .kilo), .draft)
+    }
+
+    /// On a wide screen a side column shares the box's rows, its last one included.
+    func testTheSideColumnBesideOpenCodesBoxIsNotADraft() {
+        let side = "        docs-server connected"
+        let box = { (typed: String) in
+            ["  ┃", "  ┃  \(typed)".padding(toLength: 24, withPad: " ", startingAt: 0) + side, "  ┃", "  ┃  Build · Big Pickle",
+             "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀" + side, "  ~/work"]
+        }
+        XCTAssertEqual(read(box(""), .opencode), .empty)
+        XCTAssertEqual(read(box("a draft"), .opencode), .draft)
+    }
+
+    func testAnOpenCodeDraftThatEndsWithALineBreakIsADraft() {
+        let rows = ["  ┃", "  ┃  fix the flaky test", "  ┃", "  ┃", "  ┃  Build · Big Pickle OpenCode", "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀", "  ~/work"]
+        XCTAssertEqual(read(rows, .opencode), .draft)
+    }
+
+    /// A question stands where the box was: a Return would pick its highlighted answer.
+    func testAScreenWithoutOpenCodesBoxHasNoPrompt() throws {
+        for name in ["kilo-permission", "kilo-connect"] {
+            for agent in [AgentKind.kilo, .opencode] {
+                XCTAssertEqual(read(try CodexScreenFixture.rows(name), agent), .noPrompt, "\(name) \(agent.rawValue)")
+            }
+        }
     }
 
     // MARK: - DeepSeek, and the rest
@@ -102,6 +134,18 @@ final class ComposerScreenTests: XCTestCase {
     func testAnUnreadPromptIsUnreadable() throws {
         XCTAssertEqual(read(try CodexScreenFixture.rows("crush-0.101.0-idle"), .crush), .unreadable)
         XCTAssertEqual(read(try CodexScreenFixture.rows("freebuff-0.2.36-working"), .freebuff), .unreadable)
+    }
+
+    /// The prompt of these is not read, but a question of theirs is: a Return would answer it.
+    func testAQuestionOfAnAgentWhosePromptIsNotReadIsAMenu() throws {
+        for name in ["crush-0.101.0-permission", "crush-0.101.0-permission-narrow", "crush-0.101.0-nokey-enter-key"] {
+            XCTAssertEqual(read(try CodexScreenFixture.rows(name), .crush), .menu, name)
+        }
+        XCTAssertEqual(read(try CodexScreenFixture.rows("freebuff-0.2.36-question"), .freebuff), .menu)
+        for agent in [AgentKind.agy, .cursor, .grok] {
+            XCTAssertEqual(read(["Allow this command?", "❯ 1. Yes", "  2. No"], agent), .menu, agent.rawValue)
+            XCTAssertEqual(read(["Two steps:", "1. build", "2. test"], agent), .unreadable, agent.rawValue)
+        }
     }
 
     /// A prompt drawn as Claude's is, a box or rules around a pointer, is read the same way.

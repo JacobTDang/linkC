@@ -170,6 +170,21 @@ final class AppCoordinatorDirectSendTests: XCTestCase {
         XCTAssertEqual(coordinator.sendDirectly("ship it", to: session.id), .sent)
     }
 
+    /// DeepSeek's chat keeps keys pressed during a run without showing them: what the user began there cannot be
+    /// read until its prompt is back, so the text waits for that.
+    func testKeysPressedDuringADshRunAreWaitedOut() async throws {
+        let coordinator = try makeCoordinator()
+        let session = try await session(coordinator, .codex, state: .working)
+        coordinator.store.updateAgentKind(id: session.id, to: .dsh)
+        coordinator.remoteControl.lastUserInput[session.id] = Date().addingTimeInterval(1)
+
+        XCTAssertEqual(coordinator.sendDirectly("ship it", to: session.id),
+                       .waiting("DeepSeek holds keys you pressed there until its run ends"))
+
+        coordinator.remoteControl.lastUserInput[session.id] = Date().addingTimeInterval(-60)
+        XCTAssertEqual(coordinator.sendDirectly("ship it", to: session.id), .sent, "pressed before the run: it took them")
+    }
+
     /// The prompt the session was opened with goes first.
     func testAWaitingOpeningPromptGoesFirst() async throws {
         let coordinator = try makeCoordinator()
@@ -295,6 +310,16 @@ final class AppCoordinatorDirectSendTests: XCTestCase {
         let session = try await session(coordinator, .cursor, state: .waitingPermission)
 
         expectRefused("Cursor is asking something: answer it there first", coordinator, session.id)
+    }
+
+    /// Crush's permission box never reaches the session's state: its screen alone says it asks.
+    func testAQuestionTheStateDoesNotShowIsNotAnswered() async throws {
+        let coordinator = try makeCoordinator()
+        let session = try await session(coordinator, .codex, state: .working)
+        coordinator.store.updateAgentKind(id: session.id, to: .crush)
+        try show(try CodexScreenFixture.rows("crush-0.101.0-permission"), in: session, coordinator)
+
+        expectRefused("Crush is asking something: answer it there first", coordinator, session.id)
     }
 
     func testAScreenWithNoPromptIsRefused() async throws {
