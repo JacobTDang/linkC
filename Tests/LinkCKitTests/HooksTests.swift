@@ -124,6 +124,77 @@ final class HookEventDecoderTests: XCTestCase {
         let mainTurn = try XCTUnwrap(HookEventDecoder.decode(headers: ["X-LinkC-Event": "stop", "X-LinkC-Session": "L1"], body: loadHookFixtureData("hook-Stop")))
         XCTAssertNil(mainTurn.agentId)
     }
+
+    // MARK: File tools
+
+    /// The payload fields a tool call carries on Claude Code 2.1.354.
+    private func toolEvent(
+        _ tool: String, input: String, hook: String = "PostToolUse", cwd: String = "/repo"
+    ) throws -> HookEvent {
+        let body = #"{"session_id":"s1","cwd":"\#(cwd)","hook_event_name":"\#(hook)","tool_name":"\#(tool)","tool_input":\#(input),"tool_use_id":"t1"}"#
+        return try XCTUnwrap(HookEventDecoder.decode(
+            headers: ["X-LinkC-Event": "tool_finished", "X-LinkC-Session": "L1"], body: Data(body.utf8)))
+    }
+
+    func testDecodesWhichFileAToolReadOrEdited() throws {
+        XCTAssertEqual(try toolEvent("Read", input: #"{"file_path":"/repo/a"}"#).fileTouch, FileTouch(kind: .read, path: "/repo/a"))
+        XCTAssertEqual(try toolEvent("Edit", input: #"{"file_path":"/repo/a"}"#).fileTouch, FileTouch(kind: .edit, path: "/repo/a"))
+        XCTAssertEqual(try toolEvent("Write", input: #"{"file_path":"/repo/a"}"#).fileTouch, FileTouch(kind: .edit, path: "/repo/a"))
+        XCTAssertEqual(
+            try toolEvent("NotebookEdit", input: #"{"notebook_path":"/repo/n.ipynb"}"#).fileTouch,
+            FileTouch(kind: .edit, path: "/repo/n.ipynb"))
+        XCTAssertEqual(try toolEvent("Read", input: #"{"file_path":"/repo/a"}"#).contextEvent, .postToolUse)
+    }
+
+    func testAFailedToolTouchedNoFileButCanStillBeAnswered() throws {
+        let event = try toolEvent("Edit", input: #"{"file_path":"/repo/a"}"#, hook: "PostToolUseFailure")
+        XCTAssertNil(event.fileTouch)
+        XCTAssertEqual(event.contextEvent, .postToolUseFailure)
+        XCTAssertNil(event.unreadable)
+    }
+
+    func testOneFileHasOnePathHoweverItIsSpelled() throws {
+        for (spelled, cwd) in [("src/a", "/repo"), ("./src/a", "/repo"), ("/repo/x/../src//a", "/repo"), ("../src/a", "/repo/x")] {
+            XCTAssertEqual(try toolEvent("Read", input: #"{"file_path":"\#(spelled)"}"#, cwd: cwd).fileTouch?.path, "/repo/src/a", spelled)
+        }
+        XCTAssertEqual(try toolEvent("Read", input: #"{"file_path":"/private/tmp/a"}"#).fileTouch?.path, "/tmp/a")
+        XCTAssertEqual(try toolEvent("Read", input: #"{"file_path":"/private/notes"}"#).fileTouch?.path, "/private/notes")
+    }
+
+    /// Another tool's input is its own business, whatever types it uses: it must not cost the event its ids.
+    func testAnotherToolsInputIsNotRead() throws {
+        let event = try toolEvent("mcp__x__y", input: #"{"file_path":7}"#)
+        XCTAssertNil(event.fileTouch)
+        XCTAssertNil(event.unreadable)
+        XCTAssertEqual(event.claudeSessionId, "s1")
+    }
+
+    func testAFileToolWithoutItsPathIsUnreadableAndKeepsTheRestOfTheEvent() throws {
+        for input in ["{}", #"{"file_path":7}"#, "[]"] {
+            let event = try toolEvent("Read", input: input)
+            XCTAssertNil(event.fileTouch)
+            XCTAssertEqual(event.unreadable, "Read names no file_path", input)
+            XCTAssertEqual(event.claudeSessionId, "s1")
+            XCTAssertEqual(event.contextEvent, .postToolUse)
+        }
+    }
+
+    func testATranslatedEventThatCannotBeAnsweredSaysWhy() throws {
+        let headers = ["X-LinkC-Event": "tool_finished", "X-LinkC-Session": "L1"]
+        let notJSON = try XCTUnwrap(HookEventDecoder.decode(headers: headers, body: Data("nope".utf8)))
+        XCTAssertEqual(notJSON.unreadable, "the body is not the JSON object linkC expects")
+        let renamed = try XCTUnwrap(HookEventDecoder.decode(headers: headers, body: Data(#"{"hook_event_name":"ToolDone"}"#.utf8)))
+        XCTAssertEqual(renamed.unreadable, "hook_event_name is not one linkC can answer")
+        let noTool = try XCTUnwrap(HookEventDecoder.decode(headers: headers, body: Data(#"{"hook_event_name":"PostToolUse"}"#.utf8)))
+        XCTAssertEqual(noTool.unreadable, "the tool call has no tool_name")
+        let stop = try XCTUnwrap(HookEventDecoder.decode(headers: ["X-LinkC-Event": "stop"], body: loadHookFixtureData("hook-Stop")))
+        XCTAssertNil(stop.unreadable, "linkC never answers a Stop")
+        XCTAssertNil(stop.contextEvent)
+        let prompt = try XCTUnwrap(HookEventDecoder.decode(
+            headers: ["X-LinkC-Event": "user_prompt_submit"], body: loadHookFixtureData("hook-UserPromptSubmit")))
+        XCTAssertEqual(prompt.contextEvent, .userPromptSubmit)
+        XCTAssertNil(prompt.unreadable)
+    }
 }
 
 // MARK: - SettingsComposer
@@ -724,5 +795,45 @@ final class HookServerTests: XCTestCase {
         XCTAssertEqual(noLimits.statusCode, 200)
         XCTAssertEqual(notJSON.statusCode, 200, "an unreadable report is logged, and the status line never waits on it")
         XCTAssertTrue(readings.all.isEmpty)
+    }
+
+    // MARK: Answering with context
+
+    private func postTool(to server: HookServer, token: String?, body: String) async throws -> String {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/hook")!)
+        request.httpMethod = "POST"
+        request.setValue("tool_finished", forHTTPHeaderField: "X-LinkC-Event")
+        request.setValue("L1", forHTTPHeaderField: "X-LinkC-Session")
+        if let token { request.setValue(token, forHTTPHeaderField: "X-LinkC-Token") }
+        request.httpBody = Data(body.utf8)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    func testAnAnswerIsSentAsContextForTheEventThatAsked() async throws {
+        let server = HookServer.forTesting()
+        server.requiredToken = "tok"
+        server.contextFor = { _ in "read \"é\" again\n" }
+        try server.start()
+        defer { server.stop() }
+
+        for hook in ["PostToolUse", "PostToolUseFailure"] {
+            let body = #"{"hook_event_name":"\#(hook)","tool_name":"Bash"}"#
+            let answer = try await postTool(to: server, token: "tok", body: body)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(answer.utf8)) as? [String: [String: String]])
+            XCTAssertEqual(json, ["hookSpecificOutput": ["hookEventName": hook, "additionalContext": "read \"é\" again\n"]])
+        }
+        let unauthenticated = try await postTool(to: server, token: "wrong", body: #"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#)
+        XCTAssertEqual(unauthenticated, "{}", "a caller without the token learns nothing")
+    }
+
+    func testNothingToSayIsAnEmptyAnswer() async throws {
+        let server = HookServer.forTesting()
+        server.contextFor = { _ in nil }
+        try server.start()
+        defer { server.stop() }
+        let answer = try await postTool(to: server, token: nil, body: #"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#)
+        XCTAssertEqual(answer, "{}")
     }
 }

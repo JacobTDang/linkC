@@ -3,7 +3,8 @@ import Network
 import os
 
 /// Local loopback HTTP server that receives Claude Code HTTP hooks.
-/// Responds 200 with an empty JSON body immediately and never blocks a turn.
+/// Responds 200 immediately and never blocks a turn. The body is an empty JSON object, or the
+/// context `contextFor` gives for the event.
 ///
 /// Binds `127.0.0.1` ONLY (never `0.0.0.0`/`::`) via `NWParameters.requiredLocalEndpoint`.
 /// Accepted connections are driven on a single dedicated serial queue. `start()`/`stop()`
@@ -29,6 +30,16 @@ public final class HookServer: @unchecked Sendable {
     public var onEvent: (@Sendable (HookEvent) -> Void)? {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _onEvent }
         set { stateLock.lock(); _onEvent = newValue; stateLock.unlock() }
+    }
+
+    private var _contextFor: (@Sendable (HookEvent) -> String?)?
+
+    /// What to tell the model in the answer to an event, or nil for nothing. Asked for every decoded
+    /// event, before `onEvent`; the answer is sent only for an event with a `contextEvent`. The agent
+    /// waits for it. Same queue, locking, and speed rules as `onEvent`.
+    public var contextFor: (@Sendable (HookEvent) -> String?)? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _contextFor }
+        set { stateLock.lock(); _contextFor = newValue; stateLock.unlock() }
     }
 
     private var _onStatusLine: (@Sendable (AgentUsage) -> Void)?
@@ -203,7 +214,9 @@ public final class HookServer: @unchecked Sendable {
                 return
             case .tooLarge:
                 // Bounded: reject an oversized request rather than buffering it. Never
-                // sends a response — this path is only reachable for buggy/hostile clients.
+                // sends a response. A tool call on a very large file can get here too, and its
+                // event is lost, so it is logged.
+                LogOnce.shared.say("a hook request over \(self.maxRequestBytes) bytes was dropped unread")
                 self.untrack(connection)
                 connection.cancel()
                 return
@@ -221,25 +234,42 @@ public final class HookServer: @unchecked Sendable {
         }
     }
 
-    /// Decode (if recognized) then ALWAYS respond 200 `{}` immediately — no other work on
-    /// this path. Never withholds or delays the response for an unrecognized event, and
-    /// never returns anything but success: this must never be able to deny a Claude tool.
+    /// Decode (if recognized) then ALWAYS respond 200 immediately, with `{}` or the context
+    /// `contextFor` gives — no other work on this path. Never withholds or delays the response
+    /// for an unrecognized event, and never returns anything but success: this must never be
+    /// able to deny a Claude tool.
     private func respond(on connection: NWConnection, request: ParsedRequest) {
+        var answer = Data("{}".utf8)
         if tokenMatches(request.headers) {
             if Self.header("X-LinkC-Event", in: request.headers) == Self.statusLineEvent {
                 deliverStatusLine(request.body)
             } else if let event = HookEventDecoder.decode(headers: request.headers, body: request.body) {
+                if let context = contextFor?(event), let name = event.contextEvent {
+                    answer = Self.answer(context, to: name)
+                }
                 onEvent?(event) // synchronized read (see `onEvent`)
             }
         }
 
         // The connection is closed right after this response, so say so: without it an HTTP/1.1
         // client keeps the socket for its next request and finds it gone.
-        let response = Data("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".utf8)
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: \(answer.count)\r\nConnection: close\r\n\r\n"
+        let response = Data(head.utf8) + answer
         connection.send(content: response, completion: .contentProcessed { [weak self] _ in
             self?.untrack(connection)
             connection.cancel()
         })
+    }
+
+    /// The hook output that adds `context` for the model, or an empty one, logged, when it cannot be encoded.
+    private static func answer(_ context: String, to event: HookContextEvent) -> Data {
+        do {
+            return try JSONEncoder().encode(
+                ["hookSpecificOutput": ["hookEventName": event.rawValue, "additionalContext": context]])
+        } catch {
+            NSLog("[linkC] a hook answer could not be encoded — %@", String(describing: error))
+            return Data("{}".utf8)
+        }
     }
 
     /// A body with no windows is normal (an API-key plan, or before a session's first reply) and

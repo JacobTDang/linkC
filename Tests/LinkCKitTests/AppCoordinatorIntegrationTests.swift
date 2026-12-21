@@ -153,6 +153,58 @@ final class AppCoordinatorIntegrationTests: XCTestCase {
         XCTAssertEqual(coordinator.store.session(id: "L1")?.state, .starting)
     }
 
+    private func finishTool(_ tool: String, on path: String, session: String, coordinator: AppCoordinator) async throws -> String {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(coordinator.hookPort)/hook")!)
+        request.httpMethod = "POST"
+        request.setValue("tool_finished", forHTTPHeaderField: "X-LinkC-Event")
+        request.setValue(session, forHTTPHeaderField: "X-LinkC-Session")
+        request.setValue(coordinator.hookToken, forHTTPHeaderField: "X-LinkC-Token")
+        request.httpBody = Data(#"{"session_id":"c-\#(session)","cwd":"/repo","hook_event_name":"PostToolUse","tool_name":"\#(tool)","tool_input":{"file_path":"\#(path)"}}"#.utf8)
+        let (data, _) = try await URLSession.shared.data(for: request)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// End to end through the coordinator's own server: B read a file, A edited it, and B's next tool call is
+    /// answered with the notice. A session closed in between is told nothing.
+    func testASessionsNextToolCallIsAnsweredWithTheFilesAnotherSessionEdited() async throws {
+        let coordinator = makeCoordinator()
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+        for id in ["A", "B", "C"] { _ = coordinator.store.create(cwd: "/repo", title: "repo", id: id) }
+
+        for reader in ["B", "C"] {
+            let first = try await finishTool("Read", on: "/repo/a.swift", session: reader, coordinator: coordinator)
+            XCTAssertEqual(first, "{}")
+        }
+        coordinator.cleanup(sessionId: "C", end: .stopped)
+        let editor = try await finishTool("Edit", on: "/repo/a.swift", session: "A", coordinator: coordinator)
+        XCTAssertEqual(editor, "{}")
+
+        let told = try await finishTool("Read", on: "/repo/b.swift", session: "B", coordinator: coordinator)
+        XCTAssertTrue(told.contains("edited these after you read them: a.swift."), told)
+        let closed = try await finishTool("Read", on: "/repo/b.swift", session: "C", coordinator: coordinator)
+        XCTAssertEqual(closed, "{}")
+    }
+
+    /// The notice names the editor by its conversation's title once linkC has read one.
+    func testTheNoticeNamesTheEditorsConversation() async throws {
+        let coordinator = makeCoordinator()
+        coordinator.usageTracker = UsageTracker()
+        try coordinator.start()
+        defer { coordinator.shutdown() }
+        for id in ["A", "B"] { _ = coordinator.store.create(cwd: "/repo", title: "repo", id: id) }
+        let transcript = tempDir.appendingPathComponent("a.jsonl")
+        try Data((#"{"type":"ai-title","aiTitle":"Fix the parser","sessionId":"c-A"}"# + "\n").utf8).write(to: transcript)
+        coordinator.handle(HookEvent(
+            kind: .userPromptSubmit, linkcSessionId: "A", claudeSessionId: "c-A", cwd: "/repo", transcriptPath: transcript.path))
+        XCTAssertEqual(coordinator.usageTracker?.sessionTitle("A"), "Fix the parser")
+
+        _ = try await finishTool("Read", on: "/repo/a.swift", session: "B", coordinator: coordinator)
+        _ = try await finishTool("Edit", on: "/repo/a.swift", session: "A", coordinator: coordinator)
+        let told = try await finishTool("Read", on: "/repo/b.swift", session: "B", coordinator: coordinator)
+        XCTAssertTrue(told.contains("another session (Fix the parser)"), told)
+    }
+
     /// I1: a SessionEnd hook prunes the session from the store — dead entries must not
     /// accumulate — and ending a session posts no notification.
     func testSessionEndPrunesSessionFromStore() async throws {
