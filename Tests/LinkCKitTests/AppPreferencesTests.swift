@@ -226,7 +226,20 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertTrue(prefs.showsCanvas)
         XCTAssertEqual(prefs.canvasWidth, ShellLayout.defaultCanvasWidth)
         XCTAssertEqual(prefs.leftSectionOrder, [])
-        XCTAssertEqual(prefs.hiddenLeftSections, [])
+    }
+
+    func testTheLeftColumnStartsWithTheSessionAndRepoSectionsHidden() {
+        XCTAssertEqual(AppPreferences(defaults: defaults).hiddenLeftSections, ["session", "repo"])
+        XCTAssertNil(defaults.object(forKey: "hiddenLeftSections"), "reading the default saves nothing")
+    }
+
+    func testShowingASectionThatStartsHiddenIsRemembered() {
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.setLeftSection(.session, hidden: false)
+        XCTAssertEqual(AppPreferences(defaults: defaults).hiddenLeftSections, ["repo"])
+        prefs.setLeftSection(.repo, hidden: false)
+        XCTAssertEqual(AppPreferences(defaults: defaults).hiddenLeftSections, [],
+                       "a saved empty list stays empty: the sections the user showed do not hide again")
     }
 
     func testTheLayoutIsRemembered() {
@@ -251,6 +264,7 @@ final class AppPreferencesTests: XCTestCase {
 
     func testHidingASectionTogglesItsKey() {
         let prefs = AppPreferences(defaults: defaults)
+        prefs.hiddenLeftSections = []
         prefs.setLeftSection(.usage, hidden: true)
         prefs.setLeftSection(.repo, hidden: true)
         prefs.setLeftSection(.usage, hidden: true)

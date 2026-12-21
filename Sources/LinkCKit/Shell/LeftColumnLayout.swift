@@ -16,6 +16,10 @@ public enum LeftSection: Hashable, Sendable, Identifiable {
     /// The built-in sections, in their own order.
     public static let builtIns: [LeftSection] = [.tree, .session, .usage, .tasks, .repo]
 
+    /// The sections a column nobody has changed leaves out, so it starts as the projects, the usage meters and
+    /// a session's open tasks. Settings > Layout turns each of them on.
+    public static let hiddenByDefault: [LeftSection] = [.session, .repo]
+
     private static let modPrefix = "mod:"
 
     /// What Settings saves for the section.
