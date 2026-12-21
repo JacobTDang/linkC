@@ -58,6 +58,8 @@ public final class AppCoordinator {
     public let dashboardAggregator = AgentDashboardAggregator()
 
     private let hookServer: HookServer
+    /// Tells a session, in the answer to its own next hook, which files it read were edited by another.
+    private let fileTouches = FileTouchLedger()
     let notifications: NotificationManager
     let claudePath: String
     private let settingsDir: URL
@@ -710,6 +712,7 @@ public final class AppCoordinator {
         hookServer.onEvent = { [eventContinuation] event in
             eventContinuation.yield(event)
         }
+        hookServer.contextFor = { [fileTouches] event in fileTouches.answer(to: event) }
         if let cached = ClaudeRateLimits.cachedReading(at: hookServer.statusLineCacheURL) {
             claudeUsage = ClaudeRateLimits.newer(claudeUsage, cached)
         }
@@ -994,6 +997,7 @@ public final class AppCoordinator {
                 tracker.bind(sessionId: session.id, transcriptPath: transcriptPath)
             }
             tracker.refreshSession(session.id)
+            fileTouches.setTitle(tracker.sessionTitle(session.id), sessionId: session.id)
             // The refresh above applies any real completions first; only then does the
             // backstop end whatever the transcript never closed out. User prompt submit
             // always sweeps previous turns' agents. Turn ends only sweep if no in-flight
@@ -1138,6 +1142,7 @@ public final class AppCoordinator {
         screenSignatures.removeValue(forKey: sessionId)
         turnEndDebounce.forget(sessionId: sessionId)
         usageTracker?.unbind(sessionId: sessionId)
+        fileTouches.forget(sessionId: sessionId)
         injectedText.removeValue(forKey: sessionId)
         lastInjectionAt.removeValue(forKey: sessionId)
         remoteControl.lastUserInput.removeValue(forKey: sessionId)

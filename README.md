@@ -32,6 +32,10 @@ work and which need you. The agents can hand tasks and messages to each other.
 - **Agents work together.** linkC's MCP server (`linkc-multiplier`) lets agents delegate tasks,
   hand off a session, ask questions across projects, and read the Board. When an agent hits its
   limit, its task moves to another agent.
+- **File notices.** When a Claude Code session edits a file another one has read, linkC tells the other
+  at its next tool call or prompt. Nothing is typed into its terminal. This covers the sessions linkC
+  starts, not a `claude` you type into a terminal. Edits made by shell commands, and by other agents,
+  are not seen.
 - **Hand off.** Right-click a session, then **Hand off to**, to continue its work on another agent.
 - **Board.** A diagram of the project's system, kept in `system-map.json`. You and your agents edit
   it together.
