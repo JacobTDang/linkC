@@ -43,10 +43,42 @@ public struct PromptBarPick: Equatable, Sendable {
     }
 }
 
+/// The session the prompt bar sends to: the project's orchestrator.
+public struct PromptBarTarget: Equatable, Sendable {
+    public let sessionId: String
+    public let title: String
+    public let agent: AgentKind
+
+    public init(sessionId: String, title: String, agent: AgentKind) {
+        self.sessionId = sessionId
+        self.title = title
+        self.agent = agent
+    }
+
+    /// The preview line: "→ orch · Release work · Claude".
+    public var text: String { "→ orch · \(name)" }
+
+    /// The session's title and agent: "Release work · Claude".
+    public var name: String { "\(title) · \(agent.shortName)" }
+}
+
+/// What became of a text the user sent straight to a session.
+public enum DirectSend: Equatable, Sendable {
+    case sent
+    /// The session cannot take text yet, and will: why it waits.
+    case waiting(String)
+    /// The session cannot take the text: why. Nothing was typed.
+    case refused(String)
+}
+
 /// What the line under the prompt bar says.
 public enum PromptBarLine: Equatable, Sendable {
     /// Nothing typed, or the typing has not paused yet for a first pick.
     case idle
+    /// The session Enter sends the text to.
+    case target(PromptBarTarget)
+    /// Enter was pressed and the session cannot take the text yet: it is held, and why.
+    case waiting(String)
     case pick(PromptBarPick)
     /// Enter found a pick other than the one on the line, as when the previewed agent's own CLI
     /// refused its model: nothing opened, and a second Enter opens this one.
@@ -64,10 +96,11 @@ public enum PromptBarLine: Equatable, Sendable {
     public var text: String {
         switch self {
         case .idle: return ""
+        case .target(let target): return target.text
         case .pick(let pick): return pick.text
         case .confirm(let pick): return "Enter again to open \(pick.choice) — \(pick.reason)"
         case .command(let pick): return pick.text
-        case .error(let message), .opening(let message), .opened(let message): return message
+        case .error(let message), .opening(let message), .opened(let message), .waiting(let message): return message
         }
     }
 }
@@ -109,6 +142,10 @@ public struct PromptBarLaunch: Equatable, Sendable {
 /// one; Esc clears. Enter opens only the pick the line showed: one it finds changed waits for a second
 /// Enter.
 ///
+/// In a project with an orchestrator session the bar opens bound to it: the line names it, and Enter sends the
+/// text there instead. Tab goes from it to the router's picks for a new session, and from the last one back.
+/// A text the session cannot take yet is held, tried again until it can, and stays in the bar meanwhile.
+///
 /// The preview waits for the typing to pause, reads the routing facts off the main thread, and never
 /// runs an agent's CLI. Only Enter asks the picked agent's own CLI about its model, as the MCP tool's
 /// auto-route does: both route through `TaskRouting`.
@@ -132,6 +169,12 @@ public final class PromptBar {
         var commands: @MainActor (_ project: String?) -> [ModCommandInfo] = { _ in [] }
         /// Runs one of them.
         var runCommand: @MainActor (ModCommandInfo) -> Void = { _ in }
+        /// The orchestrator session of a project, or nil when it has none.
+        var target: @MainActor (_ project: String) -> PromptBarTarget? = { _ in nil }
+        /// Types the text into the session and submits it.
+        var send: @MainActor (_ text: String, _ sessionId: String) -> DirectSend = { _, _ in
+            .refused("this prompt bar sends to no session")
+        }
     }
 
     public static let noProjectMessage = "Open a project first: the prompt bar opens its session in the project on screen."
@@ -145,6 +188,8 @@ public final class PromptBar {
     public private(set) var override: AgentKind?
     /// Told the id of each session the bar opens.
     public var onOpened: ((String) -> Void)?
+    /// Told the id of each session the bar sent to, when it is to come on screen.
+    public var onSent: ((String) -> Void)?
 
     public var isOpening: Bool {
         if case .opening = line { return true }
@@ -153,6 +198,15 @@ public final class PromptBar {
 
     /// The preview being read: after the debounce, or straight away for Tab.
     private(set) var previewWork: Task<Void, Never>?
+    /// The project's orchestrator, which the bar sends to unless `choosesNew`. Nil when it has none.
+    private var target: PromptBarTarget?
+    /// Tab went on from the orchestrator to a new session.
+    private var choosesNew = false
+    /// The text held until its session can take it.
+    @ObservationIgnored private var holding: Task<Void, Never>?
+    /// How long a held text waits before it is tried again.
+    static let holdInterval = Duration.milliseconds(250)
+
     /// The agents the typed task could go to, from the last preview.
     private var eligible: [AgentKind] = []
     /// The router's own pick in the last preview.
@@ -186,7 +240,9 @@ public final class PromptBar {
             showCommands()
             return Task {}
         }
-        guard !isOpening, !eligible.isEmpty else { return nil }
+        guard !isOpening, holding == nil else { return nil }
+        if target != nil { return cycleFromTarget(backward: backward) }
+        guard !eligible.isEmpty else { return nil }
         let count = eligible.count
         let current = (override ?? routerChoice).flatMap(eligible.firstIndex(of:)) ?? (backward ? 0 : -1)
         let next = eligible[(current + (backward ? count - 1 : 1)) % count]
@@ -194,29 +250,89 @@ public final class PromptBar {
         return startPreview(after: nil)
     }
 
-    /// The project on screen changed: the pick is read again there, at once.
+    /// Tab in a bar with an orchestrator: from it to the router's own pick, on through the other agents that
+    /// could take the task, and back to it. Shift-Tab goes the other way round.
+    private func cycleFromTarget(backward: Bool) -> Task<Void, Never> {
+        guard !choosesNew else {
+            // The router's own pick comes first, then the agents after it in their order.
+            let start = routerChoice.flatMap(eligible.firstIndex(of:)) ?? 0
+            let picks = Array(eligible[start...] + eligible[..<start])
+            let next = ((override ?? routerChoice).flatMap(picks.firstIndex(of:)) ?? -1) + (backward ? -1 : 1)
+            guard picks.indices.contains(next) else {
+                bind()
+                return Task {}
+            }
+            override = picks[next] == routerChoice ? nil : picks[next]
+            return startPreview(after: nil)
+        }
+        choosesNew = true
+        guard !isBlank else {
+            line = .idle
+            return Task {}
+        }
+        let first = startPreview(after: nil)
+        guard backward else { return first }
+        let generation = generation
+        return Task {
+            await first.value
+            // The last pick is known once the agents are.
+            guard generation == self.generation, eligible.count > 1 else { return }
+            let start = routerChoice.flatMap(eligible.firstIndex(of:)) ?? 0
+            override = eligible[(start + eligible.count - 1) % eligible.count]
+            await startPreview(after: nil).value
+        }
+    }
+
+    /// The project on screen changed: the pick is read again there, at once. A held text still goes to the
+    /// session it was sent to.
     @discardableResult
     public func projectChanged() -> Task<Void, Never>? {
-        guard !isOpening else { return nil }
+        guard !isOpening, holding == nil else { return nil }
         if commandQuery != nil {
             commandIndex = 0
             showCommands()
             return nil
         }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !isBlank else {
             // What the last Enter opened or said was about the project left behind.
-            reset()
+            rest()
+            return nil
+        }
+        target = currentTarget()
+        guard !isBound else {
+            bind()
             return nil
         }
         return startPreview(after: nil)
     }
 
-    /// Esc: empties the bar.
+    /// Whether Enter sends to the project's orchestrator, not to a new session.
+    public var isBound: Bool { target != nil && !choosesNew }
+
+    /// ⌘K: the bar opens bound to the project's orchestrator, when it has one. A prompt typed before keeps what
+    /// Tab chose for it, and why it was not sent.
+    public func opened() {
+        guard !isOpening, holding == nil, commandQuery == nil else { return }
+        let found = currentTarget()
+        if isBlank {
+            if found != nil || target != nil { rest() }
+            return
+        }
+        if case .error = line { return }
+        guard !choosesNew, found != target else { return }
+        target = found
+        if found != nil { bind() } else { startPreview(after: nil) }
+    }
+
+    /// Esc: stops a held text and keeps it, else empties the bar.
     public func clear() {
         guard !isOpening else { return }
-        if text.isEmpty {
+        if holding != nil {
+            stopHolding()
+            projectChanged()
+        } else if text.isEmpty {
             override = nil
-            reset()
+            rest()
         } else {
             // Emptying the text resets the rest.
             text = ""
@@ -226,9 +342,10 @@ public final class PromptBar {
     /// Enter: opens the pick on the line. The picked agent's own CLI is asked about its model first, off
     /// the main thread; a refusal opens nothing and says why. When that leaves another agent to take the
     /// task, or the line showed no pick yet, nothing opens either: the line shows the pick Enter found
-    /// and why, and a second Enter opens it.
+    /// and why, and a second Enter opens it. Bound to the orchestrator, it sends the text there instead and
+    /// shows that session, or leaves the panel where it is when `staying`.
     @discardableResult
-    public func submit() -> Task<Void, Never>? {
+    public func submit(staying: Bool = false) -> Task<Void, Never>? {
         if commandQuery != nil {
             // A `>` prompt runs the mod command on the line; it never opens a session.
             guard case .command(let pick) = line else { return nil }
@@ -239,7 +356,8 @@ public final class PromptBar {
             return Task {}
         }
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, !isOpening else { return nil }
+        guard !prompt.isEmpty, !isOpening, holding == nil else { return nil }
+        if isBound, let target { return send(prompt, to: target, staying: staying) }
         guard let folder = services.folder() else {
             line = .error(Self.noProjectMessage)
             return nil
@@ -293,7 +411,73 @@ public final class PromptBar {
         }
     }
 
+    // MARK: - The orchestrator
+
+    /// Sends to the session the line named. After it was refused the project may have another orchestrator, or
+    /// none: then the line shows what Enter does next, and nothing is sent yet.
+    private func send(_ prompt: String, to named: PromptBarTarget, staying: Bool) -> Task<Void, Never>? {
+        if case .error = line, currentTarget()?.sessionId != named.sessionId { return projectChanged() }
+        let folder = services.folder()
+        guard !attempt(prompt, to: named, staying: staying, from: folder) else { return nil }
+        let clock = clock
+        let held = Task {
+            repeat {
+                // Cancelled by Esc or an edit, which both keep the text.
+                do { try await clock.sleep(for: Self.holdInterval) } catch { return }
+                guard !Task.isCancelled else { return }
+            } while !attempt(prompt, to: named, staying: staying, from: folder)
+        }
+        holding = held
+        return held
+    }
+
+    /// Tries once. Returns whether that settled it: sent, or refused with the text kept.
+    private func attempt(_ prompt: String, to target: PromptBarTarget, staying: Bool, from folder: String?) -> Bool {
+        switch services.send(prompt, target.sessionId) {
+        case .waiting(let why):
+            line = .waiting("\(why) — sends when it can, Esc stops it")
+            return false
+        case .refused(let why):
+            holding = nil
+            line = .error("Not sent: \(why)")
+            return true
+        case .sent:
+            holding = nil
+            // Emptying the text resets the rest.
+            text = ""
+            line = .opened("Sent to \(target.name)")
+            // A text that waited does not pull the user back from a project they have gone to.
+            if !staying, services.folder() == folder { onSent?(target.sessionId) }
+            return true
+        }
+    }
+
+    private func stopHolding() {
+        holding?.cancel()
+        holding = nil
+    }
+
+    private func currentTarget() -> PromptBarTarget? {
+        services.folder().flatMap(services.target)
+    }
+
+    /// Puts the orchestrator on the line, for Enter to send to: nothing is routed.
+    private func bind() {
+        reset()
+        choosesNew = false
+        override = nil
+        if let target { line = .target(target) }
+    }
+
+    /// The bar with nothing typed: bound to the project's orchestrator, when it has one.
+    private func rest() {
+        target = currentTarget()
+        bind()
+    }
+
     // MARK: - Preview
+
+    private var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// What follows the `>` of a command prompt, or nil when the text is a task.
     private var commandQuery: String? {
@@ -325,6 +509,8 @@ public final class PromptBar {
     }
 
     private func textChanged() {
+        // The text held is the text shown.
+        stopHolding()
         if commandQuery != nil {
             // No task to route: whatever was being previewed is dropped, and the commands show at once.
             previewWork?.cancel()
@@ -335,14 +521,18 @@ public final class PromptBar {
             routerChoice = nil
             override = nil
             commandIndex = 0
+            target = nil
+            choosesNew = false
             showCommands()
             return
         }
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !isBlank else {
             override = nil
-            reset()
+            rest()
             return
         }
+        target = currentTarget()
+        guard !isBound else { return bind() }
         startPreview(after: debounce)
     }
 
@@ -366,7 +556,7 @@ public final class PromptBar {
         generation += 1
         confirming = nil
         switch line {
-        case .confirm, .opened: line = .idle
+        case .confirm, .opened, .target, .waiting: line = .idle
         case .idle, .pick, .error, .opening, .command: break
         }
         let generation = generation

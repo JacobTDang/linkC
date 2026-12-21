@@ -4,6 +4,8 @@ import LinkCKit
 /// The prompt block at the bottom of the center, shown while ⌘K has it open: type a task, see which agent,
 /// model and effort the router picks for it, and Enter opens that session here. Tab picks the next agent
 /// that could take it and Shift-Tab the previous one; Esc clears, and closes the block when already empty.
+/// In a project with an orchestrator session Enter sends the text there and shows it, and Option-Enter sends it
+/// without leaving what is on screen; Tab goes on to the agents for a new session.
 struct PromptBarView: View {
     @Bindable var bar: PromptBar
     /// The project on screen, which the session opens in: the pick is read again when it changes.
@@ -19,10 +21,12 @@ struct PromptBarView: View {
 
     var body: some View {
         PromptBarField(
-            text: $bar.text, line: bar.line, isOpening: bar.isOpening, focusRequest: focusRequest,
-            onSubmit: { bar.submit() }, onTab: { bar.cycleAgent(backward: $0) != nil }, onEscape: { bar.clear() },
+            text: $bar.text, line: bar.line, isOpening: bar.isOpening, isBound: bar.isBound, focusRequest: focusRequest,
+            onSubmit: { bar.submit() }, onSubmitStaying: { bar.submit(staying: true) }, onTab: { bar.cycleAgent(backward: $0) != nil }, onEscape: { bar.clear() },
             onFocusChange: onFocusChange, onClose: onClose, onEscapeClose: onEscapeClose)
             .onChange(of: project) { _, _ in bar.projectChanged() }
+            .onAppear { bar.opened() }
+            .onChange(of: focusRequest) { _, _ in bar.opened() }
     }
 }
 
@@ -31,8 +35,12 @@ struct PromptBarField: View {
     @Binding var text: String
     let line: PromptBarLine
     let isOpening: Bool
+    /// Enter sends to the project's orchestrator, not to a new session.
+    let isBound: Bool
     let focusRequest: Int
     let onSubmit: () -> Void
+    /// Option-Enter while bound: sends without leaving what is on screen.
+    let onSubmitStaying: () -> Void
     /// Moves the pick to the next agent, or the previous one for Shift-Tab; false when there is none
     /// to move to, and the key moves focus as usual.
     let onTab: (_ backward: Bool) -> Bool
@@ -47,7 +55,7 @@ struct PromptBarField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            TextField("describe a task — linkC picks the agent", text: $text)
+            TextField(isBound ? "message the orchestrator" : "describe a task — linkC picks the agent", text: $text)
                 .textFieldStyle(.plain)
                 .font(Theme.mono())
                 .foregroundStyle(Theme.textPrimary)
@@ -59,6 +67,12 @@ struct PromptBarField: View {
                     if opening { hadFocusWhenOpening = focused } else if wasOpening, hadFocusWhenOpening { focused = true }
                 }
                 .onSubmit(onSubmit)
+                // Reaches the field before its editor, which would put a line break in the text.
+                .onKeyPress(keys: [.return], phases: .down) { press in
+                    guard isBound, press.modifiers.contains(.option) else { return .ignored }
+                    onSubmitStaying()
+                    return .handled
+                }
                 // Both reach the field before its editor moves focus. Shift-Tab arrives as backtab (U+0019).
                 .onKeyPress(.tab) { onTab(false) ? .handled : .ignored }
                 .onKeyPress(KeyEquivalent("\u{19}")) { onTab(true) ? .handled : .ignored }

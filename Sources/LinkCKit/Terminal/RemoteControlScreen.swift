@@ -171,7 +171,10 @@ public enum RemoteControlScreen {
                 }
                 text = composerText(of: composer, in: Array(plain.suffix(recentRows)))
             }
-            return text.isEmpty ? .empty : .text
+            // A question can open under the composer, which stays on screen: the keyboard is the question's.
+            let under = recent[(composer.upperBound + 1)...].map { OptionRow(TerminalPreview.visibleText($0)) }
+            if under.contains(where: { $0.hasPointer && $0.number != nil }) { return .menu }
+            return text.isEmpty || text == queueHint ? .empty : .text
         }
         let options = recent.map(TerminalPreview.visibleText).filter { !$0.isEmpty }.contains(where: isOptionRow)
         return options ? .menu : .unrecognized
@@ -182,9 +185,9 @@ public enum RemoteControlScreen {
     /// long draft has made it. That row is the composer's, whatever it says after the pointer: a draft that opens
     /// with `1.` is a draft, not an option.
     private static func composerBox(in recent: [String]) -> Range<Int>? {
-        let edges = recent.indices.filter { isEdge(recent[$0]) }
+        let edges = recent.indices.filter { isEdge(recent[$0]) || isTitledEdge(recent[$0]) }
         guard edges.count >= 2 else { return nil }
-        for index in stride(from: edges.count - 1, to: 0, by: -1) {
+        for index in stride(from: edges.count - 1, to: 0, by: -1) where isEdge(recent[edges[index]]) {
             let body = (edges[index - 1] + 1)..<edges[index]
             guard !body.isEmpty,
                   TerminalPreview.visibleText(recent[body.lowerBound]).first.map(pointers.contains) == true else { continue }
@@ -204,8 +207,23 @@ public enum RemoteControlScreen {
     /// A row of a box's top or bottom border, or a rule: horizontal lines and nothing else. A row that is only
     /// the box's side bars is part of its body.
     private static func isEdge(_ row: String) -> Bool {
-        TerminalPreview.visibleText(row).isEmpty && row.unicodeScalars.contains { [0x2500, 0x2501, 0x2550].contains($0.value) }
+        TerminalPreview.visibleText(row).isEmpty && row.unicodeScalars.contains { lines.contains($0.value) }
     }
+
+    /// A top border that carries the session's name: `──── release-work ─`. Lines at both ends, text between.
+    private static func isTitledEdge(_ row: String) -> Bool {
+        let scalars = Array(row.trimmingCharacters(in: .whitespaces).unicodeScalars)
+        let corners: Set<UInt32> = [0x250C, 0x2510, 0x256D, 0x256E]
+        guard let first = scalars.first, let last = scalars.last, scalars.count > 4 else { return false }
+        return (lines.contains(first.value) || corners.contains(first.value)) && lines.contains(scalars[1].value)
+            && (lines.contains(last.value) || corners.contains(last.value))
+    }
+
+    /// The horizontal lines a border is drawn with.
+    private static let lines: Set<UInt32> = [0x2500, 0x2501, 0x2550]
+
+    /// What an empty composer says while messages wait in the CLI's queue.
+    private static let queueHint = "Press up to edit queued messages"
 
     private static func isOptionRow(_ text: String) -> Bool {
         let row = OptionRow(text)

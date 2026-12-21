@@ -76,7 +76,8 @@ public final class SidebarState {
     public private(set) var terminalProjects: [String: String] = [:]
     private var openAppsByProject: [String: [OpenApp]] = [:]
     private var splitsByProject: [String: ProjectSplit] = [:]
-    /// The sessions the user labelled orchestrator, by session id. Any number may carry it: nothing routes on it.
+    /// The sessions the user labelled orchestrator, by session id. Any number may carry it: the prompt bar
+    /// sends to one of the project on screen, and nothing else routes on it.
     public private(set) var orchestrators: Set<String> = []
     /// The torn-off windows, in the order they opened.
     public private(set) var tornOff = TornOff()
