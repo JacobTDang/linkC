@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The line under the prompt bar: the pick, a pick waiting for a second Enter, why the task cannot
-/// open, or that it is opening or opened. It is always one line high, empty while idle, so the
+/// The line under the prompt bar: the orchestrator session the text goes to, the pick, a pick waiting for
+/// a second Enter, why the task cannot open or be sent, or that it is waiting, opening or opened. It is always one line high, empty while idle, so the
 /// terminal below never resizes as the user types; the tooltip holds what a long line cuts off.
 /// Drawn from the app's colours.
 public struct PromptBarPreviewLine: View {
@@ -15,7 +15,7 @@ public struct PromptBarPreviewLine: View {
         /// The model and effort, and a session opening or opened.
         public let secondary: Color
         public let error: Color
-        /// "Enter again to open".
+        /// "Enter again to open", and the orchestrator tag.
         public let accent: Color
         public let agent: @Sendable (AgentKind) -> Color
 
@@ -57,7 +57,12 @@ public struct PromptBarPreviewLine: View {
             pickText(pick, lead: Text(verbatim: "Enter again to open ").foregroundStyle(palette.accent))
         case .error(let message):
             Text(message).foregroundStyle(palette.error)
-        case .opening(let message), .opened(let message):
+        case .target(let target):
+            Text(verbatim: "→ ").foregroundStyle(palette.quiet)
+                + Text(verbatim: "orch").foregroundStyle(palette.accent)
+                + Text(verbatim: " · \(target.title) · ").foregroundStyle(palette.secondary)
+                + Text(verbatim: target.agent.shortName).foregroundStyle(palette.agent(target.agent)).fontWeight(.semibold)
+        case .opening(let message), .opened(let message), .waiting(let message):
             Text(message).foregroundStyle(palette.secondary)
         case .command(let pick):
             Text(verbatim: "→ ").foregroundStyle(palette.quiet)

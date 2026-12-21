@@ -27,7 +27,9 @@ work and which need you. The agents can hand tasks and messages to each other.
   to put the new one beside, above or below it. Drag the gaps to resize.
   ![A split of four terminals: Claude Code, Codex, Antigravity waiting on a question, and a dev server](docs/images/split.png)
 - **Prompt bar.** ⌘K. Type a task once. linkC shows which agent and model it picks and why. Enter
-  opens a session with the task.
+  opens a session with the task. In a project with a session labelled orchestrator, Enter types your
+  text into that session instead and shows it. ⌥Enter sends it and stays where you are. Tab goes on
+  to the agents for a new session.
   ![The ⌘K prompt bar under a session: a typed task, and the agent, model and reason linkC picked for it](docs/images/prompt-bar.png)
 - **Agents work together.** linkC's MCP server (`linkc-multiplier`) lets agents delegate tasks,
   hand off a session, ask questions across projects, and read the Board. When an agent hits its

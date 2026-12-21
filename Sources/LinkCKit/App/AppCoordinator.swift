@@ -1807,7 +1807,7 @@ public final class AppCoordinator {
 
     /// Makes a worker the user's, in memory and in the manifest, so it is never closed for them. A
     /// no-op for any session that is not a worker.
-    private func adoptWorker(_ id: String) {
+    func adoptWorker(_ id: String) {
         store.adopt(id: id)
         manifest.markAdopted(linkcId: id)
     }

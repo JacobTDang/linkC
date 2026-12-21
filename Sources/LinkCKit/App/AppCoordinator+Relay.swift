@@ -619,7 +619,7 @@ extension AppCoordinator {
     }
 
     /// Whether `sessionId`'s terminal has negotiated bracketed paste and stayed ready for the settle margin.
-    private func pasteSettled(sessionId: String) -> Bool {
+    func pasteSettled(sessionId: String) -> Bool {
         guard let terminal = terminals.session(id: sessionId), terminal.acceptsPaste,
               let readySince = terminal.pasteReadySince else { return false }
         return now().timeIntervalSince(readySince) >= deliverySettle
@@ -1091,13 +1091,13 @@ extension AppCoordinator {
 
     /// Whether `session` has sat idle for `pasteNegotiationTimeout` without ever turning on bracketed paste: the
     /// point where a brief gives up on it (`dispatchTasks`), and a message held for paste is sent as one line.
-    private func pasteWaitIsOver(for session: Session) -> Bool {
+    func pasteWaitIsOver(for session: Session) -> Bool {
         guard terminals.session(id: session.id)?.acceptsPaste == false else { return false }
         return now().timeIntervalSince(session.stateChangedAt) > Self.pasteNegotiationTimeout
     }
 
     /// `text` as one line: every run of newlines becomes a single space, and nothing else changes.
-    private static func oneLine(_ text: String) -> String {
+    static func oneLine(_ text: String) -> String {
         text.replacingOccurrences(of: "\n+", with: " ", options: .regularExpression)
     }
 

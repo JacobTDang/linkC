@@ -6,11 +6,14 @@ extension AppCoordinator {
     /// readers, and the sessions open in the folder. `readLists` defaults to the cache the coordinator
     /// reads; `listFolder` to the OpenCode and Kilo listings the MCP tool runs. `commands` and
     /// `runCommand` are the mod commands a `>` prompt lists and runs: the app's `ModHost` is not the
-    /// coordinator's, so it hands them in.
+    /// coordinator's, so it hands them in. `labelled` is the sessions the user labelled orchestrator, and
+    /// `projectOf` the project a session is listed under: both are the app's own state too.
     public func promptBarServices(
         folder: @escaping @MainActor () -> String?,
         commands: @escaping @MainActor (String?) -> [ModCommandInfo] = { _ in [] },
         runCommand: @escaping @MainActor (ModCommandInfo) -> Void = { _ in },
+        labelled: @escaping @MainActor () -> Set<String> = { [] },
+        projectOf: @escaping @MainActor (Session) -> String = { $0.cwd },
         readLists: @escaping @Sendable () throws -> [AgentKind: AgentModelList] = {
             try ModelListCache.applicationSupport.read()
         },
@@ -28,7 +31,9 @@ extension AppCoordinator {
             listFolder: listFolder,
             open: { try self.openRouted($0).id },
             commands: commands,
-            runCommand: runCommand)
+            runCommand: runCommand,
+            target: { self.promptBarTarget(in: $0, labelled: labelled(), projectOf: projectOf) },
+            send: { self.sendDirectly($0, to: $1) })
     }
 
     /// Where the prompt bar's routing reads in `folder`. The open sessions are read now, on the main actor;

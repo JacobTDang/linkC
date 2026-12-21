@@ -26,6 +26,8 @@ final class PromptBarPreviewLineTests: XCTestCase {
             .error("no installed agent is free to take this task at standard — " + long),
             .opening("Opening Codex…"),
             .opened("Opened Codex — implementation"),
+            .target(PromptBarTarget(sessionId: "O", title: long, agent: .claude)),
+            .waiting("Claude is still starting — " + long),
             .command(PromptBarCommandPick(
                 command: ModCommandInfo(mod: ModID(scope: .user, name: "session-sounds"), id: "a", title: long, shortcut: nil),
                 position: 1, count: 3)),
