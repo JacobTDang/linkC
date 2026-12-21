@@ -404,6 +404,7 @@ private struct SessionTreeRow: View {
                     model.sidebarState.unfile(terminal: row.id)
                 }
             }
+            SessionRestartItem(id: row.id, model: model)
             Menu("Hand off to") {
                 ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
                     Menu(kind.displayName) {
@@ -422,6 +423,26 @@ private struct SessionTreeRow: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The session menu's restart: a plain item; a submenu naming what it cuts off while the agent is busy; or, when
+/// the agent might not come back to the same conversation, a disabled item that says why.
+private struct SessionRestartItem: View {
+    let id: String
+    let model: AppModel
+
+    var body: some View {
+        switch model.restartState(id) {
+        case .available:
+            Button(SessionRestart.label) { model.restart(id) }
+        case .interrupts(let what):
+            Menu(SessionRestart.label) {
+                Button(what.action) { model.restart(id, interrupting: true) }
+            }
+        case .unavailable(let reason):
+            Button("Can't restart: \(reason)") {}.disabled(true)
         }
     }
 }

@@ -31,6 +31,31 @@ final class HookEventDecoderTests: XCTestCase {
         }
     }
 
+    /// The launch header says which process of the session sent the event.
+    func testTheLaunchHeaderNamesTheProcess() throws {
+        for (value, launch) in [("P1", "P1"), ("", nil), ("$LINKC_LAUNCH", nil)] as [(String, String?)] {
+            let event = try XCTUnwrap(HookEventDecoder.decode(
+                headers: ["X-LinkC-Event": "stop", "X-LinkC-Session": "L1", "x-linkc-launch": value], body: Data("{}".utf8)))
+            XCTAssertEqual(event.launchId, launch, "header value \(value.debugDescription)")
+        }
+    }
+
+    func testOnlyAReplacedProcessesEventIsStale() {
+        func event(_ session: String?, _ launch: String?) -> HookEvent {
+            HookEvent(kind: .sessionEnd, linkcSessionId: session, claudeSessionId: "c", cwd: nil, launchId: launch)
+        }
+        let launches = SessionLaunches()
+        XCTAssertFalse(launches.isStale(event("L1", "P1")), "no launch of it is known")
+        launches.begin("P1", of: "L1")
+        launches.begin("P2", of: "L1")
+        XCTAssertTrue(launches.isStale(event("L1", "P1")))
+        XCTAssertFalse(launches.isStale(event("L1", "P2")))
+        XCTAssertFalse(launches.isStale(event("L1", nil)))
+        XCTAssertFalse(launches.isStale(event("L2", "P1")))
+        launches.forget("L1")
+        XCTAssertFalse(launches.isStale(event("L1", "P1")))
+    }
+
     func testDecodesRealStopFixtureWithMatchingHeaders() throws {
         let body = try loadHookFixtureData("hook-Stop")
         let headers = ["X-LinkC-Event": "stop", "X-LinkC-Session": "L1"]
@@ -218,7 +243,7 @@ final class SettingsComposerTests: XCTestCase {
             let entry = entries[0]
             XCTAssertEqual(entry["type"] as? String, "http")
             XCTAssertEqual(entry["url"] as? String, "http://127.0.0.1:4567/hook")
-            XCTAssertEqual(entry["allowedEnvVars"] as? [String], ["LINKC_SESSION"])
+            XCTAssertEqual(entry["allowedEnvVars"] as? [String], ["LINKC_SESSION", "LINKC_LAUNCH"])
 
             let entryHeaders = try XCTUnwrap(entry["headers"] as? [String: String])
             XCTAssertEqual(entryHeaders["X-LinkC-Session"], "$LINKC_SESSION")
@@ -248,7 +273,7 @@ final class SettingsComposerTests: XCTestCase {
             let entries = try XCTUnwrap(blocks[0]["hooks"] as? [[String: Any]])
             XCTAssertEqual(entries.count, 1)
             XCTAssertEqual(entries[0]["url"] as? String, "http://127.0.0.1:9/hook")
-            XCTAssertEqual(entries[0]["allowedEnvVars"] as? [String], ["LINKC_SESSION"])
+            XCTAssertEqual(entries[0]["allowedEnvVars"] as? [String], ["LINKC_SESSION", "LINKC_LAUNCH"])
 
             let entryHeaders = try XCTUnwrap(entries[0]["headers"] as? [String: String])
             XCTAssertEqual(entryHeaders["X-LinkC-Event"], kind.rawValue)

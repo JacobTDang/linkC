@@ -205,6 +205,9 @@ private struct TerminalPane: View {
             // A selection that did not come through `focus` or `select` (a notification, a session ending)
             // also ends the reading.
             model.readingAgent = nil
+        }
+        // By the terminal, not the session: a restarted session has a new terminal under the same id.
+        .onChange(of: model.selectedTerminal.map(ObjectIdentifier.init), initial: true) { _, _ in
             TerminalStyle.apply(to: model.selectedTerminal)
         }
     }

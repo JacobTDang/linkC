@@ -60,6 +60,19 @@ public final class AppCoordinator {
     private let hookServer: HookServer
     /// Tells a session, in the answer to its own next hook, which files it read were edited by another.
     private let fileTouches = FileTouchLedger()
+    /// Which process of each session is the running one, so a hook event of the one a restart replaced is dropped.
+    let launches = SessionLaunches()
+    /// The sessions whose agent is being stopped to be started again (`AppCoordinator+Restart.swift`).
+    var restarting: Set<String> = []
+    /// Per Claude session, the transcript its last hook event named: Claude writes it with the first message, and
+    /// has nothing to reopen before that.
+    var transcriptPaths: [String: String] = [:]
+    /// The sessions the user has typed into while the agent sat at its prompt: a turn that starts after that is
+    /// their message's, and not the agent starting up.
+    private var typedAtPrompt: Set<String> = []
+    /// The restarted sessions no turn has started in yet: their screen shows the conversation drawn again, so a
+    /// limit banner on it is an old one.
+    var redrawn: Set<String> = []
     let notifications: NotificationManager
     let claudePath: String
     private let settingsDir: URL
@@ -712,7 +725,9 @@ public final class AppCoordinator {
         hookServer.onEvent = { [eventContinuation] event in
             eventContinuation.yield(event)
         }
-        hookServer.contextFor = { [fileTouches] event in fileTouches.answer(to: event) }
+        hookServer.contextFor = { [fileTouches, launches] event in
+            launches.isStale(event) ? nil : fileTouches.answer(to: event)
+        }
         if let cached = ClaudeRateLimits.cachedReading(at: hookServer.statusLineCacheURL) {
             claudeUsage = ClaudeRateLimits.newer(claudeUsage, cached)
         }
@@ -988,8 +1003,12 @@ public final class AppCoordinator {
     // MARK: - Hook events → store → focus-aware notification
 
     func handle(_ event: HookEvent) {
+        // From a process a restart replaced: its end is not the session's.
+        guard !launches.isStale(event) else { return }
         let outcome = store.apply(event)
         guard let session = outcome.session else { return } // unknown / external session
+        if let transcriptPath = event.transcriptPath { transcriptPaths[session.id] = transcriptPath }
+        if event.kind == .userPromptSubmit { redrawn.remove(session.id) }
 
         if let tracker = usageTracker {
             // Every hook event names the session's transcript — bind it and refresh usage.
@@ -1108,7 +1127,7 @@ public final class AppCoordinator {
         }
         // The chat may have written its id since the last sweep, and the card it leaves needs it.
         if ending?.agentKind == .dsh { learnDshSession(sessionId) }
-        store.remove(id: sessionId)
+        store.remove(id: sessionId, neverRan: end == .launchFailed && !restarting.contains(sessionId))
         terminals.remove(sessionId)
         let settingsFile = settingsDir.appendingPathComponent("session-\(sessionId).json")
         try? FileManager.default.removeItem(at: settingsFile)
@@ -1136,23 +1155,33 @@ public final class AppCoordinator {
     /// a limit and Remote Control remember about it. Shared by `cleanup` and `unadopt`; an id is reused when
     /// the next agent starts in an adopted terminal, so none of it may outlive the session.
     func forgetState(of sessionId: String) {
+        forgetProcessState(of: sessionId)
         statusLines.unwatch(sessionId: sessionId)
+        launches.forget(sessionId)
+        transcriptPaths.removeValue(forKey: sessionId)
+        typedAtPrompt.remove(sessionId)
+        usageTracker?.unbind(sessionId: sessionId)
+        fileTouches.forget(sessionId: sessionId)
+        injectedText.removeValue(forKey: sessionId)
+        limitHeldModelTasks.removeValue(forKey: sessionId)
+        openCodeIdSearches.removeValue(forKey: sessionId)?.lookup?.cancel()
+        adoptedStatusWaiting.removeValue(forKey: sessionId)
+    }
+
+    /// The part of `forgetState` that describes the running process and its screen. A restart drops this alone:
+    /// what the session read, what linkC typed into its conversation and the task a limit holds with it stay.
+    func forgetProcessState(of sessionId: String) {
         sessionStatuses.forget(sessionId: sessionId)
         notifications.forget(sessionId)
         screenSignatures.removeValue(forKey: sessionId)
         turnEndDebounce.forget(sessionId: sessionId)
-        usageTracker?.unbind(sessionId: sessionId)
-        fileTouches.forget(sessionId: sessionId)
-        injectedText.removeValue(forKey: sessionId)
         lastInjectionAt.removeValue(forKey: sessionId)
         remoteControl.lastUserInput.removeValue(forKey: sessionId)
         limitSignatures.removeValue(forKey: sessionId)
         limitScans.removeValue(forKey: sessionId)
         limitHolds.removeValue(forKey: sessionId)
-        limitHeldModelTasks.removeValue(forKey: sessionId)
         limitedWorkers.remove(sessionId)
-        openCodeIdSearches.removeValue(forKey: sessionId)?.lookup?.cancel()
-        adoptedStatusWaiting.removeValue(forKey: sessionId)
+        redrawn.remove(sessionId)
     }
 
     /// Last non-empty line of a screen snapshot's recent output.
@@ -1344,7 +1373,16 @@ public final class AppCoordinator {
         injectedText[sessionId] = entries
         let injectedAt = now()
         lastInjectionAt[sessionId] = injectedAt
-        if startsWork { screenSignatures[sessionId]?.since = injectedAt }
+        guard startsWork else { return }
+        screenSignatures[sessionId]?.since = injectedAt
+        redrawn.remove(sessionId)
+        // A slash command is the CLI's own and says nothing in the conversation.
+        if texts.contains(where: { !$0.hasPrefix("/") }) { store.noteSpoken(id: sessionId) }
+    }
+
+    /// Adds text the agent draws again after a restart to what `recentlyInjectedTexts` keeps from the limit rules.
+    func ignoreRedrawn(_ text: String, sessionId: String) {
+        injectedText[sessionId, default: []].append(text)
     }
 
     /// Everything linkC has typed into `sessionId`'s terminal, passed to the limit detector so an
@@ -1374,9 +1412,6 @@ public final class AppCoordinator {
         asWorker: Bool = false,
         select: Bool
     ) throws -> Session {
-        if let refusal = modelSettings().disabledRefusal(for: agent) {
-            throw LinkCError.process(refusal)
-        }
         // A tier or model only ever pins a brand-new process. For Codex, `.continueLast`/`.resume`
         // argv starts with the `resume` subcommand (see AgentDescriptor), so appending `--model <id>`
         // after it — as this function does for `.new` — would land the flag after the subcommand
@@ -1384,6 +1419,86 @@ public final class AppCoordinator {
         // combination outright rather than ever build that argv.
         guard (tier == nil && model == nil) || mode == .new else {
             throw LinkCError.process("a tier can only pin a new session; \(mode) reuses an existing session's model")
+        }
+        let plan = try planLaunch(cwd: cwd, agent: agent, mode: mode, resumeId: resumeId, tier: tier, model: model, effort: effort)
+        let session = store.create(cwd: cwd, title: title, id: id ?? UUID().uuidString, agentKind: agent,
+                                   model: plan.model, modelTier: plan.modelTier, effort: plan.effort,
+                                   claudeSessionId: plan.conversationId, isWorker: asWorker,
+                                   folderConversation: FolderConversation(openedAs: mode))
+        do {
+            let terminal = terminals.makeSession(id: session.id, cwd: cwd, title: title, agentKind: agent, select: false)
+            wire(terminal, to: session)
+            let command = try launchCommand(for: session, cwd: cwd, plan: plan)
+            let launchedAt = now()
+            try start(command, in: terminal, of: session.id)
+            if let openCode = plan.openCode, openCode.id == nil {
+                openCodeIdSearches[session.id] = OpenCodeIdSearch(launchedAt: launchedAt)
+            }
+            if select { terminals.select(session.id) }
+            if let notice = plan.openCode?.notice {
+                tellOpenCodeStartedFresh(title: title, folder: cwd, reason: notice)
+            }
+            if plan.opensFresh {
+                if agent == .kilo { tellKiloStartedFresh(title: title, folder: cwd) }
+                if agent == .crush { tellCrushStartedFresh(title: title, folder: cwd) }
+            }
+            // Record the session as live so it survives a quit/crash and can be restored.
+            manifest.upsert(RestorableSession(
+                linkcId: session.id,
+                claudeSessionId: plan.conversationId,
+                cwd: cwd,
+                title: title,
+                agentKind: agent,
+                wasActiveOnQuit: true,
+                endedAt: nil,
+                isWorker: asWorker
+            ))
+            syncRestorables()
+            // A starting session is sampled every second: don't let it wait out a slow sleep.
+            sweepTicker?.wake()
+            return session
+        } catch {
+            cleanup(sessionId: session.id, end: .launchFailed) // fail loud: no ghost session or orphaned settings file
+            throw error
+        }
+    }
+
+    /// What a launch settled before anything was started: the conversation it opens, and what it runs on.
+    struct LaunchPlan {
+        /// How the agent is told to open its conversation. OpenCode, Kilo and Crush are always told `.new`:
+        /// an OpenCode conversation is named by `openCode`, and the other two are never resumed.
+        let mode: LaunchMode
+        let resumeId: String?
+        /// The agent's own conversation id: Claude's to resume, or OpenCode's to reopen. A new OpenCode
+        /// conversation has none until OpenCode names it (`learnOpenCodeConversations`).
+        let conversationId: String?
+        let openCode: OpenCodeConversationChoice?
+        /// A Kilo or Crush launch that was asked to continue and opens a new conversation.
+        let opensFresh: Bool
+        let model: String?
+        let modelTier: ModelTier?
+        let effort: ReasoningEffort?
+        /// The model and effort as the CLI is told them, which for agy are not always the session's.
+        let argvModel: String?
+        let argvEffort: ReasoningEffort?
+    }
+
+    /// A process to start: an agent's CLI with its arguments and what linkC adds to its environment.
+    struct LaunchCommand {
+        let executable: String
+        let arguments: [String]
+        let environment: [String: String]
+        /// Tells this process's hook events from those of another launch of its session (`SessionLaunches`).
+        let launchId: String
+    }
+
+    /// Decides what a launch opens and runs on, and refuses one linkC must not make. Changes nothing.
+    func planLaunch(
+        cwd: String, agent: AgentKind, mode: LaunchMode, resumeId: String?,
+        tier: ModelTier?, model: String?, effort: ReasoningEffort?
+    ) throws -> LaunchPlan {
+        if let refusal = modelSettings().disabledRefusal(for: agent) {
+            throw LinkCError.process(refusal)
         }
         // Kilo and Crush never resume a conversation: their own would keep whatever model they last
         // ran on, which linkC cannot see and which may not be free. Continue, Resume and a restore
@@ -1401,9 +1516,6 @@ public final class AppCoordinator {
         } else {
             resolved = try launchModel(for: agent, tier: tier, mode: mode)
         }
-        // The agent's own conversation id: Claude's to resume, or OpenCode's to reopen. A new OpenCode
-        // conversation has none until OpenCode names it (`learnOpenCodeConversations`).
-        let conversationId = agent == .opencode ? openCode?.id : resumeId
         let model = resolved.model
         let modelTier = resolved.tier
         // Effort comes from the caller (a task), else from Settings for the tier being launched.
@@ -1453,154 +1565,135 @@ public final class AppCoordinator {
         if agent == .dsh, let model, !DshFreeModels.isFree(model) {
             throw LinkCError.process("\(model) is not a free DeepSeek model")
         }
-        let session = store.create(cwd: cwd, title: title, id: id ?? UUID().uuidString, agentKind: agent,
-                                   model: model, modelTier: modelTier, effort: launchEffort,
-                                   claudeSessionId: conversationId, isWorker: asWorker)
-        do {
-            let terminal = terminals.makeSession(id: session.id, cwd: cwd, title: title, agentKind: agent, select: false)
-            // A terminated child = an ended session: prune everything when the child exits.
-            terminal.onTerminated = { [weak self] _ in
-                self?.cleanup(sessionId: session.id, end: .processExited)
-            }
-            // A worker the user types into is theirs, on screen or not.
-            terminal.onUserInput = { [weak self] in
-                guard let self else { return }
-                // Remote Control waits for the user to be quiet before it types into the session.
-                remoteControl.lastUserInput[session.id] = now()
-                // Typing into the agent's composer makes it the user's: a `linkc` prompt still waiting is
-                // not pasted after it. Keys pressed while the agent starts answer its own questions, so the
-                // prompt waits.
-                if let state = store.session(id: session.id)?.state, isIdle(state),
-                   openingPrompts.removeValue(forKey: session.id) != nil {
-                    NSLog("[linkC] the linkc prompt for %@ was dropped: the user typed first", session.id)
-                    notifications.post(title: "linkC: your prompt was not typed",
-                                       body: "You typed into \(session.agentKind.displayName) first. Paste it in yourself if you still want it.",
-                                       project: session.cwd, tone: .info)
-                }
-                adoptWorker(session.id)
-            }
+        return LaunchPlan(
+            mode: mode, resumeId: resumeId, conversationId: agent == .opencode ? openCode?.id : resumeId,
+            openCode: openCode, opensFresh: opensFresh, model: model, modelTier: modelTier, effort: launchEffort,
+            argvModel: argvModel, argvEffort: argvEffort)
+    }
 
-            let executable: String
-            var env: [String: String] = ["LINKC_SESSION": session.id]
-            if agent == .grok {
-                env.merge(try grokEnvironment()) { _, grok in grok }
-            }
-            if agent == .opencode {
-                env.merge(try openCodeEnvironment(model: model)) { _, openCode in openCode }
-            }
-            if agent == .kilo {
-                env.merge(try kiloEnvironment(model: model)) { _, kilo in kilo }
-            }
-            if agent == .crush {
-                env.merge(try crushEnvironment(sessionId: session.id, cwd: cwd, model: model, effort: launchEffort)) { _, crush in crush }
-            }
-            if agent == .dsh {
-                env[DshCommand.sessionFileVariable] = try dshSessions.prepare(sessionId: session.id).path
-            }
-
-            let arguments: [String]
-            if agent == .claude {
-                // An explicit trust file wins; otherwise the user's home. With neither, nothing is written.
-                if let trustFile = claudeJsonURL ?? userHome?.appendingPathComponent(".claude.json") {
-                    do {
-                        try DirectoryTrustManager.preApproveTrust(workspacePath: cwd, claudeJsonURL: trustFile)
-                    } catch {
-                        NSLog("[linkC] launch: could not pre-approve trust for %@ — %@", cwd, String(describing: error))
-                    }
-                }
-                executable = claudePath
-                let settingsPath = try writeSettings(for: session)
-                let args = Self.claudeLaunchArgs(mode: mode, resumeId: resumeId, settingsPath: settingsPath)
-                    + (argvModel.map { AgentModelCatalog.launchArguments(model: $0, for: agent) } ?? [])
-                    + (argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
-                arguments = args
-            } else {
-                // Codex and agy open a folder they have not seen on a trust dialog; trust it first, as
-                // `preApproveTrust` does for Claude. Detecting that dialog stays the fallback, so a
-                // failure here is logged rather than stopping the launch.
-                if let userHome {
-                    do {
-                        switch agent {
-                        case .codex:
-                            try DirectoryTrustManager.preApproveCodexTrust(
-                                workspacePath: cwd, configURL: userHome.appendingPathComponent(".codex/config.toml"))
-                        case .agy:
-                            try DirectoryTrustManager.preApproveAgyTrust(
-                                workspacePath: cwd, settingsURL: userHome.appendingPathComponent(".gemini/antigravity-cli/settings.json"))
-                        default:
-                            break
-                        }
-                    } catch {
-                        NSLog("[linkC] launch: could not pre-approve %@ trust for %@ — %@",
-                              agent.displayName, cwd, String(describing: error))
-                    }
-                }
-                // An injected resolver's own "not found" answer (nil) must not be papered over
-                // by a fallback to the real disk: `agentPathResolver?(agent) ?? ...` cannot
-                // distinguish "no resolver was given" from "the resolver was asked and said no",
-                // so a caller that deliberately simulates a missing executable would silently
-                // find whatever the same kind happens to have installed for real. Only fall
-                // back to disk when no resolver was injected at all — matching how
-                // `checkLimitsAndReroute`'s own candidate check already treats it.
-                let resolved: String?
-                if let agentPathResolver {
-                    resolved = agentPathResolver(agent)
-                } else if agent == .dsh {
-                    // Says why when no candidate is linkC's own CLI.
-                    resolved = try AgentDescriptor.resolveDshREPL()
-                } else {
-                    resolved = AgentDescriptor.resolveExecutable(for: agent)
-                }
-                guard let resolved else {
-                    throw LinkCError.process("Executable for \(agent.pillText) not found")
-                }
-                // A dsh terminal runs linkC's CLI and nothing else, whoever found the path: a link that
-                // leads to the app started a whole linkC in each dsh tab, and every restore started more.
-                executable = agent == .dsh
-                    ? try LinkCCLI.validate(resolved, ownExecutable: Bundle.main.executablePath)
-                    : resolved
-                let extra = (argvModel.map { AgentModelCatalog.launchArguments(model: $0, for: agent) } ?? [])
-                    + (argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
-                    + (openCode.map { OpenCodeConversations.launchArguments(conversationId: $0.id) } ?? [])
-                    + Self.dshResumeArguments(agent: agent, conversationId: conversationId)
-                arguments = AgentDescriptor.arguments(for: agent, mode: mode, sessionId: session.id) + extra
-            }
-
-            // Record the session as live so it survives a quit/crash and can be restored.
-            func recordLive() {
-                manifest.upsert(RestorableSession(
-                    linkcId: session.id,
-                    claudeSessionId: conversationId,
-                    cwd: cwd,
-                    title: title,
-                    agentKind: agent,
-                    wasActiveOnQuit: true,
-                    endedAt: nil,
-                    isWorker: asWorker
-                ))
-                syncRestorables()
-            }
-            let launchedAt = now()
-            try terminal.start(executable: executable, args: arguments, env: env)
-            if let openCode, openCode.id == nil {
-                openCodeIdSearches[session.id] = OpenCodeIdSearch(launchedAt: launchedAt)
-            }
-            if select { terminals.select(session.id) }
-            if let notice = openCode?.notice {
-                tellOpenCodeStartedFresh(title: title, folder: cwd, reason: notice)
-            }
-            if opensFresh {
-                if agent == .kilo { tellKiloStartedFresh(title: title, folder: cwd) }
-                if agent == .crush { tellCrushStartedFresh(title: title, folder: cwd) }
-            }
-            recordLive()
-            // A starting session is sampled every second: don't let it wait out a slow sleep.
-            sweepTicker?.wake()
-            return session
-        } catch {
-            cleanup(sessionId: session.id, end: .launchFailed) // fail loud: no ghost session or orphaned settings file
-            throw error
+    /// Ends `session` when `terminal`'s process exits, and hears the user typing into it.
+    func wire(_ terminal: TerminalSession, to session: Session) {
+        // A terminated child = an ended session: prune everything when the child exits.
+        terminal.onTerminated = { [weak self] _ in
+            self?.cleanup(sessionId: session.id, end: .processExited)
         }
+        // A worker the user types into is theirs, on screen or not.
+        terminal.onUserInput = { [weak self] in
+            guard let self else { return }
+            // Remote Control waits for the user to be quiet before it types into the session.
+            remoteControl.lastUserInput[session.id] = now()
+            // Typing into the agent's composer makes it the user's: a `linkc` prompt still waiting is
+            // not pasted after it. Keys pressed while the agent starts answer its own questions, so the
+            // prompt waits.
+            let atPrompt = store.session(id: session.id).map { isIdle($0.state) } ?? false
+            if atPrompt { typedAtPrompt.insert(session.id) }
+            if atPrompt, openingPrompts.removeValue(forKey: session.id) != nil {
+                NSLog("[linkC] the linkc prompt for %@ was dropped: the user typed first", session.id)
+                notifications.post(title: "linkC: your prompt was not typed",
+                                   body: "You typed into \(session.agentKind.displayName) first. Paste it in yourself if you still want it.",
+                                   project: session.cwd, tone: .info)
+            }
+            adoptWorker(session.id)
+        }
+    }
+
+    /// The process that opens `session` as `plan` says, on the settings and CLI there are now. Writes what the
+    /// process needs before it starts, such as Claude's settings file.
+    func launchCommand(for session: Session, cwd: String, plan: LaunchPlan) throws -> LaunchCommand {
+        let agent = session.agentKind
+        let launchId = UUID().uuidString
+        let executable: String
+        var env: [String: String] = ["LINKC_SESSION": session.id, SessionLaunches.environmentKey: launchId]
+        if agent == .grok {
+            env.merge(try grokEnvironment()) { _, grok in grok }
+        }
+        if agent == .opencode {
+            env.merge(try openCodeEnvironment(model: plan.model)) { _, openCode in openCode }
+        }
+        if agent == .kilo {
+            env.merge(try kiloEnvironment(model: plan.model)) { _, kilo in kilo }
+        }
+        if agent == .crush {
+            env.merge(try crushEnvironment(sessionId: session.id, cwd: cwd, model: plan.model, effort: plan.effort)) { _, crush in crush }
+        }
+        if agent == .dsh {
+            env[DshCommand.sessionFileVariable] = try dshSessions.prepare(sessionId: session.id).path
+        }
+
+        let arguments: [String]
+        if agent == .claude {
+            // An explicit trust file wins; otherwise the user's home. With neither, nothing is written.
+            if let trustFile = claudeJsonURL ?? userHome?.appendingPathComponent(".claude.json") {
+                do {
+                    try DirectoryTrustManager.preApproveTrust(workspacePath: cwd, claudeJsonURL: trustFile)
+                } catch {
+                    NSLog("[linkC] launch: could not pre-approve trust for %@ — %@", cwd, String(describing: error))
+                }
+            }
+            executable = claudePath
+            let settingsPath = try writeSettings(for: session)
+            let args = Self.claudeLaunchArgs(mode: plan.mode, resumeId: plan.resumeId, settingsPath: settingsPath)
+                + (plan.argvModel.map { AgentModelCatalog.launchArguments(model: $0, for: agent) } ?? [])
+                + (plan.argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
+            arguments = args
+        } else {
+            // Codex and agy open a folder they have not seen on a trust dialog; trust it first, as
+            // `preApproveTrust` does for Claude. Detecting that dialog stays the fallback, so a
+            // failure here is logged rather than stopping the launch.
+            if let userHome {
+                do {
+                    switch agent {
+                    case .codex:
+                        try DirectoryTrustManager.preApproveCodexTrust(
+                            workspacePath: cwd, configURL: userHome.appendingPathComponent(".codex/config.toml"))
+                    case .agy:
+                        try DirectoryTrustManager.preApproveAgyTrust(
+                            workspacePath: cwd, settingsURL: userHome.appendingPathComponent(".gemini/antigravity-cli/settings.json"))
+                    default:
+                        break
+                    }
+                } catch {
+                    NSLog("[linkC] launch: could not pre-approve %@ trust for %@ — %@",
+                          agent.displayName, cwd, String(describing: error))
+                }
+            }
+            // An injected resolver's own "not found" answer (nil) must not be papered over
+            // by a fallback to the real disk: `agentPathResolver?(agent) ?? ...` cannot
+            // distinguish "no resolver was given" from "the resolver was asked and said no",
+            // so a caller that deliberately simulates a missing executable would silently
+            // find whatever the same kind happens to have installed for real. Only fall
+            // back to disk when no resolver was injected at all — matching how
+            // `checkLimitsAndReroute`'s own candidate check already treats it.
+            let resolved: String?
+            if let agentPathResolver {
+                resolved = agentPathResolver(agent)
+            } else if agent == .dsh {
+                // Says why when no candidate is linkC's own CLI.
+                resolved = try AgentDescriptor.resolveDshREPL()
+            } else {
+                resolved = AgentDescriptor.resolveExecutable(for: agent)
+            }
+            guard let resolved else {
+                throw LinkCError.process("Executable for \(agent.pillText) not found")
+            }
+            // A dsh terminal runs linkC's CLI and nothing else, whoever found the path: a link that
+            // leads to the app started a whole linkC in each dsh tab, and every restore started more.
+            executable = agent == .dsh
+                ? try LinkCCLI.validate(resolved, ownExecutable: Bundle.main.executablePath)
+                : resolved
+            let extra = (plan.argvModel.map { AgentModelCatalog.launchArguments(model: $0, for: agent) } ?? [])
+                + (plan.argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
+                + (plan.openCode.map { OpenCodeConversations.launchArguments(conversationId: $0.id) } ?? [])
+                + Self.dshResumeArguments(agent: agent, conversationId: plan.conversationId)
+            arguments = AgentDescriptor.arguments(for: agent, mode: plan.mode, sessionId: session.id, options: extra)
+        }
+        return LaunchCommand(executable: executable, arguments: arguments, environment: env, launchId: launchId)
+    }
+
+    /// Starts `command` in `terminal`; from here on `sessionId`'s hook events are this process's alone.
+    func start(_ command: LaunchCommand, in terminal: TerminalSession, of sessionId: String) throws {
+        launches.begin(command.launchId, of: sessionId)
+        try terminal.start(executable: command.executable, args: command.arguments, env: command.environment)
     }
 
     /// The model a launch pins, and the tier it came from. A tier with no model leaves a session
@@ -1823,6 +1916,8 @@ public final class AppCoordinator {
         var activePaths: Set<String> = []
         for session in store.sessions where session.state != .ended {
             activePaths.insert(session.cwd)
+            // The process on its way out says nothing about the session.
+            guard !restarting.contains(session.id) else { continue }
             guard let term = terminals.session(id: session.id) else { continue }
 
             if session.agentKind != .shell, term.processId > 0 {
@@ -1917,6 +2012,10 @@ public final class AppCoordinator {
             if isWorking {
                 if currentSession.state.bucket != .active {
                     store.updateState(id: session.id, to: .working)
+                    if typedAtPrompt.contains(session.id) {
+                        store.noteSpoken(id: session.id)
+                        redrawn.remove(session.id)
+                    }
                 }
             } else {
                 // A booting TUI is also silent. Promote only once the agent CLI is actually
@@ -2139,6 +2238,9 @@ public final class AppCoordinator {
                 throw LinkCError.process("Session \(sessionId) is not a live \(agent.displayName) session in \(workspacePath).")
             }
             throw LinkCError.process("No active session found for \(agent.displayName) in \(workspacePath).")
+        }
+        guard !restarting.contains(session.id) else {
+            throw LinkCError.process("\(session.title) is restarting, so its model was not switched.")
         }
         guard agentRunsInTerminal(session, purpose: "the model switch") else {
             throw LinkCError.process("The \(agent.displayName) in session \(session.id) no longer runs in its terminal, so the model was not switched.")

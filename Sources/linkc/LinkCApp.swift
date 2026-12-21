@@ -1708,6 +1708,24 @@ final class AppModel {
     }
     func stop(_ id: String) { coordinator?.stopSession(id) }
 
+    /// Whether the session's agent can be restarted on its conversation, for its menu.
+    func restartState(_ id: String) -> SessionRestart {
+        coordinator?.restartState(of: id) ?? .unavailable("linkC is not running")
+    }
+
+    /// Stops the session's agent and starts it again on the same conversation. Surfaces failures in lastError.
+    func restart(_ id: String, interrupting: Bool = false) {
+        guard let coordinator else { return }
+        lastError = nil
+        Task {
+            do {
+                try await coordinator.restart(sessionId: id, interrupting: interrupting)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
     /// Hand off an existing session's context to a new session of `agent`. Surfaces failures in lastError.
     func handoff(from sessionId: String, to agent: AgentKind, tier: ModelTier? = nil, model: String? = nil) {
         guard let coordinator else { return }

@@ -71,13 +71,15 @@ final class SessionStartCommandLiveTests: XCTestCase {
         try server.start()
         defer { server.stop() }
 
-        let result = try run(try sessionStartCommand(port: server.port, token: "tok-live"), linkcSession: "L1")
+        let result = try run(try sessionStartCommand(port: server.port, token: "tok-live"), linkcSession: "L1",
+                             environment: ["LINKC_LAUNCH": "P1"])
 
         XCTAssertEqual(result.status, 0, result.stderr)
         XCTAssertEqual(events.all.count, 1)
         let event = try XCTUnwrap(events.all.first)
         XCTAssertEqual(event.kind, .sessionStart)
         XCTAssertEqual(event.linkcSessionId, "L1", "the session comes from the environment the CLI runs the hook in")
+        XCTAssertEqual(event.launchId, "P1")
         XCTAssertEqual(event.claudeSessionId, "conv-9", "the CLI's hook input reaches the server as the body")
     }
 

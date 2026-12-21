@@ -23,8 +23,7 @@ public enum HookEventDecoder {
 
         // An empty value, or `$LINKC_SESSION` left unexpanded, names no session: such an event
         // still reaches its session through the conversation id.
-        let linkcSessionId = header(named: "X-LinkC-Session", in: headers)
-            .flatMap { $0.isEmpty || $0.hasPrefix("$") ? nil : $0 }
+        let linkcSessionId = expanded(header(named: "X-LinkC-Session", in: headers))
         let parsedBody = try? JSONDecoder().decode(HookBody.self, from: body)
 
         let reply = replyParts(kind: kind, body: parsedBody)
@@ -38,7 +37,8 @@ public enum HookEventDecoder {
             agentId: parsedBody?.agentId,
             contextEvent: reply.contextEvent,
             fileTouch: reply.fileTouch,
-            unreadable: reply.unreadable
+            unreadable: reply.unreadable,
+            launchId: expanded(header(named: SessionLaunches.header, in: headers))
         )
     }
 
@@ -61,6 +61,11 @@ public enum HookEventDecoder {
             return (event, nil, "\(toolName) has a relative \(tool.pathKey) and no cwd")
         }
         return (event, FileTouch(kind: tool.kind, path: path), nil)
+    }
+
+    /// A header filled from the session's environment; nil when it came empty or with its variable unexpanded.
+    private static func expanded(_ value: String?) -> String? {
+        value.flatMap { $0.isEmpty || $0.hasPrefix("$") ? nil : $0 }
     }
 
     /// Case-insensitive header lookup — HTTP header names aren't case-stable, and

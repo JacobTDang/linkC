@@ -97,10 +97,10 @@ public final class SessionStore {
     public func create(cwd: String, title: String, id: String = UUID().uuidString, agentKind: AgentKind = .claude,
                        model: String? = nil, modelTier: ModelTier? = nil, effort: ReasoningEffort? = nil,
                        claudeSessionId: String? = nil, isWorker: Bool = false,
-                       adoptedTerminal: Bool = false) -> Session {
+                       adoptedTerminal: Bool = false, folderConversation: FolderConversation = .unspoken) -> Session {
         let s = Session(id: id, cwd: cwd, title: title, claudeSessionId: claudeSessionId, agentKind: agentKind,
                         model: model, modelTier: modelTier, effort: effort, isWorker: isWorker,
-                        adoptedTerminal: adoptedTerminal)
+                        adoptedTerminal: adoptedTerminal, folderConversation: folderConversation)
         sessions.append(s)
         onChange?(s, .created)
         return s
@@ -108,9 +108,11 @@ public final class SessionStore {
 
     public func session(id: String) -> Session? { sessions.first { $0.id == id } }
 
-    public func remove(id: String) {
+    /// `neverRan` says its agent did not start, so it leaves no conversation behind.
+    public func remove(id: String, neverRan: Bool = false) {
         guard let removed = session(id: id) else { return }
         sessions.removeAll { $0.id == id }
+        if !neverRan { noteSharedFolder(with: removed) }
         onChange?(removed, .removed)
     }
 
@@ -119,8 +121,32 @@ public final class SessionStore {
     /// a caller that gets false says so loudly.
     public func removeAdopted(id: String) -> Bool {
         guard let idx = sessions.firstIndex(where: { $0.id == id && $0.adoptedTerminal }) else { return false }
-        sessions.remove(at: idx)
+        let removed = sessions.remove(at: idx)
+        noteSharedFolder(with: removed)
         return true
+    }
+
+    /// `gone` no longer runs its agent in its folder: the conversation it leaves there may be newer than those of
+    /// the sessions of the same agent still open beside it.
+    private func noteSharedFolder(with gone: Session) {
+        for idx in sessions.indices where sessions[idx].id != gone.id && sessions[idx].agentKind == gone.agentKind
+            && sessions[idx].cwd == gone.cwd {
+            sessions[idx].folderConversation = .shared
+        }
+    }
+
+    /// The session's agent was started again on the conversation it had open. `model` is what it runs on now; the
+    /// tier stays only with the model it stood for.
+    func markRestarted(id: String, model: String?) {
+        guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        if sessions[idx].model != model { updateModel(id: id, model: model, modelTier: nil) }
+        sessions[idx].folderConversation = .newest
+    }
+
+    /// Something was said in the session's new conversation, so it exists.
+    func noteSpoken(id: String) {
+        guard let idx = sessions.firstIndex(where: { $0.id == id }), sessions[idx].folderConversation == .unspoken else { return }
+        sessions[idx].folderConversation = .newest
     }
 
     /// The agent in an adopted session's terminal was swapped for another: the session carries on under the same id,
@@ -130,6 +156,7 @@ public final class SessionStore {
         guard let idx = sessions.firstIndex(where: { $0.id == id && $0.adoptedTerminal }) else { return }
         let old = sessions[idx]
         sessions[idx] = Session(id: old.id, cwd: old.cwd, title: old.title, agentKind: agentKind, adoptedTerminal: true)
+        noteSharedFolder(with: old)
     }
 
     /// The user typed into this worker: from now on it is theirs, and never closed for them.
@@ -173,7 +200,9 @@ public final class SessionStore {
     public func updateAgentKind(id: String, to agentKind: AgentKind) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
         if sessions[idx].agentKind != agentKind {
+            let old = sessions[idx]
             sessions[idx].agentKind = agentKind
+            noteSharedFolder(with: old)
         }
     }
 

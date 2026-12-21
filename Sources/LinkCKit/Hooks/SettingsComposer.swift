@@ -103,6 +103,7 @@ public enum SettingsComposer {
             + " -H " + shellQuoted("X-LinkC-Event: \(HookEventKind.sessionStart.rawValue)")
             + " -H " + shellQuoted("X-LinkC-Token: \(token)")
             + #" -H "X-LinkC-Session: $LINKC_SESSION""#
+            + " -H \"\(SessionLaunches.header): $\(SessionLaunches.environmentKey)\""
             + " --data-binary @- "
             + shellQuoted("http://127.0.0.1:\(port)/hook")
     }
@@ -164,12 +165,13 @@ public enum SettingsComposer {
                     "url": "http://127.0.0.1:\(port)/hook",
                     "headers": [
                         "X-LinkC-Session": "$LINKC_SESSION",
+                        SessionLaunches.header: "$\(SessionLaunches.environmentKey)",
                         "X-LinkC-Event": kind.rawValue,
                         // Per-run shared secret: the server drops events without it, so no
                         // other local process can spoof session state at the loopback port.
                         "X-LinkC-Token": token,
                     ],
-                    "allowedEnvVars": ["LINKC_SESSION"],
+                    "allowedEnvVars": ["LINKC_SESSION", SessionLaunches.environmentKey],
                 ],
             ],
         ]
