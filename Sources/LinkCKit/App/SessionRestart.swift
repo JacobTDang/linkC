@@ -31,6 +31,8 @@ public enum SessionRestart: Equatable, Sendable {
     case interrupts(Interruption)
     /// Not possible, for the reason given, which follows "Can't restart: ".
     case unavailable(String)
+    /// Nothing for linkC to restart: a plain terminal, or an agent the user started in one. The menu leaves it out.
+    case notOffered
 
     public enum Interruption: Equatable, Sendable {
         case turn, question, subagents
@@ -65,8 +67,7 @@ public enum SessionRestart: Equatable, Sendable {
         conversationSaved: Bool, runningSubagents: Int, justTyped: Bool
     ) -> SessionRestart {
         guard session.state != .ended else { return .unavailable("the session has ended") }
-        guard !session.adoptedTerminal else { return .unavailable("you started this agent in a terminal, so restart it there") }
-        guard session.agentKind != .shell else { return .unavailable("a plain terminal has no conversation") }
+        guard !session.adoptedTerminal, session.agentKind != .shell else { return .notOffered }
         guard !isRestarting else { return .unavailable("it is restarting now") }
         guard session.agentKind == launchedAs else {
             return .unavailable("\(session.agentKind.shortName) is running inside its \(launchedAs.shortName)")

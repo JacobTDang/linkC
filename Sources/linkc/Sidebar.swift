@@ -428,7 +428,8 @@ private struct SessionTreeRow: View {
 }
 
 /// The session menu's restart: a plain item; a submenu naming what it cuts off while the agent is busy; or, when
-/// the agent might not come back to the same conversation, a disabled item that says why.
+/// the agent might not come back to the same conversation, a disabled item that says why. No item for a terminal
+/// whose agent linkC did not start.
 private struct SessionRestartItem: View {
     let id: String
     let model: AppModel
@@ -443,6 +444,8 @@ private struct SessionRestartItem: View {
             }
         case .unavailable(let reason):
             Button("Can't restart: \(reason)") {}.disabled(true)
+        case .notOffered:
+            EmptyView()
         }
     }
 }

@@ -36,6 +36,8 @@ extension AppCoordinator {
             interruption = what
         case .unavailable(let reason):
             throw LinkCError.process("Can't restart \(session.title): \(reason)")
+        case .notOffered:
+            throw LinkCError.process("Can't restart \(session.title): linkC did not start an agent in it")
         }
 
         let plan = try planRestart(of: session)

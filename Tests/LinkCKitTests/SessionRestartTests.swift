@@ -54,8 +54,8 @@ final class SessionRestartTests: XCTestCase {
     }
 
     func testOnlyAnAgentLinkCStartedIsRestarted() {
-        assertUnavailable(decide(session(.claude, conversation: "c1", adopted: true)), "in a terminal")
-        assertUnavailable(decide(session(.shell)), "plain terminal")
+        XCTAssertEqual(decide(session(.claude, conversation: "c1", adopted: true)), .notOffered)
+        XCTAssertEqual(decide(session(.shell)), .notOffered)
         assertUnavailable(decide(session(.claude, conversation: "c1"), launchedAs: .codex), "running inside its Codex")
         assertUnavailable(decide(session(.claude, conversation: "c1"), restarting: true), "restarting now")
         assertUnavailable(decide(session(.claude, state: .ended, conversation: "c1")), "has ended")
