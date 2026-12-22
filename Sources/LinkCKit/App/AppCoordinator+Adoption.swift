@@ -225,7 +225,7 @@ extension AppCoordinator {
     /// Ends the Remote Control run of an agent that left its session's terminal, and tells the user. Its command
     /// was for that agent: the session's id comes back when the next agent starts there, and it must not be typed
     /// into that one.
-    private func failRemoteControlRun(of session: Session, because reason: String) {
+    func failRemoteControlRun(of session: Session, because reason: String) {
         guard var run = remoteControl.runs[session.id], run.outcome == nil else { return }
         run.fail(reason)
         remoteControl.runs[session.id] = run

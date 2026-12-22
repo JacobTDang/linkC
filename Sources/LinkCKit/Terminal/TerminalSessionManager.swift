@@ -40,6 +40,18 @@ public final class TerminalSessionManager {
         return session
     }
 
+    /// Puts a new terminal, with no process yet, in the place of `id`'s, whose process has ended: same id, folder,
+    /// title, agent and position, and still selected if it was. Throws when there is none.
+    func replaceSession(_ id: String) throws -> TerminalSession {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else {
+            throw LinkCError.process("session \(id) has no terminal to replace")
+        }
+        let old = sessions[index]
+        let session = TerminalSession(id: id, cwd: old.cwd, title: old.title, agentKind: old.initialAgentKind)
+        sessions[index] = session
+        return session
+    }
+
     public func session(id: String) -> TerminalSession? {
         sessions.first { $0.id == id }
     }

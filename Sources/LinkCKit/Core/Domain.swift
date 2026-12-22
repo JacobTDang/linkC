@@ -84,6 +84,8 @@ public struct HookEvent: Sendable, Equatable {
     /// Why the parts above could not be read from a payload that should have them. Names the shape, never
     /// a value from the payload.
     public let unreadable: String?
+    /// From the `X-LinkC-Launch` header: which process of the session sent it (`SessionLaunches`).
+    public let launchId: String?
 
     public init(
         kind: HookEventKind,
@@ -94,7 +96,8 @@ public struct HookEvent: Sendable, Equatable {
         agentId: String? = nil,
         contextEvent: HookContextEvent? = nil,
         fileTouch: FileTouch? = nil,
-        unreadable: String? = nil
+        unreadable: String? = nil,
+        launchId: String? = nil
     ) {
         self.kind = kind
         self.linkcSessionId = (linkcSessionId?.isEmpty ?? true) ? nil : linkcSessionId
@@ -105,6 +108,7 @@ public struct HookEvent: Sendable, Equatable {
         self.contextEvent = contextEvent
         self.fileTouch = fileTouch
         self.unreadable = unreadable
+        self.launchId = launchId
     }
 }
 
@@ -147,6 +151,8 @@ public struct Session: Sendable, Identifiable, Equatable {
     /// effort. The relay addresses it only by its id, never picks it for a task (`canCarry`), and linkC
     /// never records or relaunches it.
     public var adoptedTerminal: Bool
+    /// Whether the folder's newest conversation for the agent is sure to be this session's (`SessionRestart`).
+    public var folderConversation: FolderConversation
 
     public init(
         id: String,
@@ -162,7 +168,8 @@ public struct Session: Sendable, Identifiable, Equatable {
         modelTier: ModelTier? = nil,
         effort: ReasoningEffort? = nil,
         isWorker: Bool = false,
-        adoptedTerminal: Bool = false
+        adoptedTerminal: Bool = false,
+        folderConversation: FolderConversation = .unspoken
     ) {
         self.id = id
         self.cwd = ProjectPath.canonical(cwd)
@@ -178,6 +185,7 @@ public struct Session: Sendable, Identifiable, Equatable {
         self.effort = effort
         self.isWorker = isWorker
         self.adoptedTerminal = adoptedTerminal
+        self.folderConversation = folderConversation
     }
 }
 

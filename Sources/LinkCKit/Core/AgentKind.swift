@@ -273,11 +273,12 @@ public struct AgentDescriptor: Sendable {
     /// Build CLI arguments for launching the specified agent in `mode`. For Codex, `sessionId`
     /// also names the session to linkC's tool server: Codex serves every terminal's MCP servers
     /// from one shared daemon, so the server can't find its session by walking up the process
-    /// tree. The overrides go before `resume`, like every other flag.
+    /// tree. The overrides go before `resume`, like every other flag, the launch's own `options` included.
     public static func arguments(
         for kind: AgentKind,
         mode: LaunchMode,
-        sessionId: String? = nil
+        sessionId: String? = nil,
+        options: [String] = []
     ) -> [String] {
         let desc = descriptor(for: kind)
         var args = desc.yoloFlags
@@ -286,6 +287,8 @@ public struct AgentDescriptor: Sendable {
                 args += ["-c", "mcp_servers.\(server).env.LINKC_SESSION=\"\(sessionId)\""]
             }
         }
+        // Codex's `resume` is a subcommand, and a `-c` after it drops every `-c` before it, linkC's own among them.
+        if kind == .codex { args += options }
         switch mode {
         case .new:
             break
@@ -294,6 +297,7 @@ public struct AgentDescriptor: Sendable {
         case .resume:
             args.append(contentsOf: desc.resumeArgs)
         }
+        if kind != .codex { args += options }
         return args
     }
 

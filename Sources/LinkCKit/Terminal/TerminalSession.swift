@@ -189,23 +189,8 @@ public final class TerminalSession {
     /// `execName` overrides argv[0] — dev terminals pass "-zsh"-style names so the shell runs
     /// as a login shell.
     public func start(executable: String, args: [String], env: [String: String], execName: String? = nil) throws {
-        // Fail loud BEFORE forking: SwiftTerm forks even for a nonexistent executable (the exec
-        // failure happens asynchronously inside the child), which would manufacture a session
-        // that dies instantly with no surfaced error. Validate the deterministic
-        // preconditions here instead.
-        guard FileManager.default.isExecutableFile(atPath: executable) else {
-            throw LinkCError.process("cannot start session: \(executable) is missing or not executable")
-        }
-        // Never linkC itself, whichever agent's path led to it: it would restore every session again.
-        if let refusal = SelfLaunch.refusal(executable: executable, ownExecutable: Bundle.main.executablePath) {
-            throw LinkCError.process("cannot start session: \(refusal)")
-        }
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDirectory), isDirectory.boolValue else {
-            throw LinkCError.process("cannot start session: folder \(cwd) no longer exists")
-        }
+        try Self.checkCanStart(executable: executable, cwd: cwd)
         let environment = Self.sessionEnvironment(inherited: ProcessInfo.processInfo.environment, overlay: env)
-
         let environmentArray = environment.map { "\($0.key)=\($0.value)" }
         terminalView.startProcess(
             executable: executable,
@@ -223,6 +208,24 @@ public final class TerminalSession {
             throw LinkCError.process("failed to start \(executable) in \(cwd) — the process never spawned")
         }
         liveness.withLock { $0 = true }
+    }
+
+    /// Fail loud BEFORE forking: SwiftTerm forks even for a nonexistent executable (the exec
+    /// failure happens asynchronously inside the child), which would manufacture a session
+    /// that dies instantly with no surfaced error. Validate the deterministic
+    /// preconditions here instead.
+    static func checkCanStart(executable: String, cwd: String) throws {
+        guard FileManager.default.isExecutableFile(atPath: executable) else {
+            throw LinkCError.process("cannot start session: \(executable) is missing or not executable")
+        }
+        // Never linkC itself, whichever agent's path led to it: it would restore every session again.
+        if let refusal = SelfLaunch.refusal(executable: executable, ownExecutable: Bundle.main.executablePath) {
+            throw LinkCError.process("cannot start session: \(refusal)")
+        }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: cwd, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw LinkCError.process("cannot start session: folder \(cwd) no longer exists")
+        }
     }
 
     /// Kill the child process. A no-op if it was never started or has already exited. Fails

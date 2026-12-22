@@ -1817,6 +1817,14 @@ extension AppCoordinator {
             return false
         }
 
+        // The conversation a restarted agent drew again: its banner is an old one, now and once the next turn runs.
+        if redrawn.contains(sessionId) {
+            if let line = match.bannerText.split(whereSeparator: \.isNewline).first {
+                ignoreRedrawn(String(line), sessionId: sessionId)
+            }
+            return false
+        }
+
         // A stale banner must not re-arm a limit forever: once a cooldown expires and the session
         // returns to `.ready`, the exact same old banner can still sit in the last 50 lines of an
         // idle terminal. Signature the recent output this match came from; a later detection with
@@ -2329,6 +2337,8 @@ extension AppCoordinator {
               let session = store.session(id: sessionId), session.state != .error, session.state != .ended else { return }
         let inbox = InboxStore(workspaceRoot: session.cwd)
         do {
+            // A restart also takes the session out of `.error`, whether or not the limit has ended.
+            guard try inbox.isAgentLimited(agent: session.agentKind, model: session.model, timeout: Self.relayLockTimeout) == nil else { return }
             let task = try inbox.task(id: taskId, timeout: Self.relayLockTimeout)
             if let task, task.assigneeSessionId == sessionId, task.state == .delivered || task.state == .started {
                 _ = try inbox.enqueue(

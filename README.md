@@ -39,6 +39,9 @@ work and which need you. The agents can hand tasks and messages to each other.
   at its next tool call or prompt. Nothing is typed into its terminal. This covers the sessions linkC
   starts, not a `claude` you type into a terminal. Edits made by shell commands, and by other agents,
   are not seen.
+- **Restart.** Right-click a session, then **Restart, keep conversation**, so new settings, plugins or
+  a CLI update reach it. If linkC can't bring the conversation back, the menu says why instead. Codex,
+  Antigravity, Cursor, Grok and Freebuff restart on their newest conversation in the folder.
 - **Hand off.** Right-click a session, then **Hand off to**, to continue its work on another agent.
 - **Board.** A diagram of the project's system, kept in `system-map.json`. You and your agents edit
   it together.
