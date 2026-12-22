@@ -9,6 +9,10 @@ struct FileStamp: Equatable, Sendable {
     let modifiedNanoseconds: Int
     let inode: UInt64
 
+    var modificationDate: Date {
+        Date(timeIntervalSince1970: TimeInterval(modifiedSeconds) + TimeInterval(modifiedNanoseconds) / 1_000_000_000)
+    }
+
     /// Nil for a file that is not there. Throws when it is there and cannot be looked at.
     static func of(_ path: String) throws -> FileStamp? {
         var info = stat()

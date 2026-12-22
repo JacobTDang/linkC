@@ -29,11 +29,18 @@ public final class UsageTracker {
     private var subagentActivities: [String: [String: CurrentActivity]] = [:]
     /// One reader per session, so unbinding a session drops its subagents' offsets too.
     private var subagentReaders: [String: TranscriptTailReader] = [:]
+    /// The parent and subagent transcript identities last read successfully. A hook event often
+    /// arrives without another byte having reached JSONL; in that case a stat is enough.
+    private var sessionStamps: [String: FileStamp] = [:]
+    private var subagentStamps: [String: [String: FileStamp]] = [:]
     /// What each session's `subagents` folder was last found to hold.
     private var subagentFolders: [String: SubagentFolder] = [:]
     /// Each session's meta files and subagents folder already said to be unreadable, so each is said
     /// once. A folder's go when it does, and a session's with the session.
     private var unreadableMeta: [String: Set<String>] = [:]
+    /// Transcript read failures already reported for each session. A successful later read clears
+    /// its path, so a new failure is news rather than being hidden forever.
+    private var unreadableTranscripts: [String: Set<String>] = [:]
 
     /// How long a subagent run still counts as running without a sign of life: its own transcript
     /// growing or, where it has none, its spawn. Past it the run is stale and counts for nothing.
@@ -48,6 +55,7 @@ public final class UsageTracker {
     // MARK: - Per session
 
     public func bind(sessionId: String, transcriptPath: String) {
+        if sessionPaths[sessionId] != transcriptPath { sessionStamps[sessionId] = nil }
         sessionPaths[sessionId] = transcriptPath
     }
 
@@ -57,7 +65,10 @@ public final class UsageTracker {
         var agents = agentAssemblers[sessionId] ?? AgentAssembler()
         var activity = activities[sessionId]
         var title = titles[sessionId]
-        for line in sessionReader.readNewLines(at: path) {
+        var parentStamp = sessionStamps[sessionId]
+        let parent = changedLines(at: path, reader: sessionReader, previous: &parentStamp, of: sessionId, kind: "session")
+        sessionStamps[sessionId] = parentStamp
+        for line in parent.lines {
             if let usage = TranscriptUsage.parseLine(line) {
                 acc.add(usage)
             }
@@ -88,6 +99,7 @@ public final class UsageTracker {
         var files = (subagentFiles[sessionId] ?? [:]).filter { running.contains($0.key) }
         var steps = (subagentActivities[sessionId] ?? [:]).filter { running.contains($0.key) }
         var growth = (subagentGrowth[sessionId] ?? [:]).filter { running.contains($0.key) }
+        var stamps = (subagentStamps[sessionId] ?? [:]).filter { running.contains($0.key) }
         let folder = ((transcriptPath as NSString).deletingPathExtension as NSString).appendingPathComponent("subagents")
         for run in agents.runs {
             guard let agentId = run.teammateAgentId, files[run.id] == nil else { continue }
@@ -108,14 +120,20 @@ public final class UsageTracker {
         subagentReaders[sessionId] = reader
         for (toolUseId, file) in files {
             var step = steps[toolUseId]
-            for line in reader.readNewLines(at: file, firstReadTailCap: Self.subagentFirstRead) {
+            var stamp = stamps[toolUseId]
+            let read = changedLines(
+                at: file, reader: reader, previous: &stamp, of: sessionId,
+                kind: "subagent", firstReadTailCap: Self.subagentFirstRead
+            )
+            stamps[toolUseId] = stamp
+            for line in read.lines {
                 if let decoded = TranscriptLine.decode(line) {
                     step = ActivityEvents.apply(decoded, to: step, includingSidechain: true)
                     if let turn = TeammateTurn.of(decoded) { agents.setTurn(turn, ofTeammate: toolUseId) }
                 }
             }
             steps[toolUseId] = step
-            if let written = lastWritten(file, of: sessionId) {
+            if read.changed, let written = stamp?.modificationDate {
                 growth[toolUseId] = written
                 agents.reopenIfWritten(toolUseId, at: written)
             }
@@ -123,19 +141,46 @@ public final class UsageTracker {
         if subagentFiles[sessionId] != files { subagentFiles[sessionId] = files }
         if subagentGrowth[sessionId] != growth { subagentGrowth[sessionId] = growth }
         if subagentActivities[sessionId] != steps { subagentActivities[sessionId] = steps }
+        subagentStamps[sessionId] = stamps
     }
 
-    /// When `file` was last written; nil when it is gone, or unreadable (said once).
-    private func lastWritten(_ file: String, of sessionId: String) -> Date? {
+    /// Reads only after the file identity changes. A stamp is remembered only after a successful
+    /// read, so a permission or I/O failure is reported and retried on the next refresh.
+    private func changedLines(
+        at file: String,
+        reader: TranscriptTailReader,
+        previous: inout FileStamp?,
+        of sessionId: String,
+        kind: String,
+        firstReadTailCap: Int? = nil
+    ) -> (lines: [String], changed: Bool) {
+        let stamp: FileStamp?
         do {
-            return try FileManager.default.attributesOfItem(atPath: file)[.modificationDate] as? Date
-        } catch CocoaError.fileReadNoSuchFile {
-            return nil
+            stamp = try FileStamp.of(file)
         } catch {
-            if unreadableMeta[sessionId, default: []].insert(file).inserted {
-                log("a subagent's transcript \(file) could not be read — \(error)")
-            }
-            return nil
+            reportTranscript(error, file: file, sessionId: sessionId, kind: kind)
+            return ([], false)
+        }
+        guard stamp != previous else { return ([], false) }
+        guard let stamp else {
+            previous = nil
+            unreadableTranscripts[sessionId]?.remove(file)
+            return ([], true)
+        }
+        do {
+            let lines = try reader.readNewLinesReportingErrors(at: file, firstReadTailCap: firstReadTailCap)
+            previous = stamp
+            unreadableTranscripts[sessionId]?.remove(file)
+            return (lines, true)
+        } catch {
+            reportTranscript(error, file: file, sessionId: sessionId, kind: kind)
+            return ([], false)
+        }
+    }
+
+    private func reportTranscript(_ error: Error, file: String, sessionId: String, kind: String) {
+        if unreadableTranscripts[sessionId, default: []].insert(file).inserted {
+            log("a \(kind) transcript \(file) could not be read — \(error)")
         }
     }
 
@@ -294,8 +339,11 @@ public final class UsageTracker {
         subagentActivities[sessionId] = nil
         subagentGrowth[sessionId] = nil
         subagentReaders[sessionId] = nil
+        sessionStamps[sessionId] = nil
+        subagentStamps[sessionId] = nil
         subagentFolders[sessionId] = nil
         unreadableMeta[sessionId] = nil
+        unreadableTranscripts[sessionId] = nil
     }
 
     public func sessionUsage(_ sessionId: String) -> SessionUsage? {
