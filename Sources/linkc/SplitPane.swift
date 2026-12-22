@@ -151,6 +151,8 @@ private struct SplitCell: View {
     var body: some View {
         if let surfaceID = ProjectTabs.modSurfaceID(fromTab: pane.id) {
             ModSplitCell(model: model, project: project, grid: grid, pane: pane, surfaceID: surfaceID, isFocused: isFocused)
+        } else if ProjectTabs.isAppTab(pane.id), let app = model.openAppRef(forTab: pane.id, in: project) {
+            AppSplitCell(model: model, project: project, grid: grid, pane: pane, app: app, isFocused: isFocused)
         } else if ProjectTabs.isBrowserTab(pane.id) {
             BrowserSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused)
         } else {
@@ -281,6 +283,38 @@ private struct BrowserSplitCell: View {
                 .simultaneousGesture(TapGesture().onEnded { model.pickSplitPane(pane.id, in: project) })
                 .overlay { SplitFocusOutline(isFocused: isFocused) }
                 .terminalDropTarget(model: model, target: pane.id, project: project)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// A local app alongside the project's other split panes.
+private struct AppSplitCell: View {
+    let model: AppModel
+    let project: String
+    let grid: TornOffItem?
+    let pane: SplitPaneItem
+    let app: AppModel.AppTabRef
+    let isFocused: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
+            Group {
+                if pane.hostedIn == grid {
+                    AppTabPane(model: model, app: app)
+                } else if let elsewhere = pane.hostedIn {
+                    WindowedNote(model: model, item: elsewhere, compact: true)
+                } else {
+                    Color.clear
+                }
+            }
+                .background(Theme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
+                .simultaneousGesture(TapGesture().onEnded { model.pickSplitPane(pane.id, in: project) })
+                .overlay { SplitFocusOutline(isFocused: isFocused) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onHover { hovering = $0 }

@@ -20,7 +20,12 @@ extension AppModel {
                 posts: ModPostLocation(root: support.appendingPathComponent("mod-posts", isDirectory: true)),
                 trust: ModTrustStore(),
                 transformer: try .bundled(),
-                sessions: { [weak coordinator] in coordinator?.store.sessions.map { ModSessionSnapshot($0) } ?? [] },
+                sessions: { [weak self, weak coordinator] in
+                    guard let coordinator else { return [] }
+                    return ModSessionSnapshot.list(
+                        coordinator.store.sessions, tasks: { self?.inbox(for: $0)?.tasks ?? [] },
+                        subagents: { coordinator.subagentRuns(of: $0) })
+                },
                 sendToSession: { [weak coordinator] session, text, mod in
                     guard let found = coordinator?.store.session(id: session) else {
                         throw ModFailure(message: "no session \(session) is open")

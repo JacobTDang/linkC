@@ -35,11 +35,75 @@ final class ModSessionTests: XCTestCase {
         }
     }
 
-    func testASnapshotIsPlainJSONWithTheSixFields() {
+    func testASnapshotIsPlainJSONAndSaysNullForWhatLinkCCannotTell() {
         XCTAssertEqual(snapshot("S1", project: "/work/repo", state: .waiting).json, .object([
             "id": .string("S1"), "agent": .string("claude"), "title": .string("title of S1"), "project": .string("/work/repo"),
             "state": .string("waiting"), "since": .string("2027-01-15T08:00:00Z"),
+            "worker": .bool(false), "subagents": .null, "task": .null,
         ]))
+    }
+
+    // MARK: - Subagents and delegated tasks
+
+    private let at = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func session(_ id: String, _ agent: AgentKind, worker: Bool = false) -> Session {
+        Session(id: id, cwd: harness.projectA, title: id, state: .working, stateChangedAt: at, agentKind: agent, isWorker: worker)
+    }
+
+    private func task(_ id: String, from: String?, to: String?, state: TaskState = .started, fromProject: String? = nil) -> TaskRecord {
+        TaskRecord(id: id, fromAgent: .codex, fromSessionId: from, toAgent: .claude, assigneeSessionId: to,
+                   prompt: "\n  Frame the fight  \nmore", state: state, createdAt: at, startedAt: at, fromProject: fromProject)
+    }
+
+    func testASnapshotCarriesItsRunningSubagentsAndNullsWhatTheyDoNotSay() {
+        let run = SessionSubagent(id: "T", name: nil, title: "Survey", type: "Explore", step: nil, startedAt: at, activeAt: nil)
+        let snapshots = ModSessionSnapshot.list([session("a", .claude), session("b", .codex), session("c", .opencode)], tasks: { _ in [] },
+                                                subagents: { ["a": [run], "b": []][$0.id] })
+        XCTAssertEqual(snapshots.map(\.subagents), [[run], [], nil], "running, none, and an agent linkC cannot read")
+        guard case .object(let json) = snapshots[0].json else { return XCTFail("not an object") }
+        XCTAssertEqual(json["subagents"], .array([.object([
+            "id": .string("T"), "name": .null, "title": .string("Survey"), "type": .string("Explore"), "step": .null,
+            "since": .string("2027-01-15T08:00:00Z"), "activeAt": .null,
+        ])]))
+    }
+
+    func testASnapshotCarriesTheTaskItHoldsAndWhoDelegatedIt() {
+        let tasks = [task("done-1", from: "lead", to: "w", state: .done), task("held-1", from: "lead", to: "w"),
+                     task("queued-1", from: "lead", to: nil, state: .queued)]
+        let snapshots = ModSessionSnapshot.list([session("lead", .codex), session("w", .claude, worker: true)],
+                                                tasks: { _ in tasks }, subagents: { _ in nil })
+        XCTAssertNil(snapshots[0].task)
+        XCTAssertFalse(snapshots[0].worker)
+        XCTAssertTrue(snapshots[1].worker)
+        guard case .object(let json) = snapshots[1].json else { return XCTFail("not an object") }
+        XCTAssertEqual(json["task"], .object([
+            "id": .string("held-1"), "title": .string("Frame the fight"), "state": .string("started"), "since": .string("2027-01-15T08:00:00Z"),
+            "from": .object(["agent": .string("codex"), "sessionId": .string("lead")]),
+        ]))
+    }
+
+    /// A repo mod learns which agent delegated from outside its project, never that session's id.
+    func testARepoModIsNotGivenTheIdOfADelegatorItCannotSee() async throws {
+        let held = ModSessionSnapshot.Task(id: "t", title: "x", state: "started", since: "s", fromAgent: "codex", fromSessionId: "b")
+        harness.sessions = [
+            ModSessionSnapshot(id: "a", agent: "claude", title: "a", project: harness.projectA, state: .working, since: "s", task: held),
+            snapshot("b", project: harness.projectB),
+        ]
+        try listMod("mine", in: harness.repoMods(harness.projectA))
+        try listMod("everyone")
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        func delegators(_ name: String) throws -> [String?] {
+            try host.surfaces(.tab, project: harness.projectA).filter { $0.mod.name == name }.flatMap { surface -> [String?] in
+                guard case .text(let text, _, _, _)? = surface.elements.first,
+                      let rows = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]] else { return [] }
+                return rows.filter { $0["id"] as? String == "a" }
+                    .map { (($0["task"] as? [String: Any])?["from"] as? [String: Any])?["sessionId"] as? String }
+            }
+        }
+        XCTAssertEqual(try delegators("mine"), [nil])
+        XCTAssertEqual(try delegators("everyone"), ["b"])
     }
 
     // MARK: - list
@@ -78,7 +142,7 @@ final class ModSessionTests: XCTestCase {
         XCTAssertEqual(rows[1]["title"] as? String, "title of b")
         XCTAssertEqual(rows[1]["project"] as? String, harness.projectB)
         XCTAssertEqual(rows[1]["since"] as? String, "2027-01-15T08:00:00Z")
-        XCTAssertEqual(Set(rows[1].keys), ["id", "agent", "title", "project", "state", "since"])
+        XCTAssertEqual(Set(rows[1].keys), ["id", "agent", "title", "project", "state", "since", "worker", "subagents", "task"])
     }
 
     func testARepoModSeesOnlyItsOwnProjectsSessions() async throws {

@@ -33,10 +33,12 @@ public struct OpenRequest: Codable, Equatable, Sendable {
     /// request an older linkC wrote still decodes.
     public let context: String?
     public let outputFormat: String?
+    /// Keep this session in the project panel instead of opening its own window.
+    public let inPanel: Bool?
 
     public init(id: String = UUID().uuidString, agent: AgentKind, folder: String, prompt: String?, tier: ModelTier?,
                 task: TaskOrigin?, model: String? = nil, handoffFrom: String? = nil, goal: String? = nil,
-                createdAt: Date = Date(), context: String? = nil, outputFormat: String? = nil) {
+                createdAt: Date = Date(), context: String? = nil, outputFormat: String? = nil, inPanel: Bool? = nil) {
         self.id = id
         self.agent = agent
         self.folder = folder
@@ -49,6 +51,7 @@ public struct OpenRequest: Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.context = context
         self.outputFormat = outputFormat
+        self.inPanel = inPanel
     }
 }
 

@@ -7,8 +7,12 @@ import Foundation
 /// stays separate deliberately: it reads pricing-critical usage fields with its own
 /// battle-tested parser, and folding it in would risk the cost figures for no reader.)
 struct TranscriptLine {
+    /// `user`, `assistant`, `attachment`, …
+    let type: String?
     let isSidechain: Bool
     let timestamp: Date?
+    /// Why an assistant message stopped: `tool_use` goes on, `end_turn` hands over.
+    let stopReason: String?
     let content: Content
 
     enum Content {
@@ -76,8 +80,10 @@ struct TranscriptLine {
         case nil: content = .blocks([])
         }
         return TranscriptLine(
+            type: raw.type,
             isSidechain: raw.isSidechain ?? false,
             timestamp: raw.timestamp.flatMap(parseTimestamp),
+            stopReason: raw.message?.stopReason,
             content: content
         )
     }
@@ -117,6 +123,7 @@ struct TranscriptLine {
     // MARK: - Raw shapes
 
     private struct RawLine: Decodable {
+        let type: String?
         let isSidechain: Bool?
         let timestamp: String?
         let message: RawMessage?
@@ -124,6 +131,12 @@ struct TranscriptLine {
 
     private struct RawMessage: Decodable {
         let content: RawContent?
+        let stopReason: String?
+
+        enum CodingKeys: String, CodingKey {
+            case content
+            case stopReason = "stop_reason"
+        }
     }
 
     /// Content is a string OR a block array; blocks decode individually so one malformed

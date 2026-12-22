@@ -43,9 +43,9 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
     /// which nothing accepts, so only dragging it out does anything. nil for the Board and apps.
     public var drag: TabDrag? {
         switch kind {
-        case .agent, .terminal, .mod, .browser: .terminal(id)
+        case .agent, .terminal, .mod, .browser, .app: .terminal(id)
         case .split: .split(id)
-        case .board, .app: nil
+        case .board: nil
         }
     }
 }
@@ -117,6 +117,10 @@ public enum ProjectTabs {
         id.hasPrefix("mod:") ? String(id.dropFirst("mod:".count)) : nil
     }
 
+    public static func isAppTab(_ id: String) -> Bool {
+        id.hasPrefix("app:")
+    }
+
     /// Whether `id` is a mod tab's id: a split member that draws a mod's surface, not a terminal.
     public static func isModTab(_ id: String) -> Bool {
         modSurfaceID(fromTab: id) != nil
@@ -172,8 +176,8 @@ public enum ProjectTabs {
     public static func splittableIDs(_ tabs: [ProjectTab]) -> [String] {
         tabs.compactMap { tab in
             switch tab.kind {
-            case .agent, .terminal, .mod, .browser: return tab.id
-            case .board, .app, .split: return nil
+            case .agent, .terminal, .mod, .browser, .app: return tab.id
+            case .board, .split: return nil
             }
         }
     }

@@ -81,6 +81,23 @@ struct ModArguments {
 
 // MARK: - Capabilities
 
+struct WebDataCapability: ModCapability {
+    func install(into api: ModAPI) {
+        api.define("media", on: api.namespace("web"), needs: .web) { arguments in
+            try arguments.runtime.require(.fsRead)
+            try arguments.runtime.requireNotRendering(call: "$.web.media")
+            let path = try arguments.string(0, call: "$.web.media", wants: "a relative media path")
+            return try arguments.runtime.registerWebMedia(path)
+        }
+        api.define("publish", on: api.namespace("web"), needs: .web) { arguments in
+            try arguments.runtime.requireNotRendering(call: "$.web.publish")
+            guard let value = arguments[0] else { throw ModAPIError(message: "$.web.publish needs a JSON value") }
+            try arguments.runtime.publishWebData(arguments.runtime.json(from: value, call: "$.web.publish"))
+            return nil
+        }
+    }
+}
+
 /// `$.toast(text, tone?)`.
 struct ToastCapability: ModCapability {
     func install(into api: ModAPI) {

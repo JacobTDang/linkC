@@ -176,7 +176,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.command.add({ id, title, shortcut?, run })` | `commands` | Adds a command to the prompt bar. |
 | `$.data.on(fn)` | `data` | Calls `fn(post)` once for each post an agent sends. |
 | `$.data.latest()` | `data` | The newest post, or `null`. |
-| `$.session.list()` | `sessions` | `[{ id, agent, title, project, state, since }]`. |
+| `$.session.list()` | `sessions` | `[{ id, agent, title, project, state, since, worker, subagents, task }]`. |
 | `$.session.send(id, text)` | `sessions:send` | Queues a note to a session. |
 | `$.session.label(id, { text, tone?, color? })` | `sessions:label` | Shows a badge on the session's row in the project tree. |
 | `$.session.unlabel(id)` | `sessions:label` | Takes the mod's badge off the session's row. |
@@ -231,7 +231,26 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 
 ### Sessions: `$.session`
 
-- `list()` gives `state` as `working`, `waiting`, `idle` or `ended`, and `since` as an ISO time.
+- `list()` gives `state` as `working`, `waiting`, `idle` or `ended`, and `since` as an ISO time. `worker` is true for
+  a session linkC started to carry a delegated task.
+- `subagents` lists the subagents a session runs now, as its agent's own files record them:
+  `[{ id, name, title, type, step, since, activeAt }]`, where `name`, `type`, `step` and `activeAt` may be null.
+  `[]` is none; **`null` is "linkC cannot tell"**, so do not draw it as none.
+
+  | Agent | What is listed |
+  |---|---|
+  | Claude Code | Agents it started, background ones included, and named teammates (not while a teammate waits between turns). An agent started by a subagent is not listed. |
+  | Codex | Agents its own thread started, while their turn runs. An agent started by a subagent is not listed. |
+  | Any other | `null`: their files are not read for it. |
+
+  One that has shown no sign of life for 10 minutes is left out, as it is everywhere in linkC.
+- `task` is the task delegated through linkC that the session is carrying out, or null (none, or the project's inbox
+  can't be read, which linkC logs):
+  `{ id, title, state, since, from: { agent, sessionId } }`. `from.sessionId` is the session that delegated it, so
+  it is the parent of this one. It is null when that session is not known, or when a repo mod may not see it
+  because it is in another project.
+- linkC sends no event when a subagent starts, moves on or ends. Read the list again from a handler you already have,
+  such as `$.fs.watch`.
 - `send(id, text)` queues 1 to 4000 characters. linkC delivers them as `[Peer Note from mod <name>]` when the
   session can take input. It throws for an unknown, ended or (for a repo mod) other-project session.
 - `label(id, { text, tone?, color? })` shows a badge on the session's row in the project tree, between the
@@ -378,7 +397,8 @@ $.exec("gh", ["pr", "list", "--json", "number,title"])
 A mod can declare `"web"` in `permissions` and ship `web/index.html` with its local assets. LinkC opens
 one tab for the mod. This is a separate browser environment: it does not receive `$`, LinkC's native APIs,
 or a web-to-native bridge. A web interface can use React, Astryx, or another client-side library; native
-mod surfaces continue to use the existing `$` API.
+mod surfaces continue to use the existing `$` API. A mod can send JSON to its own web tab with
+`$.web.publish(value)`; the page cannot call back into the mod.
 
 Build all dependencies ahead of time and put the generated HTML, JavaScript, CSS, fonts and other assets
 under `web/`. Use relative asset URLs. LinkC does not install packages or run a development server. It
@@ -387,8 +407,56 @@ snapshot bytes. Changes to the bundle reload the mod; a repo mod needs trust aga
 `node_modules`, and paths escaping the mod are not supported. Remote scripts and navigation are blocked;
 keep resources local. A web tab is removed when its mod is disabled, untrusted, unloaded or reloaded.
 
+### Sending data to a web tab
+
+Declare `web` and publish a JSON value from `register` or a callback, outside a render:
+
+```ts
+export function register($: LinkC): void {
+  const publish = () => $.web.publish(JSON.parse($.fs.read("progress/feed.json")))
+  publish()
+  $.fs.watch("progress", publish)
+}
+```
+
+This example also needs `fs:read`, and the folder and file must exist. In a script loaded by
+`web/index.html`, listen before the document finishes loading:
+
+```js
+window.addEventListener("linkc:data", (event) => {
+  console.log(event.detail) // the JSON value most recently published by this mod
+})
+```
+
+LinkC retains the latest published value and delivers it after the page finishes loading, then delivers
+updates as the mod publishes them. The event contains a JSON snapshot in `detail`; it is state, not a
+reliable queue of every intermediate update. A value must serialize as JSON and be at most 512 KiB
+encoded; invalid or oversized values throw. `$.web.publish` requires `web` and is forbidden in a render.
+Disabling or reloading the mod discards its published state. Publishing does not give the page access to
+files, network, the `$` API, or native actions. To handle actions use native mod surfaces; a web-to-native
+action bridge is not provided. Publishing a path alone does not give the page access to that file.
+
+### Local media in a web tab
+
+A mod declaring `web` and `fs:read` can register a scoped file with `$.web.media(path)` outside a render
+and publish the returned relative URL to its page. Repo mods use project-relative paths; a mod declaring
+`data` can also register the absolute paths of attachments copied into its own post folder. The page can
+use the URL as an `img`, `video` or `audio` source, including seeking in audio and video. The URL is an
+opaque local token for this mod and does not expose a general file or network server.
+
+Registration checks the file is a regular file in scope and recognizes PNG, JPEG, MP4/MOV/M4V,
+MP3, WAV, M4A, AAC and FLAC by their contents, up to 256 MiB each. Playback also depends on the
+codecs supported by WebKit. Files that change during a read are rejected; reloading the mod discards its
+registrations. A mod can register at most 2,000 paths per load. Bad paths, unsupported formats and
+oversized files throw. Feature-detect `$.web.media` when supporting older linkC builds.
+
+```ts
+const video = $.web.media("progress/draft.mp4")
+$.web.publish({ video })
+```
+
 The [Astryx dashboard](../mods-examples/astryx-dashboard) includes its built bundle, source, and reproducible
-npm build instructions. It demonstrates an interactive button without a native bridge.
+npm build instructions. It demonstrates an interactive button without a web-to-native bridge.
 
 ## Elements
 

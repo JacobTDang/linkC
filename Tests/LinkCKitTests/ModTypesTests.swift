@@ -87,7 +87,7 @@ final class ModTypesTests: XCTestCase {
           walk($, "")
           $.store.set("names", names)
         }
-        """)
+        """, files: ["web/index.html": "<p>walker</p>"])
         let host = try harness.makeHost()
         await host.start(projects: [])
         XCTAssertEqual(host.mods.first?.state, .on, host.mods.first?.lastError ?? "")

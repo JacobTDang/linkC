@@ -8,7 +8,7 @@ final class SplitModTabTests: XCTestCase {
     private let project = ProjectPath.canonical(NSTemporaryDirectory())
     private let roblox = ProjectTabs.modTabID(surfaceID: "repo:/p/roblox-automation/progress#tab#roblox")
 
-    func testAModTabIsSplittableBesideTheAgentsAndTerminalsButTheBoardAndAppsAreNot() {
+    func testModAndAppTabsAreSplittableBesideTerminals() {
         let tabs = [
             ProjectTab(id: "board:/p", kind: .board, title: "Board", isWorking: false),
             ProjectTab(id: "split:/p", kind: .split, title: "Split", isWorking: false),
@@ -17,10 +17,25 @@ final class SplitModTabTests: XCTestCase {
             ProjectTab(id: "app:/p#/f", kind: .app, title: "App", isWorking: false),
             ProjectTab(id: roblox, kind: .mod, title: "Roblox", isWorking: false),
         ]
-        XCTAssertEqual(ProjectTabs.splittableIDs(tabs), ["A", "T", roblox])
+        XCTAssertEqual(ProjectTabs.splittableIDs(tabs), ["A", "T", "app:/p#/f", roblox])
         XCTAssertEqual(ProjectTabs.terminalIDs(tabs), ["A", "T"], "a mod tab is still not a terminal")
         XCTAssertTrue(ProjectTabs.isModTab(roblox))
         XCTAssertFalse(ProjectTabs.isModTab("A"))
+    }
+
+    func testAppAndTerminalCreateSplitAndClosingAppRemovesIt() throws {
+        let app = OpenApp(folder: project, name: "Practice")
+        let id = ProjectTabs.appTabID(project: project, folder: project)
+        let terminal = Session(id: "A", cwd: project, title: "Terminal")
+        let split = try ProjectSplit.dropping(id, onto: "A", edge: .right, into: nil, splittable: ["A", id])
+        let tabs = ProjectTabs.tabs(project: project, sessions: [terminal], shells: [], titles: [:],
+                                    openApps: [app], split: split, boardAdded: false)
+        XCTAssertEqual(split.members, ["A", id])
+        XCTAssertTrue(tabs.contains { $0.kind == .split })
+        XCTAssertEqual(ProjectTabs.terminalIDs(tabs), ["A"])
+        let closed = ProjectTabs.tabs(project: project, sessions: [terminal], shells: [], titles: [:],
+                                      split: split, boardAdded: false)
+        XCTAssertFalse(closed.contains { $0.kind == .split })
     }
 
     func testASessionAndAModTabMakeASplitTab() {

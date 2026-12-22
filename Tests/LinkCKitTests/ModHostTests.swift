@@ -41,6 +41,112 @@ final class ModHostTests: XCTestCase {
         XCTAssertTrue(host.surfaces(.tab, project: nil).isEmpty)
     }
 
+    func testWebTabReceivesPublishedData() async throws {
+        try harness.writeMod("web-data", permissions: ["web"], index: #"export function register($) { $.web.publish({ message: "ready" }) }"#,
+                             files: ["web/index.html": "<html></html>"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let web = try XCTUnwrap(host.surfaces(.tab, project: nil).first?.web)
+        XCTAssertEqual(web.data, .object(["message": .string("ready")]))
+    }
+
+    func testWebDataUpdatesStayInTheirOwnTab() async throws {
+        let source = """
+        export function register($) {
+          $.web.publish({ count: 1 })
+          $.events.on("session.started", () => $.web.publish({ count: 2 }))
+        }
+        """
+        try harness.writeMod("web-live", permissions: ["web", "events"], index: source,
+                             files: ["web/index.html": "<html></html>"])
+        try harness.writeMod("web-other", permissions: ["web"], index: #"export function register($) { $.web.publish({ count: 9 }) }"#,
+                             files: ["web/index.html": "<html></html>"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let before = try XCTUnwrap(host.surfaces(.tab, project: nil).first { $0.mod.name == "web-live" }?.web)
+        host.deliver(event(.sessionStarted, project: nil))
+        let tabs = host.surfaces(.tab, project: nil)
+        let after = try XCTUnwrap(tabs.first { $0.mod.name == "web-live" }?.web)
+        XCTAssertEqual(after.data, .object(["count": .int(2)]))
+        XCTAssertEqual(after.generation, before.generation)
+        XCTAssertEqual(tabs.first { $0.mod.name == "web-other" }?.web?.data, .object(["count": .int(9)]))
+    }
+
+    func testWebDataRequiresPermissionAndRejectsOversize() async throws {
+        try harness.writeMod("web-no-permission", index: #"export function register($) { $.web.publish({}) }"#)
+        try harness.writeMod("web-too-large", permissions: ["web"],
+                             index: #"export function register($) { $.web.publish("x".repeat(530000)) }"#,
+                             files: ["web/index.html": "<html></html>"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertTrue(status(host, "web-no-permission")?.lastError?.contains("permission \"web\" not declared") == true)
+        XCTAssertTrue(status(host, "web-too-large")?.lastError?.contains("data exceeds 512 KB") == true)
+        XCTAssertTrue(host.surfaces(.tab, project: nil).isEmpty)
+    }
+
+    func testWebMediaRegistersOnlyForItsOwnTab() async throws {
+        let movie = URL(fileURLWithPath: harness.projectA).appendingPathComponent("draft.mp4")
+        try Data([0, 0, 0, 16] + Array("ftypisom".utf8) + [0, 0, 0, 0]).write(to: movie)
+        let source = #"export function register($) { $.web.publish({ url: $.web.media("draft.mp4") }) }"#
+        for name in ["media-a", "media-b"] {
+            try harness.writeMod(name, in: harness.repoMods(harness.projectA), permissions: ["web", "fs:read"],
+                                 index: source, files: ["web/index.html": "<html></html>"])
+        }
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        let tabs = host.surfaces(.tab, project: harness.projectA)
+        let a = try XCTUnwrap(tabs.first { $0.mod.name == "media-a" }?.web)
+        let b = try XCTUnwrap(tabs.first { $0.mod.name == "media-b" }?.web)
+        guard case let .object(aData) = a.data, case let .string(aURL) = aData["url"],
+              case let .object(bData) = b.data, case let .string(bURL) = bData["url"] else {
+            return XCTFail("each tab must receive a media URL")
+        }
+        XCTAssertTrue(aURL.hasPrefix("media/"), aURL)
+        XCTAssertFalse(aURL.contains("draft.mp4"), "URLs must not expose local paths")
+        XCTAssertNotEqual(aURL, bURL, "media URLs must be scoped to their own mod generation")
+    }
+
+    func testWebMediaAcceptsAgentAudio() async throws {
+        let project = URL(fileURLWithPath: harness.projectA)
+        try Data("ID3\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}".utf8).write(to: project.appendingPathComponent("take.mp3"))
+        try harness.writeMod("audio", in: harness.repoMods(harness.projectA), permissions: ["web", "fs:read"],
+                             index: #"export function register($) { $.web.publish({ url: $.web.media("take.mp3") }) }"#, files: ["web/index.html": "<html></html>"])
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        let tab = try XCTUnwrap(host.surfaces(.tab, project: harness.projectA).first { $0.mod.name == "audio" }?.web)
+        XCTAssertEqual(tab.media.values.first?.mime, "audio/mpeg")
+    }
+
+    func testWebMediaRejectsEscapesAndRequiresBothPermissions() async throws {
+        let project = URL(fileURLWithPath: harness.projectA)
+        let outside = harness.root.appendingPathComponent("outside.mp4")
+        try Data("outside".utf8).write(to: outside)
+        try FileManager.default.createSymbolicLink(at: project.appendingPathComponent("link.mp4"), withDestinationURL: outside)
+        try Data([0, 0, 0, 16] + Array("ftypisom".utf8) + [0, 0, 0, 0]).write(to: project.appendingPathComponent("inside.mp4"))
+        let cases: [(String, String, [String], String)] = [
+            ("traversal", "../outside.mp4", ["web", "fs:read"], "outside"),
+            ("absolute", outside.path, ["web", "fs:read"], "outside"),
+            ("symlink", "link.mp4", ["web", "fs:read"], "outside"),
+            ("missing", "missing.mp4", ["web", "fs:read"], "missing"),
+            ("directory", ".", ["web", "fs:read"], "regular file"),
+            ("no-fs", "inside.mp4", ["web"], "permission \"fs:read\""),
+            ("no-web", "inside.mp4", ["fs:read"], "permission \"web\""),
+        ]
+        for (name, path, permissions, _) in cases {
+            let argument = String(data: try JSONEncoder().encode(path), encoding: .utf8)!
+            try harness.writeMod(name, in: harness.repoMods(harness.projectA), permissions: permissions,
+                                 index: "export function register($) { $.web.media(\(argument)) }",
+                                 files: ["web/index.html": "<html></html>"])
+        }
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        for (name, _, _, expected) in cases {
+            let mod = try XCTUnwrap(status(host, name, in: .repo(project: harness.projectA)))
+            XCTAssertEqual(mod.state, .error, "\(name) must be refused")
+            XCTAssertTrue(mod.lastError?.localizedCaseInsensitiveContains(expected) == true, "\(name): \(mod.lastError ?? "no error")")
+        }
+    }
+
     // MARK: - Loading
 
     func testAModLoadsAndRegisters() async throws {

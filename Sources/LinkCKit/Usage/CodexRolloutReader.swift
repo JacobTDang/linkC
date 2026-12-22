@@ -1,8 +1,8 @@
 import Foundation
 
 /// What a Codex session's own rollout (`~/.codex/sessions/…/rollout-*.jsonl`) says about it: how full
-/// its context is, and the step a running turn is on. The session is tied to its rollout by the file
-/// its Codex process holds open, never by folder or start time.
+/// its context is, the step a running turn is on, and the agents it spawned that are mid-turn. The session
+/// is tied to its rollouts by the files its Codex process holds open, never by folder or start time.
 public struct CodexRolloutReader: SessionLiveReader {
     /// How much of the rollout's end is read: the newest token count and the running turn's last
     /// tool call are near it.
@@ -11,18 +11,103 @@ public struct CodexRolloutReader: SessionLiveReader {
     public init() {}
 
     public func sources(of target: LiveSessionTarget) throws -> [String] {
-        Self.rollout(among: target.openFiles).map { [$0] } ?? []
+        target.openFiles.filter(Self.isRollout).sorted()
     }
 
     public func read(_ target: LiveSessionTarget) throws -> SessionLiveDetail {
-        guard let path = Self.rollout(among: target.openFiles) else { return SessionLiveDetail() }
-        return Self.detail(fromLines: try Self.tailLines(of: path))
+        var failures: [any Error] = []
+        func attempt<T>(_ read: () throws -> T?) -> T? {
+            do { return try read() } catch { failures.append(error); return nil }
+        }
+        let rollouts = target.openFiles.filter(Self.isRollout).map { path in (path: path, meta: attempt { try Self.meta(of: path) }) }
+        // An agent Codex spawned has a rollout of its own, newer than the session's. Of the rest the newest
+        // counts: rollout names begin with their start time.
+        let known = rollouts.filter { $0.meta != nil }
+        let own = known.filter({ $0.meta?.parent_thread_id == nil }).max(by: { $0.path < $1.path })
+            ?? (known.isEmpty ? rollouts.max { $0.path < $1.path } : nil)
+        var detail = SessionLiveDetail()
+        if let own {
+            detail = attempt { Self.detail(fromLines: try Self.tailLines(of: own.path)) } ?? detail
+        }
+        // One whose head does not say whose it is may be an agent of this session: its agents are then unknown.
+        if let thread = own?.meta?.id, known.count == rollouts.count {
+            let children = rollouts.filter { $0.meta?.parent_thread_id == thread }.sorted { $0.path < $1.path }
+            detail.subagentRuns = attempt {
+                try children.compactMap { child in try child.meta.flatMap { try Self.running($0, at: child.path) } }
+            }
+        }
+        guard failures.isEmpty else { throw PartialLiveRead(detail: detail, failures: failures) }
+        return detail
     }
 
-    /// The newest rollout held open, should a process hold more than one: rollout names begin with
-    /// their start time.
-    static func rollout(among openFiles: [String]) -> String? {
-        openFiles.filter(isRollout).max()
+    /// The head of a rollout that says whose it is.
+    private struct Meta: Decodable {
+        struct Source: Decodable {
+            struct Subagent: Decodable { let thread_spawn: Spawn? }
+            struct Spawn: Decodable {
+                let agent_path: String?
+                let agent_nickname: String?
+                let agent_role: String?
+            }
+            let subagent: Subagent?
+
+            /// A session the user started has a word here, not an object.
+            init(from decoder: Decoder) throws {
+                subagent = try? decoder.container(keyedBy: Key.self).decode(Subagent.self, forKey: .subagent)
+            }
+            private enum Key: CodingKey { case subagent }
+        }
+        let id: String?
+        let parent_thread_id: String?
+        let timestamp: String?
+        let source: Source?
+    }
+
+    private struct MetaLine: Decodable {
+        let type: String?
+        let payload: Meta?
+    }
+
+    /// The most of a rollout's first line that is read: it holds the session's instructions too.
+    private static let headBytes = 1 << 20
+
+    /// The rollout's first line, when it is a session's head; nil when it is not, or is not whole yet.
+    private static func meta(of path: String) throws -> Meta? {
+        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+        defer { try? handle.close() }
+        var head = Data()
+        while head.count < headBytes, let chunk = try handle.read(upToCount: 1 << 16), !chunk.isEmpty {
+            if let end = chunk.firstIndex(of: 0x0A) {
+                head.append(chunk[..<end])
+                guard let line = try? JSONDecoder().decode(MetaLine.self, from: head) else { return nil }
+                return line.type == "session_meta" ? line.payload : nil
+            }
+            head.append(chunk)
+        }
+        return nil
+    }
+
+    /// The spawned agent of the rollout at `path`, or nil when its newest turn has ended.
+    private static func running(_ meta: Meta, at path: String) throws -> SessionSubagent? {
+        guard let id = meta.id else { return nil }
+        let lines = try tailLines(of: path)
+        let newest = lines.reversed().lazy.compactMap(turnBoundary).first
+        // No boundary in the tail: a turn that has outgrown it.
+        guard newest == nil || newest == "task_started" else { return nil }
+        let written = try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
+        guard let started = meta.timestamp.flatMap(TranscriptLine.parseTimestamp) ?? written else { return nil }
+        let spawn = meta.source?.subagent?.thread_spawn
+        let task = spawn?.agent_path.flatMap { $0.split(separator: "/").last.map(String.init) }
+        return SessionSubagent(id: id, name: spawn?.agent_nickname, title: task ?? spawn?.agent_nickname ?? "Codex agent",
+                               type: spawn?.agent_role, step: detail(fromLines: lines).step, startedAt: started, activeAt: written)
+    }
+
+    /// The turn boundary a line is, by its event's name.
+    private static func turnBoundary(_ line: String) -> String? {
+        guard line.contains("task_") || line.contains("turn_aborted"),
+              let decoded = try? JSONDecoder().decode(Line.self, from: Data(line.utf8)), decoded.type == "event_msg",
+              let name = decoded.payload?.type, ["task_started", "task_complete", "turn_aborted"].contains(name) else { return nil }
+        return name
     }
 
     static func isRollout(_ path: String) -> Bool {

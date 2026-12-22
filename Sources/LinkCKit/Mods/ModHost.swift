@@ -268,7 +268,7 @@ public final class ModHost {
         self.configuration = configuration
         machine = try ModMachine(timeLimit: configuration.timeLimit)
         capabilities = [
-            ToastCapability(), StoreCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(), FSCapability(),
+            ToastCapability(), StoreCapability(), WebDataCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(), FSCapability(),
             DataCapability(), SessionCapability(), ThemeCapability(), SoundCapability(),
             OpenCapability(), HTTPCapability(), ExecCapability(),
         ]
@@ -478,6 +478,8 @@ public final class ModHost {
                 sound: { [weak self] in self?.relay(sound: $0, from: id) },
                 shortcutOwner: { [weak self] in self?.owner(of: $0) },
                 refresh: { [weak self] in self?.requestRender(id) },
+                webData: { [weak self] value in self?.updateWebData(id, value) },
+                webMedia: { [weak self] value in self?.updateWebMedia(id, value) },
                 watch: { [weak self] folder, token in
                     guard let self else { throw ModFailure(message: "linkC is shutting down") }
                     return try self.configuration.watch(folder, .inside(folder)) { [weak self] in
@@ -515,7 +517,7 @@ public final class ModHost {
         entries[id]?.state = .on
         if manifest.permissions.contains(.web) {
             let files = code.files.filter { $0.key.hasPrefix("web/") }
-            webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: "__web__", title: manifest.name, elements: [], web: ModWebContent(files: files))
+            webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: "__web__", title: manifest.name, elements: [], web: ModWebContent(files: files, data: runtime.webData, media: runtime.webMedia))
         }
         render(id)
         publish()
@@ -877,6 +879,20 @@ public final class ModHost {
         if list != surfaces { surfaces = list }
     }
 
+    private func updateWebData(_ id: ModID, _ data: JSONValue) {
+        guard let surface = webTabs[id], let web = surface.web else { return }
+        webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: surface.surfaceID, title: surface.title,
+                                 elements: [], web: ModWebContent(generation: web.generation, files: web.files, data: data, media: web.media))
+        publishSurfaces()
+    }
+
+    private func updateWebMedia(_ id: ModID, _ media: [String: ModWebMedia]) {
+        guard let surface = webTabs[id], let web = surface.web else { return }
+        webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: surface.surfaceID, title: surface.title,
+                                 elements: [], web: ModWebContent(generation: web.generation, files: web.files, data: web.data, media: media))
+        publishSurfaces()
+    }
+
     /// The labels mods put on the session with this id, for its row in the project tree.
     public func labels(forSession id: String) -> [ModSessionLabel] { sessionLabels[id] ?? [] }
 
@@ -923,7 +939,11 @@ public final class ModHost {
 
     /// The sessions `id` may see: a user mod's every one, a repo mod's those of its own project.
     private func sessions(visibleTo id: ModID) -> [ModSessionSnapshot] {
-        configuration.sessions().filter { id.scope.project == nil || ProjectPath.canonical($0.project) == id.scope.project }
+        let all = configuration.sessions()
+        guard let project = id.scope.project else { return all }
+        let mine = all.filter { ProjectPath.canonical($0.project) == project }
+        let ids = Set(mine.map(\.id))
+        return mine.map { $0.scoped(to: ids) }
     }
 
     private func send(_ text: String, toSession session: String, from id: ModID) throws {

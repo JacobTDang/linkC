@@ -168,6 +168,9 @@ extension AppCoordinator {
                 message: "Opened \(request.agent.displayName) as a worker in linkC's panel (\(name)), carrying task \(task.shortId). Follow it with linkc_get_task and close the worker with linkc_close_worker."
             )
         }
+        if request.inPanel == true {
+            return .opened(sessionId: session.id, message: "Opened \(request.agent.displayName) in linkC's panel (\(name)).")
+        }
         onCommandSessionOpened?(session.id)
         return .opened(sessionId: session.id, message: "Opened \(request.agent.displayName) in a linkC window (\(name)).")
     }

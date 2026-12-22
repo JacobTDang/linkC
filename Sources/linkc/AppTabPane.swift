@@ -11,6 +11,7 @@ struct AppTabPane: View {
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .terminalDropTarget(model: model, target: app.id, project: app.project)
     }
 
     @ViewBuilder private var content: some View {

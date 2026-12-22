@@ -10,10 +10,26 @@ public struct SessionLiveDetail: Equatable, Sendable {
     /// The subagents running now, with their names and steps.
     public var subagents: [KnownProject.OpenSession.Subagent]
 
-    public init(contextPercent: Int? = nil, step: String? = nil, subagents: [KnownProject.OpenSession.Subagent] = []) {
+    /// The same subagents with all that is known of each; nil where the agent's files do not say.
+    public var subagentRuns: [SessionSubagent]?
+
+    public init(contextPercent: Int? = nil, step: String? = nil, subagents: [KnownProject.OpenSession.Subagent] = [],
+                subagentRuns: [SessionSubagent]? = nil) {
         self.contextPercent = contextPercent
         self.step = step
         self.subagents = subagents
+        self.subagentRuns = subagentRuns
+    }
+
+    /// The detail with the runs gone stale by `now` left out, and `subagents` naming the rest. A read stands
+    /// while its files do not change, so it cannot leave them out itself.
+    func fresh(at now: Date) -> SessionLiveDetail {
+        guard let subagentRuns else { return self }
+        var detail = self
+        let running = subagentRuns.filter { $0.staleAt > now }
+        detail.subagentRuns = running
+        detail.subagents = running.map { .init(name: $0.title, step: $0.step) }
+        return detail
     }
 }
 

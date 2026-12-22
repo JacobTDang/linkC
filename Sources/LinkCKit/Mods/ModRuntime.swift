@@ -99,6 +99,8 @@ final class ModRuntime {
         let shortcutOwner: (ModShortcut) -> String?
         /// The mod asked to be drawn again (`$.ui.refresh()`, a store write).
         let refresh: () -> Void
+        let webData: (JSONValue) -> Void
+        let webMedia: ([String: ModWebMedia]) -> Void
         /// Starts watching `folder` for the watch with this token.
         let watch: (URL, Int) throws -> any ModFolderWatching
         /// Starts watching the mod's post folder.
@@ -149,6 +151,16 @@ final class ModRuntime {
     private let execPath: String?
     private(set) var context: JSContext?
     private(set) var registrations = ModRegistrations()
+    private(set) var webData: JSONValue?
+    private(set) var webMedia: [String: ModWebMedia] = [:]
+
+    func publishWebData(_ value: JSONValue) throws {
+        guard try JSONEncoder().encode(value).count <= 512 * 1024 else {
+            throw ModAPIError(message: "$.web.publish: data exceeds 512 KB")
+        }
+        webData = value
+        sinks.webData(value)
+    }
     private var modules: [String: JSValue] = [:]
     private var registerFunction: JSValue?
     private var unregisterFunction: JSValue?
@@ -348,6 +360,44 @@ final class ModRuntime {
             throw ModAPIError(message: #"$.fs.read: "\#(path)" is not UTF-8 text"#)
         }
         return text
+    }
+
+    func registerWebMedia(_ path: String) throws -> String {
+        guard !path.split(separator: "/").contains("..") else {
+            throw ModAPIError(message: "$.web.media: paths outside this mod's scope are not allowed")
+        }
+        let url: URL
+        let root: URL
+        if path.hasPrefix("/") {
+            guard hasData, let post = ModFiles.contained(URL(fileURLWithPath: path), in: postFolder) else {
+                throw ModAPIError(message: "$.web.media: path is outside this mod's scope")
+            }
+            url = post; root = postFolder
+        } else {
+            let (file, isFolder) = try fsPath(path, call: "$.web.media")
+            guard isFolder == false else { throw ModAPIError(message: "$.web.media: missing file or not a regular file: \(path)") }
+            url = file; root = fsScope.root
+        }
+        let header: Data
+        do {
+            header = try ModFiles.inspectRegularFile(url, in: root, limit: Self.videoLimit, header: 16).header
+        } catch {
+            throw ModAPIError(message: "$.web.media: cannot read media \(path): \(error)")
+        }
+        let mime: String
+        if let kind = ModAudioFormat.fileExtension(forHeader: header) {
+            mime = ["mp3": "audio/mpeg", "wav": "audio/wav", "m4a": "audio/mp4", "aac": "audio/aac", "flac": "audio/flac"][kind]!
+        } else if let kind = ModVideoFormat.fileExtension(forHeader: header) {
+            mime = kind == "mov" ? "video/quicktime" : "video/mp4"
+        } else if header.starts(with: [0xff, 0xd8, 0xff]) { mime = "image/jpeg" }
+        else if header.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) { mime = "image/png" }
+        else { throw ModAPIError(message: "$.web.media: \(path) is not a supported image, audio or video") }
+        if let found = webMedia.first(where: { $0.value.path == url.path }) { return "media/\(found.key)" }
+        guard webMedia.count < 2000 else { throw ModAPIError(message: "$.web.media: at most 2000 media files per mod") }
+        let token = UUID().uuidString.lowercased()
+        webMedia[token] = ModWebMedia(path: url.path, root: root.path, mime: mime)
+        sinks.webMedia(webMedia)
+        return "media/\(token)"
     }
 
     /// The entries of a folder, by name: `{ name, isDirectory, size }`.

@@ -158,7 +158,13 @@ private struct RightPane: View {
                             BoardPane(model: model, path: board)
                                 .id(board)
                         } else if let app = model.appTab {
-                            AppTabPane(model: model, app: app)
+                            Group {
+                                if let host = model.host(of: app.id) {
+                                    WindowedNote(model: model, item: host)
+                                } else {
+                                    AppTabPane(model: model, app: app)
+                                }
+                            }
                                 .id(app.id)
                         } else if let tab = model.modTab {
                             ModTabPane(model: model, tab: tab)

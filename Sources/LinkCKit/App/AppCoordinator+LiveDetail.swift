@@ -22,9 +22,10 @@ extension AppCoordinator {
             // The step and subagents from its transcript, as the hooks keep it read.
             return SessionLiveDetail(contextPercent: sessionStatuses.status(for: session.id)?.contextPercent,
                                      step: usageTracker?.sessionActivity(session.id),
-                                     subagents: usageTracker?.sessionSubagentSteps(session.id, now: now()) ?? [])
+                                     subagents: usageTracker?.sessionSubagentSteps(session.id, now: now()) ?? [],
+                                     subagentRuns: usageTracker?.sessionSubagentRuns(session.id, now: now()))
         default:
-            return liveDetails.detail(for: session.id) ?? SessionLiveDetail()
+            return liveDetails.detail(for: session.id)?.fresh(at: now()) ?? SessionLiveDetail()
         }
     }
 
@@ -45,6 +46,9 @@ extension AppCoordinator {
 }
 
 extension AppCoordinator {
+    /// The subagents `session` runs now; nil for an agent whose files don't say, and before they were read.
+    public func subagentRuns(of session: Session) -> [SessionSubagent]? { liveDetail(for: session).subagentRuns }
+
     /// How full the session's context window is, 0–100, as its agent last reported it; nil for a session
     /// linkC does not hold or whose agent has not said.
     public func contextPercent(ofSession id: String) -> Int? {

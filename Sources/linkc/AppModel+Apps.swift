@@ -1,10 +1,33 @@
 import Foundation
 import LinkCKit
+import Observation
 
 /// App tabs: opening, starting and closing the local web apps a project can host. Nothing here
 /// starts a process on its own — only `openApp`, `startApp` (Start/Retry) and the launch path
 /// that calls them ever does.
 extension AppModel {
+    /// Follow only projects explicitly opted in through the user's linkC preferences.
+    func trackProjectAppLifecycle() {
+        let project = withObservationTracking {
+            currentProject.map(ProjectTabs.standardized)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.trackProjectAppLifecycle() }
+        }
+        let allowed = UserDefaults.standard.stringArray(forKey: "LinkCProjectAppAutoStart") ?? []
+        let target = project.flatMap { p in allowed.contains(where: { ProjectTabs.standardized($0) == p }) ? p : nil }
+        guard target != autoAppProject else { return }
+        if let previous = autoAppProject {
+            for open in sidebarState.openApps(in: previous) {
+                let id = ProjectTabs.appTabID(project: previous, folder: open.folder)
+                if ProjectTabs.standardized(open.folder) == previous { appProcesses[id]?.stop() }
+            }
+        }
+        autoAppProject = target
+        guard let target, let entry = apps(in: target).first(where: { $0.source == .project }), case .success = entry.manifest else { return }
+        sidebarState.openApp(OpenApp(folder: entry.folder, name: entry.name), in: target)
+        let id = ProjectTabs.appTabID(project: target, folder: entry.folder)
+        startApp(AppTabRef(id: id, project: target, folder: entry.folder, name: entry.name))
+    }
     /// One open app tab: the tab id, the project it belongs to, and the app's folder and name.
     struct AppTabRef: Equatable {
         let id: String

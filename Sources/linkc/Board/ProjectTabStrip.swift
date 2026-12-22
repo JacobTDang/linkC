@@ -235,7 +235,7 @@ private struct TabChip: View {
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
                 .help(tab.title)
-            if tab.kind == .mod {
+            if tab.kind == .mod || tab.kind == .app {
                 // A mod tab drops on a terminal's edge to split with it, as a terminal's chip does.
                 chip.draggable(LinkCTerminalDrag(id: tab.id))
             } else {

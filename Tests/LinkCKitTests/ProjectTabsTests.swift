@@ -319,7 +319,7 @@ final class ProjectTabsTests: XCTestCase {
 
     func testEachKindCarriesItsOwnDragAndWindow() {
         let drags = everyKind.map(\.drag)
-        XCTAssertEqual(drags, [nil, .split("split:/p"), .terminal("a"), .terminal("t"), nil, .terminal("mod:m.t"), .terminal("browser:/p")])
+        XCTAssertEqual(drags, [nil, .split("split:/p"), .terminal("a"), .terminal("t"), .terminal("app:/p#/p/a"), .terminal("mod:m.t"), .terminal("browser:/p")])
         let windows = everyKind.map { ProjectTabs.windowItem(for: $0, in: "/p") }
         XCTAssertEqual(windows, [nil, .split("/p"), .terminal("a"), .terminal("t"), nil, nil, .browser("/p")])
     }

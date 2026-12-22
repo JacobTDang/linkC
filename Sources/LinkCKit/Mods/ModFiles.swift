@@ -71,7 +71,7 @@ enum ModFiles {
 
     /// Opens `url` and runs `body` on it once the open file is known to be a regular file inside `root` of at
     /// most `limit` bytes.
-    private static func withRegularFile<T>(_ url: URL, in root: URL, limit: Int, _ body: (Int32, stat) throws -> T) throws -> T {
+    static func withRegularFile<T>(_ url: URL, in root: URL, limit: Int, _ body: (Int32, stat) throws -> T) throws -> T {
         let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
             switch errno {

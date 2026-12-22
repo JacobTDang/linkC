@@ -60,9 +60,57 @@ public struct ModSurface: Identifiable, Equatable, Sendable {
 public struct ModWebContent: Equatable, Sendable {
     public let generation: UUID
     public let files: [String: Data]
+    public let data: JSONValue?
+    public let media: [String: ModWebMedia]
 
-    public init(generation: UUID = UUID(), files: [String: Data]) {
+    public init(generation: UUID = UUID(), files: [String: Data], data: JSONValue? = nil, media: [String: ModWebMedia] = [:]) {
         self.generation = generation
         self.files = files
+        self.data = data
+        self.media = media
+    }
+}
+
+/// One file explicitly registered by its mod for its own web view.
+public struct ModWebMedia: Equatable, Sendable {
+    public struct Version: Equatable, Sendable {
+        public let size: Int
+        public let inode: UInt64
+        public let modifiedSeconds: Int64
+        public let modifiedNanoseconds: Int64
+        init(_ info: stat) {
+            size = Int(info.st_size)
+            inode = UInt64(info.st_ino)
+            modifiedSeconds = Int64(info.st_mtimespec.tv_sec)
+            modifiedNanoseconds = Int64(info.st_mtimespec.tv_nsec)
+        }
+    }
+    public let path: String
+    public let root: String
+    public let mime: String
+    public init(path: String, root: String, mime: String) {
+        self.path = path
+        self.root = root
+        self.mime = mime
+    }
+
+    /// Read only from a regular file still contained in the mod's scope.
+    public func size() throws -> Int {
+        try version().size
+    }
+
+    public func version() throws -> Version {
+        try ModFiles.withRegularFile(URL(fileURLWithPath: path), in: URL(fileURLWithPath: root), limit: 256 * 1024 * 1024) { _, info in Version(info) }
+    }
+
+    public func chunk(offset: Int, count: Int, expected: Version? = nil) throws -> Data {
+        guard offset >= 0, count > 0, count <= 1024 * 1024 else { throw ModFailure(message: "invalid media range") }
+        return try ModFiles.withRegularFile(URL(fileURLWithPath: path), in: URL(fileURLWithPath: root), limit: 256 * 1024 * 1024) { fd, info in
+            if let expected, Version(info) != expected { throw ModFailure(message: "media changed during playback") }
+            var bytes = [UInt8](repeating: 0, count: count)
+            let n = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, count, off_t(offset)) }
+            guard n >= 0 else { throw ModFailure(message: "could not read media") }
+            return Data(bytes.prefix(n))
+        }
     }
 }

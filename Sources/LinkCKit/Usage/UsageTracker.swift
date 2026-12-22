@@ -37,7 +37,7 @@ public final class UsageTracker {
 
     /// How long a subagent run still counts as running without a sign of life: its own transcript
     /// growing or, where it has none, its spawn. Past it the run is stale and counts for nothing.
-    public static let subagentStaleAfter: TimeInterval = 10 * 60
+    nonisolated public static let subagentStaleAfter: TimeInterval = 10 * 60
 
     private let log: (String) -> Void
 
@@ -73,19 +73,28 @@ public final class UsageTracker {
             }
         }
         if accumulators[sessionId] != acc { accumulators[sessionId] = acc }
+        refreshSubagents(sessionId, transcriptPath: path, agents: &agents)
         if agentAssemblers[sessionId] != agents { agentAssemblers[sessionId] = agents }
-        refreshSubagents(sessionId, transcriptPath: path, running: agents.runs.filter(\.isRunning).map(\.id))
         if activities[sessionId] != activity { activities[sessionId] = activity }
         if titles[sessionId] != title { titles[sessionId] = title }
     }
 
     /// Follows each running subagent's own transcript, `<session>/subagents/agent-<id>.jsonl`, found
-    /// by the `agent-<id>.meta.json` beside it that names the spawning tool_use.
-    private func refreshSubagents(_ sessionId: String, transcriptPath: String, running: [String]) {
+    /// by the `agent-<id>.meta.json` beside it that names the spawning tool_use. A teammate's meta file
+    /// names none: its spawn's result gave its id. Followed past their end are teammates, which work
+    /// again when written to, and runs the sweep ended, which may not have been over.
+    private func refreshSubagents(_ sessionId: String, transcriptPath: String, agents: inout AgentAssembler) {
+        let running = agents.runs.filter { $0.isRunning || $0.endedBySweep || $0.teammateAgentId != nil }.map(\.id)
         var files = (subagentFiles[sessionId] ?? [:]).filter { running.contains($0.key) }
         var steps = (subagentActivities[sessionId] ?? [:]).filter { running.contains($0.key) }
         var growth = (subagentGrowth[sessionId] ?? [:]).filter { running.contains($0.key) }
         let folder = ((transcriptPath as NSString).deletingPathExtension as NSString).appendingPathComponent("subagents")
+        for run in agents.runs {
+            guard let agentId = run.teammateAgentId, files[run.id] == nil else { continue }
+            // The id is a file name here: one that is a path is not followed.
+            guard !agentId.contains("/") else { continue }
+            files[run.id] = (folder as NSString).appendingPathComponent("agent-\(agentId).jsonl")
+        }
         if running.contains(where: { files[$0] == nil }) {
             var known = subagentFolders[sessionId] ?? SubagentFolder()
             scanSubagentFolder(folder, of: sessionId, into: &known)
@@ -99,13 +108,17 @@ public final class UsageTracker {
         subagentReaders[sessionId] = reader
         for (toolUseId, file) in files {
             var step = steps[toolUseId]
-            for line in reader.readNewLines(at: file) {
+            for line in reader.readNewLines(at: file, firstReadTailCap: Self.subagentFirstRead) {
                 if let decoded = TranscriptLine.decode(line) {
                     step = ActivityEvents.apply(decoded, to: step, includingSidechain: true)
+                    if let turn = TeammateTurn.of(decoded) { agents.setTurn(turn, ofTeammate: toolUseId) }
                 }
             }
             steps[toolUseId] = step
-            if let written = lastWritten(file, of: sessionId) { growth[toolUseId] = written }
+            if let written = lastWritten(file, of: sessionId) {
+                growth[toolUseId] = written
+                agents.reopenIfWritten(toolUseId, at: written)
+            }
         }
         if subagentFiles[sessionId] != files { subagentFiles[sessionId] = files }
         if subagentGrowth[sessionId] != growth { subagentGrowth[sessionId] = growth }
@@ -186,6 +199,18 @@ public final class UsageTracker {
         }
     }
 
+    /// The session's running subagents with all that is known of each, oldest first; nil when linkC has no
+    /// transcript of the session to tell from.
+    public func sessionSubagentRuns(_ sessionId: String, now: Date = Date()) -> [SessionSubagent]? {
+        guard sessionPaths[sessionId] != nil else { return nil }
+        let steps = subagentActivities[sessionId] ?? [:]
+        let growth = subagentGrowth[sessionId] ?? [:]
+        return runningAgents(sessionId, now: now).map { run in
+            SessionSubagent(id: run.id, name: run.name, title: run.description, type: run.type, step: steps[run.id]?.label,
+                            startedAt: run.startedAt, activeAt: growth[run.id])
+        }
+    }
+
     /// The session's subagent runs, oldest first — spawns and completions from the same
     /// transcript tail that feeds usage.
     public func sessionAgents(_ sessionId: String) -> [AgentRun] {
@@ -199,6 +224,20 @@ public final class UsageTracker {
     private func runningAgents(_ sessionId: String, now: Date) -> [AgentRun] {
         sessionAgents(sessionId).filter { $0.isRunning && staleSince($0, of: sessionId) > now }
     }
+
+    /// The session's agents worth showing: everything running, plus completions from the last minute, for finished
+    /// work lingers briefly, then folds away. Swept runs stay hidden (they are phantoms) unless a later real
+    /// completion clears the flag and brings them back.
+    public func visibleAgents(_ sessionId: String, now: Date = Date()) -> [AgentRun] {
+        let running = Set(runningAgents(sessionId, now: now).map(\.id))
+        return sessionAgents(sessionId).filter { run in
+            running.contains(run.id) || (!run.endedBySweep && (run.endedAt.map { now.timeIntervalSince($0) < 60 } ?? false))
+        }
+    }
+
+    /// The most of a subagent's transcript its first read takes, in bytes. Its last step and turn are near the end,
+    /// and a long one runs past 100 MB.
+    nonisolated static let subagentFirstRead = 1 << 20
 
     /// The moment the unended `run` goes stale.
     private func staleSince(_ run: AgentRun, of sessionId: String) -> Date {

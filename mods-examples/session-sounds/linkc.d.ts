@@ -23,6 +23,7 @@ type LinkCPermission =
   | "sessions:label"
   | "theme"
   | "canvas"
+  | "web"
   | "open"
   | "net"
   | "exec"
@@ -295,6 +296,44 @@ interface LinkCSession {
   state: LinkCSessionState
   /** ISO 8601 time, in UTC, of the last change of state. */
   since: string
+  /** linkC started the session to carry a delegated task. */
+  worker: boolean
+  /**
+   * The subagents it runs now, as its agent's own files record them. null when linkC cannot tell for this session (it
+   * does not read this agent's files for them, or has not yet), which is not the same as none.
+   */
+  subagents: LinkCSubagent[] | null
+  /** The task delegated through linkC that it is carrying out, or null: none, or the project's inbox can't be read. */
+  task: LinkCSessionTask | null
+}
+
+/** A subagent a session runs now. Its parent is the session it is listed under. */
+interface LinkCSubagent {
+  id: string
+  /** The name it goes by, when its agent gave it one. */
+  name: string | null
+  /** What it was started for. */
+  title: string
+  /** Its agent type or role, such as "cinematographer". */
+  type: string | null
+  /** The step it is on. */
+  step: string | null
+  /** ISO 8601 time, in UTC, it was started. */
+  since: string
+  /** ISO 8601 time, in UTC, its own transcript was last written. */
+  activeAt: string | null
+}
+
+/** A delegated task, and who delegated it. */
+interface LinkCSessionTask {
+  id: string
+  /** The first line of its brief. */
+  title: string
+  state: "delivered" | "started"
+  /** ISO 8601 time, in UTC, it was started, or delivered. */
+  since: string
+  /** `sessionId` is null when it is not known, or is a session this mod may not see. */
+  from: { agent: string; sessionId: string | null }
 }
 
 interface LinkCFsEntry {
@@ -375,6 +414,12 @@ interface LinkCThemeSpec {
  * permission. An uncaught throw turns the mod off and shows `mod <name>: <message> (<file>:<line>)`.
  */
 interface LinkC {
+  /** Send a JSON snapshot (up to 512 KiB) to this mod's web tab. Requires `web`; not allowed in a render. */
+  web: {
+    publish(value: unknown): void
+    /** Register a scoped image or video for this mod's web tab. Needs `web` and `fs:read`. */
+    media(path: string): string
+  }
   /** Shows a message in the hint bar, as `mod <name>: <text>`: one line, 200 characters. Three in ten seconds. Not allowed inside a render. */
   toast(text: string, tone?: LinkCTone): void
   /** Plays a macOS system sound. Three in ten seconds. Not allowed inside a render. */

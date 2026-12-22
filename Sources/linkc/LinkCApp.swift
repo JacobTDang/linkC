@@ -509,6 +509,7 @@ final class AppModel {
             // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)
             startMods(coordinator: coordinator, support: linkCSupport)
+            trackProjectAppLifecycle()
             // The swap that installed this build ran with no app to tell: what it left for the
             // user (a failed install, or grants about to be lost) is posted now, and shown again
             // in the hint bar the next time the panel opens — the panel is hidden at launch.
@@ -889,6 +890,7 @@ final class AppModel {
     /// Each open app tab's live process, keyed by the tab id — created and torn down by
     /// `AppModel+Apps.swift`.
     var appProcesses: [String: LinkCAppProcess] = [:]
+    @ObservationIgnored var autoAppProject: String?
     /// Cached `WKWebView`s for running apps, keyed by tab id. Never observed: written only by
     /// `AppWebView.makeNSView`/`updateNSView`, which are `@ObservationIgnored` for exactly that
     /// reason.
@@ -1072,14 +1074,14 @@ final class AppModel {
     func splittableIDs(in project: String) -> Set<String> {
         let tabs = ProjectTabs.tabs(project: project, sessions: sessions, shells: visibleShellRows,
                                     filed: sidebarState.terminalProjects, titles: [:],
-                                    modTabs: modTabEntries(in: project), browser: browsers.isAdded(in: project),
+                                    openApps: sidebarState.openApps(in: project), modTabs: modTabEntries(in: project), browser: browsers.isAdded(in: project),
                                     boardAdded: preferences.isBoardAdded(to: project))
         return Set(ProjectTabs.splittableIDs(tabs))
     }
 
     /// Whether split member `id` can be the selection: a terminal can, a mod tab cannot.
     nonisolated static func selectableInSplit(_ id: String) -> Bool {
-        !ProjectTabs.isModTab(id) && !ProjectTabs.isBrowserTab(id)
+        !ProjectTabs.isModTab(id) && !ProjectTabs.isBrowserTab(id) && !ProjectTabs.isAppTab(id)
     }
 
     /// Every project's stored split, by canonical project path.
@@ -1118,6 +1120,7 @@ final class AppModel {
     /// tab's, then the id.
     func splitPaneTitle(_ id: String, titles: [String: String]) -> String {
         titles[id] ?? sessions.first { $0.id == id }?.title ?? shellRows.first { $0.id == id }?.displayTitle
+            ?? openAppRef(forTab: id)?.name
             ?? ProjectTabs.modSurfaceID(fromTab: id).flatMap { surfaceID in modHost?.surfaces.first { $0.id == surfaceID }?.title }
             ?? id
     }
@@ -1499,15 +1502,8 @@ final class AppModel {
 
     // MARK: - Usage
 
-    /// The session's agents worth showing: everything running, plus completions from the
-    /// last minute — finished work lingers briefly, then folds away. Swept runs stay hidden
-    /// (they are phantoms) unless a later real completion clears the flag and re-surfaces them.
-    func visibleAgents(_ id: String, now: Date = Date()) -> [AgentRun] {
-        usage.sessionAgents(id).filter { agent in
-            agent.isRunning || (!agent.endedBySweep
-                && (agent.endedAt.map { now.timeIntervalSince($0) < 60 } ?? false))
-        }
-    }
+    /// The session's agents worth showing: see `UsageTracker.visibleAgents`.
+    func visibleAgents(_ id: String) -> [AgentRun] { usage.visibleAgents(id) }
 
     /// "142k · ~$1.87" for the open session's chrome; dollars dropped when any of the
     /// session's models is missing from the pricing table (never guess).

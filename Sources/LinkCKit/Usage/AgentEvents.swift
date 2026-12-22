@@ -3,6 +3,8 @@ import Foundation
 /// One subagent lifecycle event lifted from a transcript line.
 public enum AgentEvent: Equatable, Sendable {
     case spawned(toolUseId: String, description: String, type: String?, at: Date)
+    /// The spawn made a named teammate: `agentId` names its own transcript. It has not finished.
+    case teammateLaunched(toolUseId: String, agentId: String, name: String?)
     case completed(toolUseId: String, resultText: String?, at: Date)
 }
 
@@ -16,6 +18,11 @@ public struct AgentRun: Equatable, Sendable, Identifiable {
     public var resultText: String?
     /// True when the turn-over backstop ended this run rather than a real completion.
     public var endedBySweep: Bool = false
+    /// Set for a named teammate, which outlives the parent's turns: `endedAt` is then the end of its own last
+    /// turn, and it is cleared when the teammate works again.
+    public var teammateAgentId: String?
+    /// The name a teammate goes by.
+    public var name: String?
 
     public var isRunning: Bool { endedAt == nil }
 
@@ -36,6 +43,7 @@ public struct AgentRun: Equatable, Sendable, Identifiable {
 /// their completion arrives later as a task-notification naming the original tool-use id.
 public enum AgentEvents {
     private static let asyncLaunchMarker = "Async agent launched"
+    private static let teammateLaunchMarker = "Spawned successfully"
     private static let recognizedSubagentTools: Set<String> = [
         "Agent", "Task", "invoke_subagent", "subagent", "linkc_delegate_task"
     ]
@@ -68,6 +76,11 @@ public enum AgentEvents {
                     let text = block.resultText ?? ""
                     // Async agents' immediate tool_result is launch metadata, not a completion.
                     guard !text.hasPrefix(asyncLaunchMarker) else { continue }
+                    // So is a teammate's, when it names the teammate.
+                    if text.hasPrefix(teammateLaunchMarker), let agentId = field("agent_id", in: text) {
+                        events.append(.teammateLaunched(toolUseId: id, agentId: agentId, name: field("name", in: text)))
+                        continue
+                    }
                     // An empty result still completes the run — dropping it strands the run.
                     events.append(.completed(
                         toolUseId: id, resultText: text.isEmpty ? nil : text, at: timestamp
@@ -88,6 +101,13 @@ public enum AgentEvents {
         guard text.contains("<task-notification>"),
               let id = tagged("tool-use-id", in: text) else { return [] }
         return [.completed(toolUseId: id, resultText: tagged("result", in: text), at: timestamp)]
+    }
+
+    /// The value of a `key: value` line.
+    private static func field(_ key: String, in text: String) -> String? {
+        text.split(whereSeparator: \.isNewline).first { $0.hasPrefix("\(key): ") }
+            .map { $0.dropFirst(key.count + 2).trimmingCharacters(in: .whitespaces) }
+            .flatMap { $0.isEmpty ? nil : $0 }
     }
 
     private static func tagged(_ tag: String, in text: String) -> String? {
@@ -114,6 +134,10 @@ public struct AgentAssembler: Equatable, Sendable {
                 guard !runs.contains(where: { $0.id == id }) else { continue }
                 runs.append(AgentRun(id: id, description: description, type: type,
                                      startedAt: at, endedAt: nil, resultText: nil))
+            case .teammateLaunched(let id, let agentId, let name):
+                guard let index = runs.firstIndex(where: { $0.id == id }) else { continue }
+                runs[index].teammateAgentId = agentId
+                runs[index].name = name
             case .completed(let id, let resultText, let at):
                 guard let index = runs.firstIndex(where: { $0.id == id }) else { continue }
                 // A real completion outranks the sweep's guess — take its timestamp so the
@@ -125,16 +149,42 @@ public struct AgentAssembler: Equatable, Sendable {
                 if runs[index].resultText == nil { runs[index].resultText = resultText }
             }
         }
-        // Bound memory on marathon sessions: keep the most recent 30 runs.
-        if runs.count > 30 { runs.removeFirst(runs.count - 30) }
+        // Bound memory on marathon sessions: past 30 runs the oldest finished ones go. A run still going stays, and
+        // so does a teammate, which can work again.
+        var surplus = runs.count - 30
+        if surplus > 0 {
+            runs.removeAll { run in
+                guard surplus > 0, run.endedAt != nil, run.teammateAgentId == nil else { return false }
+                surplus -= 1
+                return true
+            }
+        }
     }
 
     /// Turn-over backstop: the transcript never closed these runs out — end them now, so a
-    /// lost completion can't show a subagent as running forever.
+    /// lost completion can't show a subagent as running forever. A teammate is not bound to the
+    /// parent's turns, so it is left alone.
     public mutating func endAllRunning(at date: Date) {
-        for index in runs.indices where runs[index].endedAt == nil {
+        for index in runs.indices where runs[index].endedAt == nil && runs[index].teammateAgentId == nil {
             runs[index].endedAt = date
             runs[index].endedBySweep = true
         }
+    }
+
+    /// What a teammate's own transcript says of its turn.
+    mutating func setTurn(_ turn: TeammateTurn, ofTeammate id: String) {
+        guard let index = runs.firstIndex(where: { $0.id == id && $0.teammateAgentId != nil }) else { return }
+        switch turn {
+        case .active: runs[index].endedAt = nil
+        case .ended(let at): runs[index].endedAt = at
+        }
+    }
+
+    /// A swept run whose own transcript was written after the sweep was not over: it runs again.
+    mutating func reopenIfWritten(_ id: String, at written: Date) {
+        guard let index = runs.firstIndex(where: { $0.id == id && $0.endedBySweep }),
+              let swept = runs[index].endedAt, written > swept else { return }
+        runs[index].endedAt = nil
+        runs[index].endedBySweep = false
     }
 }
