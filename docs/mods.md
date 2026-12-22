@@ -438,13 +438,20 @@ Declare `web` and publish a JSON value from `register` or a callback, outside a 
 
 ```ts
 export function register($: LinkC): void {
-  const publish = () => $.web.publish(JSON.parse($.fs.read("progress/feed.json")))
+  const publish = () => {
+    try {
+      $.web.publish({ feed: JSON.parse($.fs.read("progress/feed.json")) })
+    } catch (e) {
+      $.web.publish({ problem: e.message }) // missing, or read while it was being written
+    }
+  }
   publish()
   $.fs.watch("progress", publish)
 }
 ```
 
-This example also needs `fs:read`, and the folder and file must exist. In a script loaded by
+This example also needs `fs:read`, and the folder must exist. Without the `catch`, one half-written file would turn
+the mod off; a writer avoids it by writing another file in the folder and renaming it. In a script loaded by
 `web/index.html`, listen before the document finishes loading:
 
 ```js
