@@ -54,7 +54,7 @@ Each mod has a toggle.
 
 ## Runtime
 
-- Every mod runs in its own `JSContext` inside one `JSVirtualMachine` owned by a `ModHost` on the main actor.
+- Every mod runs in its own `JSVirtualMachine` on a thread of its own. A `ModHost` on the main actor calls the mods and applies what each call came to; it does not wait for them.
 - **TypeScript.** Types are stripped by a vendored Sucrase standalone build. Sucrase is MIT, has no dependencies of its own, and is bundled as a resource. It runs in a separate transform context. `import`/`export` are rewritten to a small CommonJS-style loader limited to the mod folder.
 - **Hot reload.** An `FSEvents` watch on each active mod folder triggers a reload about 300 ms after the last write. A reload does three things in order:
   1. calls `unregister`;
