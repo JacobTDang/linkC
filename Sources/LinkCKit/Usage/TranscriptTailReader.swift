@@ -68,10 +68,9 @@ public final class TranscriptTailReader {
         // the moment the cut splits a character, discarding a real record along with the
         // partial line. Unless the cap landed exactly *on* a newline — then nothing to skip.
         if dropFirstLine, data.first != 0x0A {
-            guard let firstNewline = data.firstIndex(of: 0x0A) else {
-                offsets[path] = start
-                return Read(lines: [], skipped: start)
-            }
+            // All of it is inside one line still being written. That is no place to read on from, so the next
+            // read is a first one too.
+            guard let firstNewline = data.firstIndex(of: 0x0A) else { return .nothing }
             let consumed = data.distance(from: data.startIndex, to: firstNewline) + 1
             start += UInt64(consumed)
             data = data[data.index(after: firstNewline)...]

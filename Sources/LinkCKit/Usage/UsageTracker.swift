@@ -22,7 +22,7 @@ public final class UsageTracker {
     /// usage of the whole message, and a replaced transcript can repeat some.
     @ObservationIgnored private var countedMessages: [String: Set<String>] = [:]
     /// The reads of what each session's transcripts hold before their ends, see `readEarlier`.
-    @ObservationIgnored private var earlierReads: [String: [Task<Void, Never>]] = [:]
+    @ObservationIgnored private(set) var earlierReads: [String: [Task<Void, Never>]] = [:]
     private var agentAssemblers: [String: AgentAssembler] = [:]
     private var activities: [String: CurrentActivity] = [:]
     private var titles: [String: String] = [:]
@@ -70,7 +70,7 @@ public final class UsageTracker {
         var acc = accumulators[sessionId] ?? Accumulator()
         var agents = agentAssemblers[sessionId] ?? AgentAssembler()
         var activity = activities[sessionId]
-        var title = titles[sessionId]
+        var title: String?
         var parentStamp = sessionStamps[sessionId]
         let reader = sessionReaders[sessionId] ?? TranscriptTailReader()
         sessionReaders[sessionId] = reader
@@ -96,8 +96,8 @@ public final class UsageTracker {
         refreshSubagents(sessionId, transcriptPath: path, agents: &agents)
         if agentAssemblers[sessionId] != agents { agentAssemblers[sessionId] = agents }
         if activities[sessionId] != activity { activities[sessionId] = activity }
-        if titles[sessionId] != title { titles[sessionId] = title }
-        if parent.skipped > 0 { readEarlier(sessionId, path: path, upTo: parent.skipped) }
+        if let title, titles[sessionId] != title { titles[sessionId] = title }
+        if parent.skipped > 0 { readEarlier(sessionId, path: path, upTo: parent.skipped, forTitle: title == nil) }
     }
 
     /// Whether `usage` is of a message the session's total does not hold yet; from now on it does.
@@ -107,8 +107,10 @@ public final class UsageTracker {
     }
 
     /// Adds what the first `end` bytes of a transcript hold to its session, off the main thread. Its end, already
-    /// read, says what the session is doing now; the total and a title not named again since need the rest.
-    private func readEarlier(_ sessionId: String, path: String, upTo end: UInt64) {
+    /// read, says what the session is doing now; the total needs the rest, and so does the title when the end names
+    /// none: one the session has by then is of a transcript it followed before, and stays only if this one has none.
+    private func readEarlier(_ sessionId: String, path: String, upTo end: UInt64, forTitle: Bool) {
+        let titleBefore = titles[sessionId]
         earlierReads[sessionId, default: []].append(Task { [weak self] in
             do {
                 let earlier = try await TranscriptHistory.read(path: path, upTo: end)
@@ -117,18 +119,14 @@ public final class UsageTracker {
                 var acc = accumulators[sessionId] ?? Accumulator()
                 for usage in earlier.usages where isUncounted(usage, in: sessionId) { acc.add(usage) }
                 accumulators[sessionId] = acc
-                if titles[sessionId] == nil { titles[sessionId] = earlier.title }
+                // Unless it was named while this was read.
+                if forTitle, let title = earlier.title, titles[sessionId] == titleBefore { titles[sessionId] = title }
             } catch is CancellationError {
                 return
             } catch {
                 self?.reportTranscript(error, file: path, sessionId: sessionId, kind: "session")
             }
         })
-    }
-
-    /// Returns once what the session's transcripts hold before their ends is counted.
-    func finishEarlierReads(_ sessionId: String) async {
-        for read in earlierReads[sessionId] ?? [] { await read.value }
     }
 
     /// Follows each running subagent's own transcript, `<session>/subagents/agent-<id>.jsonl`, found
@@ -206,6 +204,7 @@ public final class UsageTracker {
         guard stamp != previous else { return ([], 0, false) }
         guard let stamp else {
             previous = nil
+            reader.startOver(at: file)
             unreadableTranscripts[sessionId]?.remove(file)
             return ([], 0, true)
         }
