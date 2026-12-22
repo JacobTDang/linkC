@@ -407,6 +407,15 @@ snapshot bytes. Changes to the bundle reload the mod; a repo mod needs trust aga
 `node_modules`, and paths escaping the mod are not supported. Remote scripts and navigation are blocked;
 keep resources local. A web tab is removed when its mod is disabled, untrusted, unloaded or reloaded.
 
+A page whose tab is left stays loaded for up to five minutes, for the last two pages left, so coming back is
+quick and finds it as it was: its scroll position, its open section. Meanwhile its media is paused and does not
+resume by itself, and about ten seconds after it is left all its scripts are suspended, timers and workers
+included. It may be closed earlier, when memory is short, so do not count on its state.
+
+Everything a page moves costs power for as long as it can be seen. A CSS animation that never ends makes WebKit
+draw 60 times a second, and inside an SVG it repaints each time. End animations once they have said what they had
+to, or give them a few `steps()`.
+
 ### Sending data to a web tab
 
 Declare `web` and publish a JSON value from `register` or a callback, outside a render:
