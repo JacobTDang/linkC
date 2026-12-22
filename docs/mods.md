@@ -429,8 +429,8 @@ window.addEventListener("linkc:data", (event) => {
 ```
 
 LinkC retains the latest published value and delivers it after the page finishes loading, then delivers
-updates as the mod publishes them. The event contains a JSON snapshot in `detail`; it is state, not a
-reliable queue of every intermediate update. A value must serialize as JSON and be at most 512 KiB
+updates as the mod publishes them; publishing the value the page already has sends nothing. The event
+contains a JSON snapshot in `detail`; it is state, not a reliable queue of every intermediate update. A value must serialize as JSON and be at most 512 KiB
 encoded; invalid or oversized values throw. `$.web.publish` requires `web` and is forbidden in a render.
 Disabling or reloading the mod discards its published state. Publishing does not give the page access to
 files, network, the `$` API, or native actions. To handle actions use native mod surfaces; a web-to-native

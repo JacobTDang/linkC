@@ -99,7 +99,8 @@ final class ModRuntime {
         let shortcutOwner: (ModShortcut) -> String?
         /// The mod asked to be drawn again (`$.ui.refresh()`, a store write).
         let refresh: () -> Void
-        let webData: (JSONValue) -> Void
+        /// The mod published this JSON to its web page.
+        let webData: (String) -> Void
         let webMedia: ([String: ModWebMedia]) -> Void
         /// Starts watching `folder` for the watch with this token.
         let watch: (URL, Int) throws -> any ModFolderWatching
@@ -151,15 +152,16 @@ final class ModRuntime {
     private let execPath: String?
     private(set) var context: JSContext?
     private(set) var registrations = ModRegistrations()
-    private(set) var webData: JSONValue?
+    /// The JSON published last, for a page made after it.
+    private(set) var webData: String?
     private(set) var webMedia: [String: ModWebMedia] = [:]
 
-    func publishWebData(_ value: JSONValue) throws {
-        guard try JSONEncoder().encode(value).count <= 512 * 1024 else {
+    func publishWebData(_ json: String) throws {
+        guard json.utf8.count <= 512 * 1024 else {
             throw ModAPIError(message: "$.web.publish: data exceeds 512 KB")
         }
-        webData = value
-        sinks.webData(value)
+        webData = json
+        sinks.webData(json)
     }
     private var modules: [String: JSValue] = [:]
     private var registerFunction: JSValue?
@@ -1248,16 +1250,23 @@ final class ModRuntime {
 
     /// `value` as JSON, or a `ModAPIError` saying `call` was given something that is not.
     func json(from value: JSValue, call: String) throws -> JSONValue {
+        guard let decoded = try? JSONDecoder().decode(JSONValue.self, from: Data(jsonText(from: value, call: call).utf8)) else {
+            throw ModAPIError(message: "\(call): the value is not JSON")
+        }
+        return decoded
+    }
+
+    /// The value as the mod's own `JSON.stringify` writes it.
+    func jsonText(from value: JSValue, call: String) throws -> String {
         guard let stringify, let context else { throw ModAPIError(message: "the mod is not running") }
         let text = stringify.call(withArguments: [value])
         if let exception = context.exception {
             context.exception = nil
             throw ModAPIError(message: "\(call): the value is not JSON (\(exception.forProperty("message")?.toString() ?? "unreadable"))")
         }
-        guard let text, text.isString, let data = text.toString()?.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(JSONValue.self, from: data) else {
+        guard let text, text.isString, let json = text.toString() else {
             throw ModAPIError(message: "\(call): the value is not JSON")
         }
-        return decoded
+        return json
     }
 }

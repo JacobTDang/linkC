@@ -92,7 +92,7 @@ struct WebDataCapability: ModCapability {
         api.define("publish", on: api.namespace("web"), needs: .web) { arguments in
             try arguments.runtime.requireNotRendering(call: "$.web.publish")
             guard let value = arguments[0] else { throw ModAPIError(message: "$.web.publish needs a JSON value") }
-            try arguments.runtime.publishWebData(arguments.runtime.json(from: value, call: "$.web.publish"))
+            try arguments.runtime.publishWebData(arguments.runtime.jsonText(from: value, call: "$.web.publish"))
             return nil
         }
     }

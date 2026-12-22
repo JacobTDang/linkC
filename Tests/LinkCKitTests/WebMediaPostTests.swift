@@ -34,8 +34,8 @@ final class WebMediaPostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [harness.projectA])
         let web = try XCTUnwrap(host.surfaces(.tab, project: harness.projectA).first?.web)
-        XCTAssertEqual(Set(web.media.values.map(\.mime)), Set(["image/png", "audio/mpeg", "video/mp4"]))
-        guard case let .object(data) = web.data else { return XCTFail("missing published attachment URLs") }
+        XCTAssertEqual(Set(web.page.media.values.map(\.mime)), Set(["image/png", "audio/mpeg", "video/mp4"]))
+        guard case let .object(data) = web.published else { return XCTFail("missing published attachment URLs") }
         XCTAssertEqual(data["foreignAllowed"], .bool(false))
         for key in ["image", "audio", "video"] {
             guard case let .string(url) = data[key] else { return XCTFail("missing \(key) URL") }

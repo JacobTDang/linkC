@@ -3,30 +3,35 @@ import LinkCKit
 import SwiftUI
 @preconcurrency import WebKit
 
-/// A web tab has its own ephemeral store and scheme handler. Data only flows from its mod to the page.
-struct ModWebView: NSViewRepresentable {
+/// A mod's web page. It reads the published value here, so a publish updates this view and no other.
+struct ModWebView: View {
     let content: ModWebContent
+
+    var body: some View { ModWebPageView(content: content, json: content.page.json) }
+}
+
+/// A web tab has its own ephemeral store and scheme handler. Data only flows from its mod to the page.
+private struct ModWebPageView: NSViewRepresentable {
+    let content: ModWebContent
+    /// Only here to make SwiftUI update the view when it changes: the coordinator reads the page itself.
+    let json: String?
 
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: "linkc-mod")
         let view = WKWebView(frame: .zero, configuration: configuration)
-        context.coordinator.data = content.data
-        context.coordinator.media = content.media
         view.navigationDelegate = context.coordinator
         view.load(URLRequest(url: URL(string: "linkc-mod://\(context.coordinator.host)/index.html")!))
         return view
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.data = content.data
-        context.coordinator.media = content.media
         context.coordinator.deliver(to: view)
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
-        coordinator.ready = false
+        coordinator.delivery.loading()
         for task in coordinator.mediaTasks.values { task.cancel() }
         coordinator.mediaTasks.removeAll()
         view.stopLoading()
@@ -34,39 +39,37 @@ struct ModWebView: NSViewRepresentable {
         view.loadHTMLString("", baseURL: nil)
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(files: content.files, host: content.generation.uuidString.lowercased()) }
+    func makeCoordinator() -> Coordinator { Coordinator(content: content) }
 
     final class Coordinator: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
         let files: [String: Data]
         let host: String
-        var data: JSONValue?
-        var media: [String: ModWebMedia] = [:]
+        let page: ModWebPage
         var mediaTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
-        var ready = false
-        init(files: [String: Data], host: String) { self.files = files; self.host = host }
+        var delivery = ModWebDelivery()
+
+        init(content: ModWebContent) {
+            files = content.files
+            host = content.generation.uuidString.lowercased()
+            page = content.page
+        }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            ready = false
+            delivery.loading()
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            ready = true
+            delivery.loaded()
             deliver(to: webView)
         }
 
         func deliver(to webView: WKWebView) {
-            guard ready, let data else { return }
-            do {
-                let bytes = try JSONEncoder().encode(data)
-                let payload = try JSONSerialization.jsonObject(with: bytes, options: [.fragmentsAllowed])
-                webView.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('linkc:data', { detail: payload }))",
-                                            arguments: ["payload": payload], in: nil, in: .page) { result in
-                    if case .failure(let error) = result {
-                        NSLog("linkC web data delivery failed: %@", String(describing: error))
-                    }
+            guard let json = delivery.next(of: page) else { return }
+            webView.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('linkc:data', { detail: JSON.parse(json) }))",
+                                        arguments: ["json": json], in: nil, in: .page) { result in
+                if case .failure(let error) = result {
+                    NSLog("linkC web data delivery failed: %@", String(describing: error))
                 }
-            } catch {
-                NSLog("linkC web data encoding failed: %@", String(describing: error))
             }
         }
 
@@ -75,7 +78,7 @@ struct ModWebView: NSViewRepresentable {
                url.user == nil, url.password == nil, url.port == nil, url.query == nil,
                url.path.hasPrefix("/media/") {
                 let token = String(url.path.dropFirst("/media/".count))
-                guard let file = media[token] else { task.didFailWithError(URLError(.fileDoesNotExist)); return }
+                guard let file = page.media[token] else { task.didFailWithError(URLError(.fileDoesNotExist)); return }
                 serve(file, to: task, url: url)
                 return
             }

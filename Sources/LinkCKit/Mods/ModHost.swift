@@ -478,8 +478,8 @@ public final class ModHost {
                 sound: { [weak self] in self?.relay(sound: $0, from: id) },
                 shortcutOwner: { [weak self] in self?.owner(of: $0) },
                 refresh: { [weak self] in self?.requestRender(id) },
-                webData: { [weak self] value in self?.updateWebData(id, value) },
-                webMedia: { [weak self] value in self?.updateWebMedia(id, value) },
+                webData: { [weak self] json in self?.webTabs[id]?.web?.page.publish(json) },
+                webMedia: { [weak self] media in self?.webTabs[id]?.web?.page.media = media },
                 watch: { [weak self] folder, token in
                     guard let self else { throw ModFailure(message: "linkC is shutting down") }
                     return try self.configuration.watch(folder, .inside(folder)) { [weak self] in
@@ -517,7 +517,7 @@ public final class ModHost {
         entries[id]?.state = .on
         if manifest.permissions.contains(.web) {
             let files = code.files.filter { $0.key.hasPrefix("web/") }
-            webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: "__web__", title: manifest.name, elements: [], web: ModWebContent(files: files, data: runtime.webData, media: runtime.webMedia))
+            webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: "__web__", title: manifest.name, elements: [], web: ModWebContent(files: files, page: ModWebPage(json: runtime.webData, media: runtime.webMedia)))
         }
         render(id)
         publish()
@@ -877,20 +877,6 @@ public final class ModHost {
     private func publishSurfaces() {
         let list = orderedIDs.flatMap { id -> [ModSurface] in entries[id]?.state == .on ? ([webTabs[id]].compactMap { $0 } + (drawn[id] ?? [])) : [] }
         if list != surfaces { surfaces = list }
-    }
-
-    private func updateWebData(_ id: ModID, _ data: JSONValue) {
-        guard let surface = webTabs[id], let web = surface.web else { return }
-        webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: surface.surfaceID, title: surface.title,
-                                 elements: [], web: ModWebContent(generation: web.generation, files: web.files, data: data, media: web.media))
-        publishSurfaces()
-    }
-
-    private func updateWebMedia(_ id: ModID, _ media: [String: ModWebMedia]) {
-        guard let surface = webTabs[id], let web = surface.web else { return }
-        webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: surface.surfaceID, title: surface.title,
-                                 elements: [], web: ModWebContent(generation: web.generation, files: web.files, data: web.data, media: media))
-        publishSurfaces()
     }
 
     /// The labels mods put on the session with this id, for its row in the project tree.
