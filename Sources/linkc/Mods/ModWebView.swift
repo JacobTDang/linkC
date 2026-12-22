@@ -16,21 +16,22 @@ private struct ModWebPageView: NSViewRepresentable {
     /// Only here to make SwiftUI update the view when it changes: the coordinator reads the page itself.
     let json: String?
 
-    func makeNSView(context: Context) -> WKWebView {
+    func makeNSView(context: Context) -> ModWebFrame {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(context.coordinator, forURLScheme: "linkc-mod")
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.load(URLRequest(url: URL(string: "linkc-mod://\(context.coordinator.host)/index.html")!))
-        return view
+        return ModWebFrame(view: view, page: context.coordinator)
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.deliver(to: view)
+    func updateNSView(_ frame: ModWebFrame, context: Context) {
+        context.coordinator.deliver(to: frame.view)
     }
 
-    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ frame: ModWebFrame, coordinator: Coordinator) {
+        let view = frame.view
         coordinator.delivery.loading()
         for task in coordinator.mediaTasks.values { task.cancel() }
         coordinator.mediaTasks.removeAll()
@@ -47,6 +48,13 @@ private struct ModWebPageView: NSViewRepresentable {
         let page: ModWebPage
         var mediaTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
         var delivery = ModWebDelivery()
+
+        /// `webView` came on screen or left it: what was published meanwhile is sent when it is back.
+        func setOnScreen(_ isOnScreen: Bool, _ webView: WKWebView) {
+            guard delivery.isOnScreen != isOnScreen else { return }
+            delivery.isOnScreen = isOnScreen
+            deliver(to: webView)
+        }
 
         init(content: ModWebContent) {
             files = content.files
@@ -171,5 +179,39 @@ private struct ModWebPageView: NSViewRepresentable {
                 && url?.host == host && url?.path == "/index.html" && url?.query == nil
             decisionHandler(allowed ? .allow : .cancel)
         }
+    }
+}
+
+/// Where a page's web view sits in the window, telling the page when it can be seen: not while the window is hidden,
+/// minimized or wholly covered.
+private final class ModWebFrame: NSView {
+    let view: WKWebView
+    private let page: ModWebPageView.Coordinator
+
+    init(view: WKWebView, page: ModWebPageView.Coordinator) {
+        self.view = view
+        self.page = page
+        super.init(frame: .zero)
+        view.frame = bounds
+        view.autoresizingMask = [.width, .height]
+        addSubview(view)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        let center = NotificationCenter.default, changed = NSWindow.didChangeOcclusionStateNotification
+        if let window { center.removeObserver(self, name: changed, object: window) }
+        if let newWindow { center.addObserver(self, selector: #selector(visibilityChanged), name: changed, object: newWindow) }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        visibilityChanged()
+    }
+
+    @objc private func visibilityChanged() {
+        page.setOnScreen(window?.occlusionState.contains(.visible) == true, view)
     }
 }
