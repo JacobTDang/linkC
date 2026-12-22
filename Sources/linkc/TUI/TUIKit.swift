@@ -134,30 +134,6 @@ struct TUIKeyHintView: View {
     }
 }
 
-/// The braille spinner, one cell wide like every other glyph (braille comes from a fallback font with a
-/// wider advance). It turns only while the panel is visible; under Reduce Motion it is a still `●`.
-struct TUISpinner: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.panelVisible) private var panelVisible
-
-    var body: some View {
-        Group {
-            // A theme's own glyph for working is drawn still, in the spinner's place: the spinner would hide it.
-            if reduceMotion || !panelVisible || ThemeState.shared.glyphs.working != nil {
-                Text(Theme.glyph(.working))
-            } else {
-                TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: TUIGlyph.spinnerInterval)) { context in
-                    Text(TUIGlyph.spinner(at: context.date))
-                }
-            }
-        }
-        .font(Theme.mono())
-        .foregroundStyle(Theme.working)
-        .frame(width: Theme.cellWidth)
-        .accessibilityLabel("working")
-    }
-}
-
 /// A status glyph in its tone; the braille spinner while the status is working. The caller adds any
 /// space after it.
 struct TUIStatusGlyph: View {

@@ -108,11 +108,4 @@ public enum TUIGlyph {
     public static let spinnerFrames = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
     /// How long each spinner frame shows.
     public static let spinnerInterval: TimeInterval = 0.12
-
-    /// The spinner's frame at `date`; every spinner on screen shows the same frame.
-    public static func spinner(at date: Date) -> String {
-        let step = Int((date.timeIntervalSinceReferenceDate / spinnerInterval).rounded(.down))
-        let count = spinnerFrames.count
-        return spinnerFrames[((step % count) + count) % count]
-    }
 }
