@@ -8,6 +8,7 @@ public enum ModPermission: String, CaseIterable, Sendable, Hashable {
     case sessionsSend = "sessions:send"
     case sessionsLabel = "sessions:label"
     case fsRead = "fs:read"
+    case web
     case open
     case net
     case exec
@@ -28,6 +29,7 @@ public enum ModPermission: String, CaseIterable, Sendable, Hashable {
         case .fsRead: return "read files in this repo"
         case .data: return "receive agent data"
         case .canvas: return "add a mod canvas section"
+        case .web: return "display a bundled web interface that runs JavaScript"
         case .open: return "open links, files in this repo and apps"
         case .net: return "reach the network"
         case .exec: return "run programs"

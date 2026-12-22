@@ -33,22 +33,36 @@ public struct ModSurface: Identifiable, Equatable, Sendable {
     /// The tab's name or the section's header; empty for a bar widget.
     public let title: String
     public let elements: [ModElement]
+    /// Immutable, trusted assets for a web tab, if this is one.
+    public let web: ModWebContent?
 
-    public init(mod: ModID, kind: Kind, surfaceID: String, title: String, elements: [ModElement]) {
+    public init(mod: ModID, kind: Kind, surfaceID: String, title: String, elements: [ModElement], web: ModWebContent? = nil) {
         self.mod = mod
         self.kind = kind
         self.surfaceID = surfaceID
         self.title = title
         self.elements = elements
+        self.web = web
     }
 
     /// Unique across mods and kinds.
-    public var id: String { "\(mod.id)#\(kind.rawValue)#\(surfaceID)" }
+    public var id: String { "\(web == nil ? "" : "web:")\(mod.id)#\(kind.rawValue)#\(surfaceID)" }
 
     /// Whether the surface shows while `project` is the one selected: a user mod's always, a repo mod's only
     /// for its own project.
     public func shows(in project: String?) -> Bool {
         guard let owner = mod.scope.project else { return true }
         return owner == project.map(ProjectPath.canonical)
+    }
+}
+
+/// Bytes from the same snapshot that was trusted. A new generation destroys the old web view.
+public struct ModWebContent: Equatable, Sendable {
+    public let generation: UUID
+    public let files: [String: Data]
+
+    public init(generation: UUID = UUID(), files: [String: Data]) {
+        self.generation = generation
+        self.files = files
     }
 }

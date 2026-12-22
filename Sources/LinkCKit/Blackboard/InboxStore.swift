@@ -547,6 +547,9 @@ public final class InboxStore: Sendable {
         return stored
     }
 
+    /// The deepest delegation chain `createTask` takes: a task made by a task made by a task.
+    public static let maxHop = 2
+
     /// What `createTask` refuses in a task's own text, with nothing stored: a prompt that begins with a frame
     /// marker or has no text left once it is made safe to paste, and a `context` or `outputFormat` that begins
     /// with a marker or is past its cap. A caller that would start an agent for the task asks first, so a brief
@@ -565,7 +568,8 @@ public final class InboxStore: Sendable {
     /// it already passed (a rerouted copy), it starts `queued` and keeps that gate. Refuses when
     /// another assignee holds an open lease on any of the files unless `force`. Idempotent for
     /// an identical assignee, prompt, context, output format, base and session pin; the same work
-    /// pinned to another session is a new task.
+    /// pinned to another session is a new task. When an identical open task is returned instead of a new one,
+    /// `onReuse` is called with it, so a caller can tell a task it made from one that was already there.
     public func createTask(
         from: AgentKind,
         to: AgentKind,
@@ -584,9 +588,11 @@ public final class InboxStore: Sendable {
         isQuestion: Bool = false,
         context: String? = nil,
         outputFormat: String? = nil,
+        worktreePath: String? = nil,
+        onReuse: ((TaskRecord) -> Void)? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> TaskRecord {
-        guard hop <= 2 else { throw InboxError.hopLimit(hop) }
+        guard hop <= Self.maxHop else { throw InboxError.hopLimit(hop) }
         let (context, outputFormat) = try Self.checkedBrief(prompt: prompt, isQuestion: isQuestion, context: context,
                                                             outputFormat: outputFormat)
         if let reason = verification?.validationError { throw InboxError.invalidVerification(reason) }
@@ -608,6 +614,7 @@ public final class InboxStore: Sendable {
                     && $0.fromProject == fromProject
                     && $0.context == context && $0.outputFormat == outputFormat
             }) {
+                onReuse?(existing)
                 return existing
             }
 
@@ -625,7 +632,7 @@ public final class InboxStore: Sendable {
                 state: verification == nil || gate != nil ? .queued : .gating, hop: hop,
                 verification: verification, gate: gate, targetSessionId: targetSessionId,
                 fromProject: fromProject, isQuestion: isQuestion,
-                context: context, outputFormat: outputFormat
+                context: context, outputFormat: outputFormat, worktreePath: worktreePath
             )
             inbox.tasks.append(task)
             inbox.updatedAt = Date()
@@ -647,18 +654,87 @@ public final class InboxStore: Sendable {
     /// Points the record of a sent task at its reroute copy, keeping the project, the asking session and
     /// the time it was sent. False, and nothing written, when no record names `taskId`.
     @discardableResult
-    public func replaceSent(taskId: String, with newTaskId: String, timeout: TimeInterval = 5.0) throws -> Bool {
+    public func replaceSent(taskId: String, with newTaskId: String, toAgent: AgentKind? = nil, timeout: TimeInterval = 5.0) throws -> Bool {
         try withFileLock(timeout: timeout) {
             var inbox = try loadUnlocked()
             inbox.sentTasks.removeAll { $0.taskId == newTaskId }
             guard let index = inbox.sentTasks.firstIndex(where: { $0.taskId == taskId }) else { return false }
             let old = inbox.sentTasks[index]
+            // A copy is a new task, open again: what was seen of the old one does not carry over.
             inbox.sentTasks[index] = SentTask(
-                taskId: newTaskId, project: old.project, fromSessionId: old.fromSessionId, createdAt: old.createdAt
+                taskId: newTaskId, project: old.project, fromSessionId: old.fromSessionId, createdAt: old.createdAt,
+                fromAgent: old.fromAgent, toAgent: toAgent ?? old.toAgent, open: true,
+                replaced: (old.replaced ?? []) + [old.taskId]
             )
             inbox.updatedAt = Date()
             try saveUnlocked(inbox)
             return true
+        }
+    }
+
+    /// Records that the cancelled task `taskId` was rerouted to the task `copyId`, so a message addressed to the
+    /// original can say where its work went. Throws when no task has that id.
+    public func markRerouted(taskId: String, to copyId: String, timeout: TimeInterval = 5.0) throws {
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let index = inbox.tasks.firstIndex(where: { $0.id == taskId }) else { throw InboxError.taskNotFound(taskId) }
+            inbox.tasks[index].reroutedTo = copyId
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+        }
+    }
+
+    /// Notes that the task `taskId` has ended, or that its report has gone home. False, and nothing written, when
+    /// no record names it or it is not open.
+    @discardableResult
+    public func markSentClosed(taskId: String, timeout: TimeInterval = 5.0) throws -> Bool {
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let index = inbox.sentTasks.firstIndex(where: { $0.taskId == taskId }),
+                  inbox.sentTasks[index].open == true else { return false }
+            inbox.sentTasks[index].open = false
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+            return true
+        }
+    }
+
+    /// What `markSentLost` did.
+    public enum SentLoss: Equatable, Sendable {
+        /// Marked lost, and its delegator was told through a completion notice.
+        case told
+        /// Marked lost, but the record names no agents, so no notice can be addressed.
+        case unaddressed
+        /// Marked lost by an earlier call: nothing was done.
+        case alreadyLost
+        /// The task is not open, so nothing was lost with its folder: nothing was done.
+        case closed
+        /// No record names the task.
+        case noRecord
+    }
+
+    /// Marks the task `taskId` lost, because the folder it was sent to is gone, and queues a completion notice
+    /// with `body` for the agent that delegated it: the line linkC types into that agent's session, as for a
+    /// task that failed. Done under one lock, so a task is told once however often the sweep asks.
+    public func markSentLost(taskId: String, body: String, timeout: TimeInterval = 5.0) throws -> SentLoss {
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let index = inbox.sentTasks.firstIndex(where: { $0.taskId == taskId }) else { return .noRecord }
+            let sent = inbox.sentTasks[index]
+            guard sent.lostAt == nil else { return .alreadyLost }
+            // A task that finished left nothing in its folder that was lost with it.
+            guard sent.isOpen else { return .closed }
+            inbox.sentTasks[index].lostAt = Date()
+            let outcome: SentLoss
+            if let delegator = sent.fromAgent, let worker = sent.toAgent {
+                appendCompletion(to: &inbox, taskId: taskId, from: worker, to: delegator, report: nil, body: body)
+                outcome = .told
+            } else {
+                outcome = .unaddressed
+            }
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+            return outcome
         }
     }
 
@@ -670,6 +746,22 @@ public final class InboxStore: Sendable {
         let matches = sent.filter { $0.taskId.lowercased().hasPrefix(lower) }
         guard matches.count <= 1 else {
             throw InboxError.ambiguousTaskId(prefix: prefix, matches: matches.map(\.taskId))
+        }
+        return matches.first
+    }
+
+    /// The record that once stood for the task `idOrPrefix` names, and that task's full id, when a reroute made the
+    /// record follow its copy.
+    public func sentTaskReplaced(matching idOrPrefix: String, timeout: TimeInterval = 5.0) throws -> (pointer: SentTask, originalId: String)? {
+        let pairs = try snapshot(timeout: timeout).sentTasks.flatMap { record in
+            (record.replaced ?? []).map { (pointer: record, originalId: $0) }
+        }
+        if let exact = pairs.first(where: { $0.originalId == idOrPrefix }) { return exact }
+        guard idOrPrefix.count >= Self.minimumTaskIdPrefix else { return nil }
+        let lower = idOrPrefix.lowercased()
+        let matches = pairs.filter { $0.originalId.lowercased().hasPrefix(lower) }
+        guard matches.count <= 1 else {
+            throw InboxError.ambiguousTaskId(prefix: idOrPrefix, matches: matches.map(\.originalId))
         }
         return matches.first
     }
@@ -1003,17 +1095,23 @@ public final class InboxStore: Sendable {
     /// as `enqueue(kind: .completion)`. Used only from inside a region already holding the file
     /// lock — `enqueue` itself cannot be called there without deadlocking on the same lock.
     private func appendCompletion(to inbox: inout Inbox, task: TaskRecord, body: String) {
-        let prompt = LinkCFrame.completionPrompt(taskId: task.id, body: body, report: task.report, from: task.toAgent)
-        let hash = LinkCFrame.contentHash(from: task.toAgent, to: task.fromAgent, kind: .completion, prompt: prompt)
+        appendCompletion(to: &inbox, taskId: task.id, from: task.toAgent, to: task.fromAgent, report: task.report, body: body)
+    }
+
+    private func appendCompletion(
+        to inbox: inout Inbox, taskId: String, from worker: AgentKind, to delegator: AgentKind, report: TaskReport?, body: String
+    ) {
+        let prompt = LinkCFrame.completionPrompt(taskId: taskId, body: body, report: report, from: worker)
+        let hash = LinkCFrame.contentHash(from: worker, to: delegator, kind: .completion, prompt: prompt)
         let dedupeCutoff = Date().addingTimeInterval(-24 * 3600)
         let alreadyQueued = inbox.messages.contains {
-            $0.contentHash == hash && $0.fromAgent == task.toAgent && $0.toAgent == task.fromAgent
+            $0.contentHash == hash && $0.fromAgent == worker && $0.toAgent == delegator
                 && $0.createdAt >= dedupeCutoff && $0.status == .queued
         }
         guard !alreadyQueued else { return }
         inbox.messages.append(PendingMessage(
-            fromAgent: task.toAgent, toAgent: task.fromAgent, prompt: prompt,
-            kind: .completion, taskId: task.id, contentHash: hash
+            fromAgent: worker, toAgent: delegator, prompt: prompt,
+            kind: .completion, taskId: taskId, contentHash: hash
         ))
     }
 
@@ -1024,6 +1122,21 @@ public final class InboxStore: Sendable {
                 throw InboxError.taskNotFound(taskId)
             }
             inbox.tasks[idx].unreportedTurnEndNotified = true
+            inbox.updatedAt = Date()
+            try saveUnlocked(inbox)
+        }
+    }
+
+    /// Records when the assignee was nudged after a turn that ended without a report. One locked
+    /// read-modify-write, like the turn-end mark above.
+    public func markUnreportedTurnEndNudged(taskId: String, at date: Date, timeout: TimeInterval = 5.0) throws {
+        if let error = failureInjector?(taskId) { throw error }
+        try withFileLock(timeout: timeout) {
+            var inbox = try loadUnlocked()
+            guard let idx = inbox.tasks.firstIndex(where: { $0.id == taskId }) else {
+                throw InboxError.taskNotFound(taskId)
+            }
+            inbox.tasks[idx].unreportedTurnEndNudgedAt = date
             inbox.updatedAt = Date()
             try saveUnlocked(inbox)
         }

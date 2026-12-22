@@ -4,7 +4,7 @@ A mod adds to linkC. It can draw a tab or a panel, play a sound, react to what a
 take data that an agent posts, and restyle linkC. With connectors it can open links and apps, reach the web
 hosts it names, and run the programs it names.
 
-A mod is a folder with two files: `mod.json` and `index.ts`. linkC runs the TypeScript in JavaScriptCore and
+A mod is a folder with `mod.json` and `index.ts`. Web mods also include a built `web/` folder. linkC runs the TypeScript in JavaScriptCore and
 hands it one object, `$`. Everything a mod does goes through `$`.
 
 This guide covers what a mod can do, what linkC checks, and the tools for writing one. The design is in
@@ -74,8 +74,8 @@ A repo mod is code that the repo ships, so it runs only after you trust it.
   again. So does a program found at another path, or one whose bytes changed: linkC keeps the SHA-256 of each
   program's file with the answer.
 - The code hash covers `mod.json` and every `.ts` file in the folder, at any depth, except paths with a name
-  that starts with `.` and `node_modules`. `linkc.d.ts` counts. Any change to any of them, a comment
-  included, asks again.
+  that starts with `.` and `node_modules`. `linkc.d.ts` counts. For a web mod it also covers the bundled
+  assets under `web/`. Any change to these files asks again.
 - A mod that is not trusted is listed as `declined` in **Settings > Mods**, where it has a **Trust** button.
   A declined answer is not asked again until the code changes.
 - linkC reads the code once and runs what it read. What you are asked about is what runs.
@@ -126,6 +126,7 @@ A call without its permission throws `permission "<name>" not declared in mod.js
 | Permission | Gates | The trust prompt says |
 |---|---|---|
 | `tab` | `$.tab.add` | add a tab |
+| `web` | a bundled web tab | display a bundled web interface that runs JavaScript |
 | `inspector` | `$.inspector.section` | add an inspector section |
 | `sidebar` | `$.sidebar.section` | add a sidebar section |
 | `bar` | `$.bar.widget` | add a bottom-bar widget |
@@ -372,6 +373,23 @@ $.exec("gh", ["pr", "list", "--json", "number,title"])
   split (`Open in Window` on the Split tab). A mod tab alone does not.
 - A render that returns something that is not an array of elements turns the mod off.
 
+## Web tabs
+
+A mod can declare `"web"` in `permissions` and ship `web/index.html` with its local assets. LinkC opens
+one tab for the mod. This is a separate browser environment: it does not receive `$`, LinkC's native APIs,
+or a web-to-native bridge. A web interface can use React, Astryx, or another client-side library; native
+mod surfaces continue to use the existing `$` API.
+
+Build all dependencies ahead of time and put the generated HTML, JavaScript, CSS, fonts and other assets
+under `web/`. Use relative asset URLs. LinkC does not install packages or run a development server. It
+snapshots the bundle with the mod's code, includes it in the trust hash and size limits, and serves those
+snapshot bytes. Changes to the bundle reload the mod; a repo mod needs trust again. Hidden paths,
+`node_modules`, and paths escaping the mod are not supported. Remote scripts and navigation are blocked;
+keep resources local. A web tab is removed when its mod is disabled, untrusted, unloaded or reloaded.
+
+The [Astryx dashboard](../mods-examples/astryx-dashboard) includes its built bundle, source, and reproducible
+npm build instructions. It demonstrates an interactive button without a native bridge.
+
 ## Elements
 
 Build them with `$.ui.<Name>({ ... })`. linkC draws them in its own monospace style. There is no field for a
@@ -515,9 +533,8 @@ When the chosen theme's mod is off or failed, Settings > General says so under T
 
 ## Hot reload
 
-Saving `mod.json` or a `.ts` file reloads the mod about 300 ms later: `unregister` runs, everything the mod
-registered is dropped, and `register` runs again in a fresh context. Other files (a README, JSON, pictures)
-reload nothing. A repo mod asks to be trusted again after each reload.
+Saving `mod.json`, a `.ts` file, or a bundled web asset reloads the mod about 300 ms later: `unregister` runs, everything the mod
+registered is dropped, and `register` runs again in a fresh context. Other files outside the web bundle (a README, JSON, pictures) reload nothing. A repo mod asks to be trusted again after each reload.
 
 ## Failing loud
 

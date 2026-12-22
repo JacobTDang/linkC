@@ -14,9 +14,10 @@ work and which need you. The agents can hand tasks and messages to each other.
   glyph. A coral ◉ means a session needs you. **attention** lists everything that needs you.
 - **Orchestrator label.** Right-click a session and choose **Label as orchestrator** to mark it with
   an `orch` tag.
-- **Inspector.** Shows the selected session's status, model, tasks and the other sessions in its
-  repo, each section with an even share of the left column. Settings > Layout sets their order and
-  hides any of them.
+- **Inspector.** Under the projects, the left column shows the usage meters and a session's open
+  tasks, each section with an even share of the column. Settings > Layout sets their order, hides
+  any of them, and turns on two more: the selected session's status, and the other sessions in its
+  repo.
 - **Mod canvas.** The right column, where mods draw with `$.canvas.section`. Drag its left edge to
   resize it. **▐** in the hint bar turns it on or off.
 - **Usage meters.** The inspector shows each agent's 5-hour and weekly windows as meters. A meter
@@ -27,11 +28,17 @@ work and which need you. The agents can hand tasks and messages to each other.
   to put the new one beside, above or below it. Drag the gaps to resize.
   ![A split of four terminals: Claude Code, Codex, Antigravity waiting on a question, and a dev server](docs/images/split.png)
 - **Prompt bar.** ⌘K. Type a task once. linkC shows which agent and model it picks and why. Enter
-  opens a session with the task.
+  opens a session with the task. In a project with a session labelled orchestrator, Enter types your
+  text into that session instead and shows it. ⌥Enter sends it and stays where you are. Tab goes on
+  to the agents for a new session.
   ![The ⌘K prompt bar under a session: a typed task, and the agent, model and reason linkC picked for it](docs/images/prompt-bar.png)
 - **Agents work together.** linkC's MCP server (`linkc-multiplier`) lets agents delegate tasks,
   hand off a session, ask questions across projects, and read the Board. When an agent hits its
   limit, its task moves to another agent.
+- **File notices.** When a Claude Code session edits a file another one has read, linkC tells the other
+  at its next tool call or prompt. Nothing is typed into its terminal. This covers the sessions linkC
+  starts, not a `claude` you type into a terminal. Edits made by shell commands, and by other agents,
+  are not seen.
 - **Hand off.** Right-click a session, then **Hand off to**, to continue its work on another agent.
 - **Board.** A diagram of the project's system, kept in `system-map.json`. You and your agents edit
   it together.

@@ -18,6 +18,34 @@ public protocol GitInspecting: Sendable {
     /// The checkout that has `branch` (a name or a full `refs/heads/` ref) checked out, or nil when none
     /// does. Throws when the only checkout holding it is missing its folder.
     func worktree(holding branch: String, in workspace: URL) throws -> URL?
+    /// The newest `limit` commits on HEAD whose commit time is at or after `since`, the count of all of them, and
+    /// the branch HEAD is on.
+    func recentCommits(since: Date, limit: Int, in workspace: URL) throws -> CommitLog
+}
+
+/// What `recentCommits` read: at most its `limit` of commits, newest first, out of `total`.
+public struct CommitLog: Equatable, Sendable {
+    /// nil when HEAD is detached.
+    public let branch: String?
+    public let commits: [GitCommit]
+    public let total: Int
+
+    public init(branch: String?, commits: [GitCommit], total: Int) {
+        self.branch = branch
+        self.commits = commits
+        self.total = total
+    }
+}
+
+/// One commit as `git log` names it.
+public struct GitCommit: Equatable, Sendable {
+    public let sha: String
+    public let subject: String
+
+    public init(sha: String, subject: String) {
+        self.sha = sha
+        self.subject = subject
+    }
 }
 
 extension GitInspecting {
@@ -185,6 +213,36 @@ public struct GitClient: GitInspecting {
                 "the worktree for \(branch) at \(missing) is missing — restore its folder, or run git worktree prune if it was deleted")
         }
         return nil
+    }
+
+    public func recentCommits(since: Date, limit: Int, in workspace: URL) throws -> CommitLog {
+        // `@<seconds>` is git's own form for a moment in time, read the same in every time zone.
+        let sinceArg = "--since=@\(Int(since.timeIntervalSince1970.rounded(.down)))"
+        let branchArgs = ["symbolic-ref", "--short", "-q", "HEAD"]
+        let branchResult = try git(branchArgs, in: workspace)
+        let branch: String?
+        switch branchResult.status {
+        case 0: branch = branchResult.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        case 1: branch = nil // detached
+        default: throw failure(branchResult, branchArgs)
+        }
+        let countText = try output(["rev-list", "--count", sinceArg, "HEAD"], in: workspace)
+        guard let total = Int(countText) else {
+            throw LinkCError.parse("git rev-list --count printed '\(countText)', not a count")
+        }
+        guard total > 0 else { return CommitLog(branch: branch, commits: [], total: 0) }
+        // A user's `log.showSignature` would print each signed commit's check among the lines. Each commit is one
+        // line, its sha and subject split by a unit separator, which a subject cannot hold.
+        let text = try output(["log", "--no-show-signature", "--max-count=\(limit)", sinceArg, "--format=%H%x1f%s", "HEAD"],
+                              in: workspace)
+        let commits = try text.split(separator: "\n").map { line in
+            let parts = line.split(separator: "\u{1f}", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else {
+                throw LinkCError.parse("git log printed a line with no subject: \(line)")
+            }
+            return GitCommit(sha: String(parts[0]), subject: String(parts[1]))
+        }
+        return CommitLog(branch: branch, commits: commits, total: total)
     }
 
     private func git(_ args: [String], in workspace: URL) throws -> ProcessResult {

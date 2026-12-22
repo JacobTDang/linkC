@@ -247,6 +247,8 @@ public final class MCPServer: Sendable {
     public let codeGraph: CodeGraph
     /// Where `linkc_mod_post` writes posts, and where it reads the list of mods linkC runs.
     public let modPosts: ModPostWriter
+    /// Finds or makes the git worktree `linkc_delegate_task`'s `worktree` names.
+    public let worktrees: any WorktreeProvisioning
 
     /// Tools an unidentified caller may still use.
     public static let readOnlyTools: Set<String> = [
@@ -314,7 +316,8 @@ public final class MCPServer: Sendable {
         remoteControlRequests: OpenRequestStore = .remoteControlApplicationSupport,
         remoteControlAnswerWait: HandoffAnswerWait = HandoffAnswerWait(timeout: RemoteControl.answerTimeout),
         codeGraph: CodeGraph = .live,
-        modPosts: ModPostWriter = .applicationSupport
+        modPosts: ModPostWriter = .applicationSupport,
+        worktrees: any WorktreeProvisioning = GitWorktrees()
     ) {
         self.workspaceRoot = (workspaceRoot as NSString).standardizingPath
         self.store = store ?? BlackboardStore(workspaceRoot: workspaceRoot)
@@ -339,6 +342,7 @@ public final class MCPServer: Sendable {
         self.remoteControlAnswerWait = remoteControlAnswerWait
         self.codeGraph = codeGraph
         self.modPosts = modPosts
+        self.worktrees = worktrees
     }
 
     /// The project a tool's `project` argument names, or nil when the call has none and so acts on
@@ -671,7 +675,7 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_delegate_task",
-                "description": "Delegate a coding task, subtask, or follow-up prompt to a peer agent (e.g. \(AgentKind.peerList)), claiming files and enqueuing the prompt for delivery. Omit `to` (or pass \"auto\") to let linkC pick the agent, tier and effort. Freebuff is only for long-running work (deep research, large implementations, reverse engineering), because a Freebuff session costs the same however short it is. State the request in `prompt` as an action, put the background the worker cannot see in `context`, and say what you need back in `output_format`.",
+                "description": "Delegate a coding task, subtask, or follow-up prompt to a peer agent (e.g. \(AgentKind.peerList)), claiming files and enqueuing the prompt for delivery. Omit `to` (or pass \"auto\") to let linkC pick the agent, tier and effort. Freebuff is only for long-running work (deep research, large implementations, reverse engineering), because a Freebuff session costs the same however short it is. State the request in `prompt` as an action, put the background the worker cannot see in `context`, and say what you need back in `output_format`. Pass `worktree` (a branch name) to have the worker work in that branch's git worktree, which linkC finds or creates, instead of the project folder.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -691,6 +695,8 @@ public final class MCPServer: Sendable {
                             "description": "Reasoning effort for the worker launch. Defaults to the agent's configured effort for the tier. Refused for an agent that cannot take an effort from linkC, a level the agent does not take, and for agy a level it does not list for the model."
                         ],
                         "project": ["type": "string", "description": "Optional. Another project's folder name or path; the task is created there."],
+                        "worktree": ["type": "string", "description": "Optional. A branch name. The worker starts in the git worktree that has the branch checked out; when none does, linkC creates <main worktree>/.worktrees/<branch with / as -> (the repository's first worktree, whichever worktree you call from; on a new branch started at base, or on the branch where it exists) and the worker starts there. The task lives in that worktree: linkc_get_task shows its path, file leases are kept per worktree, and a verify runs there (verify.branch, when given, must equal worktree). Refused before anything is queued: not a git repository, a bare repository when a worktree has to be made, the branch checked out in the repository's main worktree or in the folder you call from, the path taken by something that is not that branch's worktree, a git failure (its message is given)."],
+                        "base": ["type": "string", "description": "Optional, with worktree only. The commit or branch a new worktree branch starts at; defaults to HEAD of the folder you call from. Refused when the branch already exists, because it would be ignored."],
                         "verify": [
                             "type": "object",
                             "description": "Make this a verified task. linkC confirms the tests fail at base_sha before delivery, then runs command at the worker's reported sha and decides done or failed itself.",
@@ -725,11 +731,11 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_send_message",
-                "description": "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task. To reach one open session, pass its id as `session`; that is the only way to reach a terminal its user started an agent in. Put the note in `message`, the background the reader cannot see in `context`, and what you need back in `output_format`.",
+                "description": "Send a direct message or peer note to another agent in the workspace. Several workers of one agent can run at once: pass task_id to reach the worker holding that task; `to` is then optional, taken from the task's assignee. To reach one open session, pass its id as `session`; that is the only way to reach a terminal its user started an agent in. Put the note in `message`, the background the reader cannot see in `context`, and what you need back in `output_format`.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
-                        "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)). Optional with reply_to (taken from the original message) and with session (taken from that session)."],
+                        "to": ["type": "string", "description": "Target agent kind (\(AgentKind.peerList)). Optional with reply_to (taken from the original message), with session (taken from that session) and with task_id (taken from the task's assignee; when given with task_id it must be that agent, or the call is refused naming both)."],
                         "message": ["type": "string", "description": "The note, stated plainly. Put background in context, not here. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
                         "context": ["type": "string", "description": "Optional. Background the reader cannot see: files, what you tried, constraints and why. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
                         "output_format": ["type": "string", "description": "Optional. What you need back, and in what shape. At most \(PendingMessage.crossProjectMessageLimit.withCommas) characters to another project."],
@@ -1100,15 +1106,28 @@ public final class MCPServer: Sendable {
                     return errorResult(id: id, error)
                 }
 
-                guard let toStr = args["to"] as? String, !toStr.isEmpty else {
+                // With a task_id the agent is the task's own, so `to` may be left out; one given must be that agent.
+                let named: AgentKind?
+                if let toStr = args["to"] as? String, !toStr.isEmpty {
+                    guard let parsed = AgentKind(rawValue: toStr.lowercased()) else {
+                        return toolResultResponse(id: id, text: "Error: Unknown agent '\(toStr)'. Supported agents: \(AgentKind.peerList).", isError: true)
+                    }
+                    named = parsed
+                } else if Self.taskIdGiven(args), args["to"] != nil, !(args["to"] is String), !(args["to"] is NSNull) {
+                    // Not a name and not absent: ignoring it would send to whoever the task names instead.
+                    return toolResultResponse(id: id, text: "Error: to must be a string.", isError: true)
+                } else if Self.taskIdGiven(args) {
+                    named = nil
+                } else {
                     return toolResultResponse(id: id, text: "Error: Missing required argument 'to'.", isError: true)
-                }
-                guard let toAgent = AgentKind(rawValue: toStr.lowercased()) else {
-                    return toolResultResponse(id: id, text: "Error: Unknown agent '\(toStr)'. Supported agents: \(AgentKind.peerList).", isError: true)
                 }
 
                 do {
-                    let worker = try taskWorker(args, agent: toAgent)
+                    // A `to` left to the task is only as good as the task: one that is over has no worker to reach.
+                    let worker = try taskWorker(args, agent: named, requireOpen: named == nil)
+                    guard let toAgent = named ?? worker?.task.toAgent else {
+                        throw LinkCError.server("Missing required argument 'to'.")
+                    }
                     let destStore = worker?.store ?? inboxStore
                     // The worker of a task sent to another project is in that project: the message crosses
                     // projects, so it carries its origin and keeps to the cross-project size (spec §6.1, §6.3).
@@ -1567,6 +1586,12 @@ public final class MCPServer: Sendable {
                     delegatedLines = localDelegated.map { "- \(taskLine($0))" }
                     for pointer in try inboxStore.sentTasks() {
                         let name = URL(fileURLWithPath: pointer.project).lastPathComponent
+                        if pointer.folderIsGone {
+                            // Told here once; kept on every other lookup so each can still name the folder.
+                            delegatedLines.append("- \(pointer.goneNotice)")
+                            try inboxStore.dropSent(taskId: pointer.taskId)
+                            continue
+                        }
                         let task: TaskRecord?
                         do {
                             task = try InboxStore(workspaceRoot: pointer.project).task(id: pointer.taskId)
@@ -1620,6 +1645,7 @@ public final class MCPServer: Sendable {
         if let s = t.startedAt { text += "- **Started:** \(iso.string(from: s))\n" }
         if let f = t.finishedAt { text += "- **Finished:** \(iso.string(from: f))\n" }
         text += "- **Lease expires:** \(iso.string(from: t.leaseExpiresAt))\n"
+        if let worktree = t.worktreePath { text += "- **Worktree:** \(worktree)\n" }
         if !t.files.isEmpty { text += "- **Files:** \(t.files.joined(separator: ", "))\n" }
         if let r = t.cancelReason { text += "- **Reason:** \(r)\n" }
         // Only while the task waits for it: a note left on a task that has moved on means nothing.
@@ -1902,8 +1928,19 @@ public final class MCPServer: Sendable {
             return (task, inboxStore, workspaceRoot)
         }
         guard let pointer = try inboxStore.sentTask(matching: taskId) else {
+            // A task a reroute replaced: the record follows its copy, but the original is still in that folder,
+            // cancelled and pointing at the copy, so asking about it is answered rather than "not found".
+            if let replaced = try inboxStore.sentTaskReplaced(matching: taskId) {
+                if replaced.pointer.folderIsGone { throw LinkCError.server(replaced.pointer.goneNotice) }
+                let remote = InboxStore(workspaceRoot: replaced.pointer.project)
+                if let task = try remote.task(id: replaced.originalId) {
+                    return (task, remote, ProjectPath.canonical(replaced.pointer.project))
+                }
+            }
             throw InboxError.taskNotFound(taskId)
         }
+        // The record stays: a lookup must not forget where the task was, and must not bring the folder back.
+        if pointer.folderIsGone { throw LinkCError.server(pointer.goneNotice) }
         let remote = InboxStore(workspaceRoot: pointer.project)
         if let task = try remote.task(id: pointer.taskId) {
             return (task, remote, ProjectPath.canonical(pointer.project))
@@ -1913,9 +1950,12 @@ public final class MCPServer: Sendable {
     }
 
     /// The task `args["task_id"]` names and the session holding it, or nil when no task is named. Throws
-    /// when the task does not exist, no worker holds it yet, or it is for another agent than `agent`.
+    /// when the task does not exist, no worker holds it yet, or it is for another agent than `agent`; with
+    /// `requireOpen`, also when the task is over, naming its state and the copy it was rerouted to.
     /// Follows a `sentTasks` pointer so a message or model switch reaches the worker in the other project.
-    private func taskWorker(_ args: [String: Any], agent: AgentKind?) throws -> (task: TaskRecord, sessionId: String, store: InboxStore, root: String)? {
+    private func taskWorker(
+        _ args: [String: Any], agent: AgentKind?, requireOpen: Bool = false
+    ) throws -> (task: TaskRecord, sessionId: String, store: InboxStore, root: String)? {
         guard let taskId = (args["task_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !taskId.isEmpty else {
             return nil
         }
@@ -1923,6 +1963,10 @@ public final class MCPServer: Sendable {
         let task = resolved.task
         if let agent, agent != task.toAgent {
             throw LinkCError.server("Task \(task.shortId) is for \(task.toAgent.displayName), not \(agent.displayName).")
+        }
+        if requireOpen, !task.state.isOpen {
+            let carried = task.reroutedTo.map { " It was rerouted: task \($0) carries on with its work, so send to that task." } ?? ""
+            throw LinkCError.server("Task \(task.shortId) is \(task.state.rawValue), so its worker is no longer on it and a message would reach no one.\(carried)")
         }
         guard let sessionId = task.assigneeSessionId else {
             throw LinkCError.server("Task \(task.shortId) has no worker yet (it is \(task.state.rawValue)). Send this once the task has started.")
@@ -2189,6 +2233,32 @@ public final class MCPServer: Sendable {
         }
     }
 
+    /// The `worktree` and `base` of a delegation.
+    private struct WorktreeRequest {
+        let branch: String
+        let base: String?
+    }
+
+    /// Reads `worktree` and `base` from the arguments of a delegation. nil when neither is given. Throws a
+    /// refusal for one that is not a string or is empty, a `base` with no `worktree`, and either on an ask.
+    private func worktreeRequest(_ args: [String: Any], isQuestion: Bool) throws -> WorktreeRequest? {
+        func text(_ key: String) throws -> String? {
+            switch args[key] {
+            case nil, is NSNull: return nil
+            case let value as String: return value.trimmingCharacters(in: .whitespacesAndNewlines)
+            default: throw LinkCError.server("\(key) must be a string.")
+            }
+        }
+        let branch = try text("worktree")
+        let base = try text("base")
+        if branch == nil, base == nil { return nil }
+        if isQuestion { throw LinkCError.server("an ask cannot take worktree or base: only linkc_delegate_task runs a worker in a worktree.") }
+        guard let branch else { throw LinkCError.server("base needs worktree: it is the start point of the new branch that worktree names.") }
+        if branch.isEmpty { throw WorktreeRefusal.invalidBranch(branch) }
+        if let base, base.isEmpty { throw WorktreeRefusal.invalidBase(base) }
+        return WorktreeRequest(branch: branch, base: base)
+    }
+
     /// Shared body of `linkc_delegate_task` / `linkc_ask`. `destStore`/`destRoot` are this project or another.
     private func createDelegatedTask(
         id: Any?,
@@ -2213,6 +2283,21 @@ public final class MCPServer: Sendable {
 
         let files = args["files"] as? [String] ?? []
         let force = args["force"] as? Bool ?? false
+
+        let worktree: WorktreeRequest?
+        do {
+            worktree = try worktreeRequest(args, isQuestion: isQuestion)
+        } catch {
+            return toolResultResponse(id: id, text: "Error: \(error.localizedDescription)", isError: true)
+        }
+        if let worktree, let verify = args["verify"] as? [String: Any],
+           let verifyBranch = (verify["branch"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           verifyBranch != worktree.branch {
+            return toolResultResponse(
+                id: id,
+                text: "Error: verify.branch '\(verifyBranch)' must equal worktree '\(worktree.branch)': the tests are run where the worker commits.",
+                isError: true)
+        }
 
         var verification: Verification?
         switch args["verify"] {
@@ -2284,7 +2369,8 @@ public final class MCPServer: Sendable {
                     id: id, caller: caller, args: routed, destStore: destStore, destRoot: destRoot,
                     crossProject: crossProject, isQuestion: isQuestion,
                     toAgent: toAgent, prompt: prompt, files: files, force: force,
-                    verification: verification, settings: settings, sources: sources, routeReason: routeReason)
+                    verification: verification, settings: settings, sources: sources, routeReason: routeReason,
+                    worktree: worktree)
             } catch {
                 return toolResultResponse(id: id, text: "Error: \(error.localizedDescription)", isError: true)
             }
@@ -2310,7 +2396,8 @@ public final class MCPServer: Sendable {
             id: id, caller: caller, args: args, destStore: destStore, destRoot: destRoot,
             crossProject: crossProject, isQuestion: isQuestion,
             toAgent: toAgent, prompt: prompt, files: files, force: force,
-            verification: verification, settings: settings, sources: sources, routeReason: nil)
+            verification: verification, settings: settings, sources: sources, routeReason: nil,
+            worktree: worktree)
     }
 
     /// Routes `prompt` from the live limits, usage and agents open in `destRoot`, through the routing
@@ -2364,7 +2451,8 @@ public final class MCPServer: Sendable {
         verification: Verification?,
         settings: AgentModelSettings,
         sources: TierModelSources,
-        routeReason: String?
+        routeReason: String?,
+        worktree: WorktreeRequest?
     ) throws -> Data? {
         var briefFields: [String: String] = [:]
         for key in ["context", "output_format"] {
@@ -2593,28 +2681,91 @@ public final class MCPServer: Sendable {
             return toolResultResponse(id: id, text: "Error: \(refusal)", isError: true)
         }
 
-        let fromProject = crossProject.map { _ in ProjectPath.canonical(workspaceRoot) }
-        let task = try destStore.createTask(
+        // What recording the task would refuse in the task itself, asked now: a worktree made first would be left
+        // behind by a request that is then refused, and nothing here makes one until the task is sure to be made.
+        let hop = try newTaskHop()
+        guard hop <= InboxStore.maxHop else { throw InboxError.hopLimit(hop) }
+        _ = try InboxStore.checkedBrief(prompt: prompt, isQuestion: isQuestion, context: briefFields["context"],
+                                        outputFormat: briefFields["output_format"])
+        if let reason = verification?.validationError { throw InboxError.invalidVerification(reason) }
+
+        // Last, so a request refused above leaves no worktree behind. A worker started in the worktree reads
+        // the inbox of that folder, so the task is created there and followed from here like one sent to
+        // another project; the limit check above looked in the project's own inbox, where limits are kept.
+        var taskStore = destStore
+        var taskRoot = destRoot
+        var sentTo = crossProject
+        var placed: ProvidedWorktree?
+        if let worktree {
+            let provided: ProvidedWorktree
+            do {
+                provided = try worktrees.provide(branch: worktree.branch, base: worktree.base, in: ProjectPath.canonical(destRoot))
+            } catch {
+                return toolResultResponse(id: id, text: "Error: \(error.localizedDescription)", isError: true)
+            }
+            guard ProjectPath.canonical(provided.path) != ProjectPath.canonical(workspaceRoot) else {
+                return toolResultResponse(
+                    id: id,
+                    text: "Error: the worktree for \(worktree.branch) is this very folder (\(provided.path)). Delegate without worktree, or name another branch.",
+                    isError: true)
+            }
+            placed = provided
+            taskStore = InboxStore(workspaceRoot: provided.path)
+            taskRoot = provided.path
+            sentTo = (name: URL(fileURLWithPath: provided.path).lastPathComponent, path: provided.path)
+        }
+
+        let fromProject = sentTo.map { _ in ProjectPath.canonical(workspaceRoot) }
+        var reused = false
+        let task = try taskStore.createTask(
             from: caller.agent, to: toAgent,
             fromSessionId: callerSessionId(),
             tier: tier, model: model, effort: effort,
             prompt: prompt, files: files,
-            hop: try newTaskHop(),
+            hop: hop,
             force: force, verification: verification,
             fromProject: fromProject, isQuestion: isQuestion,
-            context: briefFields["context"], outputFormat: briefFields["output_format"]
+            context: briefFields["context"], outputFormat: briefFields["output_format"],
+            worktreePath: placed?.path,
+            onReuse: { _ in reused = true }
         )
 
-        if let crossProject {
+        if let sentTo {
             do {
                 try inboxStore.recordSent(SentTask(
-                    taskId: task.id, project: ProjectPath.canonical(crossProject.path),
-                    fromSessionId: callerSessionId()
+                    taskId: task.id, project: ProjectPath.canonical(sentTo.path),
+                    fromSessionId: callerSessionId(), fromAgent: caller.agent, toAgent: toAgent, open: true
                 ))
             } catch {
+                if reused {
+                    // An identical task was already there, so an earlier call made it: it may be under way, and
+                    // this call made nothing to take back. Left as it is; the same call again records it.
+                    return toolResultResponse(
+                        id: id,
+                        text: "Error: task \(task.shortId) is already queued or running in \(sentTo.name) (an identical task was sent earlier), and this project could not record it: \(error.localizedDescription). It was left as it is. Send the same request again to record it.",
+                        isError: true)
+                }
+                if placed != nil {
+                    // A worktree is served only through this record, so a task left in it would never be started
+                    // or reported. The record needs the task's id, which `createTask` makes, so it cannot come
+                    // first: the task this call made is cancelled instead of stranded.
+                    let reason = "its delegator could not record it: \(error.localizedDescription)"
+                    do {
+                        try taskStore.cancelTask(taskId: task.id, reason: reason)
+                    } catch let cancelError {
+                        return toolResultResponse(
+                            id: id,
+                            text: "Error: task \(task.id) was created in \(sentTo.name) but this project could not record it (\(error.localizedDescription)), and cancelling it failed too (\(cancelError.localizedDescription)): it is stranded in \(task.worktreePath ?? sentTo.path).",
+                            isError: true)
+                    }
+                    return toolResultResponse(
+                        id: id,
+                        text: "Error: this project could not record the task (\(error.localizedDescription)), so it was cancelled in \(sentTo.name) and nothing will run. The worktree is kept.",
+                        isError: true)
+                }
                 return toolResultResponse(
                     id: id,
-                    text: "Error: task \(task.id) was created in \(crossProject.name) but this project won't track it: \(error.localizedDescription)",
+                    text: "Error: task \(task.id) was created in \(sentTo.name) but this project won't track it: \(error.localizedDescription)",
                     isError: true
                 )
             }
@@ -2622,7 +2773,10 @@ public final class MCPServer: Sendable {
 
         let routeNote = routeReason.map { " Routed: \($0)." } ?? ""
         let successText: String
-        if let crossProject {
+        if let worktree, let placed {
+            let confirm = verification.map { " linkC will confirm the tests fail at \(VerificationRunner.short($0.baseSha)) before delivery." } ?? ""
+            successText = "Task \(task.shortId) queued for \(toAgent.displayName) in \(placed.created ? "new" : "existing") worktree \(worktree.branch) (\(placed.path)).\(routeNote)\(confirm) Track with linkc_get_task(\"\(task.id)\")."
+        } else if let crossProject {
             successText = "Task \(task.shortId) queued for \(toAgent.displayName) in \(crossProject.name).\(routeNote) Track with linkc_get_task(\"\(task.id)\")."
         } else if let verification {
             successText = "Task \(task.shortId) created.\(routeNote) linkC will confirm the tests fail at \(VerificationRunner.short(verification.baseSha)) before delivery."
@@ -2641,7 +2795,7 @@ public final class MCPServer: Sendable {
         if !files.isEmpty {
             do {
                 // The files are paths in the project that does the work, so they are claimed on its board.
-                let board = crossProject == nil ? store : BlackboardStore(workspaceRoot: destRoot)
+                let board = sentTo == nil ? store : BlackboardStore(workspaceRoot: taskRoot)
                 _ = try board.broadcastIntent(
                     agentKind: caller.agent,
                     pid: caller.pid,

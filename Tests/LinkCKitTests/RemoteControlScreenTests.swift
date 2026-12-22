@@ -311,6 +311,20 @@ final class RemoteControlScreenTests: XCTestCase {
         XCTAssertEqual(RemoteControlScreen.input(in: ["────────────", "❯ a draft", "────────────", "  ? for shortcuts"]), .text)
     }
 
+    /// A named session's box carries the name in its top border (Claude Code 2.1.354).
+    func testAComposerWithTheSessionsNameInItsBorderIsRead() {
+        let box = { (prompt: String) in ["───────── release-work ─", prompt, "────────────────────────", "  ? for shortcuts"] }
+        XCTAssertEqual(RemoteControlScreen.input(in: box("❯")), .empty)
+        XCTAssertEqual(RemoteControlScreen.input(in: box("❯ a draft")), .text)
+        XCTAssertEqual(RemoteControlScreen.input(in: box("❯ Press up to edit queued messages")), .empty)
+    }
+
+    /// Claude Code 2.1.354 asks some questions under the composer, which stays on screen: a Return answers them.
+    func testAQuestionUnderTheComposerIsAMenu() {
+        let rows = ["────────────", "❯", "────────────", "  ? for shortcuts", "────────────", "  Teach auto mode?", "  ❯ 1. Yes", "    2. Not now"]
+        XCTAssertEqual(RemoteControlScreen.input(in: rows), .menu)
+    }
+
     /// A few rows of footer sit under the box: hints, a notice, the pill.
     func testTheFooterRowsUnderTheComposerDoNotHideIt() {
         let rows = ["╭────────────╮", "│ >          │", "╰────────────╯",

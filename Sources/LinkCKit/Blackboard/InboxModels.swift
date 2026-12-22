@@ -163,6 +163,10 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public var report: TaskReport?
     public var cancelReason: String?
     public var unreportedTurnEndNotified: Bool
+    /// When linkC typed the "your turn ended with this task still open" line into the assignee, the first time
+    /// its turn ended without a report. The next such turn tells the delegator. Optional for the same reason as
+    /// `tier`: a row written before nudges has no such key and must still decode.
+    public var unreportedTurnEndNudgedAt: Date?
     /// When the watchdog last reported this task stuck; cleared when it moves again so a later
     /// stall reports again. Optional for the same reason as `tier`: `loadUnlocked` throws on a
     /// decode error, so a required field would make every task row written before the watchdog
@@ -192,6 +196,13 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public let context: String?
     /// What the sender needs back, and in what shape. Optional for the same reason as `context`.
     public let outputFormat: String?
+    /// The git worktree the task was delegated into, as a canonical path: the folder its worker works in, and
+    /// the project this task's inbox belongs to. nil for a task delegated to a project's own folder. Optional
+    /// for the same reason as `tier`: an older row has no such key and must still decode.
+    public let worktreePath: String?
+    /// For a task cancelled because its agent hit a limit: the id of the copy that carries on with the same work
+    /// on another agent. nil for every other task. Optional for the same reason as `tier`.
+    public var reroutedTo: String?
 
     public var shortId: String { String(id.prefix(8)) }
     public var isQuestion: Bool { question == true }
@@ -218,6 +229,7 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         report: TaskReport? = nil,
         cancelReason: String? = nil,
         unreportedTurnEndNotified: Bool = false,
+        unreportedTurnEndNudgedAt: Date? = nil,
         stuckNotifiedAt: Date? = nil,
         verification: Verification? = nil,
         gate: Verdict? = nil,
@@ -228,7 +240,8 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         fromProject: String? = nil,
         isQuestion: Bool = false,
         context: String? = nil,
-        outputFormat: String? = nil
+        outputFormat: String? = nil,
+        worktreePath: String? = nil
     ) {
         self.id = id
         self.fromAgent = fromAgent
@@ -251,6 +264,7 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         self.report = report
         self.cancelReason = cancelReason
         self.unreportedTurnEndNotified = unreportedTurnEndNotified
+        self.unreportedTurnEndNudgedAt = unreportedTurnEndNudgedAt
         self.stuckNotifiedAt = stuckNotifiedAt
         self.verification = verification
         self.gate = gate
@@ -262,6 +276,7 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         self.question = isQuestion ? true : nil
         self.context = context
         self.outputFormat = outputFormat
+        self.worktreePath = worktreePath
     }
 }
 
@@ -655,12 +670,54 @@ public struct SentTask: Codable, Equatable, Sendable {
     public let project: String
     public let fromSessionId: String?
     public let createdAt: Date
+    /// The agent that delegated the task and the one it was for: who a notice about it is from and to. nil in a
+    /// record written before they were kept, which a notice cannot be addressed from.
+    public let fromAgent: AgentKind?
+    public let toAgent: AgentKind?
+    /// True while the task may still be working: set when it is sent, and cleared when its report or end has gone
+    /// home. nil in a record written before this was kept, which is read as closed.
+    public var open: Bool?
+    /// The ids this record stood for before a reroute made it follow a copy, oldest first. The id the delegator was
+    /// given for the original still names a task in the folder, so it is looked up through here. nil when none.
+    public var replaced: [String]?
+    /// When the sweep found the folder gone with the task not known to have ended: the task is lost, and
+    /// its delegator was told then. nil while it is not.
+    public var lostAt: Date?
 
-    public init(taskId: String, project: String, fromSessionId: String? = nil, createdAt: Date = Date()) {
+    public init(
+        taskId: String, project: String, fromSessionId: String? = nil, createdAt: Date = Date(),
+        fromAgent: AgentKind? = nil, toAgent: AgentKind? = nil, open: Bool? = nil, lostAt: Date? = nil,
+        replaced: [String]? = nil
+    ) {
         self.taskId = taskId
         self.project = project
         self.fromSessionId = fromSessionId
         self.createdAt = createdAt
+        self.fromAgent = fromAgent
+        self.toAgent = toAgent
+        self.open = open
+        self.lostAt = lostAt
+        self.replaced = replaced
+    }
+
+    /// Whether the task may still be working. A record that does not say is closed, so an old one raises no alarm.
+    public var isOpen: Bool { open == true }
+
+    /// True when the folder the task was sent to is no longer a directory. The inbox the task lived in went
+    /// with it, so its state cannot be read: a removed git worktree, or a deleted or moved project.
+    public var folderIsGone: Bool {
+        var isDirectory: ObjCBool = false
+        return !(FileManager.default.fileExists(atPath: project, isDirectory: &isDirectory) && isDirectory.boolValue)
+    }
+
+    /// What is said of a task whose folder is gone, in the words every caller uses for it. A task that was still
+    /// open (or was marked lost) went with the folder, and no report will come. One that had finished left
+    /// nothing in it that its delegator lacks: its report was delivered when it ended.
+    public var goneNotice: String {
+        if isOpen || lostAt != nil {
+            return "Task \(taskId.prefix(8)) was sent to \(project), which no longer exists (a removed git worktree, or a deleted or moved project), so the task is gone and no report will come from it."
+        }
+        return "Task \(taskId.prefix(8)) was sent to \(project), which was removed after the task finished (a removed git worktree, or a deleted or moved project), so there is nothing left there to read. Whatever report it gave was delivered when it finished."
     }
 }
 

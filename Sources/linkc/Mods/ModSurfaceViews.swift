@@ -19,6 +19,9 @@ struct ModSurfaceScroll: View {
     let onClick: (ModActionID) -> Void
 
     var body: some View {
+        if let web = surface.web {
+            ModWebView(content: web).id(web.generation)
+        } else {
         ScrollView(.vertical, showsIndicators: false) {
             ModElementView(elements: surface.elements, onClick: onClick)
                 .padding(.horizontal, 12)
@@ -26,6 +29,7 @@ struct ModSurfaceScroll: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }
 

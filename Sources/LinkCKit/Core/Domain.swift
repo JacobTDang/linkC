@@ -77,6 +77,13 @@ public struct HookEvent: Sendable, Equatable {
     public let transcriptPath: String?
     /// Set when the event fired inside a subagent (`agent_id`); nil for the main conversation.
     public let agentId: String?
+    /// Set when linkC's answer to this event can add context for the model.
+    public let contextEvent: HookContextEvent?
+    /// The file a finished tool call read or edited; nil for a call that failed or names no file.
+    public let fileTouch: FileTouch?
+    /// Why the parts above could not be read from a payload that should have them. Names the shape, never
+    /// a value from the payload.
+    public let unreadable: String?
 
     public init(
         kind: HookEventKind,
@@ -84,7 +91,10 @@ public struct HookEvent: Sendable, Equatable {
         claudeSessionId: String?,
         cwd: String?,
         transcriptPath: String? = nil,
-        agentId: String? = nil
+        agentId: String? = nil,
+        contextEvent: HookContextEvent? = nil,
+        fileTouch: FileTouch? = nil,
+        unreadable: String? = nil
     ) {
         self.kind = kind
         self.linkcSessionId = (linkcSessionId?.isEmpty ?? true) ? nil : linkcSessionId
@@ -92,6 +102,9 @@ public struct HookEvent: Sendable, Equatable {
         self.cwd = cwd
         self.transcriptPath = transcriptPath
         self.agentId = agentId
+        self.contextEvent = contextEvent
+        self.fileTouch = fileTouch
+        self.unreadable = unreadable
     }
 }
 

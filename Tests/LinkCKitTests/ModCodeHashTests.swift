@@ -98,6 +98,42 @@ final class ModCodeHashTests: XCTestCase {
         XCTAssertTrue(try snapshot().files.keys.contains("lib/Upper.TS"))
     }
 
+    func testWebBundleIsSnapshottedAndChangesHashAndFingerprint() throws {
+        try write("mod.json", #"{ "name": "progress", "version": "1.0.0", "permissions": ["web"] }"#)
+        try write("web/index.html", "<script src=app.js></script>")
+        try write("web/app.js", "first")
+        try write("web/style.css", "body {}")
+        let taken = try snapshot()
+        let fingerprint = ModLoader.fingerprint(of: folder)
+        try write("web/app.js", "changed bytes")
+        XCTAssertEqual(taken.files["web/app.js"], Data("first".utf8))
+        XCTAssertNotEqual(taken.hash, try hash())
+        XCTAssertNotEqual(fingerprint, ModLoader.fingerprint(of: folder))
+        XCTAssertNotNil(taken.files["web/index.html"])
+        XCTAssertNotNil(taken.files["web/style.css"])
+    }
+
+    func testEnumerationUsesCapturedManifest() throws {
+        let captured = Data(#"{ "name": "progress", "version": "1.0.0", "permissions": ["web"] }"#.utf8)
+        try write("web/index.html", "captured")
+        // The manifest on disk differs from the one already captured by the snapshot.
+        XCTAssertTrue(try ModCode.paths(in: folder, manifest: captured).contains("web/index.html"))
+    }
+
+    func testWebAssetsRespectLimitsAndRejectSymlinks() throws {
+        try write("mod.json", #"{ "name": "progress", "version": "1.0.0", "permissions": ["web"] }"#)
+        try write("web/index.html", String(repeating: "x", count: 600))
+        XCTAssertThrowsError(try ModCodeSnapshot.take(of: folder, fileLimit: 500))
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("web/alias"), withDestinationURL: folder.appendingPathComponent("web/index.html"))
+        XCTAssertThrowsError(try snapshot()) { XCTAssertEqual(($0 as? ModFailure)?.file, "web/alias") }
+    }
+
+    func testWebFilesOfNativeModDoNotChangeCodeHash() throws {
+        let before = try hash()
+        try write("web/index.html", "not enabled")
+        XCTAssertEqual(before, try hash())
+    }
+
     // MARK: - The snapshot
 
     func testTheSnapshotHoldsTheBytesOfEveryCodeFileAndNothingElse() throws {

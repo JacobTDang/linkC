@@ -82,7 +82,147 @@ final class MCPServerTaskRoutingTests: XCTestCase {
         let result = try call(server(), "linkc_send_message", ["to": "cursor", "message": "hi", "task_id": task.id])
         XCTAssertTrue(result.isError)
         XCTAssertTrue(result.text.contains("Codex"), result.text)
+        XCTAssertTrue(result.text.contains("Cursor"), result.text)
         XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    func testAMessageWithATaskIdNeedsNoTo() throws {
+        _ = try codexTask(heldBy: "W1")
+        let task = try codexTask(heldBy: "W2")
+
+        let result = try call(server(), "linkc_send_message", ["message": "also cover the edge case", "task_id": task.shortId])
+
+        XCTAssertFalse(result.isError, result.text)
+        let message = try XCTUnwrap(inbox.fetchPending().first)
+        XCTAssertEqual(message.toSessionId, "W2")
+        XCTAssertEqual(message.toAgent, .codex)
+    }
+
+    func testAMessageWithATaskIdAndNoToRefusesATaskNoWorkerHoldsYetWithTheReason() throws {
+        let task = try codexTask(heldBy: nil)
+        let result = try call(server(), "linkc_send_message", ["message": "hi", "task_id": task.id])
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.text.contains("no worker"), result.text)
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    func testAMessageWithAnUnknownTaskIdAndNoToSaysTheTaskIsUnknown() throws {
+        let result = try call(server(), "linkc_send_message", ["message": "hi", "task_id": "deadbeef"])
+        XCTAssertTrue(result.isError)
+        XCTAssertFalse(result.text.contains("'to'"), result.text)
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    func testAMessageWithNeitherToNorATaskIdStillNamesTheMissingTo() throws {
+        let result = try call(server(), "linkc_send_message", ["message": "hi"])
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.text.contains("'to'"), result.text)
+    }
+
+    func testAMessageWhoseToNamesAnotherAgentThanTheTasksIsRefusedWithBothNames() throws {
+        let task = try codexTask(heldBy: "W1")
+        let result = try call(server(), "linkc_send_message", ["to": "agy", "message": "hi", "task_id": task.id])
+        XCTAssertTrue(result.isError)
+        XCTAssertTrue(result.text.contains("Codex") && result.text.contains("Antigravity"), result.text)
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    // MARK: - A `to` taken from the task is not taken from one that is over
+
+    private func settled(_ state: TaskState) throws -> TaskRecord {
+        let task = try codexTask(heldBy: "W1")
+        switch state {
+        case .cancelled: try inbox.cancelTask(taskId: task.id, reason: "no longer needed")
+        case .failed: try inbox.failTask(taskId: task.id, reason: "the session ended")
+        case .expired: try inbox.expireTask(taskId: task.id, reason: "no report in time")
+        case .done:
+            try inbox.reportTask(taskId: task.id, report: TaskReport(status: "done", summary: "finished"))
+            try inbox.acceptUnverified(taskId: task.id)
+        default: XCTFail("\(state) is not a state a task ends in")
+        }
+        return task
+    }
+
+    func testAMessageWithATaskIdAndNoToRefusesATaskThatIsOverNamingItsState() throws {
+        for state in [TaskState.done, .failed, .cancelled, .expired] {
+            let task = try settled(state)
+
+            let result = try call(server(), "linkc_send_message", ["message": "one more thing", "task_id": task.id])
+
+            XCTAssertTrue(result.isError, "\(state): \(result.text)")
+            XCTAssertTrue(result.text.contains(state.rawValue), "names the state: \(result.text)")
+            XCTAssertTrue(result.text.contains(task.shortId), result.text)
+            XCTAssertFalse(result.text.contains("queued"), result.text)
+        }
+        XCTAssertTrue(try inbox.fetchPending().isEmpty, "nothing was queued for a worker that is no longer on the task")
+    }
+
+    func testAMessageForARerouteTaskNamesItsCopy() throws {
+        let original = try codexTask(heldBy: "W1")
+        try inbox.cancelTask(taskId: original.id, reason: "rerouted to Cursor after limit")
+        let copy = try inbox.createTask(from: .claude, to: .cursor, prompt: original.prompt, files: [], hop: 1, force: true)
+        try inbox.markRerouted(taskId: original.id, to: copy.id)
+
+        let result = try call(server(), "linkc_send_message", ["message": "one more thing", "task_id": original.id])
+
+        XCTAssertTrue(result.isError, result.text)
+        XCTAssertTrue(result.text.contains("rerouted"), result.text)
+        XCTAssertTrue(result.text.contains(copy.id), "names the copy by its id: \(result.text)")
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    func testAMessageThatNamesTheTaskIsOverInTheMessageStaysAsItWas() throws {
+        // `to` given is the caller's own statement of where the message goes: only an inferred one is refused.
+        let task = try settled(.cancelled)
+
+        let result = try call(server(), "linkc_send_message", ["to": "codex", "message": "one more thing", "task_id": task.id])
+
+        XCTAssertFalse(result.isError, result.text)
+    }
+
+    func testAnOpenTaskIsNotAffected() throws {
+        for state in [TaskState.delivered, .started] {
+            let task = try codexTask(heldBy: "W9")
+            if state == .started { try inbox.markTaskStarted(taskId: task.id) }
+
+            let result = try call(server(), "linkc_send_message", ["message": "hello", "task_id": task.id])
+
+            XCTAssertFalse(result.isError, "\(state): \(result.text)")
+        }
+    }
+
+    func testANonStringToWithATaskIdIsAnErrorNotIgnored() throws {
+        let task = try codexTask(heldBy: "W1")
+
+        for bad in [7, true, ["codex"], ["agent": "codex"]] as [Any] {
+            let result = try call(server(), "linkc_send_message", ["to": bad, "message": "hi", "task_id": task.id])
+
+            XCTAssertTrue(result.isError, "\(bad): \(result.text)")
+            XCTAssertTrue(result.text.contains("to must be a string"), result.text)
+        }
+        XCTAssertTrue(try inbox.fetchPending().isEmpty)
+    }
+
+    func testANullOrEmptyToWithATaskIdIsAbsentAsBefore() throws {
+        let task = try codexTask(heldBy: "W1")
+
+        for absent in [NSNull(), ""] as [Any] {
+            let result = try call(server(), "linkc_send_message", ["to": absent, "message": "hi", "task_id": task.id])
+
+            XCTAssertFalse(result.isError, "\(absent): \(result.text)")
+        }
+    }
+
+    func testSendMessageToolDescriptionSaysToIsOptionalWithTaskId() throws {
+        let request: [String: Any] = ["jsonrpc": "2.0", "id": 1, "method": "tools/list"]
+        let response = try XCTUnwrap(server().handleMessage(try JSONSerialization.data(withJSONObject: request)))
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: response) as? [String: Any])
+        let result = try XCTUnwrap(json["result"] as? [String: Any])
+        let tools = try XCTUnwrap(result["tools"] as? [[String: Any]])
+        let send = try XCTUnwrap(tools.first { $0["name"] as? String == "linkc_send_message" })
+        let props = try XCTUnwrap((send["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])
+        let toDesc = try XCTUnwrap((props["to"] as? [String: Any])?["description"] as? String)
+        XCTAssertTrue(toDesc.contains("task_id"), toDesc)
     }
 
     func testTwoIdenticalMessagesForDifferentWorkersAreBothQueued() throws {

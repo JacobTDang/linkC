@@ -448,13 +448,16 @@ final class AppModel {
             let promptBar = PromptBar(services: coordinator.promptBarServices(
                 folder: { [weak self] in self?.currentProject },
                 commands: { [weak self] project in self?.modHost?.commands(for: project) ?? [] },
-                runCommand: { [weak self] command in self?.modHost?.run(command) }))
+                runCommand: { [weak self] command in self?.modHost?.run(command) },
+                labelled: { [weak self] in self?.sidebarState.orchestrators ?? [] },
+                projectOf: { [weak self] session in self?.projectPath(of: session) ?? session.cwd }))
             // The bar's session is selected as it opens: show it, as the New menu's does.
             promptBar.onOpened = { [weak self] id in
                 guard let self else { return }
                 self.showSelection()
                 if let cwd = self.sessions.first(where: { $0.id == id })?.cwd { self.recents?.record(cwd) }
             }
+            promptBar.onSent = { [weak self] id in self?.focus(id) }
             self.promptBar = promptBar
             self.mcpServers = MCPServerService(claudePath: preflight.claudePath)
             self.skills = SkillsService(claudePath: preflight.claudePath)

@@ -275,7 +275,10 @@ final class AppCoordinatorWatchdogTests: XCTestCase {
         clock.advance(16 * 60)
         coordinator.processPendingMessages(workspacePath: ws)
         XCTAssertTrue(try inbox.task(id: quietTask.id)?.stuckNotifiedAt != nil)
-        XCTAssertTrue(try inbox.load().messages.first { $0.prompt.contains(quietTask.shortId) }?.prompt.contains("screen has not changed") ?? false)
+        let firstQuietNotice = try XCTUnwrap(inbox.load().messages.first { $0.prompt.contains(quietTask.shortId) })
+        XCTAssertTrue(firstQuietNotice.prompt.contains("screen has not changed"))
+        // The delegator has read it: a queued notice with the same text would absorb the next one.
+        try inbox.markMessageDelivered(id: firstQuietNotice.id)
 
         // The screen moves: the mark clears and a later stall is reported again.
         term.terminalView.feed(text: "Ran 1 shell command\r\n")
@@ -289,7 +292,9 @@ final class AppCoordinatorWatchdogTests: XCTestCase {
         clock.advance(16 * 60)
         coordinator.processPendingMessages(workspacePath: ws)
         XCTAssertNotNil(try inbox.task(id: quietTask.id)?.stuckNotifiedAt, "a later stall reports again")
-        XCTAssertEqual(try inbox.load().messages.filter { $0.prompt.contains(quietTask.shortId) }.count, 2)
+        XCTAssertEqual(try inbox.load().messages.filter {
+            $0.prompt.contains(quietTask.shortId) && $0.prompt.contains("looks stuck")
+        }.count, 2)
     }
 
     /// Two tasks reported stuck in the same tick for two different reasons must both be named in

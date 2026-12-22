@@ -24,6 +24,23 @@ final class ModHostTests: XCTestCase {
         ModEvent(name: name, project: project, payload: .object(payload))
     }
 
+    func testWebTabUsesSnapshotAndIsRemovedOnReloadAndDisable() async throws {
+        let folder = try harness.writeMod("web-example", permissions: ["web"], index: "export function register($) {}",
+                                          files: ["web/index.html": "first"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let first = try XCTUnwrap(host.surfaces(.tab, project: nil).first?.web)
+        XCTAssertEqual(first.files["web/index.html"], Data("first".utf8))
+        try Data("second".utf8).write(to: folder.appendingPathComponent("web/index.html"))
+        XCTAssertEqual(first.files["web/index.html"], Data("first".utf8))
+        await host.rescan()
+        let second = try XCTUnwrap(host.surfaces(.tab, project: nil).first?.web)
+        XCTAssertEqual(second.files["web/index.html"], Data("second".utf8))
+        XCTAssertNotEqual(first.generation, second.generation)
+        await host.setEnabled(ModID(scope: .user, name: "web-example"), false)
+        XCTAssertTrue(host.surfaces(.tab, project: nil).isEmpty)
+    }
+
     // MARK: - Loading
 
     func testAModLoadsAndRegisters() async throws {
