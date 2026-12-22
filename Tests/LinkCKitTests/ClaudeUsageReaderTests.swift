@@ -39,12 +39,12 @@ final class ClaudeUsageReaderTests: XCTestCase {
     /// An assistant transcript line carrying a known token total, timestamped recently enough
     /// (relative to real "now") to fall inside both the 5-hour block and the 7-day window
     /// regardless of when the test happens to run.
-    private func assistantLine(tokens: Int, secondsAgo: TimeInterval) -> String {
+    private func assistantLine(tokens: Int, secondsAgo: TimeInterval, id: String? = nil) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let timestamp = formatter.string(from: Date().addingTimeInterval(-secondsAgo))
         return """
-        {"type":"assistant","timestamp":"\(timestamp)","message":{"model":"claude-opus-4",\
+        {"type":"assistant","timestamp":"\(timestamp)","message":{\(id.map { #""id":"\#($0)","# } ?? "")"model":"claude-opus-4",\
         "usage":{"input_tokens":\(tokens),"output_tokens":0}}}
         """
     }
@@ -72,6 +72,17 @@ final class ClaudeUsageReaderTests: XCTestCase {
         XCTAssertEqual(usage.windows[1].label, "7d")
         XCTAssertNil(usage.windows[1].usedPercent)
         XCTAssertEqual(usage.windows[1].tokens, 3000)
+    }
+
+    /// A message is one line per content block, each with its whole usage, and a forked session's
+    /// transcript starts with a copy of the first one's. The small chunks part the lines of a message.
+    func testAMessageIsCountedOnceAcrossLinesChunksAndTranscripts() throws {
+        let first = [assistantLine(tokens: 1000, secondsAgo: 122, id: "a"), assistantLine(tokens: 1000, secondsAgo: 121, id: "a")]
+        try write("proj/first.jsonl", first, modified: Date().addingTimeInterval(-60))
+        try write("proj/fork.jsonl", first + [assistantLine(tokens: 20, secondsAgo: 5, id: "b")], modified: Date())
+
+        let usage = ClaudeUsageReader(projectsDirectory: dir, chunkSizeBytes: 64).read()
+        XCTAssertEqual(usage.windows.map(\.tokens), [1020, 1020])
     }
 
     func testEachFailureModeNamesItself() throws {

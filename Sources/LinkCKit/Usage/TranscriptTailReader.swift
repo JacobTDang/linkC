@@ -9,6 +9,9 @@ public final class TranscriptTailReader {
 
     public init() {}
 
+    /// Forgets how far `path` was read: another file is there now.
+    func startOver(at path: String) { offsets[path] = nil }
+
     /// Complete lines appended since the last read of `path`. On a path's *first* read,
     /// `firstReadTailCap` (bytes) optionally seeks to `size - cap` and drops the leading
     /// partial line — bounding the cost of scanning a large historical file.

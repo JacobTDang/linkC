@@ -2,6 +2,9 @@ import Foundation
 
 /// One assistant message's token usage, parsed from a session transcript JSONL line.
 public struct MessageUsage: Equatable, Sendable {
+    /// The message the usage belongs to. A message is written as one line per content block, each with
+    /// the usage of the whole message, so a sum counts an id once. Nil in a line that names none.
+    public let messageId: String?
     public let timestamp: Date
     public let model: String
     public let inputTokens: Int
@@ -47,6 +50,7 @@ public enum TranscriptUsage {
         }
 
         return MessageUsage(
+            messageId: message.id,
             timestamp: timestamp,
             model: model,
             inputTokens: usage.inputTokens ?? 0,
@@ -79,6 +83,7 @@ public enum TranscriptUsage {
     }
 
     private struct Message: Decodable {
+        let id: String?
         let model: String?
         let usage: Usage?
     }

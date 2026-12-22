@@ -14,9 +14,13 @@ public final class UsageTracker {
         public let hasUnpricedTokens: Bool
     }
 
-    private let sessionReader = TranscriptTailReader()
+    /// One reader per session, so a session that is resumed reads its transcript from the start.
+    private var sessionReaders: [String: TranscriptTailReader] = [:]
     private var sessionPaths: [String: String] = [:]
     private var accumulators: [String: Accumulator] = [:]
+    /// The messages each session's total holds: a message has a line per content block, each with the
+    /// usage of the whole message, and a replaced transcript can repeat some.
+    @ObservationIgnored private var countedMessages: [String: Set<String>] = [:]
     private var agentAssemblers: [String: AgentAssembler] = [:]
     private var activities: [String: CurrentActivity] = [:]
     private var titles: [String: String] = [:]
@@ -66,10 +70,13 @@ public final class UsageTracker {
         var activity = activities[sessionId]
         var title = titles[sessionId]
         var parentStamp = sessionStamps[sessionId]
-        let parent = changedLines(at: path, reader: sessionReader, previous: &parentStamp, of: sessionId, kind: "session")
+        let reader = sessionReaders[sessionId] ?? TranscriptTailReader()
+        sessionReaders[sessionId] = reader
+        let parent = changedLines(at: path, reader: reader, previous: &parentStamp, of: sessionId, kind: "session")
         sessionStamps[sessionId] = parentStamp
         for line in parent.lines {
-            if let usage = TranscriptUsage.parseLine(line) {
+            if let usage = TranscriptUsage.parseLine(line),
+               usage.messageId.map({ countedMessages[sessionId, default: []].insert($0).inserted }) ?? true {
                 acc.add(usage)
             }
             if let named = ClaudeTitle.parse(line) {
@@ -144,7 +151,8 @@ public final class UsageTracker {
         subagentStamps[sessionId] = stamps
     }
 
-    /// Reads only after the file identity changes. A stamp is remembered only after a successful
+    /// Reads only after the file identity changes, and from the start of a file that has taken the
+    /// place of the one read before. A stamp is remembered only after a successful
     /// read, so a permission or I/O failure is reported and retried on the next refresh.
     private func changedLines(
         at file: String,
@@ -167,6 +175,7 @@ public final class UsageTracker {
             unreadableTranscripts[sessionId]?.remove(file)
             return ([], true)
         }
+        if let previous, previous.inode != stamp.inode { reader.startOver(at: file) }
         do {
             let lines = try reader.readNewLinesReportingErrors(at: file, firstReadTailCap: firstReadTailCap)
             previous = stamp
@@ -331,7 +340,9 @@ public final class UsageTracker {
     /// sweep keeps re-reading dead transcripts.
     public func unbind(sessionId: String) {
         sessionPaths[sessionId] = nil
+        sessionReaders[sessionId] = nil
         accumulators[sessionId] = nil
+        countedMessages[sessionId] = nil
         agentAssemblers[sessionId] = nil
         activities[sessionId] = nil
         titles[sessionId] = nil

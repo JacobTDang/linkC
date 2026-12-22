@@ -42,6 +42,12 @@ final class TranscriptUsageTests: XCTestCase {
         XCTAssertEqual(u.timestamp.timeIntervalSince1970, 1_784_696_643, accuracy: 0.5)
     }
 
+    func testTheMessagesIdIsCarried() throws {
+        XCTAssertNil(try XCTUnwrap(TranscriptUsage.parseLine(assistantLine)).messageId)
+        let named = assistantLine.replacingOccurrences(of: #""message":{"#, with: #""message":{"id":"msg_1","#)
+        XCTAssertEqual(try XCTUnwrap(TranscriptUsage.parseLine(named)).messageId, "msg_1")
+    }
+
     func testSidechainFlagIsCarried() throws {
         let line = assistantLine.replacingOccurrences(of: "\"isSidechain\":false", with: "\"isSidechain\":true")
         let u = try XCTUnwrap(TranscriptUsage.parseLine(line))
@@ -61,10 +67,10 @@ private func usage(
     at timestamp: Date = Date(timeIntervalSince1970: 1_784_696_643),
     model: String = "claude-opus-4-8",
     input: Int = 0, cacheRead: Int = 0, write5m: Int = 0, write1h: Int = 0, output: Int = 0,
-    sidechain: Bool = false
+    sidechain: Bool = false, id: String? = nil
 ) -> MessageUsage {
     MessageUsage(
-        timestamp: timestamp, model: model, inputTokens: input, cacheReadTokens: cacheRead,
+        messageId: id, timestamp: timestamp, model: model, inputTokens: input, cacheReadTokens: cacheRead,
         cacheWrite5mTokens: write5m, cacheWrite1hTokens: write1h, outputTokens: output,
         isSidechain: sidechain
     )
@@ -130,6 +136,19 @@ final class UsageWindowsTests: XCTestCase {
         XCTAssertEqual(w.blockTokens, 0)
         XCTAssertNil(w.blockResetAt)
         XCTAssertEqual(w.weekTokens, 500)
+    }
+
+    /// The CLI writes a message as one line per content block, each with the whole message's usage.
+    func testAMessageOnSeveralLinesIsCountedOnce() {
+        let w = UsageWindows.compute([
+            usage(at: minutesAgo(3), output: 40, id: "b"),
+            usage(at: minutesAgo(5), output: 100, id: "a"),
+            usage(at: minutesAgo(4), output: 100, id: "a"),
+            usage(at: minutesAgo(2), output: 7),
+            usage(at: minutesAgo(1), output: 7),
+        ], now: now)
+        XCTAssertEqual(w.blockTokens, 100 + 40 + 7 + 7, "lines that name no message are counted each")
+        XCTAssertEqual(w.weekTokens, w.blockTokens)
     }
 
     func testWeekWindowPrunesOlderEntries() {
@@ -294,12 +313,80 @@ final class UsageTrackerTests: XCTestCase {
 
     override func tearDown() { try? FileManager.default.removeItem(at: dir) }
 
-    private func transcriptLine(at iso: String, output: Int, context: Int = 0, sidechain: Bool = false) -> String {
+    private func transcriptLine(
+        at iso: String = "2026-07-22T05:00:00Z", output: Int, context: Int = 0, sidechain: Bool = false, id: String? = nil
+    ) -> String {
         """
         {"type":"assistant","isSidechain":\(sidechain),"timestamp":"\(iso)",\
-        "message":{"model":"claude-opus-4-8","usage":{"input_tokens":\(context),\
+        "message":{\(id.map { #""id":"\#($0)","# } ?? "")"model":"claude-opus-4-8","usage":{"input_tokens":\(context),\
         "cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":\(output)}}}
         """
+    }
+
+    private func tracker(following path: String) -> UsageTracker {
+        let tracker = UsageTracker()
+        tracker.bind(sessionId: "L1", transcriptPath: path)
+        tracker.refreshSession("L1")
+        return tracker
+    }
+
+    /// The CLI writes a message as one line per content block, each with the whole message's usage.
+    func testAMessageOnSeveralLinesIsCountedOnce() throws {
+        let file = dir.appendingPathComponent("proj-a/session.jsonl")
+        try Data((transcriptLine(output: 100, id: "a") + "\n" + transcriptLine(output: 100, id: "a") + "\n").utf8).write(to: file)
+        let tracker = tracker(following: file.path)
+        let once = try XCTUnwrap(tracker.sessionUsage("L1"))
+        XCTAssertEqual(once.totalTokens, 100)
+
+        // Its last block reaches the file after a refresh, together with the next message.
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((transcriptLine(output: 100, id: "a") + "\n" + transcriptLine(output: 100, id: "b") + "\n").utf8))
+        try handle.close()
+        tracker.refreshSession("L1")
+        let both = try XCTUnwrap(tracker.sessionUsage("L1"))
+        XCTAssertEqual(both.totalTokens, 200)
+        XCTAssertEqual(both.cost, 2 * once.cost, accuracy: 1e-9)
+    }
+
+    /// Two sessions can hold the same message: one forked from the other starts with its history.
+    func testEachSessionCountsItsOwnMessages() throws {
+        let tracker = UsageTracker()
+        for id in ["L1", "L2"] {
+            let file = dir.appendingPathComponent("proj-a/\(id).jsonl")
+            try Data((transcriptLine(output: 100, id: "a") + "\n").utf8).write(to: file)
+            tracker.bind(sessionId: id, transcriptPath: file.path)
+        }
+        tracker.refreshAllSessions()
+        XCTAssertEqual(tracker.sessionUsage("L1")?.totalTokens, 100)
+        XCTAssertEqual(tracker.sessionUsage("L2")?.totalTokens, 100)
+    }
+
+    /// A conversation closed and resumed goes on in the transcript it had, under a new session.
+    func testAResumedSessionHasTheUsageOfItsWholeTranscript() throws {
+        let file = dir.appendingPathComponent("proj-a/session.jsonl")
+        try Data((transcriptLine(output: 100, id: "a") + "\n").utf8).write(to: file)
+        let tracker = tracker(following: file.path)
+        tracker.unbind(sessionId: "L1")
+        XCTAssertNil(tracker.sessionUsage("L1"))
+
+        tracker.bind(sessionId: "L2", transcriptPath: file.path)
+        tracker.refreshSession("L2")
+        XCTAssertEqual(tracker.sessionUsage("L2")?.totalTokens, 100)
+    }
+
+    /// Another file in the transcript's place is read from its start, however long it is. What was
+    /// spent stays spent, and what both files hold is counted once.
+    func testAReplacedTranscriptIsReadFromItsStart() throws {
+        let file = dir.appendingPathComponent("proj-a/session.jsonl")
+        try Data((transcriptLine(output: 1, id: "a") + "\n" + transcriptLine(output: 10, id: "b") + "\n").utf8).write(to: file)
+        let tracker = tracker(following: file.path)
+        XCTAssertEqual(tracker.sessionUsage("L1")?.totalTokens, 11)
+
+        let lines = [("a", 1), ("c", 100), ("d", 1000)].map { transcriptLine(output: $0.1, id: $0.0) + "\n" }
+        try Data(lines.joined().utf8).write(to: file, options: .atomic)
+        tracker.refreshSession("L1")
+        XCTAssertEqual(tracker.sessionUsage("L1")?.totalTokens, 1111)
     }
 
     func testSessionUsageAccumulatesAcrossRefreshes() throws {
