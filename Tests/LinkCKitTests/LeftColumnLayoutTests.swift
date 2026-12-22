@@ -30,6 +30,13 @@ final class LeftColumnLayoutTests: XCTestCase {
         XCTAssertTrue(LeftSection.mod("x").isHidable)
     }
 
+    func testAColumnNobodyChangedLeavesOutTheSessionAndRepoSections() {
+        let hidden = LeftSection.hiddenByDefault.map(\.key)
+        XCTAssertEqual(hidden, ["session", "repo"])
+        XCTAssertEqual(LeftColumnLayout.shown(all, order: [], hidden: hidden),
+                       [.tree, .usage, .tasks, .mod("user/progress#inspector#run")])
+    }
+
     func testEachSectionHasAKeyItIsFoundBy() {
         for section in all {
             XCTAssertEqual(LeftSection(key: section.key), section, section.key)

@@ -178,7 +178,8 @@ public final class AppPreferences {
         didSet { defaults.set(leftSectionOrder, forKey: Keys.leftSectionOrder) }
     }
 
-    /// The `LeftSection.key`s of the left column's sections the user hid.
+    /// The `LeftSection.key`s of the left column's hidden sections: `LeftSection.hiddenByDefault` until the
+    /// user shows or hides one in Settings > Layout.
     public var hiddenLeftSections: [String] {
         didSet { defaults.set(hiddenLeftSections, forKey: Keys.hiddenLeftSections) }
     }
@@ -263,7 +264,8 @@ public final class AppPreferences {
         self.canvasWidth = (defaults.object(forKey: Keys.canvasWidth) as? Double).map { CGFloat($0) }
             ?? ShellLayout.defaultCanvasWidth
         self.leftSectionOrder = defaults.stringArray(forKey: Keys.leftSectionOrder) ?? []
-        self.hiddenLeftSections = defaults.stringArray(forKey: Keys.hiddenLeftSections) ?? []
+        self.hiddenLeftSections = defaults.stringArray(forKey: Keys.hiddenLeftSections)
+            ?? LeftSection.hiddenByDefault.map(\.key)
         self.linkCApps = apps
         let storedBoardProjects = defaults.object(forKey: Keys.boardProjects)
         if let storedBoardProjects, !(storedBoardProjects is [String]) {

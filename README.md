@@ -14,9 +14,10 @@ work and which need you. The agents can hand tasks and messages to each other.
   glyph. A coral ◉ means a session needs you. **attention** lists everything that needs you.
 - **Orchestrator label.** Right-click a session and choose **Label as orchestrator** to mark it with
   an `orch` tag.
-- **Inspector.** Shows the selected session's status, model, tasks and the other sessions in its
-  repo, each section with an even share of the left column. Settings > Layout sets their order and
-  hides any of them.
+- **Inspector.** Under the projects, the left column shows the usage meters and a session's open
+  tasks, each section with an even share of the column. Settings > Layout sets their order, hides
+  any of them, and turns on two more: the selected session's status, and the other sessions in its
+  repo.
 - **Mod canvas.** The right column, where mods draw with `$.canvas.section`. Drag its left edge to
   resize it. **▐** in the hint bar turns it on or off.
 - **Usage meters.** The inspector shows each agent's 5-hour and weekly windows as meters. A meter
