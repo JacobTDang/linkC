@@ -3239,7 +3239,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         coordinator.launchVerifications(workspacePath: third, inboxStore: inbox)
         let two = try await waitUntil { verifier.calls.count == 2 && verifier.startedWaits == 3 }
         XCTAssertTrue(two)
-        try await Task.sleep(for: .milliseconds(100))
+        let refused = try await waitUntil { coordinator.verificationWaiters[ProjectPath.canonical(third)]?.looked == true }
+        XCTAssertTrue(refused, "the third had its look at the lock")
         XCTAssertEqual(coordinator.verificationsInFlight.count, AppCoordinator.maxConcurrentVerifications)
         XCTAssertEqual(coordinator.verificationWaiters.count, 1, "the third still waits for room")
 
