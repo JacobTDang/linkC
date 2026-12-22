@@ -252,7 +252,8 @@ final class GitClientTests: XCTestCase {
         let sha = try git.headSha(in: repo)
         try runGit(["config", "log.showSignature", "true"], in: repo)
 
-        XCTAssertEqual(try git.recentCommits(since: Date(timeIntervalSince1970: 0), limit: 1, in: repo).commits,
+        // Not 1970: git reads `@<seconds>` below 100,000,000 as the current time.
+        XCTAssertEqual(try git.recentCommits(since: Date(timeIntervalSince1970: 1_000_000_000), limit: 1, in: repo).commits,
                        [GitCommit(sha: sha, subject: "signed")])
     }
 
