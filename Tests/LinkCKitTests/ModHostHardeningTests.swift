@@ -32,7 +32,7 @@ final class ModHostHardeningTests: XCTestCase {
         """, files: ["lib/spin.ts": "export function spin(): void {\n  for (;;) {}\n}\n"])
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         let error = try XCTUnwrap(status(host, "spinner")?.lastError)
         XCTAssertTrue(error.hasPrefix("mod spinner: ran longer than 250 ms and was stopped (lib/spin.ts:"), error)
         XCTAssertTrue(error.hasSuffix(")"), error)
@@ -45,7 +45,7 @@ final class ModHostHardeningTests: XCTestCase {
         """, files: ["boom.ts": "export function boom(): void {\n\n  throw new Error(\"from the import\")\n}\n"])
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(status(host, "thrower")?.lastError, "mod thrower: from the import (boom.ts:3)")
     }
 
@@ -55,29 +55,29 @@ final class ModHostHardeningTests: XCTestCase {
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(status(host, "stringy")?.lastError, "mod stringy: just a string")
     }
 
     // MARK: - Calls into the mod are not nested
 
-    func testCallingTheModAgainWhileItRunsIsRefusedAndTurnsItOff() async throws {
+    func testCallingTheModAgainBecauseOfWhatItDidWaitsItsTurn() async throws {
         try harness.writeMod("nested", permissions: ["commands"], index: """
+        let runs = 0
         export function register($: LinkC): void {
-          $.command.add({ id: "go", title: "Go", run() { $.toast("outer") } })
+          $.command.add({ id: "go", title: "Go", run() { runs++; $.toast("outer " + runs) } })
         }
         """)
         let host = try harness.makeHost(onToast: { host, toast in
-            // A toast the mod raised makes linkC run the mod's command from inside the command.
-            if toast.text.hasSuffix("outer"), let command = host.commands(for: nil).first { host.run(command) }
+            // A toast the mod raised makes linkC run the mod's command again.
+            if toast.text.hasSuffix("outer 1"), let command = host.commands(for: nil).first { host.run(command) }
         })
         await host.start(projects: [])
         host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await host.idle()
 
-        let error = try XCTUnwrap(status(host, "nested")?.lastError)
-        XCTAssertEqual(status(host, "nested")?.state, .error)
-        XCTAssertTrue(error.contains("again while it was still running a call"), error)
-        XCTAssertEqual(host.commands(for: nil), [])
+        XCTAssertEqual(harness.said, ["outer 1", "outer 2"])
+        XCTAssertEqual(status(host, "nested")?.state, .on, status(host, "nested")?.lastError ?? "")
     }
 
     // MARK: - Registration needs functions
@@ -184,16 +184,16 @@ final class ModHostHardeningTests: XCTestCase {
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.toastTexts, ["mod spammer: n1", "mod spammer: n2", "mod spammer: n3"], "the other two were logged, not shown")
         XCTAssertEqual(status(host, "spammer")?.state, .on, "being quiet is not an error")
 
         harness.advanceUptime(by: 9)
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.toasts.count, 3, "still inside the window")
 
         harness.advanceUptime(by: 2)
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.toastTexts.suffix(3), ["mod spammer: n1", "mod spammer: n2", "mod spammer: n3"])
         XCTAssertEqual(harness.toasts.count, 6)
     }
@@ -209,7 +209,7 @@ final class ModHostHardeningTests: XCTestCase {
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.toasts.last?.text, "mod chatty-then-broken: done for (index.ts:4)")
         XCTAssertEqual(harness.toasts.last?.tone, .error)
     }
@@ -348,7 +348,7 @@ final class ModHostHardeningTests: XCTestCase {
         host.post(event(.sessionWorking))
         XCTAssertEqual(harness.said, [], "posting hands it over and returns: nothing ran yet")
 
-        await host.pendingDelivery?.value
+        await host.idle()
 
         XCTAssertEqual(harness.said, ["session.waiting", "session.started", "session.working"])
     }
@@ -363,7 +363,7 @@ final class ModHostHardeningTests: XCTestCase {
         host.post(event(.sessionWorking))
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.05, "the 240 ms of handlers is not spent in post")
 
-        await host.pendingDelivery?.value
+        await host.idle()
         XCTAssertEqual(harness.said, ["session.started", "session.working"])
     }
 
@@ -381,7 +381,7 @@ final class ModHostHardeningTests: XCTestCase {
         await host.start(projects: [])
 
         host.post(event(.sessionStarted))
-        await host.pendingDelivery?.value
+        await host.idle()
 
         XCTAssertEqual(harness.said, ["first", "second"])
         XCTAssertEqual(status(host, "chain")?.state, .on, "no call was made inside another")
@@ -400,7 +400,7 @@ final class ModHostHardeningTests: XCTestCase {
         coordinator.store.updateState(id: "S1", to: .working)
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.05)
 
-        await host.pendingDelivery?.value
+        await host.idle()
         XCTAssertEqual(harness.said, ["session.started", "session.working"])
     }
 
@@ -410,12 +410,12 @@ final class ModHostHardeningTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
 
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
 
         let notes = harness.logged.filter { $0.contains("took") }
         XCTAssertEqual(notes.count, 1, "\(harness.logged)")
         XCTAssertTrue(notes[0].hasPrefix("mod sluggish: a session.started handler took "), notes[0])
-        XCTAssertTrue(notes[0].hasSuffix(" ms (a handler over 50 ms slows linkC down)"), notes[0])
+        XCTAssertTrue(notes[0].hasSuffix(" ms (a handler over 50 ms holds up the mod's own clicks and drawing)"), notes[0])
     }
 
     // MARK: - A file name is mod-controlled text too
@@ -428,7 +428,7 @@ final class ModHostHardeningTests: XCTestCase {
         """, files: ["\(longName).ts": "export function boom(): void { throw new Error('x') }"])
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         let error = try XCTUnwrap(status(host, "longname")?.lastError)
         XCTAssertEqual(error, "mod longname: x (" + String(repeating: "a", count: 119) + "…:1)")
     }
@@ -505,7 +505,7 @@ final class ModHostHardeningTests: XCTestCase {
             host.post(ModEvent(name: .sessionStarted, project: nil, payload: .object(["n": .int(number)])))
         }
         host.post(event(.sessionWaiting))
-        await host.pendingDelivery?.value
+        await host.idle()
 
         // 301 posted, 256 kept: the newest 256, which is the 255 last "started" and the "waiting".
         XCTAssertEqual(harness.said, ["255 first 46 last 300"])
@@ -522,9 +522,9 @@ final class ModHostHardeningTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         for _ in 0..<(ModHost.eventQueueLimit + 5) { host.post(event(.sessionStarted)) }
-        await host.pendingDelivery?.value
+        await host.idle()
         for _ in 0..<(ModHost.eventQueueLimit + 5) { host.post(event(.sessionStarted)) }
-        await host.pendingDelivery?.value
+        await host.idle()
         XCTAssertEqual(harness.logged.filter { $0.contains("dropped") }.count, 2)
     }
 }

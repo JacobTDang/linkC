@@ -3,13 +3,13 @@ import Foundation
 import JavaScriptCore
 import os
 
-/// The one `JSVirtualMachine` every mod's `JSContext` lives in, and the time limit on it.
+/// The `JSVirtualMachine` one mod's `JSContext` lives in, and the time limit on it. Each mod has its own, made on the
+/// mod's thread: JavaScriptCore lets one thread at a time into a machine, so mods sharing one would wait for each other.
 ///
 /// A callback that runs longer than the limit is cut off by JavaScriptCore's watchdog
 /// (`JSContextGroupSetExecutionTimeLimit`). The limit counts each entry into JavaScript: a load, a
 /// `register`, an event handler, a command. Surrounding every entry with `beginRun()` / `endRun()` is
 /// how the host tells a script the watchdog stopped from one that threw, and where it had got to.
-@MainActor
 final class ModMachine {
     private typealias SetExecutionTimeLimit = @convention(c) (
         OpaquePointer?, Double, (@convention(c) (OpaquePointer?, UnsafeMutableRawPointer?) -> Bool)?, UnsafeMutableRawPointer?
@@ -57,25 +57,39 @@ final class ModMachine {
     /// How long one entry into JavaScript may take.
     let timeLimit: TimeInterval
 
+    /// Throws when this macOS lacks a call mods cannot be run safely without. For the host to say before it runs any.
+    static func requireSupport() throws {
+        _ = try limitSetter()
+        _ = try rejectionSetter()
+    }
+
+    // The call is in JavaScriptCore's private header, but it is an exported symbol of the system
+    // framework: found by name, so a system without it is refused here instead of running mods
+    // that nothing can stop.
+    private static func limitSetter() throws -> SetExecutionTimeLimit {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupSetExecutionTimeLimit") else {
+            throw ModFailure(message: "this macOS does not offer JSContextGroupSetExecutionTimeLimit: mods cannot be time-limited, so none will run")
+        }
+        return unsafeBitCast(symbol, to: SetExecutionTimeLimit.self)
+    }
+
+    // Private too, and as needed: a promise rejection nothing catches would otherwise vanish, and a mod that
+    // fails must say so.
+    private static func rejectionSetter() throws -> SetUnhandledRejectionCallback {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSGlobalContextSetUnhandledRejectionCallback") else {
+            throw ModFailure(message: "this macOS does not offer JSGlobalContextSetUnhandledRejectionCallback: a mod's uncaught promise rejections could not be reported, so no mod will run")
+        }
+        return unsafeBitCast(symbol, to: SetUnhandledRejectionCallback.self)
+    }
+
     init(timeLimit: TimeInterval) throws {
         guard let virtualMachine = JSVirtualMachine() else {
             throw ModFailure(message: "no JavaScript virtual machine")
         }
         self.virtualMachine = virtualMachine
         self.timeLimit = timeLimit
-        // The call is in JavaScriptCore's private header, but it is an exported symbol of the system
-        // framework: found by name, so a system without it is refused here instead of running mods
-        // that nothing can stop.
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupSetExecutionTimeLimit") else {
-            throw ModFailure(message: "this macOS does not offer JSContextGroupSetExecutionTimeLimit: mods cannot be time-limited, so none will run")
-        }
-        let setLimit = unsafeBitCast(symbol, to: SetExecutionTimeLimit.self)
-        // Private too, and as needed: a promise rejection nothing catches would otherwise vanish, and a mod that
-        // fails must say so.
-        guard let rejections = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSGlobalContextSetUnhandledRejectionCallback") else {
-            throw ModFailure(message: "this macOS does not offer JSGlobalContextSetUnhandledRejectionCallback: a mod's uncaught promise rejections could not be reported, so no mod will run")
-        }
-        setRejectionCallback = unsafeBitCast(rejections, to: SetUnhandledRejectionCallback.self)
+        let setLimit = try Self.limitSetter()
+        setRejectionCallback = try Self.rejectionSetter()
         // Also private, and only for saying where a script was: without it a cut-off names no place.
         let backtrace = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextCreateBacktrace")
             .map { unsafeBitCast($0, to: CreateBacktrace.self) }

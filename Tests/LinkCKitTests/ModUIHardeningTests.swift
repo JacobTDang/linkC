@@ -40,6 +40,7 @@ final class ModUIHardeningTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await host.idle()
         XCTAssertEqual(status(host, "swallower")?.state, .error)
         XCTAssertTrue(status(host, "swallower")?.lastError?.contains("ran longer than 250 ms") == true, status(host, "swallower")?.lastError ?? "")
     }
@@ -56,6 +57,7 @@ final class ModUIHardeningTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await host.idle()
         XCTAssertEqual(status(host, "catcher")?.state, .error)
     }
 

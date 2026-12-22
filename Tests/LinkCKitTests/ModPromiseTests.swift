@@ -68,6 +68,7 @@ final class ModPromiseTests: XCTestCase {
         await host.start(projects: [])
         let command = try XCTUnwrap(host.commands(for: nil).first)
         host.run(command)
+        await host.idle()
         XCTAssertEqual(status(host, "p")?.state, .error)
         XCTAssertEqual(status(host, "p")?.lastError, "mod p: uncaught (in promise): late (index.ts:2)")
     }

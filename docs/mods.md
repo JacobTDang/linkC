@@ -162,6 +162,22 @@ No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `I
 - `console.log`, `info`, `warn`, `error` and `debug` write to the system log, tagged with the mod.
 - Code limits: 16 MB a file, 64 MB in all.
 
+### How calls run
+
+Each mod runs on a thread of its own. A slow handler holds up neither linkC nor another mod, but it holds up the
+mod's own clicks and drawing. A handler that takes over 50 ms is noted in the log.
+
+- A mod is called with one thing at a time. A click or a command goes first, then a render that is due, then the
+  events, posts, folder changes and promise results that wait, oldest first. Two mods hear the same event in either order.
+- Changes in a watched folder that come while the mod is busy become one more call of the `$.fs.watch` handler,
+  which starts after the last of them.
+- What a call shows or publishes (`$.toast`, `$.sound`, `$.web.publish`, labels, themes, commands) appears when the
+  call ends. Files, the store, `$.open`, `$.session.send`, `$.http.fetch` and `$.exec` act at once.
+- `$.session.list()` gives the same list however often one call asks.
+- When a mod is turned off, reloaded or its project leaves in the middle of a call, the call has no effect from
+  then on: every `$` call in it throws `the mod was stopped`, and what it was going to show is dropped. `unregister`
+  runs next, and a new `register` after that.
+
 ## The `$` API
 
 Every call can throw: bad arguments, a missing file, a missing permission. An uncaught throw turns the mod off.
@@ -540,7 +556,7 @@ font or a size; colour is `tone?` or `color?`. A field that is not listed is an 
 - An unknown name throws `unknown event "<x>"`.
 - A user mod hears every event. A repo mod hears only events whose project is exactly its own. A session in a
   subfolder of the project is a different project.
-- Events reach a mod one at a time, after the change that caused them. A mod keeps at most 256 waiting.
+- Events reach a mod one at a time, in order, after the change that caused them. A mod keeps at most 256 waiting.
 
 ## Agent posts
 

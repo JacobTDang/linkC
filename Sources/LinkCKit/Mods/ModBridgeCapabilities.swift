@@ -63,7 +63,6 @@ struct SessionCapability: ModCapability {
 
     private static let labelFields = ["text", "tone", "color"]
 
-    @MainActor
     private static func sessionID(_ arguments: ModArguments, call: String) throws -> String {
         guard let raw = arguments[0], raw.isString, let id = raw.toString(), !id.isEmpty else {
             throw ModAPIError(message: "\(call) needs a session id")

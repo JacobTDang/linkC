@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import os
 
 /// Whether a mod is running.
 public enum ModState: Equatable, Sendable {
@@ -112,8 +113,12 @@ public struct ModTrustRequest: Equatable, Sendable {
 }
 
 /// Runs linkC mods: finds the folders, checks `mod.json` and trust, runs each mod's `index.ts` in a
-/// `JSContext` of its own in one `JSVirtualMachine`, hands them events, runs their commands, reloads them
+/// `JSVirtualMachine` and on a thread of its own, hands them events, runs their commands, reloads them
 /// when their files change, and turns off, loudly, any that fail or run too long.
+///
+/// The host is on the main actor and never waits there for a mod. What it wants of a mod waits in the mod's `ModLane`
+/// and is called one at a time; what a call came to (toasts, a page's data, what a render drew) is applied here when
+/// the call has ended, if the mod still runs.
 ///
 /// What a mod can do is a list of capabilities (`ModCapability`) building its `$`; what a mod has
 /// registered is one table per mod (`ModRegistrations`); permissions are checked in `ModAPI.define`.
@@ -207,10 +212,23 @@ public final class ModHost {
     private struct Entry {
         var candidate: ModCandidate
         var state: ModState
-        var runtime: ModRuntime?
+        /// The running mod: from before its `register` is called, while `state` is still `off`.
+        var lane: ModLane?
         var lastError: ModFailure?
         /// `ModStatus.note`.
         var note: String?
+        /// The `load` that made this entry; nil once something else decided what becomes of the mod. A load goes on
+        /// after each wait only while its number is here.
+        var load: Int?
+    }
+
+    /// A mod on its way out: its last call may still run, and its `unregister` after it.
+    private struct Ending {
+        let lane: ModLane
+        /// Ends it on its own thread. Does not need the main actor.
+        let last: Task<ModCallResult, Never>
+        /// Says what its `unregister` said, and returns how it failed.
+        let reported: Task<ModFailure?, Never>
     }
 
     /// Every mod found, user mods first, then repo mods by project and name.
@@ -231,23 +249,20 @@ public final class ModHost {
     public private(set) var hasLoaded = false
 
     @ObservationIgnored private let configuration: Configuration
-    @ObservationIgnored private let machine: ModMachine
-    @ObservationIgnored private let capabilities: [any ModCapability]
+    @ObservationIgnored private let gate = ModMainGate()
     @ObservationIgnored private var entries: [ModID: Entry] = [:]
+    @ObservationIgnored private var endings: [ModID: Ending] = [:]
+    @ObservationIgnored private var loads = 0
+    /// How many times a mod was started: each run numbers what it draws from a range of its own.
+    @ObservationIgnored private var starts = 0
     @ObservationIgnored private var projects: [String] = []
     @ObservationIgnored private var watchers: [String: any ModFolderWatching] = [:]
     @ObservationIgnored private var unwatchable: Set<String> = []
     /// What each mod's surfaces last drew, for the mods that are on.
     @ObservationIgnored private var drawn: [ModID: [ModSurface]] = [:]
     @ObservationIgnored private var webTabs: [ModID: ModSurface] = [:]
-    @ObservationIgnored private var renderQueue: Set<ModID> = []
-    /// The task drawing the mods that asked to be drawn again, while there is one: tests wait on it.
-    @ObservationIgnored private(set) var pendingRender: Task<Void, Never>?
-    @ObservationIgnored private var queues: [ModID: [ModEvent]] = [:]
-    /// Mods whose queue overflowed and has not emptied since: one note in the log each.
-    @ObservationIgnored private var overflowing: Set<ModID> = []
-    /// The task emptying the event queue, while there is something in it: tests wait on it.
-    @ObservationIgnored private(set) var pendingDelivery: Task<Void, Never>?
+    /// Mods being loaded again whose old tabs and panels stay on screen until the new ones are drawn.
+    @ObservationIgnored private var keptOnScreen: Set<ModID> = []
     @ObservationIgnored private var reportedTrustProblem: String?
     /// What `mods.json` last said, for the writes that would say the same again.
     @ObservationIgnored private var published: [PublishedMod]?
@@ -266,12 +281,7 @@ public final class ModHost {
     /// the app says why.
     public init(configuration: Configuration) throws {
         self.configuration = configuration
-        machine = try ModMachine(timeLimit: configuration.timeLimit)
-        capabilities = [
-            ToastCapability(), StoreCapability(), WebDataCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(), UICapability(), FSCapability(),
-            DataCapability(), SessionCapability(), ThemeCapability(), SoundCapability(),
-            OpenCapability(), HTTPCapability(), ExecCapability(),
-        ]
+        try ModMachine.requireSupport()
     }
 
     // MARK: - Finding and loading
@@ -319,13 +329,15 @@ public final class ModHost {
                 publish()
                 continue
             }
-            for id in entries.keys where !foundIDs.contains(id) {
-                teardown(id)
+            let gone = entries.keys.filter { !foundIDs.contains($0) }
+            for id in gone {
+                end(id)
                 entries[id] = nil
             }
+            for id in gone { await ended(id) }
             for candidate in found.sorted(by: Self.loadsBefore) {
                 if let entry = entries[candidate.id], entry.candidate.fingerprint == candidate.fingerprint { continue }
-                await load(candidate, afterEnding: teardown(candidate.id))
+                await load(candidate)
             }
             rewatch()
             publish()
@@ -338,12 +350,12 @@ public final class ModHost {
     private func holdAll(_ found: [ModCandidate], because problem: String) {
         let failure = ModFailure(message: "turned off: \(problem), so no mod runs until they are reset in Settings > Mods")
         for id in Array(entries.keys) where !found.contains(where: { $0.id == id }) {
-            teardown(id)
+            end(id)
             entries[id] = nil
         }
         for candidate in found {
-            teardown(candidate.id)
-            entries[candidate.id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: failure, note: nil)
+            end(candidate.id)
+            entries[candidate.id] = Entry(candidate: candidate, state: .off, lastError: failure)
         }
         if reportedTrustProblem != problem {
             reportedTrustProblem = problem
@@ -365,10 +377,19 @@ public final class ModHost {
     /// code that was read and, for a repo mod, hashed and answered about. `snapshot` is code read already
     /// (Settings > Mods' Trust button has just trusted it).
     ///
-    /// `ending` is what the mod's last run said on its way out, kept as its last error.
-    private func load(_ candidate: ModCandidate, snapshot taken: ModCodeSnapshot? = nil, afterEnding ending: ModFailure? = nil) async {
+    /// A run of the mod that is still going is ended first, and what its `unregister` failed with is kept as the
+    /// mod's last error. The new run starts when the old one is gone, so the two never have the mod's store or its
+    /// post folder at once.
+    private func load(_ candidate: ModCandidate, snapshot taken: ModCodeSnapshot? = nil) async {
         let id = candidate.id
-        entries[id] = Entry(candidate: candidate, state: .off, runtime: nil, lastError: ending, note: nil)
+        end(id, toLoadAgain: true)
+        loads += 1
+        let load = loads
+        entries[id] = Entry(candidate: candidate, state: .off, load: load)
+        defer { if entries[id]?.load == load, entries[id]?.state != .on { clearScreen(of: id) } }
+        let ending = await ended(id)
+        guard entries[id]?.load == load else { return }
+        entries[id]?.lastError = ending
         guard !configuration.trust.isTurnedOff(id) else { return }
 
         let snapshot: ModCodeSnapshot
@@ -390,9 +411,11 @@ public final class ModHost {
         do {
             programs = try await self.programs(for: manifest)
         } catch {
+            guard entries[id]?.load == load else { return }
             fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"), toast: id.scope.project == nil)
             return
         }
+        guard entries[id]?.load == load else { return }
         if let project = id.scope.project {
             guard await isTrusted(id, manifest: manifest, code: snapshot, programs: programs, in: project) else { return }
         }
@@ -400,8 +423,8 @@ public final class ModHost {
         // removed its project while either was in progress.
         guard !configuration.trust.isTurnedOff(id),
               id.scope.project.map({ projects.contains($0) }) ?? true,
-              entries[id]?.candidate.fingerprint == candidate.fingerprint else { return }
-        start(id, manifest: manifest, code: snapshot, programs: programs)
+              entries[id]?.load == load else { return }
+        await start(candidate, manifest: manifest, code: snapshot, programs: programs)
     }
 
     /// Where a mod's `exec` commands are, and the `PATH` they run with.
@@ -447,6 +470,8 @@ public final class ModHost {
                 mod: id, manifest: manifest, reason: earlier.map { .codeChanged(previously: $0) } ?? .firstAsk, commands: programs.commands)
             entries[id]?.state = .declined
             entries[id]?.note = request.why
+            // Nothing of the code that ran before stays up while the owner is asked about the new.
+            clearScreen(of: id)
             publish()
             let trusted = await configuration.askTrust(request)
             configuration.trust.record(
@@ -460,100 +485,143 @@ public final class ModHost {
         }
     }
 
-    /// Builds a mod's runtime and runs its `register`. A failure turns the mod off.
-    private func start(_ id: ModID, manifest: ModManifest, code: ModCodeSnapshot, programs: Programs) {
-        guard let candidate = entries[id]?.candidate else { return }
+    /// Starts the mod on a thread of its own, calls its `register` and draws what it added. A failure turns the mod off.
+    private func start(_ candidate: ModCandidate, manifest: ModManifest, code: ModCodeSnapshot, programs: Programs) async {
+        let id = candidate.id
         toastLimiter.forget(id.id)
         soundLimiter.forget(id.id)
-        /// The runtime its own sinks name: made before it, filled in after.
-        final class Made { weak var runtime: ModRuntime? }
-        let made = Made()
-        let runtime = ModRuntime(
-            id: id, manifest: manifest, folder: candidate.folder, snapshot: code, machine: machine, transformer: configuration.transformer,
-            store: ModStore(file: ModStore.file(in: configuration.storeDirectory, for: id)),
-            postFolder: configuration.posts.folder(for: id),
-            connectors: configuration.connectors, commands: programs.commands, execPath: programs.path,
-            sinks: .init(
-                toast: { [weak self] in self?.relay($0, from: id) },
-                sound: { [weak self] in self?.relay(sound: $0, from: id) },
-                shortcutOwner: { [weak self] in self?.owner(of: $0) },
-                refresh: { [weak self] in self?.requestRender(id) },
-                webData: { [weak self] json in self?.webTabs[id]?.web?.page.publish(json) },
-                webMedia: { [weak self] media in self?.webTabs[id]?.web?.page.media = media },
-                watch: { [weak self] folder, token in
-                    guard let self else { throw ModFailure(message: "linkC is shutting down") }
-                    return try self.configuration.watch(folder, .inside(folder)) { [weak self] in
-                        Task { @MainActor in self?.watched(id, token) }
-                    }
-                },
-                watchPosts: { [weak self] folder in
-                    guard let self else { throw ModFailure(message: "linkC is shutting down") }
-                    return try self.configuration.watch(folder, .inside(folder)) { [weak self] in
-                        Task { @MainActor in self?.postsChanged(id) }
-                    }
-                },
-                postProblem: { [weak self] in self?.reportPost($0, for: id) },
-                sessions: { [weak self] in self?.sessions(visibleTo: id) ?? [] },
-                sendToSession: { [weak self] session, text in
-                    guard let self else { throw ModFailure(message: "linkC is shutting down") }
-                    try self.send(text, toSession: session, from: id)
-                },
-                themesChanged: { [weak self] in self?.publishThemes() },
-                labelsChanged: { [weak self] in self?.publishSessionLabels() },
-                failedLater: { [weak self] failure in
-                    // Not in the middle of whatever JavaScriptCore was doing when it said so.
-                    Task { @MainActor in self?.failLater(id, runtime: made.runtime, failure) }
-                },
-                settled: { [weak self] token in self?.settle(id, runtime: made.runtime, token) }))
-        made.runtime = runtime
-        do {
-            try runtime.start(capabilities: capabilities)
-        } catch {
-            runtime.dispose()
-            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
-            return
+        starts += 1
+        let lane = ModLane(id: id)
+        let (links, firstAction) = (links(for: lane), starts << 32)
+        let (timeLimit, transformer, connectors) = (configuration.timeLimit, configuration.transformer, configuration.connectors)
+        let storeFile = ModStore.file(in: configuration.storeDirectory, for: id)
+        let postFolder = configuration.posts.folder(for: id)
+        lane.worker = ModWorker(name: id.name) {
+            ModRuntime(
+                id: id, manifest: manifest, folder: candidate.folder, snapshot: code, machine: try ModMachine(timeLimit: timeLimit),
+                transformer: transformer, store: ModStore(file: storeFile), postFolder: postFolder, connectors: connectors,
+                commands: programs.commands, execPath: programs.path, firstAction: firstAction, links: links)
         }
-        entries[id]?.runtime = runtime
+        entries[id]?.lane = lane
+        guard await make(.register, in: lane) else { return }
         entries[id]?.state = .on
+        webTabs[id] = nil
         if manifest.permissions.contains(.web) {
             let files = code.files.filter { $0.key.hasPrefix("web/") }
-            webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: "__web__", title: manifest.name, elements: [], web: ModWebContent(files: files, page: ModWebPage(json: runtime.webData, media: runtime.webMedia)))
+            webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: "__web__", title: manifest.name, elements: [], web: ModWebContent(files: files, page: ModWebPage(json: lane.webData, media: lane.webMedia)))
         }
-        render(id)
+        if lane.registered.hasSurfaces {
+            guard await make(.render, in: lane) else { return }
+        } else {
+            drawn[id] = nil
+        }
+        keptOnScreen.remove(id)
+        lane.open()
         publish()
+        pump(lane)
     }
 
-    /// Who uses `shortcut`: linkC, or a mod that is on.
+    /// What the mod in `lane` may ask of the host.
+    private func links(for lane: ModLane) -> ModRuntime.Links {
+        let id = lane.id
+        let configuration = configuration
+        return ModRuntime.Links(
+            gate: gate,
+            claimShortcut: { [weak self, weak lane] shortcut in
+                if let owner = self?.owner(of: shortcut) { return owner }
+                lane?.shortcuts.insert(shortcut)
+                return nil
+            },
+            watch: { [weak self, weak lane] folder, token in
+                // A mod on its way out hears of no change, so what its `unregister` watches is not.
+                guard let lane, lane.phase != .closed else { return }
+                lane.keep(try configuration.watch(folder, .inside(folder)) { [weak self, weak lane] in
+                    Task { @MainActor in
+                        guard let self, let lane, self.isRunning(lane) else { return }
+                        lane.add(watch: token)
+                        self.pump(lane)
+                    }
+                })
+            },
+            watchPosts: { [weak self, weak lane] folder in
+                guard let lane, lane.phase != .closed else { return }
+                lane.keep(try configuration.watch(folder, .inside(folder)) { [weak self, weak lane] in
+                    Task { @MainActor in
+                        guard let self, let lane, self.isRunning(lane) else { return }
+                        lane.addPostSearch()
+                        self.pump(lane)
+                    }
+                })
+            },
+            sessions: { [weak self] in self?.sessions(visibleTo: id) ?? [] },
+            sendToSession: { [weak self] session, text in
+                guard let self else { throw ModFailure(message: "linkC is shutting down") }
+                try self.send(text, toSession: session, from: id)
+            },
+            failedLater: { [weak self, weak lane] failure in
+                Task { @MainActor in
+                    guard let self, let lane, self.isRunning(lane) else { return }
+                    self.fail(id, failure)
+                }
+            },
+            ended: { [weak self, weak lane] token, outcome in
+                Task { @MainActor in
+                    guard let self, let lane, self.isRunning(lane) else { return }
+                    lane.add(settling: token, outcome)
+                    self.pump(lane)
+                }
+            })
+    }
+
+    /// Who uses `shortcut`: linkC, or a mod that runs.
     private func owner(of shortcut: ModShortcut) -> String? {
         if configuration.builtInShortcuts.contains(shortcut) { return "linkC" }
         for entry in entries.values {
-            if let runtime = entry.runtime, runtime.commandInfos.contains(where: { $0.shortcut == shortcut }) {
-                return "mod \(runtime.name)"
-            }
+            if let lane = entry.lane, lane.shortcuts.contains(shortcut) { return "mod \(lane.id.name)" }
         }
         return nil
     }
 
-    /// Ends a mod that is running: its `unregister` is called (a mod that failed is not called again), then
-    /// every registration and its context are dropped. An `unregister` that throws is reported and
-    /// returned, and the teardown goes on.
-    @discardableResult
-    private func teardown(_ id: ModID) -> ModFailure? {
-        guard let runtime = entries[id]?.runtime else { return nil }
-        var failure: ModFailure?
-        do {
-            try runtime.unregister()
-        } catch {
-            let found = error as? ModFailure ?? ModFailure(message: "\(error)")
-            report(found, for: id)
-            failure = found
+    /// Ends a mod that runs. From here on nothing it is doing has any effect, and nothing waits for it; its `unregister`
+    /// is then called on its own thread (a mod that failed is not called again) and its JavaScript goes. `ended` waits
+    /// for that. A mod that is only loaded again keeps its place on screen until the new one is drawn.
+    private func end(_ id: ModID, toLoadAgain: Bool = false, callingUnregister: Bool = true) {
+        entries[id]?.load = nil
+        if toLoadAgain, entries[id]?.state == .on {
+            keptOnScreen.insert(id)
+        } else if !toLoadAgain {
+            clearScreen(of: id)
         }
-        runtime.dispose()
-        entries[id]?.runtime = nil
+        guard let lane = entries[id]?.lane else { return }
+        entries[id]?.lane = nil
+        let last = lane.close(callingUnregister: callingUnregister)
+        endings[id] = Ending(lane: lane, last: last, reported: Task { [weak self] in
+            let result = await last.value
+            self?.finish(lane, result)
+            return result.failure
+        })
+    }
+
+    /// Waits until the mod's last run, if it is on its way out, is gone. What its `unregister` failed with.
+    @discardableResult
+    private func ended(_ id: ModID) async -> ModFailure? {
+        await endings[id]?.reported.value
+    }
+
+    /// Says what a mod said on its way out: its `unregister` may show a message, and may fail. Once.
+    private func finish(_ lane: ModLane, _ result: ModCallResult) {
+        guard endings[lane.id]?.lane === lane else { return }
+        endings[lane.id] = nil
+        for said in result.said { relay(said, from: lane.id) }
+        if let failure = result.failure { report(failure, for: lane.id) }
+    }
+
+    /// Takes what the mod drew off the screen.
+    private func clearScreen(of id: ModID) {
+        keptOnScreen.remove(id)
         drawn[id] = nil
         webTabs[id] = nil
         publishSurfaces()
-        return failure
     }
 
     // MARK: - Failing loud
@@ -561,32 +629,11 @@ public final class ModHost {
     /// Turns a mod off with its error: kept for Settings, logged, and shown as a toast (unless `toast` is
     /// false: see `load`).
     private func fail(_ id: ModID, _ failure: ModFailure, toast: Bool = true) {
-        entries[id]?.runtime?.dispose()
-        entries[id]?.runtime = nil
-        drawn[id] = nil
-        webTabs[id] = nil
+        end(id, callingUnregister: false)
         entries[id]?.state = .error
         entries[id]?.lastError = failure
         report(failure, for: id, toast: toast)
         publish()
-    }
-
-    /// A `$.http.fetch` or `$.exec` finished: its promise settles in the mod. Callbacks that throw, run too long or
-    /// leave a rejection uncaught turn the mod off.
-    private func settle(_ id: ModID, runtime: ModRuntime?, _ token: Int) {
-        guard let runtime, let entry = entries[id], entry.state == .on, entry.runtime === runtime else { return }
-        do {
-            try timed(id, "a promise callback") { try runtime.settle(token) }
-        } catch {
-            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
-        }
-    }
-
-    /// A failure the runtime saw outside any call into the mod: it turns the mod off, if that runtime is still
-    /// the one running.
-    private func failLater(_ id: ModID, runtime: ModRuntime?, _ failure: ModFailure) {
-        guard let runtime, entries[id]?.runtime === runtime else { return }
-        fail(id, failure)
     }
 
     /// A failure is never held back by the limit on messages: a mod that has failed is off, so it cannot
@@ -595,6 +642,14 @@ public final class ModHost {
         let text = failure.described(mod: id.name)
         configuration.logFailure(text)
         if toast { configuration.toast(ModToast(mod: id.name, text: text, tone: .error)) }
+    }
+
+    private func relay(_ said: ModCallResult.Said, from id: ModID) {
+        switch said {
+        case .toast(let toast): relay(toast, from: id)
+        case .sound(let name): relay(sound: name, from: id)
+        case .postProblem(let failure): reportPost(failure, for: id)
+        }
     }
 
     /// A message a mod raised itself, if it has not raised too many lately. The ones held back are logged.
@@ -622,13 +677,13 @@ public final class ModHost {
     public func setEnabled(_ id: ModID, _ enabled: Bool) async {
         guard let candidate = entries[id]?.candidate, requireWorkingControls(for: "turn \(id.name) \(enabled ? "on" : "off")") else { return }
         configuration.trust.setTurnedOff(!enabled, id)
-        let ending = teardown(id)
         if enabled {
-            await load(candidate, afterEnding: ending)
+            await load(candidate)
         } else {
-            let kept = ending ?? entries[id]?.lastError
+            end(id)
             entries[id]?.state = .off
-            entries[id]?.lastError = kept
+            publish()
+            if let failure = await ended(id), entries[id]?.state == .off, entries[id]?.load == nil { entries[id]?.lastError = failure }
         }
         publish()
     }
@@ -675,7 +730,7 @@ public final class ModHost {
         }
         configuration.trust.record(.trusted, for: manifest, codeHash: snapshot.hash, in: project, pinning: programs.commands)
         configuration.trust.setTurnedOff(false, id)
-        await load(candidate, snapshot: snapshot, afterEnding: teardown(id))
+        await load(candidate, snapshot: snapshot)
         publish()
     }
 
@@ -683,7 +738,7 @@ public final class ModHost {
     /// repo mods ask again, and every mod is on.
     public func resetTrustData() async throws {
         try configuration.trust.setAsideUnreadable()
-        for id in Array(entries.keys) { teardown(id) }
+        for id in Array(entries.keys) { end(id) }
         entries = [:]
         reportedTrustProblem = nil
         await sync()
@@ -691,96 +746,103 @@ public final class ModHost {
 
     // MARK: - Events and commands
 
-    /// The slowest a handler or command may be before the host says so in the log. Each runs on the main
-    /// thread, so linkC waits for it.
+    /// The slowest a handler or command may be before the host says so in the log. linkC does not wait for it, but the
+    /// mod's own clicks and drawing do.
     static let slowThreshold = Duration.milliseconds(50)
 
     /// The most events one mod may have waiting. A mod that is slow, or a flood of events, costs the oldest
     /// ones, not memory.
     static let eventQueueLimit = 256
 
-    /// Hands `event` to the mods, after the caller's own work is done: it waits in a queue of each mod that
-    /// may hear it and has a handler for it, and a task on the main actor empties them, one event at a time
-    /// per mod. A session changing state, or a hook arriving, never waits for a mod's handler, and a handler
-    /// cannot be called while another call into its mod is still running.
+    /// Hands `event` to the mods that may hear it and have a handler for it: it waits in each one's lane, and the mod
+    /// is called with one at a time. A session changing state, or a hook arriving, never waits for a mod's handler.
     public func post(_ event: ModEvent) {
-        for id in orderedIDs where hears(id, event) {
-            var waiting = queues[id] ?? []
-            if waiting.count >= Self.eventQueueLimit {
-                waiting.removeFirst()
-                // One note for a burst, not one for each event dropped.
-                if overflowing.insert(id).inserted {
-                    configuration.log("mod \(id.name): more than \(Self.eventQueueLimit) events were waiting; the oldest are dropped")
-                }
+        for (id, entry) in entries {
+            guard let lane = entry.lane, hears(lane, event) else { continue }
+            if lane.add(event, limit: Self.eventQueueLimit) {
+                configuration.log("mod \(id.name): more than \(Self.eventQueueLimit) events were waiting; the oldest are dropped")
             }
-            waiting.append(event)
-            queues[id] = waiting
-        }
-        guard pendingDelivery == nil, !queues.isEmpty else { return }
-        pendingDelivery = Task { [weak self] in await self?.drain() }
-    }
-
-    /// Whether `id` is on, may hear `event` (a repo mod only its own project's) and has a handler for it.
-    private func hears(_ id: ModID, _ event: ModEvent) -> Bool {
-        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return false }
-        if let project = id.scope.project, project != event.project { return false }
-        return runtime.listens(to: event.name)
-    }
-
-    /// Each round gives every mod with something waiting its oldest event, so a slow mod's backlog does not
-    /// hold the others up.
-    private func drain() async {
-        while !queues.isEmpty {
-            for id in orderedIDs {
-                guard var waiting = queues[id], !waiting.isEmpty else { continue }
-                let event = waiting.removeFirst()
-                if waiting.isEmpty {
-                    queues[id] = nil
-                    overflowing.remove(id)
-                } else {
-                    queues[id] = waiting
-                }
-                deliver(event, to: id)
-                // Whatever else is waiting for the main actor goes between two handlers.
-                await Task.yield()
-            }
-            // A mod that was removed or turned off while events waited for it has nothing left to run.
-            for id in Array(queues.keys) where entries[id]?.state != .on {
-                queues[id] = nil
-                overflowing.remove(id)
-            }
-        }
-        pendingDelivery = nil
-    }
-
-    /// Hands `event` to every mod that may hear it, now: a user mod hears all, a repo mod only its own
-    /// project's. A mod whose handler fails or runs too long is turned off, and the rest still hear it.
-    func deliver(_ event: ModEvent) {
-        for id in orderedIDs { deliver(event, to: id) }
-    }
-
-    private func deliver(_ event: ModEvent, to id: ModID) {
-        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return }
-        if let project = id.scope.project, project != event.project { return }
-        do {
-            try timed(id, "a \(event.name.rawValue) handler") { try runtime.dispatch(event) }
-        } catch {
-            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
+            pump(lane)
         }
     }
 
-    /// Runs `body`, and notes it in the log when it took long enough to be felt.
-    private func timed(_ id: ModID, _ what: String, _ body: () throws -> Void) rethrows {
-        let clock = ContinuousClock()
-        let started = clock.now
-        defer {
-            let took = started.duration(to: clock.now)
-            if took > Self.slowThreshold {
-                let milliseconds = Int((Double(took.components.seconds) * 1000 + Double(took.components.attoseconds) / 1e15).rounded())
-                configuration.log("mod \(id.name): \(what) took \(milliseconds) ms (a handler over 50 ms slows linkC down)")
+    /// Whether the mod may hear `event` (a repo mod only its own project's) and has a handler for it. While it starts
+    /// that is not known yet, and the event is kept for it.
+    private func hears(_ lane: ModLane, _ event: ModEvent) -> Bool {
+        if let project = lane.id.scope.project, project != event.project { return false }
+        return lane.phase == .starting || lane.registered.events.contains(event.name)
+    }
+
+    // MARK: - Calling a mod
+
+    /// Whether `lane` is still the mod it was: false once the mod was turned off, reloaded, or failed.
+    private func isRunning(_ lane: ModLane) -> Bool { entries[lane.id]?.lane === lane }
+
+    /// Makes the calls that wait in `lane`, one after another. Each mod has a task of its own for it, so none waits for
+    /// another. A mod that is starting is left alone: `start` makes its first calls, and then pumps.
+    private func pump(_ lane: ModLane) {
+        guard lane.phase == .on, lane.pump == nil, lane.hasWork else { return }
+        lane.pump = Task { [weak self] in
+            while let self, self.isRunning(lane), let call = lane.next() { await self.make(call, in: lane) }
+            lane.pump = nil
+        }
+    }
+
+    /// Makes one call into a mod and applies what it came to. False when the mod does not run after it: it failed or
+    /// took too long, which turns it off, or it was turned off meanwhile, and then the call has no effect.
+    @discardableResult
+    private func make(_ call: ModCall, in lane: ModLane) async -> Bool {
+        let id = lane.id
+        let result = await lane.run(call)
+        guard isRunning(lane) else { return false }
+        if let what = call.timedAs, result.took > Self.slowThreshold {
+            let milliseconds = Int((result.took / .milliseconds(1)).rounded())
+            configuration.log("mod \(id.name): \(what) took \(milliseconds) ms (a handler over 50 ms holds up the mod's own clicks and drawing)")
+        }
+        if let registered = result.registered {
+            lane.registered = registered
+            publishThemes()
+            publishSessionLabels()
+        }
+        if let media = result.webMedia {
+            lane.webMedia = media
+            webTabs[id]?.web?.page.media = media
+        }
+        if let json = result.webData {
+            lane.webData = json
+            webTabs[id]?.web?.page.publish(json)
+        }
+        if let surfaces = result.surfaces {
+            drawn[id] = surfaces
+            publishSurfaces()
+        }
+        if result.needsRender { lane.addRender() }
+        lane.add(posts: result.posts)
+        if result.clickMissed { configuration.log("mod \(id.name): a click on an element that has been drawn over was ignored") }
+        for said in result.said {
+            relay(said, from: id)
+            // Showing a message is linkC's own code: it may have turned the mod off.
+            guard isRunning(lane) else { return false }
+        }
+        if result.unsaid > 0 { configuration.log("mod \(id.name): \(result.unsaid) more messages or sounds in one call were held back") }
+        if let failure = result.failure {
+            fail(id, failure)
+            return false
+        }
+        return true
+    }
+
+    /// Waits until no mod has anything left to do, and none is on its way out. For tests.
+    func idle() async {
+        while true {
+            if let ending = endings.values.first {
+                _ = await ending.reported.value
+            } else if let pump = entries.values.lazy.compactMap({ $0.lane?.pump }).first {
+                await pump.value
+            } else {
+                return
             }
         }
-        try body()
     }
 
     /// The commands on offer in `project`: every user mod's, and the repo mods' of that project. By title.
@@ -788,9 +850,9 @@ public final class ModHost {
         let canonical = project.map(ProjectPath.canonical)
         return orderedIDs
             .compactMap { id -> [ModCommandInfo]? in
-                guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return nil }
+                guard let entry = entries[id], entry.state == .on, let lane = entry.lane else { return nil }
                 if let owner = id.scope.project, owner != canonical { return nil }
-                return runtime.commandInfos
+                return lane.registered.commands
             }
             .flatMap { $0 }
             .sorted { ($0.title.lowercased(), $0.mod.id, $0.id) < ($1.title.lowercased(), $1.mod.id, $1.id) }
@@ -801,14 +863,12 @@ public final class ModHost {
         commands(for: project).first { $0.shortcut?.matches(modifiers: modifiers, keyCode: keyCode) == true }
     }
 
-    /// Runs a command. A command that fails or runs too long turns its mod off.
+    /// Runs a command, as soon as the mod is done with what it is doing. A command that fails or runs too long turns
+    /// its mod off.
     public func run(_ command: ModCommandInfo) {
-        guard let entry = entries[command.mod], entry.state == .on, let runtime = entry.runtime else { return }
-        do {
-            try timed(command.mod, "the command \(command.id)") { try runtime.runCommand(command.id) }
-        } catch {
-            fail(command.mod, error as? ModFailure ?? ModFailure(message: "\(error)"))
-        }
+        guard let lane = entries[command.mod]?.lane else { return }
+        lane.add(command: command.id)
+        pump(lane)
     }
 
     private var orderedIDs: [ModID] {
@@ -823,59 +883,20 @@ public final class ModHost {
         surfaces.filter { $0.kind == kind && $0.shows(in: project) }
     }
 
-    /// A mod asked to be drawn again. Drawing waits until the call it asked in has ended, and a mod that
-    /// asks twice is drawn once.
-    private func requestRender(_ id: ModID) {
-        renderQueue.insert(id)
-        guard pendingRender == nil else { return }
-        pendingRender = Task { [weak self] in
-            while let self, let next = self.renderQueue.popFirst() {
-                self.render(next)
-                await Task.yield()
-            }
-            self?.pendingRender = nil
-        }
-    }
-
-    /// Runs the mod's renders and publishes what they drew. A render that fails turns the mod off.
-    private func render(_ id: ModID) {
-        renderQueue.remove(id)
-        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime, runtime.hasSurfaces else { return }
-        do {
-            var result: [ModSurface] = []
-            try timed(id, "a render") { result = try runtime.renderSurfaces() }
-            drawn[id] = result
-            publishSurfaces()
-        } catch {
-            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
-        }
-    }
-
-    /// Runs what a click on an element of `surface` asked for. A click on an element that has been drawn over
-    /// since is noted in the log. A click that fails or runs too long turns the mod off.
+    /// Runs what a click on an element of `surface` asked for, as soon as the mod is done with what it is doing. A click
+    /// on an element that has been drawn over since is noted in the log. A click that fails or runs too long turns the
+    /// mod off.
     public func perform(_ action: ModActionID, in surface: ModSurface) {
-        guard let entry = entries[surface.mod], entry.state == .on, let runtime = entry.runtime else { return }
-        do {
-            var found = true
-            try timed(surface.mod, "a click") { found = try runtime.perform(action) }
-            if !found { configuration.log("mod \(surface.mod.name): a click on an element that has been drawn over was ignored") }
-        } catch {
-            fail(surface.mod, error as? ModFailure ?? ModFailure(message: "\(error)"))
-        }
-    }
-
-    /// A folder a mod watches changed: its handler runs. One that fails or runs too long turns the mod off.
-    private func watched(_ id: ModID, _ token: Int) {
-        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return }
-        do {
-            try timed(id, "a $.fs.watch handler") { try runtime.runWatch(token) }
-        } catch {
-            fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
-        }
+        guard let lane = entries[surface.mod]?.lane else { return }
+        lane.add(click: action)
+        pump(lane)
     }
 
     private func publishSurfaces() {
-        let list = orderedIDs.flatMap { id -> [ModSurface] in entries[id]?.state == .on ? ([webTabs[id]].compactMap { $0 } + (drawn[id] ?? [])) : [] }
+        let list = orderedIDs.flatMap { id -> [ModSurface] in
+            guard entries[id]?.state == .on || keptOnScreen.contains(id) else { return [] }
+            return [webTabs[id]].compactMap { $0 } + (drawn[id] ?? [])
+        }
         if list != surfaces { surfaces = list }
     }
 
@@ -885,35 +906,20 @@ public final class ModHost {
     private func publishSessionLabels() {
         var labels: [String: [ModSessionLabel]] = [:]
         for id in orderedIDs {
-            guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { continue }
-            for (session, badge) in runtime.labels { labels[session, default: []].append(ModSessionLabel(mod: id, badge: badge)) }
+            guard let entry = entries[id], entry.state == .on, let lane = entry.lane else { continue }
+            for (session, badge) in lane.registered.labels { labels[session, default: []].append(ModSessionLabel(mod: id, badge: badge)) }
         }
         if labels != sessionLabels { sessionLabels = labels }
     }
 
     private func publishThemes() {
         let list = entries.values
-            .flatMap { entry -> [ModTheme] in entry.state == .on ? entry.runtime?.themes ?? [] : [] }
+            .flatMap { entry -> [ModTheme] in entry.state == .on ? entry.lane?.registered.themes ?? [] : [] }
             .sorted { ($0.mod.name, $0.name.lowercased(), $0.name) < ($1.mod.name, $1.name.lowercased(), $1.name) }
         if list != themes { themes = list }
     }
 
     // MARK: - Agent posts and sessions
-
-    /// Something arrived in a mod's post folder: each new post goes to its handlers, one at a time. A handler
-    /// that fails or runs too long turns the mod off, as an event handler does.
-    private func postsChanged(_ id: ModID) {
-        guard let entry = entries[id], entry.state == .on, let runtime = entry.runtime else { return }
-        for post in runtime.newPosts() {
-            guard entries[id]?.state == .on, entries[id]?.runtime === runtime else { return }
-            do {
-                try timed(id, "a $.data handler") { try runtime.dispatch(post: post) }
-            } catch {
-                fail(id, error as? ModFailure ?? ModFailure(message: "\(error)"))
-                return
-            }
-        }
-    }
 
     /// A post that could not be read: in the log and, within the limit on a mod's messages, on screen.
     private func reportPost(_ failure: ModFailure, for id: ModID) {
@@ -997,28 +1003,37 @@ public final class ModHost {
         if syncing { syncRequested = true } else { filesChanged() }
     }
 
-    /// Ends every mod, calling `unregister`, and stops watching.
+    /// How long `stop` waits for the mods.
+    static let stopLimit: TimeInterval = 2
+
+    /// Ends every mod, calling `unregister`, and stops watching. linkC is quitting, so this waits, up to `stopLimit`,
+    /// until each mod has ended: the one time the main thread waits for a mod.
     public func stop() {
         pendingSync?.cancel()
         pendingSync = nil
-        pendingDelivery?.cancel()
-        pendingDelivery = nil
-        queues = [:]
-        overflowing = []
-        pendingRender?.cancel()
-        pendingRender = nil
-        renderQueue = []
-        drawn = [:]
         for watcher in watchers.values { watcher.stop() }
         watchers = [:]
-        for (id, entry) in entries {
-            guard let runtime = entry.runtime else { continue }
-            do { try runtime.unregister() } catch {
-                report(error as? ModFailure ?? ModFailure(message: "\(error)"), for: id)
-            }
-            runtime.dispose()
-        }
+        for id in Array(entries.keys) { end(id) }
         entries = [:]
+        let leaving = endings
+        let results = OSAllocatedUnfairLock<[ModID: ModCallResult]>(initialState: [:])
+        for (id, ending) in leaving {
+            Task.detached(priority: .userInitiated) { [gate] in
+                let result = await ending.last.value
+                results.withLock { $0[id] = result }
+                gate.ring()
+            }
+        }
+        let allEnded = leaving.isEmpty || gate.serve(for: Self.stopLimit) { results.withLock { $0.count } == leaving.count }
+        let ended = results.withLock { $0 }
+        for (id, ending) in leaving {
+            if let result = ended[id] {
+                finish(ending.lane, result)
+            } else {
+                configuration.logFailure("mod \(id.name): did not stop within \(Int(Self.stopLimit)) seconds")
+            }
+        }
+        if !allEnded { endings = [:] }
         publish()
     }
 

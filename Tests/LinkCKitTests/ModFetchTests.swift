@@ -271,7 +271,7 @@ final class ModFetchTests: XCTestCase {
         await harness.settle { self.network.waitingCount == 1 }
         await host.setEnabled(ModID(scope: .user, name: "gh"), false)
         await harness.settle { self.network.cancelled == 1 }
-        await harness.letTasksRun()
+        await harness.letTasksRun(host)
         XCTAssertNil(try stored("settled"))
         XCTAssertEqual(status(host)?.state, .off)
     }
