@@ -329,6 +329,159 @@ extension TerminalSessionTests {
         XCTAssertTrue(terminal.synchronizedOutputActive)
     }
 
+    // MARK: - What a frame redraws
+
+    /// A frame of synchronized output that changes one line, in the middle of a full screen.
+    private static let oneLineFrame = "\u{1b}[?2026h\u{1b}[6;1H\u{1b}[2Kworking 12s\u{1b}[?2026l"
+
+    /// A shown terminal with a line of text on every row, the cursor on the sixth, and nothing left to draw.
+    private func filledTerminal() -> LinkCTerminalView {
+        let (view, window) = terminalView(in: .shown)
+        // Also what keeps the window for as long as the test runs.
+        addTeardownBlock { @MainActor in window.presence = .hidden }
+        let rows = (1...view.getTerminal().rows).map { "\u{1b}[\($0);1Hrow \($0)" }.joined()
+        view.dataReceived(slice: bytes(rows + "\u{1b}[6;1H"))
+        view.getTerminal().clearUpdateRange()
+        return view
+    }
+
+    /// SwiftTerm marks the whole screen dirty at the end of every frame. An agent at work ends a frame for each
+    /// step of its spinner, so the whole terminal was drawn again to change one line.
+    func testAFrameRedrawsOnlyTheRowsItChanged() {
+        let view = filledTerminal()
+
+        view.dataReceived(slice: bytes(Self.oneLineFrame))
+
+        let range = view.getTerminal().getUpdateRange()
+        XCTAssertEqual(range?.startY, 5)
+        XCTAssertEqual(range?.endY, 5)
+        XCTAssertEqual(view.getTerminal().getLine(row: 5)?.translateToString(trimRight: true), "working 12s")
+        XCTAssertFalse(view.getTerminal().synchronizedOutputActive)
+    }
+
+    /// SwiftTerm marks the rows the cursor leaves and enters too, so a frame costs the rows between the line it
+    /// changed and the prompt the cursor rests on, not the screen.
+    func testAFrameAlsoRedrawsTheRowsTheCursorPassed() {
+        let view = filledTerminal()
+        view.dataReceived(slice: bytes("\u{1b}[?2026h\u{1b}[2Kworking\u{1b}[10;1H\u{1b}[?2026l"))
+        XCTAssertEqual(view.getTerminal().getUpdateRange()?.startY, 5)
+        XCTAssertEqual(view.getTerminal().getUpdateRange()?.endY, 9)
+    }
+
+    /// Scrolled back, the rows SwiftTerm marks are not where the reader sees them, so the whole screen is drawn.
+    func testAFrameRedrawsTheWholeScreenWhileScrolledBack() {
+        let view = filledTerminal()
+        let terminal = view.getTerminal()
+        view.dataReceived(slice: bytes("\u{1b}[999;1H" + String(repeating: "\r\nmore", count: 10)))
+        view.scrollUp(lines: 3)
+        terminal.clearUpdateRange()
+
+        view.dataReceived(slice: bytes(Self.oneLineFrame))
+        XCTAssertEqual(terminal.getUpdateRange()?.startY, 0)
+        XCTAssertEqual(terminal.getUpdateRange()?.endY, terminal.rows - 1)
+
+        view.scrollDown(lines: 3)
+        view.dataReceived(slice: bytes("\u{1b}[6;1H"))
+        terminal.clearUpdateRange()
+        view.dataReceived(slice: bytes(Self.oneLineFrame))
+        XCTAssertEqual(terminal.getUpdateRange()?.startY, 5, "back at the bottom, only the changed row is drawn")
+        XCTAssertEqual(terminal.getUpdateRange()?.endY, 5)
+    }
+
+    func testAFrameThatChangesNothingRedrawsNothing() {
+        let view = filledTerminal()
+        view.dataReceived(slice: bytes("\u{1b}[?2026h\u{1b}[?2026l"))
+        XCTAssertNil(view.getTerminal().getUpdateRange())
+    }
+
+    /// The PTY hands a frame over in whatever pieces it was read in, its closing toggle included.
+    func testAFrameCutAnywhereRedrawsTheSameRows() {
+        let view = filledTerminal()
+        let frame = bytes(Self.oneLineFrame)
+        for cut in 1..<frame.count {
+            view.getTerminal().clearUpdateRange()
+            view.dataReceived(slice: frame[..<cut])
+            view.dataReceived(slice: frame[cut...])
+            XCTAssertEqual(view.getTerminal().getUpdateRange()?.startY, 5, "cut at \(cut)")
+            XCTAssertEqual(view.getTerminal().getUpdateRange()?.endY, 5, "cut at \(cut)")
+        }
+    }
+
+    /// Two frames in one read, and output around them, all wait for the same display pass.
+    func testFramesReadTogetherRedrawTheRowsOfAll() {
+        let view = filledTerminal()
+        view.dataReceived(slice: bytes("\u{1b}[3;1Hx\u{1b}[?2026h\u{1b}[5;1Hx\u{1b}[?2026l\u{1b}[?2026h\u{1b}[8;1Hx\u{1b}[?2026l\u{1b}[9;1Hx"))
+        XCTAssertEqual(view.getTerminal().getUpdateRange()?.startY, 2)
+        XCTAssertEqual(view.getTerminal().getUpdateRange()?.endY, 8)
+    }
+
+    /// Whatever a frame does to the screen, every row that looks different after it is among those redrawn.
+    func testEveryRowAFrameChangesIsRedrawn() {
+        let esc = "\u{1b}"
+        let frames: [(name: String, output: String)] = [
+            ("a new line at the bottom scrolls", "\(esc)[999;1H\r\nnew"),
+            ("several lines at the bottom scroll", "\(esc)[999;1H\r\na\r\nb\r\nc"),
+            ("a long line wraps", "\(esc)[4;1H" + String(repeating: "w", count: 300)),
+            ("lines inserted", "\(esc)[4;1H\(esc)[3L"),
+            ("lines deleted", "\(esc)[4;1H\(esc)[3M"),
+            ("a region scrolled up", "\(esc)[3;9r\(esc)[2S\(esc)[r"),
+            ("a region scrolled down", "\(esc)[3;9r\(esc)[2T\(esc)[r"),
+            ("a new line at the bottom of a region", "\(esc)[3;9r\(esc)[9;1H\n\(esc)[r"),
+            ("reverse index at the top", "\(esc)[1;1H\(esc)M"),
+            ("the screen erased", "\(esc)[2J"),
+            ("erased to the end", "\(esc)[7;2H\(esc)[J"),
+            ("erased to the start", "\(esc)[7;2H\(esc)[1J"),
+            ("a line erased in part", "\(esc)[7;2H\(esc)[K"),
+            ("characters inserted", "\(esc)[7;1H\(esc)[4@"),
+            ("characters deleted", "\(esc)[7;1H\(esc)[2P"),
+            ("characters erased", "\(esc)[7;1H\(esc)[2X"),
+            ("only a colour", "\(esc)[7;1H\(esc)[31mrow 7\(esc)[0m"),
+            ("the alternate screen opened", "\(esc)[?1049h\(esc)[2;1Hhello"),
+            ("the lines above rewritten", "\(esc)[12;1H" + String(repeating: "\(esc)[2K\(esc)[1A", count: 4) + "\(esc)[Gx\r\ny"),
+            ("the screen filled with a test pattern", "\(esc)#8"),
+            ("a full reset", "\(esc)c"),
+        ]
+        /// Text and colours of each row on screen.
+        func look(_ terminal: Terminal) -> [String] {
+            (0..<terminal.rows).map { row in
+                guard let line = terminal.getLine(row: row) else { return "" }
+                return (0..<terminal.cols).map { "\(line[$0].getCharacter())\(line[$0].attribute)" }.joined()
+            }
+        }
+        for (name, output) in frames {
+            let view = filledTerminal()
+            let terminal = view.getTerminal()
+            let before = look(terminal)
+            view.dataReceived(slice: bytes("\(esc)[?2026h" + output + "\(esc)[?2026l"))
+            let after = look(terminal)
+            let changed = before.indices.filter { before[$0] != after[$0] }
+            XCTAssertFalse(changed.isEmpty, "\(name): the frame must change something to be a test")
+            guard let range = terminal.getUpdateRange() else {
+                XCTFail("\(name): nothing is redrawn")
+                continue
+            }
+            XCTAssertEqual(changed.filter { !(range.startY...range.endY).contains($0) }, [], "\(name): rows changed and not redrawn")
+        }
+    }
+
+    /// Stacked accents reach into the row above, so that row is drawn too, up to the top of the terminal.
+    func testTheRowAboveIsDrawnWithTheRowsThatChanged() {
+        let bounds = NSRect(x: 0, y: 0, width: 700, height: 400)
+        XCTAssertEqual(LinkCTerminalView.withRowAbove(NSRect(x: 0, y: 100, width: 700, height: 32), rowHeight: 16, in: bounds),
+                       NSRect(x: 0, y: 100, width: 700, height: 49))
+        XCTAssertEqual(LinkCTerminalView.withRowAbove(NSRect(x: 0, y: 380, width: 700, height: 16), rowHeight: 16, in: bounds),
+                       NSRect(x: 0, y: 380, width: 700, height: 20))
+    }
+
+    /// What was already waiting to be drawn when the frame began is still drawn.
+    func testAFrameKeepsWhatWasWaitingToBeDrawn() {
+        let view = filledTerminal()
+        view.getTerminal().updateFullScreen()
+        view.dataReceived(slice: bytes(Self.oneLineFrame))
+        XCTAssertEqual(view.getTerminal().getUpdateRange()?.startY, 0)
+        XCTAssertEqual(view.getTerminal().getUpdateRange()?.endY, view.getTerminal().rows)
+    }
+
     // MARK: - Plain text
 
     /// What is drawn dim (a placeholder) is not text anyone typed: the plain rows leave it out, one row for each row

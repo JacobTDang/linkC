@@ -544,6 +544,7 @@ private final class ProcessDelegate: NSObject, LocalProcessTerminalViewDelegate 
 public final class LinkCTerminalView: LocalProcessTerminalView {
     private var hasDetachedUpdates = false
     private var synchronizedOutput = SynchronizedOutputFilter()
+    private var frameEnds = FrameEndScanner()
     private weak var observedWindow: NSWindow?
 
     /// The most image data one terminal keeps. Agent CLIs draw pictures here, and one process
@@ -615,7 +616,7 @@ public final class LinkCTerminalView: LocalProcessTerminalView {
         guard !isDisplayAttached else {
             // Output that arrives before the visibility notice must still find what hidden output left behind.
             redrawDetachedUpdatesIfNeeded()
-            super.dataReceived(slice: slice)
+            receiveShown(slice)
             return
         }
         let terminal = getTerminal()
@@ -624,6 +625,51 @@ public final class LinkCTerminalView: LocalProcessTerminalView {
         }
         terminal.feed(buffer: synchronizedOutput.filter(slice)[...])
         hasDetachedUpdates = true
+    }
+
+    /// Hands SwiftTerm `slice`, and after each frame of synchronized output that ends in it leaves dirty only the
+    /// rows that already were and those the frame changed. SwiftTerm marks the whole screen dirty as a frame ends,
+    /// whatever the frame changed, and an agent at work ends one for each step of its spinner.
+    ///
+    /// Scrolled back, the whole screen stays dirty: SwiftTerm counts the rows it marks from the top of the live
+    /// screen, not from the top of what is shown.
+    private func receiveShown(_ slice: ArraySlice<UInt8>) {
+        let terminal = getTerminal()
+        var rest = slice
+        for end in frameEnds.ends(in: slice) {
+            if end > rest.startIndex { terminal.feed(buffer: rest[..<end]) }
+            let wasActive = terminal.synchronizedOutputActive
+            let changed = terminal.getUpdateRange()
+            terminal.feed(buffer: rest[end...end])
+            rest = rest[(end + 1)...]
+            // Otherwise no frame ended: none was open, or the bytes were part of something else.
+            if wasActive, !terminal.synchronizedOutputActive, !isScrolledBack { setUpdateRange(changed, of: terminal) }
+        }
+        // Even with nothing left over, the view must hear of the output, to queue the display.
+        super.dataReceived(slice: rest)
+    }
+
+    /// Asks for one row more above the rows to draw. A tall glyph or stacked accents reach into the row above, and
+    /// SwiftTerm allows for that only below. The extra point brings in the row above that one, whose own glyphs may
+    /// reach down into it.
+    public override func setNeedsDisplay(_ invalidRect: NSRect) {
+        // SwiftTerm asks for its first display while it is still being set up, with no terminal yet.
+        guard let terminal else {
+            super.setNeedsDisplay(invalidRect)
+            return
+        }
+        super.setNeedsDisplay(Self.withRowAbove(invalidRect, rowHeight: bounds.height / CGFloat(terminal.rows), in: bounds))
+    }
+
+    static func withRowAbove(_ rect: NSRect, rowHeight: CGFloat, in bounds: NSRect) -> NSRect {
+        NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + rowHeight + 1).intersection(bounds)
+    }
+
+    private var isScrolledBack: Bool { canScroll && scrollPosition < 1 }
+
+    private func setUpdateRange(_ range: (startY: Int, endY: Int)?, of terminal: Terminal) {
+        terminal.clearUpdateRange()
+        if let range { terminal.refresh(startRow: range.startY, endRow: range.endY) }
     }
 
     /// Told whenever this terminal gets the keyboard — a split uses it to follow which pane has focus.
