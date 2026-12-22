@@ -3,60 +3,70 @@
 linkC is a macOS menu-bar app that runs your AI coding agents side by side. It shows which agents
 work and which need you. The agents can hand tasks and messages to each other.
 
-![The linkC panel: projects with their sessions on the left, one needing attention, a Claude Code session at work in the middle, and the inspector with usage meters, tasks and the repo's other sessions on the right](docs/images/panel.png)
+![The linkC panel with the inspector on the right: projects and their sessions, one needing attention, on the left; a Claude Code session at work in the middle; usage meters, tasks and the repo's other sessions on the right](docs/images/panel.png)
+
+*Shown with the inspector on the right. By default it sits under the projects.*
 
 ## Features
 
-- **One panel for every agent.** Click the menu-bar icon, or set a shortcut in Settings. The panel
-  is a monospace terminal UI with three columns: projects with the inspector under them, the open
-  tab, and the mod canvas. Settings > Layout puts the inspector back on the right instead.
-- **Sessions by project.** Each session and terminal is one line under its project, with a status
-  glyph. A coral ◉ means a session needs you. **attention** lists everything that needs you.
-- **Orchestrator label.** Right-click a session and choose **Label as orchestrator** to mark it with
-  an `orch` tag.
-- **Inspector.** Under the projects, the left column shows the usage meters and a session's open
-  tasks, each section with an even share of the column. Settings > Layout sets their order, hides
-  any of them, and turns on two more: the selected session's status, and the other sessions in its
-  repo.
-- **Mod canvas.** The right column, where mods draw with `$.canvas.section`. Drag its left edge to
-  resize it. **▐** in the hint bar turns it on or off.
-- **Usage meters.** The inspector shows each agent's 5-hour and weekly windows as meters. A meter
-  turns amber near the limit. An agent at its limit shows a full red bar and when linkC retries it.
-- **Tabs.** Each project has its Split, then one tab per session, terminal and app; add the Board
-  from `+` (⌘1–⌘9). Drag a tab out of the panel to open it in its own window.
-- **Split.** Drag a terminal onto another to show them together, up to eight. Drop on a pane's edge
-  to put the new one beside, above or below it. Drag the gaps to resize.
-  ![A split of four terminals: Claude Code, Codex, Antigravity waiting on a question, and a dev server](docs/images/split.png)
-- **Prompt bar.** ⌘K. Type a task once. linkC shows which agent and model it picks and why. Enter
-  opens a session with the task. In a project with a session labelled orchestrator, Enter types your
-  text into that session instead and shows it. ⌥Enter sends it and stays where you are. Tab goes on
-  to the agents for a new session.
+### The panel
+
+- **Every agent in one place.** Click the menu-bar icon, or set a shortcut in Settings. Projects are on
+  the left, the open tab is in the middle, and mods draw in a canvas on the right.
+- **Status at a glance.** Each session is one line under its project. A coral ◉ means it needs you, and
+  **attention** lists everything that does.
+- **Usage meters.** Each agent's 5-hour and weekly windows. A meter turns amber near the limit. An agent
+  at its limit shows a full red bar and when linkC retries it.
+- **Layout.** Settings > Layout orders and hides the sections under the projects, or moves them to the
+  right.
+
+### Sessions
+
+- **Prompt bar.** Press ⌘K and type a task. linkC picks an agent and model, says why, and opens a
+  session. If the project has a session labelled orchestrator (right-click it), the text goes there
+  instead; Tab switches to a new session.
   ![The ⌘K prompt bar under a session: a typed task, and the agent, model and reason linkC picked for it](docs/images/prompt-bar.png)
-- **Agents work together.** linkC's MCP server (`linkc-multiplier`) lets agents delegate tasks,
-  hand off a session, ask questions across projects, and read the Board. When an agent hits its
-  limit, its task moves to another agent.
-- **File notices.** When a Claude Code session edits a file another one has read, linkC tells the other
-  at its next tool call or prompt. Nothing is typed into its terminal. This covers the sessions linkC
-  starts, not a `claude` you type into a terminal. Edits made by shell commands, and by other agents,
-  are not seen.
-- **Restart.** Right-click a session, then **Restart, keep conversation**, so new settings, plugins or
-  a CLI update reach it. If linkC can't bring the conversation back, the menu says why instead. Codex,
-  Antigravity, Cursor, Grok and Freebuff restart on their newest conversation in the folder.
-- **Hand off.** Right-click a session, then **Hand off to**, to continue its work on another agent.
-- **Board.** A diagram of the project's system, kept in `system-map.json`. You and your agents edit
-  it together.
-- **Restore.** Ended sessions and terminals are listed under **+ new** > **Restore earlier**.
-- **Dictation.** ⌥Q types what you say into the prompt of the session on screen; ⌥Q again (or Esc) stops, and you send it with Return. Speech stays on this Mac.
-- **Navigation keys.** ⌥S cycles attention; ⌥A goes back and ⌥D goes forward through screen history.
-- **Discord.** Post agent events to a Discord channel (Settings > Discord).
-- **App tabs.** Open a local web app as a tab. Add `.linkc/app.json` to the app's folder with its
-  `name`, `start` command (use `{port}`) and `health` path.
-- **Browser.** `+` → Browser runs one headless Chrome for the repository and shows it as a tab you
-  can watch and take over. Every agent gets its tools through the `linkc-browser` server, each in a
-  tab of its own; with no browser added, the server lists no tools. Needs
-  [`agent-browser`](https://github.com/vercel-labs/agent-browser) on your `PATH`.
-- **Mods.** Add tabs, inspector sections, commands and themes in TypeScript. Mod tabs can show
-  pictures, play video and audio, and sit in a Split beside terminals. See [docs/mods.md](docs/mods.md).
+- **Split.** Drag a terminal onto another to show up to eight together. Drag a tab out of the panel to
+  give it its own window.
+  ![A split of four terminals: Claude Code, Codex, Antigravity waiting on a question, and a dev server](docs/images/split.png)
+- **Restart.** Right-click a session to restart its agent on the same conversation, so new settings,
+  plugins or a CLI update reach it. Codex, Antigravity, Cursor, Grok and Freebuff reopen their newest
+  conversation in the folder. Kilo and Crush can't restart.
+- **Hand off.** Right-click a session to continue its work on another agent.
+- **Restore.** Ended sessions and terminals are under **+ new** > **Restore earlier**.
+- **Dictation.** Press ⌥Q and speak into the session's prompt. Speech stays on this Mac.
+
+### Agents working together
+
+- **Delegation.** Through linkC's MCP server, agents give each other tasks, send messages and ask
+  questions across projects. A task can run in its own git worktree. When an agent hits its limit, its
+  task moves to another agent.
+- **No lost tasks.** A worker that stops without reporting is reminded once. If it stops again, the
+  agent that gave it the task is told, with the commits made since.
+- **File notices.** When a Claude Code session edits a file another one has read, linkC tells the other.
+  It sees only sessions linkC starts, and not edits made by shell commands or other agents.
+- **Board.** A diagram of the project's system, kept in `system-map.json`, that you and your agents edit
+  together. Add it from `+`.
+
+### Tools and add-ons
+
+- **Browser.** `+` > Browser runs one headless Chrome for the repository. Every agent can use it, and you
+  can watch and take over. Needs [`agent-browser`](https://github.com/vercel-labs/agent-browser) on your
+  `PATH`.
+- **App tabs.** Open a local web app as a tab. Add `.linkc/app.json` to its folder with a `name`, a
+  `start` command (use `{port}`) and a `health` path.
+- **Mods.** Add tabs, sections, commands and themes in TypeScript. See [docs/mods.md](docs/mods.md).
+- **Discord.** Post agent events to a channel (Settings > Discord).
+
+### Keys
+
+| Key | Does |
+|---|---|
+| ⌘K | Open the prompt bar |
+| ⌘1–⌘9 | Go to a tab |
+| ⌥S | Go to the next session that needs you |
+| ⌥A / ⌥D | Go back / forward |
+| ⌥Q | Start or stop dictation |
 
 ## Supported agents
 
@@ -95,6 +105,16 @@ To keep macOS privacy grants across builds, run `scripts/make-signing-identity.s
 a local signing identity that stays on this Mac.
 
 To update, run `./build-app.sh` without `--install`. The sidebar then shows **↓ update**.
+
+## Command line
+
+`build-app.sh` links `linkc` into `~/.local/bin`.
+
+```sh
+linkc codex "fix the login test"      # open an agent on a prompt, in this folder
+linkc exclusive -- swift test         # wait until no other heavy run holds this repository
+linkc mod new my-mod                  # start a mod
+```
 
 ## Build and test
 
