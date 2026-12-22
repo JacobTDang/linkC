@@ -60,15 +60,17 @@ public struct ModSurface: Identifiable, Equatable, Sendable {
 public struct ModWebContent: Equatable, Sendable {
     public let generation: UUID
     public let files: [String: Data]
-    public let data: JSONValue?
-    public let media: [String: ModWebMedia]
+    /// What changes while the mod runs.
+    public let page: ModWebPage
 
-    public init(generation: UUID = UUID(), files: [String: Data], data: JSONValue? = nil, media: [String: ModWebMedia] = [:]) {
-        self.generation = generation
+    init(files: [String: Data], page: ModWebPage) {
+        generation = UUID()
         self.files = files
-        self.data = data
-        self.media = media
+        self.page = page
     }
+
+    /// The files and the page belong to the generation, so it alone says which content this is.
+    public static func == (a: ModWebContent, b: ModWebContent) -> Bool { a.generation == b.generation }
 }
 
 /// One file explicitly registered by its mod for its own web view.

@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import LinkCKit
 
@@ -47,7 +48,69 @@ final class ModHostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         let web = try XCTUnwrap(host.surfaces(.tab, project: nil).first?.web)
-        XCTAssertEqual(web.data, .object(["message": .string("ready")]))
+        XCTAssertEqual(web.page.json, #"{"message":"ready"}"#)
+    }
+
+    /// A publish reaches the mod's own page and nothing else: whatever draws the list of surfaces (the tab strip,
+    /// the inspector, the canvas) is not told to draw again.
+    func testAPublishChangesOnlyItsPage() async throws {
+        let source = """
+        export function register($) {
+          $.web.publish({ count: 1 })
+          $.events.on("session.started", () => $.web.publish({ count: 2 }))
+        }
+        """
+        try harness.writeMod("web-live", permissions: ["web", "events"], index: source, files: ["web/index.html": "<html></html>"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let page = try XCTUnwrap(host.surfaces(.tab, project: nil).first?.web?.page)
+        let list = Changes(), own = Changes()
+        withObservationTracking { _ = host.surfaces } onChange: { list.add() }
+        withObservationTracking { _ = page.json } onChange: { own.add() }
+        host.deliver(event(.sessionStarted, project: nil))
+        XCTAssertEqual(page.json, #"{"count":2}"#)
+        XCTAssertEqual(own.count, 1)
+        XCTAssertEqual(list.count, 0, "a publish must not redraw what lists the surfaces")
+
+        withObservationTracking { _ = page.json } onChange: { own.add() }
+        host.deliver(event(.sessionStarted, project: nil))
+        XCTAssertEqual(own.count, 1, "the same value again is not a change")
+    }
+
+    private final class Changes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
+    }
+
+    /// The page is sent each value once: a view update that brings nothing new sends nothing, and a page that
+    /// loads again gets the newest value again.
+    func testAPageIsSentEachValueOnce() {
+        let page = ModWebPage(json: nil, media: [:])
+        var delivery = ModWebDelivery()
+        XCTAssertNil(delivery.next(of: page), "the page has not loaded")
+        delivery.loaded()
+        XCTAssertNil(delivery.next(of: page), "nothing is published")
+        page.publish("1")
+        XCTAssertEqual(delivery.next(of: page), "1")
+        XCTAssertNil(delivery.next(of: page))
+        page.publish("1")
+        XCTAssertNil(delivery.next(of: page))
+        page.publish("2")
+        XCTAssertEqual(delivery.next(of: page), "2")
+        delivery.loading()
+        XCTAssertNil(delivery.next(of: page))
+        delivery.loaded()
+        XCTAssertEqual(delivery.next(of: page), "2")
+    }
+
+    func testAPublishedValueMustBeJSON() async throws {
+        try harness.writeMod("web-function", permissions: ["web"], index: "export function register($) { $.web.publish(() => 1) }",
+                             files: ["web/index.html": "<html></html>"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertTrue(status(host, "web-function")?.lastError?.contains("the value is not JSON") == true)
     }
 
     func testWebDataUpdatesStayInTheirOwnTab() async throws {
@@ -67,9 +130,9 @@ final class ModHostTests: XCTestCase {
         host.deliver(event(.sessionStarted, project: nil))
         let tabs = host.surfaces(.tab, project: nil)
         let after = try XCTUnwrap(tabs.first { $0.mod.name == "web-live" }?.web)
-        XCTAssertEqual(after.data, .object(["count": .int(2)]))
+        XCTAssertEqual(after.page.json, #"{"count":2}"#)
         XCTAssertEqual(after.generation, before.generation)
-        XCTAssertEqual(tabs.first { $0.mod.name == "web-other" }?.web?.data, .object(["count": .int(9)]))
+        XCTAssertEqual(tabs.first { $0.mod.name == "web-other" }?.web?.page.json, #"{"count":9}"#)
     }
 
     func testWebDataRequiresPermissionAndRejectsOversize() async throws {
@@ -97,8 +160,8 @@ final class ModHostTests: XCTestCase {
         let tabs = host.surfaces(.tab, project: harness.projectA)
         let a = try XCTUnwrap(tabs.first { $0.mod.name == "media-a" }?.web)
         let b = try XCTUnwrap(tabs.first { $0.mod.name == "media-b" }?.web)
-        guard case let .object(aData) = a.data, case let .string(aURL) = aData["url"],
-              case let .object(bData) = b.data, case let .string(bURL) = bData["url"] else {
+        guard case let .object(aData) = a.published, case let .string(aURL) = aData["url"],
+              case let .object(bData) = b.published, case let .string(bURL) = bData["url"] else {
             return XCTFail("each tab must receive a media URL")
         }
         XCTAssertTrue(aURL.hasPrefix("media/"), aURL)
@@ -114,7 +177,7 @@ final class ModHostTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [harness.projectA])
         let tab = try XCTUnwrap(host.surfaces(.tab, project: harness.projectA).first { $0.mod.name == "audio" }?.web)
-        XCTAssertEqual(tab.media.values.first?.mime, "audio/mpeg")
+        XCTAssertEqual(tab.page.media.values.first?.mime, "audio/mpeg")
     }
 
     func testWebMediaRejectsEscapesAndRequiresBothPermissions() async throws {
@@ -1231,5 +1294,12 @@ final class ModHostTests: XCTestCase {
         await host.start(projects: [harness.projectA])
         XCTAssertEqual(harness.asked.count, 1, "none of them is code, so the answer holds")
         XCTAssertEqual(host.mods.first?.state, .on)
+    }
+}
+
+extension ModWebContent {
+    /// What the mod published last, decoded.
+    @MainActor var published: JSONValue? {
+        page.json.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
     }
 }

@@ -35,6 +35,7 @@ enum Theme {
     static var attention: Color { accent }
     /// Amber (~#E5A84B): at work, a usage limit, a context near auto-compact.
     static var working: Color { palette.working.color }
+    static var workingNS: NSColor { palette.working.nsColor }
     /// Green (~#5EB59C): a live terminal.
     static var ok: Color { palette.success.color }
     /// Red (~#D9534F): errors.

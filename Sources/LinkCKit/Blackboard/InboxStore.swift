@@ -168,6 +168,14 @@ public final class InboxStore: Sendable {
         }
     }
 
+    /// The inbox as it is on disk now, for a view: nil when there is none. It never waits for the lock, which a view
+    /// body must not; a writer renames a finished file into place, so what is read is whole.
+    public func current() throws -> Inbox? {
+        let path = inboxURL.path
+        guard case .present(let identity) = try FileIdentity.probe(path) else { return nil }
+        return try InboxReadCache.shared.inbox(at: path, matching: identity) ?? loadUnlocked()
+    }
+
     /// Saves the inbox atomically via a temporary file without locking. Internal use inside locked regions.
     /// Automatically prunes delivered messages older than 24 hours and caps total message history
     /// to the most recent 100 entries so inbox.json does not grow unboundedly.

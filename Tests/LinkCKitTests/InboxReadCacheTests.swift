@@ -41,6 +41,24 @@ final class InboxReadCacheTests: XCTestCase {
         XCTAssertEqual(diskLoads(store) - before, 1, "50 read-only calls over one unchanged file should decode it once")
     }
 
+    /// What a view reads: no inbox is nil, an unchanged one is decoded once, a write shows at once, and another
+    /// process holding the lock does not keep the view waiting.
+    func testAViewReadsAnUnchangedInboxOnceAndNeverWaitsForTheLock() throws {
+        let store = InboxStore(workspaceRoot: tempDir.path)
+        XCTAssertNil(try store.current())
+        _ = try store.createTask(from: .claude, to: .codex, prompt: "first", files: [])
+        let before = diskLoads(store)
+        for _ in 0..<10 { XCTAssertEqual(try store.current()?.tasks.map(\.prompt), ["first"]) }
+        XCTAssertLessThanOrEqual(diskLoads(store) - before, 1)
+
+        _ = try store.createTask(from: .claude, to: .codex, prompt: "second", files: [])
+        InboxReadCache.shared.forget(path: store.inboxURL.path)
+        // Inside the lock, a read that takes it would wait out its five seconds and throw.
+        try store.withFileLock {
+            XCTAssertEqual(try store.current()?.tasks.map(\.prompt), ["first", "second"])
+        }
+    }
+
     func testEveryReadOnlyCallSharesTheOneCachedCopy() throws {
         let store = InboxStore(workspaceRoot: tempDir.path)
         let task = try store.createTask(from: .claude, to: .codex, prompt: "brief", files: ["a.swift"])
