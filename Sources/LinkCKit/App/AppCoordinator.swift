@@ -83,6 +83,8 @@ public final class AppCoordinator {
     /// home — the test suite used to add each of its temp folders to the developer's own config, over
     /// ten thousand entries, and rewrite every agent's MCP config on each run.
     private let userHome: URL?
+    /// What each launched Claude says of itself; nil without a home folder to read it from.
+    private let claudeActivity: ClaudeActivityReader?
     /// The repositories' browsers, which the Browser tab starts and stops.
     public let sharedBrowser: SharedBrowser?
     /// Where Crush's per-session config folders are made, and the user's own to copy from. Nil when linkC
@@ -482,6 +484,9 @@ public final class AppCoordinator {
         self.agentPathResolver = agentPathResolver
         self.claudeJsonURL = claudeJsonURL
         self.userHome = userHome
+        self.claudeActivity = userHome.map {
+            ClaudeActivityReader(directory: $0.appendingPathComponent(".claude/sessions", isDirectory: true))
+        }
         self.sharedBrowser = sharedBrowser
         if let directories = crushDirectories ?? userHome.map({ CrushDirectories.standard(home: $0, environment: ProcessInfo.processInfo.environment) }) {
             self.crushSessions = CrushSessionConfig(user: directories, root: settingsDir.appendingPathComponent("crush-sessions", isDirectory: true))
@@ -1123,7 +1128,7 @@ public final class AppCoordinator {
     func handle(_ event: HookEvent) {
         // From a process a restart replaced: its end is not the session's.
         guard !launches.isStale(event) else { return }
-        let outcome = store.apply(event)
+        let outcome = store.apply(event, stillAsking: { [self] in reportedActivity(of: $0)?.state == .waiting })
         guard let session = outcome.session else { return } // unknown / external session
         if let transcriptPath = event.transcriptPath { transcriptPaths[session.id] = transcriptPath }
         if event.kind == .userPromptSubmit { redrawn.remove(session.id) }
@@ -1179,6 +1184,29 @@ public final class AppCoordinator {
             isWatchingThisSession: isWatching(session.id)
         ) {
             notifications.post(session: session)
+        }
+    }
+
+    /// What a launched Claude says it is doing. Nil for any other session, and for a Claude that says nothing.
+    private func reportedActivity(of session: Session) -> TerminalAgentActivity? {
+        guard session.agentKind == .claude, !session.adoptedTerminal,
+              let terminal = terminals.session(id: session.id) else { return nil }
+        return claudeActivity?.activity(ofLaunched: terminal.processId)
+    }
+
+    /// Marks a launched Claude as needing you while one of its agents asks you something, and puts it back when
+    /// you have answered. No hook does: the permission notification waits for six seconds without a key pressed,
+    /// and nothing tells of an answer. A limit's error keeps its mark until the limit ends.
+    private func followQuestion(of id: String) {
+        guard let session = store.session(id: id), let activity = reportedActivity(of: session) else { return }
+        if activity.asksUser {
+            guard session.state != .waitingPermission, session.state != .error, session.state != .ended else { return }
+            store.updateState(id: id, to: .waitingPermission)
+            guard let asking = store.session(id: id), FocusPolicy.shouldNotify(
+                session: asking, enteredNotifiable: true, isWatchingThisSession: isWatching(id)) else { return }
+            notifications.post(session: asking)
+        } else if activity.state != .waiting, activity.since > session.stateChangedAt {
+            store.questionAnswered(id: id, idle: activity.state == .idle)
         }
     }
 
@@ -2096,7 +2124,8 @@ public final class AppCoordinator {
                 }
             }
 
-            // Claude has its own hook server providing exact event transitions.
+            // Claude's hooks give its turns exactly; its questions are what it says itself.
+            if term.isHookDriven && !session.adoptedTerminal { followQuestion(of: session.id) }
             guard session.agentKind != .claude else { continue }
 
             guard let currentSession = store.session(id: session.id), currentSession.state != .error else { continue }
