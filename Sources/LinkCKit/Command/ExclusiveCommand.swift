@@ -396,7 +396,7 @@ final class SignalForwarder: @unchecked Sendable {
             _ = fcntl(end, F_SETFD, FD_CLOEXEC)
             _ = fcntl(end, F_SETFL, fcntl(end, F_GETFL) | O_NONBLOCK)
         }
-        signalReports = writing
+        signalReports.pointee = writing
 
         let reader = DispatchSource.makeReadSource(fileDescriptor: reading, queue: queue)
         reader.setEventHandler { [weak self] in self?.drain() }
@@ -407,10 +407,13 @@ final class SignalForwarder: @unchecked Sendable {
 
         for number in numbers {
             var action = sigaction()
+            // It can interrupt `malloc` with its lock held, so nothing here may allocate.
             action.__sigaction_u.__sa_sigaction = { number, info, _ in
+                let interrupted = errno
                 var note = SignalCourse.Note(number: number, sender: info?.pointee.si_pid ?? 0)
                 // A full pipe drops the report: there is nothing else to do in a handler.
-                withUnsafeBytes(of: &note) { _ = write(signalReports, $0.baseAddress, $0.count) }
+                _ = write(signalReports.pointee, &note, MemoryLayout<SignalCourse.Note>.size)
+                errno = interrupted
             }
             action.sa_flags = SA_SIGINFO | SA_RESTART
             sigemptyset(&action.sa_mask)
@@ -443,7 +446,7 @@ final class SignalForwarder: @unchecked Sendable {
         for number in numbers { signal(number, SIG_DFL) }
         source?.cancel()
         source = nil
-        signalReports = -1
+        signalReports.pointee = -1
         close(writing)
     }
 
@@ -474,4 +477,9 @@ final class SignalForwarder: @unchecked Sendable {
 }
 
 /// Where a signal handler reports: the write end of the forwarder's pipe, set before any handler is installed.
-nonisolated(unsafe) private var signalReports: Int32 = -1
+/// Behind a pointer, for Swift checks each access to a global variable, and a thread's first check allocates.
+nonisolated(unsafe) private let signalReports = {
+    let descriptor = UnsafeMutablePointer<Int32>.allocate(capacity: 1)
+    descriptor.initialize(to: -1)
+    return descriptor
+}()

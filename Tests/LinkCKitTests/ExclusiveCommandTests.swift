@@ -218,7 +218,8 @@ final class ExclusiveCommandTests: XCTestCase {
     private func shell(_ script: String, pidFile: URL? = nil) -> [String] {
         guard let pidFile else { return ["--", "/bin/sh", "-c", script] }
         pidFiles.append(pidFile)
-        return ["--", "/bin/sh", "-c", "echo $$ > '\(pidFile.path)'; \(script)"]
+        // Moved into place, so that a file that is there has the pid in it.
+        return ["--", "/bin/sh", "-c", "echo $$ > '\(pidFile.path).new'; mv '\(pidFile.path).new' '\(pidFile.path)'; \(script)"]
     }
 
     private func exists(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path) }
@@ -614,6 +615,53 @@ final class ExclusiveCommandTests: XCTestCase {
         XCTAssertTrue(ended, "SIGTERM still goes on to the command, which ends it: \(terminal.output)")
     }
 
+    /// A signal's handler can run in the middle of anything, another signal's handler and `malloc` with its lock
+    /// held included. One that allocates then takes that lock twice, which ends linkc on the spot, and leaves its
+    /// command running without the lock. Swift allocates where it does not show: on a thread's first checked access
+    /// to a variable, among others.
+    func testCatchingASignalAllocatesNothing() async throws {
+        try skipWhereSignalsWait()
+        let logger = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger"), "macOS no longer reports allocations")
+            .assumingMemoryBound(to: MallocLogger?.self)
+        let forwarder = SignalForwarder(for: [SIGUSR1])
+        defer { forwarder.stop() }
+        AllocationCount.thread.pointee = 0
+        AllocationCount.count.pointee = 0
+        logger.pointee = { _, _, _, _, _, _ in
+            if UInt(bitPattern: pthread_self()) == AllocationCount.thread.pointee { AllocationCount.count.pointee += 1 }
+        }
+        defer { logger.pointee = nil }
+
+        // Each signal comes on a thread of its own, where nothing of Swift's has run.
+        func onANewThread(_ body: @convention(c) (UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?) {
+            var thread: pthread_t?
+            XCTAssertEqual(pthread_create(&thread, nil, body, nil), 0)
+            if let thread { pthread_join(thread, nil) }
+        }
+        onANewThread { _ in
+            AllocationCount.thread.pointee = UInt(bitPattern: pthread_self())
+            free(malloc(8))
+            AllocationCount.thread.pointee = 0
+            return nil
+        }
+        XCTAssertGreaterThan(AllocationCount.count.pointee, 0, "an allocation is seen")
+        AllocationCount.count.pointee = 0
+        onANewThread { _ in
+            // A thread starts with the signals blocked that are for the one that made it, here every one.
+            var usr1 = sigset_t()
+            sigemptyset(&usr1)
+            sigaddset(&usr1, SIGUSR1)
+            pthread_sigmask(SIG_UNBLOCK, &usr1, nil)
+            AllocationCount.thread.pointee = UInt(bitPattern: pthread_self())
+            pthread_kill(pthread_self(), SIGUSR1)
+            AllocationCount.thread.pointee = 0
+            return nil
+        }
+        XCTAssertEqual(AllocationCount.count.pointee, 0)
+        let caught = await eventually { forwarder.stopRequest == SIGUSR1 }
+        XCTAssertTrue(caught, "the handler ran")
+    }
+
     // MARK: Signals on a terminal of its own
 
     /// A process on a pseudo-terminal of its own, as a terminal app runs a shell or a command: it leads a new
@@ -898,4 +946,12 @@ final class ExclusiveCommandTests: XCTestCase {
         XCTAssertTrue(ExclusiveCommand.usage.contains("scrubbed environment"), ExclusiveCommand.usage)
         XCTAssertTrue(ExclusiveCommand.usage.contains("waits for the run it is part of"), ExclusiveCommand.usage)
     }
+}
+
+private typealias MallocLogger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
+
+/// What one thread allocates, counted without allocating.
+private enum AllocationCount {
+    nonisolated(unsafe) static let thread = UnsafeMutablePointer<UInt>.allocate(capacity: 1)
+    nonisolated(unsafe) static let count = UnsafeMutablePointer<Int>.allocate(capacity: 1)
 }
