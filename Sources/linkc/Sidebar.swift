@@ -404,7 +404,7 @@ private struct SessionTreeRow: View {
                     model.sidebarState.unfile(terminal: row.id)
                 }
             }
-            SessionRestartItem(id: row.id, model: model)
+            SessionRestartItem(id: row.id, agent: row.agentKind, model: model)
             Menu("Hand off to") {
                 ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
                     Menu(kind.displayName) {
@@ -432,14 +432,15 @@ private struct SessionTreeRow: View {
 /// whose agent linkC did not start.
 private struct SessionRestartItem: View {
     let id: String
+    let agent: AgentKind
     let model: AppModel
 
     var body: some View {
         switch model.restartState(id) {
         case .available:
-            Button(SessionRestart.label) { model.restart(id) }
+            Button(SessionRestart.label(for: agent)) { model.restart(id) }
         case .interrupts(let what):
-            Menu(SessionRestart.label) {
+            Menu(SessionRestart.label(for: agent)) {
                 Button(what.action) { model.restart(id, interrupting: true) }
             }
         case .unavailable(let reason):

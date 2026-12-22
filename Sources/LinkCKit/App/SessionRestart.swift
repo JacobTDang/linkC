@@ -23,8 +23,8 @@ public enum FolderConversation: Equatable, Sendable {
 }
 
 /// Whether a session's agent can be stopped and started again on the conversation it has open. Pure: every input is
-/// a value. Where linkC cannot be sure the agent would come back to that very conversation, a restart is unavailable
-/// and says why; it never opens another one instead.
+/// a value. Where linkC knows the agent might not come back to that very conversation, a restart is unavailable and
+/// says why; what it cannot know of an agent that continues the folder's newest one, `label(for:)` says.
 public enum SessionRestart: Equatable, Sendable {
     case available
     /// Possible, and it cuts something off: done only once the user has said so.
@@ -55,7 +55,13 @@ public enum SessionRestart: Equatable, Sendable {
         }
     }
 
-    public static let label = "Restart, keep conversation"
+    /// The menu's words. An agent reopened by id comes back to its own conversation. The others continue the folder's
+    /// newest one, which `/new` or `/resume` inside the agent, or a run of it outside linkC, can have changed without
+    /// linkC seeing it, so for them the words promise that and no more.
+    public static func label(for agent: AgentKind) -> String {
+        RelaunchPlan.reopensById.contains(agent)
+            ? "Restart, keep conversation" : "Restart on \(agent.shortName)'s newest conversation here"
+    }
 
     /// - Parameters:
     ///   - sessions: every live session, `session` included.

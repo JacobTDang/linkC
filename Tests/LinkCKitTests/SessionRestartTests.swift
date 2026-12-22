@@ -48,6 +48,18 @@ final class SessionRestartTests: XCTestCase {
         }
     }
 
+    /// `/new` or `/resume` typed inside the agent, or a run of it outside linkC, can make another conversation the
+    /// newest, and linkC cannot see that. So the item promises the conversation only where linkC names it by id.
+    func testTheLabelPromisesTheConversationOnlyWhereItIsReopenedById() {
+        for agent in RelaunchPlan.reopensById {
+            XCTAssertEqual(SessionRestart.label(for: agent), "Restart, keep conversation")
+        }
+        XCTAssertEqual(SessionRestart.label(for: .codex), "Restart on Codex's newest conversation here")
+        for agent in [AgentKind.agy, .cursor, .grok, .freebuff] {
+            XCTAssertEqual(SessionRestart.label(for: agent), "Restart on \(agent.shortName)'s newest conversation here")
+        }
+    }
+
     func testKiloAndCrushNeverReopenAConversation() {
         assertUnavailable(decide(session(.kilo)), "cannot reopen a Kilo conversation")
         assertUnavailable(decide(session(.crush)), "cannot reopen a Crush conversation")
