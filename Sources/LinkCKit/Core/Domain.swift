@@ -126,6 +126,9 @@ public struct Session: Sendable, Identifiable, Equatable {
     /// When `state` last actually changed — feeds the age shown on a row. A re-asserted
     /// identical state never resets it.
     public var stateChangedAt: Date
+    /// What the session reads as again once the question it asks you is answered: a subagent can ask while the
+    /// main turn works, ends or has ended. Set while `state` is `.waitingPermission`, nil otherwise.
+    public internal(set) var underQuestion: SessionState?
     /// When the current turn began: the last move into `.working` from any state other than
     /// `.waitingPermission`.
     public var turnStartedAt: Date

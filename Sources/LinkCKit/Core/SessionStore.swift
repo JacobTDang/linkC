@@ -33,20 +33,40 @@ public enum SessionReducer {
         old == .working && new != .working
     }
 
+    /// What `Session.underQuestion` becomes on a move from `old` to `new`.
+    static func underQuestion(entering new: SessionState, from old: SessionState, was: SessionState?) -> SessionState? {
+        guard new == .waitingPermission else { return nil }
+        return old == .waitingPermission ? was : old
+    }
+
     /// Apply an event to a session. Returns the updated session and whether it just
     /// *entered* a notifiable state (a transition, not a repeat). Real transitions stamp
     /// `stateChangedAt`; a re-asserted identical state keeps the original clock. One exception:
     /// the idle nudge after a finished turn is a reminder about that turn, not a new event.
+    ///
+    /// `stillAsking` says the question a `.waitingPermission` session asks is known to be open. The event is
+    /// then about the rest of the session: it moves `underQuestion`, and the question stays.
     public static func apply(
-        _ event: HookEvent, to session: Session, now: Date = Date()
+        _ event: HookEvent, to session: Session, stillAsking: Bool = false, now: Date = Date()
     ) -> (session: Session, enteredNotifiable: Bool) {
         var s = session
         let old = s.state
-        // A subagent cannot ask the user anything, so its finished tool says nothing about a
-        // prompt the main turn is waiting on. (A parallel main-turn tool finishing after the
-        // prompt appeared is indistinguishable here: the payload does not name the prompted tool.)
+        // A subagent's finished tool says nothing about the main turn. Nor does a main-turn one say for sure
+        // that a question was answered: it may be a parallel call, and the payload names no question. It is
+        // taken as the answer only when nothing better is known (`stillAsking`).
         let subagentTool = event.kind == .toolFinished && event.agentId != nil
-        s.state = subagentTool ? old : nextState(current: old, event: event.kind)
+        let question = old == .waitingPermission && stillAsking && event.kind != .sessionStart && event.kind != .sessionEnd
+        if question {
+            if !subagentTool && event.kind != .notificationPermission {
+                let under = s.underQuestion ?? .working
+                let next = nextState(current: under, event: event.kind)
+                if endsTurn(from: under, to: next) { s.turnEndedAt = now }
+                s.underQuestion = next
+            }
+        } else if !subagentTool {
+            s.state = nextState(current: old, event: event.kind)
+            s.underQuestion = underQuestion(entering: s.state, from: old, was: s.underQuestion)
+        }
         // The idle nudge after a finished turn is a reminder about that turn, not a new event:
         // the state moves on, but the turn keeps its clock, so a turn already seen stays seen.
         let nudgeAfterTurn = old == .finished && s.state == .waitingIdle
@@ -173,6 +193,8 @@ public final class SessionStore {
             let now = Date()
             sessions[idx].state = newState
             sessions[idx].stateChangedAt = now
+            sessions[idx].underQuestion = SessionReducer.underQuestion(
+                entering: newState, from: old, was: sessions[idx].underQuestion)
             if SessionReducer.startsTurn(from: old, to: newState) {
                 sessions[idx].turnStartedAt = now
             }
@@ -181,6 +203,14 @@ public final class SessionStore {
             }
             onChange?(sessions[idx], .state(from: old))
         }
+    }
+
+    /// The question the session asked is answered, or escaped from: it reads as what it was doing behind it.
+    /// `idle` says nothing of it runs any more, so a turn that was at work has ended.
+    func questionAnswered(id: String, idle: Bool) {
+        guard let session = session(id: id), session.state == .waitingPermission else { return }
+        let under = session.underQuestion ?? .working
+        updateState(id: id, to: idle && under == .working ? .finished : under)
     }
 
     /// Record what a session is actually running after a hand switch.
@@ -208,9 +238,10 @@ public final class SessionStore {
 
     /// Apply an incoming hook event. An event carrying a linkC id binds to that session or to
     /// nothing; only an event with no linkC id binds by its Claude session id.
-    /// Unknown / external events (no matching session) are ignored.
+    /// Unknown / external events (no matching session) are ignored. `stillAsking` is asked only about a
+    /// session that is waiting on you (`SessionReducer.apply`).
     @discardableResult
-    public func apply(_ event: HookEvent) -> ApplyOutcome {
+    public func apply(_ event: HookEvent, stillAsking: (Session) -> Bool = { _ in false }) -> ApplyOutcome {
         var idx: Int?
         if let lid = event.linkcSessionId {
             // An event addressed to a linkC session belongs to that session alone. When it is
@@ -223,7 +254,8 @@ public final class SessionStore {
         }
         guard let i = idx else { return ApplyOutcome(session: nil, shouldConsiderNotifying: false) }
         let old = sessions[i].state
-        let (updated, entered) = SessionReducer.apply(event, to: sessions[i])
+        let asking = old == .waitingPermission && stillAsking(sessions[i])
+        let (updated, entered) = SessionReducer.apply(event, to: sessions[i], stillAsking: asking)
         sessions[i] = updated
         if updated.state != old { onChange?(updated, .state(from: old)) }
         return ApplyOutcome(session: updated, shouldConsiderNotifying: entered)

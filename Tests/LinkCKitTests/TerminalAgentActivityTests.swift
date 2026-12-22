@@ -69,6 +69,17 @@ final class TerminalAgentActivityTests: XCTestCase {
         XCTAssertEqual(reader().activity(underShell: 500)?.state, .idle)
     }
 
+    /// linkC starts Claude itself, so the process it started is the one that reports; behind a wrapper script,
+    /// it is one under it.
+    func testALaunchedClaudeIsReadByItsOwnProcessOrOneUnderIt() throws {
+        XCTAssertNil(reader().activity(ofLaunched: 501))
+        try write(pid: 502, ["status": "waiting", "waitingFor": "permission prompt", "statusUpdatedAt": 1_790_000_000_000])
+        XCTAssertEqual(reader().activity(ofLaunched: 501)?.state, .waiting)
+        try write(pid: 501, ["status": "busy", "statusUpdatedAt": 1_790_000_000_000])
+        XCTAssertEqual(reader().activity(ofLaunched: 501)?.state, .working)
+        XCTAssertEqual(logged, [])
+    }
+
     func testAClaudeInAnotherTerminalIsNotThisOne() throws {
         try write(pid: 900, ["status": "busy", "statusUpdatedAt": 1_790_000_000_000])
         XCTAssertNil(reader().activity(underShell: 500))

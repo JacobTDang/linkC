@@ -1,6 +1,6 @@
 import Foundation
 
-/// What an agent the user started in a plain terminal is doing, as the agent itself reports it.
+/// What an agent is doing, as the agent itself reports it.
 public struct TerminalAgentActivity: Equatable, Sendable {
     public enum State: String, Equatable, Sendable {
         /// Claude's `busy`: a turn, or work it started, is running.
@@ -16,6 +16,10 @@ public struct TerminalAgentActivity: Equatable, Sendable {
     /// When it entered this state.
     public let since: Date
 
+    /// Whether an agent of the session, a subagent included, waits for your answer. A picker you opened
+    /// yourself (`/model`) waits too, but asks nothing: Claude calls it "dialog open".
+    var asksUser: Bool { state == .waiting && waitingFor != "dialog open" }
+
     public init(state: State, waitingFor: String?, since: Date) {
         self.state = state
         self.waitingFor = waitingFor
@@ -24,7 +28,7 @@ public struct TerminalAgentActivity: Equatable, Sendable {
 }
 
 /// Reads the status Claude Code keeps for each of its running processes, one `<pid>.json` in
-/// `~/.claude/sessions`, for the Claude running under a terminal's shell. Claude writes `status`
+/// `~/.claude/sessions`, for a Claude linkC launched or one running under a terminal's shell. Claude writes `status`
 /// (`busy`, `idle`, `waiting`), `waitingFor` and `statusUpdatedAt` (milliseconds) whenever its state
 /// moves. linkC only reads the file.
 public final class ClaudeActivityReader {
@@ -75,6 +79,17 @@ public final class ClaudeActivityReader {
             if best.map({ Self.ranks(activity, above: $0) }) ?? true { best = activity }
         }
         return best
+    }
+
+    /// The activity of the Claude linkC launched as `pid`: its own report, or, when `pid` is a wrapper script
+    /// around Claude, that of the Claude under it. Nil as for `activity(underShell:)`.
+    public func activity(ofLaunched pid: pid_t) -> TerminalAgentActivity? {
+        guard pid > 0 else { return nil }
+        let name = "\(pid).json"
+        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) else {
+            return activity(underShell: pid)
+        }
+        return read(name, pid: pid)
     }
 
     private static func ranks(_ a: TerminalAgentActivity, above b: TerminalAgentActivity) -> Bool {
