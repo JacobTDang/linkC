@@ -76,6 +76,43 @@ private func usage(
     )
 }
 
+/// The part of a transcript before the end that is read first: usage and the last title, whatever the chunks.
+final class TranscriptHistoryTests: XCTestCase {
+    private let file = FileManager.default.temporaryDirectory.appendingPathComponent("linkc-history-\(UUID().uuidString).jsonl")
+    override func tearDown() { try? FileManager.default.removeItem(at: file) }
+
+    private func line(_ id: String, output: Int) -> String {
+        #"{"type":"assistant","timestamp":"2026-07-22T05:00:00Z","message":{"id":"\#(id)","model":"claude-opus-4-8","usage":{"output_tokens":\#(output)}}}"#
+    }
+
+    func testItFindsUsageAndTheLastTitleWhateverTheChunks() async throws {
+        // A tool result that quotes a transcript is no usage of its own.
+        let quoted = #"{"type":"user","message":{"content":"{\"type\":\"assistant\",\"message\":{\"usage\":{\"output_tokens\":5}}}, héllo"}}"#
+        let lines = [
+            #"{"type":"ai-title","aiTitle":"First","sessionId":"s"}"#, line("a", output: 1), quoted, "", "not json \"usage\"",
+            line("a", output: 1), #"{"type":"ai-title","aiTitle":"Second","sessionId":"s"}"#, line("b", output: 10),
+        ]
+        let before = lines.joined(separator: "\n")
+        try Data((before + "\n" + line("later", output: 1000) + "\n").utf8).write(to: file)
+
+        for chunk in [1, 7, 64, 300, 1 << 20] {
+            for end in [before.utf8.count, before.utf8.count + 1] {
+                let found = try await TranscriptHistory.read(path: file.path, upTo: UInt64(end), chunkSize: chunk)
+                XCTAssertEqual(found.usages.map(\.outputTokens), [1, 1, 10], "in chunks of \(chunk) up to \(end)")
+                XCTAssertEqual(found.usages.map(\.messageId), ["a", "a", "b"])
+                XCTAssertEqual(found.title, "Second")
+            }
+        }
+    }
+
+    func testAFileThatIsGoneIsAnError() async {
+        do {
+            _ = try await TranscriptHistory.read(path: file.path, upTo: 10)
+            XCTFail("nothing was there to read")
+        } catch {}
+    }
+}
+
 /// Dollar estimates come from a built-in $/MTok table; unknown models are excluded (nil),
 /// never guessed — a wrong number is worse than none.
 final class ModelPricingTests: XCTestCase {
@@ -220,6 +257,26 @@ final class TranscriptTailReaderTests: XCTestCase {
         try append("d\n", to: path)
         XCTAssertEqual(reader.readNewLines(at: path, firstReadTailCap: 9), ["d"],
                        "the cap applies only to a file's first read")
+    }
+
+    /// What a capped first read leaves out ends where its first line starts.
+    func testACappedFirstReadSaysWhereItStarted() throws {
+        let path = try write("first line\nsecond\nthird\n", to: "a.jsonl")
+        let reader = TranscriptTailReader()
+        let read = try reader.readNewLinesReportingErrors(at: path, firstReadTailCap: 9)
+        XCTAssertEqual(read.lines, ["third"])
+        XCTAssertEqual(read.skipped, UInt64("first line\nsecond\n".utf8.count))
+
+        try append("fourth\n", to: path)
+        let next = try reader.readNewLinesReportingErrors(at: path, firstReadTailCap: 9)
+        XCTAssertEqual(next.lines, ["fourth"])
+        XCTAssertEqual(next.skipped, 0, "only a first read leaves something out")
+
+        // Cut short and written again, the file is new to the reader, and the cap holds for it too.
+        _ = try write("0123456789\nab\n", to: "a.jsonl")
+        let again = try reader.readNewLinesReportingErrors(at: path, firstReadTailCap: 5)
+        XCTAssertEqual(again.lines, ["ab"])
+        XCTAssertEqual(again.skipped, 11)
     }
 
     func testMissingFileIsEmpty() {
@@ -373,6 +430,53 @@ final class UsageTrackerTests: XCTestCase {
         tracker.bind(sessionId: "L2", transcriptPath: file.path)
         tracker.refreshSession("L2")
         XCTAssertEqual(tracker.sessionUsage("L2")?.totalTokens, 100)
+    }
+
+    private let filler = #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"\#(String(repeating: "x", count: 100_000))"}]}}"# + "\n"
+
+    /// Transcripts run past 400 MB, and the first hook event of a resumed conversation meets the whole of it on the
+    /// main thread. Its end says what the session is doing; only totals and the title need the rest.
+    func testALongTranscriptIsReadAtItsEndFirstAndTheRestInTheBackground() async throws {
+        let file = dir.appendingPathComponent("proj-a/session.jsonl")
+        let title = #"{"type":"ai-title","aiTitle":"Named long ago","sessionId":"s"}"# + "\n"
+        let step = #"{"type":"assistant","timestamp":"2026-07-22T05:00:00Z","message":{"content":[{"type":"tool_use","id":"t","name":"Read","input":{"file_path":"/p/A.swift"}}]}}"# + "\n"
+        let long = String(repeating: filler, count: UsageTracker.firstRead / filler.utf8.count + 1)
+        // `b` has a line on each side of the cut.
+        let text = title + transcriptLine(output: 1, id: "a") + "\n" + transcriptLine(output: 10, id: "b") + "\n" + long
+            + transcriptLine(output: 10, id: "b") + "\n" + transcriptLine(output: 100, id: "c") + "\n" + step
+        try Data(text.utf8).write(to: file)
+
+        let tracker = tracker(following: file.path)
+        XCTAssertEqual(tracker.sessionUsage("L1")?.totalTokens, 110, "the end is counted at once, the rest is not waited for")
+        XCTAssertNotNil(tracker.sessionActivity("L1"))
+        XCTAssertNil(tracker.sessionTitle("L1"))
+
+        await tracker.finishEarlierReads("L1")
+        XCTAssertEqual(tracker.sessionUsage("L1")?.totalTokens, 111)
+        XCTAssertEqual(tracker.sessionTitle("L1"), "Named long ago")
+    }
+
+    /// A title at the end is newer than any before it, and a session that is gone takes nothing in.
+    func testWhatTheBackgroundFindsNeverReplacesWhatIsNewer() async throws {
+        let file = dir.appendingPathComponent("proj-a/session.jsonl")
+        func title(_ name: String) -> String { #"{"type":"ai-title","aiTitle":"\#(name)","sessionId":"s"}"# + "\n" }
+        let long = String(repeating: filler, count: UsageTracker.firstRead / filler.utf8.count + 1)
+        try Data((title("Old") + transcriptLine(output: 1, id: "a") + "\n" + long + title("New")).utf8).write(to: file)
+
+        let tracker = tracker(following: file.path)
+        await tracker.finishEarlierReads("L1")
+        XCTAssertEqual(tracker.sessionTitle("L1"), "New")
+        XCTAssertEqual(tracker.sessionUsage("L1")?.totalTokens, 1)
+
+        tracker.unbind(sessionId: "L1")
+        tracker.bind(sessionId: "L1", transcriptPath: file.path)
+        tracker.refreshSession("L1")
+        let reads = Task { await tracker.finishEarlierReads("L1") }
+        await Task.yield()
+        tracker.unbind(sessionId: "L1")
+        await reads.value
+        XCTAssertNil(tracker.sessionUsage("L1"))
+        XCTAssertNil(tracker.sessionTitle("L1"))
     }
 
     /// Another file in the transcript's place is read from its start, however long it is. What was

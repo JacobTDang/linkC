@@ -63,7 +63,7 @@ public enum TranscriptBackwardReader {
         var reachedBoundary = false
 
         if pos == 0 {
-            if let line = decode(leftover), let usage = TranscriptUsage.parseLine(line) {
+            if let usage = leftover.withUnsafeBytes(TranscriptUsage.parse) {
                 usages.append(usage)
             }
             return ScanResult(usages: usages, reachedBoundary: true, stoppedAtOffset: 0,
@@ -120,7 +120,7 @@ public enum TranscriptBackwardReader {
             var sawInWindow = false
             var sawOlder = false
             for segment in resolvedThisPass {
-                guard let line = decode(segment), let usage = TranscriptUsage.parseLine(line) else {
+                guard let usage = segment.withUnsafeBytes(TranscriptUsage.parse) else {
                     continue  // no parseable timestamp/usage: neither evidence nor a reason to stop
                 }
                 usages.append(usage)
@@ -141,9 +141,5 @@ public enum TranscriptBackwardReader {
 
         return ScanResult(usages: usages, reachedBoundary: reachedBoundary, stoppedAtOffset: pos,
                            pendingLeftover: leftover, bytesRead: bytesRead)
-    }
-
-    private static func decode(_ data: Data) -> String? {
-        data.isEmpty ? nil : String(data: data, encoding: .utf8)
     }
 }

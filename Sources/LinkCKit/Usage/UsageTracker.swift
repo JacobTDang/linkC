@@ -21,6 +21,8 @@ public final class UsageTracker {
     /// The messages each session's total holds: a message has a line per content block, each with the
     /// usage of the whole message, and a replaced transcript can repeat some.
     @ObservationIgnored private var countedMessages: [String: Set<String>] = [:]
+    /// The reads of what each session's transcripts hold before their ends, see `readEarlier`.
+    @ObservationIgnored private var earlierReads: [String: [Task<Void, Never>]] = [:]
     private var agentAssemblers: [String: AgentAssembler] = [:]
     private var activities: [String: CurrentActivity] = [:]
     private var titles: [String: String] = [:]
@@ -72,11 +74,11 @@ public final class UsageTracker {
         var parentStamp = sessionStamps[sessionId]
         let reader = sessionReaders[sessionId] ?? TranscriptTailReader()
         sessionReaders[sessionId] = reader
-        let parent = changedLines(at: path, reader: reader, previous: &parentStamp, of: sessionId, kind: "session")
+        let parent = changedLines(at: path, reader: reader, previous: &parentStamp, of: sessionId, kind: "session",
+                                  firstReadTailCap: Self.firstRead)
         sessionStamps[sessionId] = parentStamp
         for line in parent.lines {
-            if let usage = TranscriptUsage.parseLine(line),
-               usage.messageId.map({ countedMessages[sessionId, default: []].insert($0).inserted }) ?? true {
+            if let usage = TranscriptUsage.parseLine(line), isUncounted(usage, in: sessionId) {
                 acc.add(usage)
             }
             if let named = ClaudeTitle.parse(line) {
@@ -95,6 +97,38 @@ public final class UsageTracker {
         if agentAssemblers[sessionId] != agents { agentAssemblers[sessionId] = agents }
         if activities[sessionId] != activity { activities[sessionId] = activity }
         if titles[sessionId] != title { titles[sessionId] = title }
+        if parent.skipped > 0 { readEarlier(sessionId, path: path, upTo: parent.skipped) }
+    }
+
+    /// Whether `usage` is of a message the session's total does not hold yet; from now on it does.
+    private func isUncounted(_ usage: MessageUsage, in sessionId: String) -> Bool {
+        guard let id = usage.messageId else { return true }
+        return countedMessages[sessionId, default: []].insert(id).inserted
+    }
+
+    /// Adds what the first `end` bytes of a transcript hold to its session, off the main thread. Its end, already
+    /// read, says what the session is doing now; the total and a title not named again since need the rest.
+    private func readEarlier(_ sessionId: String, path: String, upTo end: UInt64) {
+        earlierReads[sessionId, default: []].append(Task { [weak self] in
+            do {
+                let earlier = try await TranscriptHistory.read(path: path, upTo: end)
+                // Cancelled with its session, whose id can belong to another by now.
+                guard let self, !Task.isCancelled else { return }
+                var acc = accumulators[sessionId] ?? Accumulator()
+                for usage in earlier.usages where isUncounted(usage, in: sessionId) { acc.add(usage) }
+                accumulators[sessionId] = acc
+                if titles[sessionId] == nil { titles[sessionId] = earlier.title }
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.reportTranscript(error, file: path, sessionId: sessionId, kind: "session")
+            }
+        })
+    }
+
+    /// Returns once what the session's transcripts hold before their ends is counted.
+    func finishEarlierReads(_ sessionId: String) async {
+        for read in earlierReads[sessionId] ?? [] { await read.value }
     }
 
     /// Follows each running subagent's own transcript, `<session>/subagents/agent-<id>.jsonl`, found
@@ -130,7 +164,7 @@ public final class UsageTracker {
             var stamp = stamps[toolUseId]
             let read = changedLines(
                 at: file, reader: reader, previous: &stamp, of: sessionId,
-                kind: "subagent", firstReadTailCap: Self.subagentFirstRead
+                kind: "subagent", firstReadTailCap: Self.firstRead
             )
             stamps[toolUseId] = stamp
             for line in read.lines {
@@ -161,29 +195,29 @@ public final class UsageTracker {
         of sessionId: String,
         kind: String,
         firstReadTailCap: Int? = nil
-    ) -> (lines: [String], changed: Bool) {
+    ) -> (lines: [String], skipped: UInt64, changed: Bool) {
         let stamp: FileStamp?
         do {
             stamp = try FileStamp.of(file)
         } catch {
             reportTranscript(error, file: file, sessionId: sessionId, kind: kind)
-            return ([], false)
+            return ([], 0, false)
         }
-        guard stamp != previous else { return ([], false) }
+        guard stamp != previous else { return ([], 0, false) }
         guard let stamp else {
             previous = nil
             unreadableTranscripts[sessionId]?.remove(file)
-            return ([], true)
+            return ([], 0, true)
         }
         if let previous, previous.inode != stamp.inode { reader.startOver(at: file) }
         do {
-            let lines = try reader.readNewLinesReportingErrors(at: file, firstReadTailCap: firstReadTailCap)
+            let read = try reader.readNewLinesReportingErrors(at: file, firstReadTailCap: firstReadTailCap)
             previous = stamp
             unreadableTranscripts[sessionId]?.remove(file)
-            return (lines, true)
+            return (read.lines, read.skipped, true)
         } catch {
             reportTranscript(error, file: file, sessionId: sessionId, kind: kind)
-            return ([], false)
+            return ([], 0, false)
         }
     }
 
@@ -289,9 +323,10 @@ public final class UsageTracker {
         }
     }
 
-    /// The most of a subagent's transcript its first read takes, in bytes. Its last step and turn are near the end,
-    /// and a long one runs past 100 MB.
-    nonisolated static let subagentFirstRead = 1 << 20
+    /// The most of a session's or a subagent's transcript its first read takes, in bytes. What it is doing is near
+    /// the end, and a long one runs past 100 MB. A session's first read finds a long one only when a conversation is
+    /// resumed, which no subagent spawned before then outlives; `readEarlier` counts the rest.
+    nonisolated static let firstRead = 1 << 20
 
     /// The moment the unended `run` goes stale.
     private func staleSince(_ run: AgentRun, of sessionId: String) -> Date {
@@ -343,6 +378,7 @@ public final class UsageTracker {
         sessionReaders[sessionId] = nil
         accumulators[sessionId] = nil
         countedMessages[sessionId] = nil
+        earlierReads.removeValue(forKey: sessionId)?.forEach { $0.cancel() }
         agentAssemblers[sessionId] = nil
         activities[sessionId] = nil
         titles[sessionId] = nil

@@ -25,16 +25,25 @@ public struct MessageUsage: Equatable, Sendable {
 /// record; everything else — user turns, tool results, malformed lines — is `nil`, silently:
 /// a transcript is full of lines we don't care about, so nil here is selection, not failure.
 public enum TranscriptUsage {
+    /// In every line that carries usage. Nearly all of a transcript's bytes are in lines without it, tool results
+    /// mostly, and those are not decoded. Quoted inside another line, its quotation marks are escaped.
+    static let marker: StaticString = "\"usage\""
+
     public static func parseLine(_ line: String) -> MessageUsage? {
+        var line = line
+        return line.withUTF8 { parse(UnsafeRawBufferPointer($0)) }
+    }
+
+    static func parse(_ line: UnsafeRawBufferPointer) -> MessageUsage? {
         guard
-            let data = line.data(using: .utf8),
-            let parsed = try? decoder.decode(Line.self, from: data),
+            TranscriptBytes.contain(marker, in: line),
+            let parsed = try? decoder.decode(Line.self, from: Data(line)),
             parsed.type == "assistant",
             let message = parsed.message,
             let usage = message.usage,
             let model = message.model,
             let rawTimestamp = parsed.timestamp,
-            let timestamp = parseTimestamp(rawTimestamp)
+            let timestamp = TranscriptLine.parseTimestamp(rawTimestamp)
         else { return nil }
 
         // Prefer the per-TTL breakdown; without it, bill the total at the cheaper 5m write
@@ -63,17 +72,6 @@ public enum TranscriptUsage {
     }
 
     private static let decoder = JSONDecoder()
-
-    // ISO8601, with and without fractional seconds — transcripts use both. Formatters are
-    // not Sendable; create per call (parsing volume is a few thousand lines at worst).
-    private static func parseTimestamp(_ raw: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: raw) { return date }
-        let whole = ISO8601DateFormatter()
-        whole.formatOptions = [.withInternetDateTime]
-        return whole.date(from: raw)
-    }
 
     private struct Line: Decodable {
         let type: String?
