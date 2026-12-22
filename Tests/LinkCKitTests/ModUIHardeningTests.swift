@@ -261,14 +261,16 @@ final class ModUIHardeningTests: XCTestCase {
         "() => { const end = Date.now() + \(milliseconds); while (Date.now() < end) {} return [] }"
     }
 
+    /// The budget is of processor time and a mod can only watch the clock, so there are many renders: on a busy
+    /// machine each gets only a part of its 200 ms.
     func testRendersTogetherHaveOneBudgetForThePass() async throws {
-        try harness.writeMod("greedy", permissions: ["tab", "inspector", "sidebar", "bar"], index: """
-        const spin = \(spin(90))
+        try harness.writeMod("greedy", permissions: ["tab", "inspector"], index: """
+        const spin = \(spin(200))
         export function register($: LinkC): void {
-          $.tab.add("a", "A", spin)
-          $.inspector.section("a", "A", spin)
-          $.sidebar.section("a", "A", spin)
-          $.bar.widget("a", spin)
+          for (let n = 0; n < 16; n++) {
+            $.tab.add("t" + n, "A", spin)
+            $.inspector.section("i" + n, "A", spin)
+          }
         }
         """)
         let host = try harness.makeHost()

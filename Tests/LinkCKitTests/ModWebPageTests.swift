@@ -139,7 +139,7 @@ final class ModWebPageTests: XCTestCase {
 
         await host.setEnabled(id, true)
         ended = try watchForTheEnd()
-        host.deliver(ModEvent(name: .sessionStarted, project: harness.projectA, payload: .object([:])))
+        await host.deliver(ModEvent(name: .sessionStarted, project: harness.projectA, payload: .object([:])))
         await fulfillment(of: [ended], timeout: 5)
 
         await host.setEnabled(id, false)
