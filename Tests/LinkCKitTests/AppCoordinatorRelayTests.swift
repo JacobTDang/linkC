@@ -3555,6 +3555,60 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(frame.contains("<output_format>\nName the cause first.\n\nReport with linkc_complete_task."), frame)
     }
 
+    /// The copy runs in the same worktree as the task it replaces, and says so.
+    @MainActor
+    func testARerouteCopyKeepsItsWorktree() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = try makeLimitedClaudeCoordinator(banner: "Rate limit reached. Please try again later.")
+        defer { coordinator.shutdown() }
+
+        let source = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let peer = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: peer.id, to: .working) // busy, so the copy waits in the queue
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Carry on", files: [],
+                                            worktreePath: ws)
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+
+        let outputReady = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(outputReady, "the mock agent never printed its banner")
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
+        XCTAssertEqual(copy.worktreePath, ws)
+    }
+
+    /// The cancelled original says where its work went, so a message addressed to it can name the copy.
+    @MainActor
+    func testARerouteRecordsItsCopyOnTheCancelledOriginal() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = try makeLimitedClaudeCoordinator(banner: "Rate limit reached. Please try again later.")
+        defer { coordinator.shutdown() }
+
+        let source = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: source.id, to: Self.turnOver)
+        let peer = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: peer.id, to: .working)
+        let original = try inbox.createTask(from: .cursor, to: .claude, prompt: "Carry on", files: [])
+        try inbox.markTaskDelivered(taskId: original.id, sessionId: source.id)
+
+        let outputReady = try await waitUntil {
+            coordinator.terminals.session(id: source.id)?.recentOutput(lines: 10).contains("Rate limit reached") ?? false
+        }
+        XCTAssertTrue(outputReady, "the mock agent never printed its banner")
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: source.id))
+
+        let copy = try XCTUnwrap(inbox.openTasks().first { $0.hop == 1 })
+        let cancelled = try XCTUnwrap(inbox.task(id: original.id))
+        XCTAssertEqual(cancelled.state, .cancelled)
+        XCTAssertEqual(cancelled.reroutedTo, copy.id)
+        XCTAssertNil(copy.reroutedTo)
+    }
+
     /// Only a hand-edited inbox holds a gating task with no verification. It is cancelled with
     /// one line and never blocks the other runs in its workspace.
     @MainActor
@@ -6046,6 +6100,71 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(served, "sidebar project with open work never got a worker")
     }
 
+    /// A task delegated into a new worktree starts its worker in that worktree, not in the project that sent it,
+    /// even though no session, MCP server or sidebar entry names the worktree yet.
+    @MainActor
+    func testATaskSentToANewWorktreeGetsAWorkerInThatWorktree() async throws {
+        let project = tempDir.appendingPathComponent("wt-project", isDirectory: true)
+        let worktree = project.appendingPathComponent(".worktrees/feat-x", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        let projectPath = ProjectPath.canonical(project.path)
+        let worktreePath = ProjectPath.canonical(worktree.path)
+        let coordinator = makeCoordinator(
+            sweepClock: ManualClock(),
+            sidebarProjects: { [projectPath] }
+        )
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let task = try InboxStore(workspaceRoot: worktreePath).createTask(
+            from: .claude, to: .codex, prompt: "carry", files: [], fromProject: projectPath, worktreePath: worktreePath)
+        try InboxStore(workspaceRoot: projectPath).recordSent(SentTask(taskId: task.id, project: worktreePath, open: true))
+
+        try coordinator.start()
+
+        let served = try await waitUntil {
+            coordinator.store.sessions.contains { $0.cwd == worktreePath && $0.agentKind == .codex && $0.isWorker }
+        }
+        XCTAssertTrue(served, "no worker was started in the worktree")
+        XCTAssertFalse(coordinator.store.sessions.contains { $0.cwd == projectPath },
+                       "the project that sent the task gets no worker for it")
+    }
+
+    /// The worktree a task was sent to is removed while the task is open: the delegating session is told through
+    /// the usual completion line, once, though the task's own inbox went with the folder.
+    @MainActor
+    func testTheDelegatorIsToldWhenTheWorktreeItsTaskWasSentToIsRemoved() async throws {
+        let project = tempDir.appendingPathComponent("lost-project", isDirectory: true)
+        let worktree = project.appendingPathComponent(".worktrees/feat-x", isDirectory: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        let projectPath = ProjectPath.canonical(project.path)
+        let worktreePath = ProjectPath.canonical(worktree.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let asker = try coordinator.newSession(cwd: projectPath, agent: .claude)
+        coordinator.store.updateState(id: asker.id, to: .ready)
+        try await waitForPasteReady(coordinator, sessionId: asker.id)
+        let task = try InboxStore(workspaceRoot: worktreePath).createTask(
+            from: .claude, to: .codex, fromSessionId: asker.id, prompt: "Implement it", files: [],
+            fromProject: projectPath, worktreePath: worktreePath)
+        try InboxStore(workspaceRoot: projectPath).recordSent(SentTask(
+            taskId: task.id, project: worktreePath, fromSessionId: asker.id, fromAgent: .claude, toAgent: .codex, open: true))
+        try FileManager.default.removeItem(at: worktree)
+
+        await coordinator.runSweepTickForTests()
+        coordinator.processPendingMessages(workspacePath: projectPath)
+
+        let told = try await waitUntil {
+            coordinator.terminals.session(id: asker.id)?.recentOutput(lines: 20)
+                .contains("[linkC task \(task.shortId)] failed") ?? false
+        }
+        XCTAssertTrue(told, "the delegating session was not told its task is gone")
+        let output = coordinator.terminals.session(id: asker.id)?.recentOutput(lines: 20) ?? ""
+        XCTAssertTrue(output.contains("no longer exists"), output)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: worktreePath), "telling it must not bring the folder back")
+    }
+
     // MARK: - Cross-project notice forwarding (spec 2026-11-11 §5.5)
 
     @MainActor
@@ -6299,6 +6418,58 @@ final class AppCoordinatorRelayTests: XCTestCase {
         }, iterations: iterations)
     }
 
+    /// The record of a task sent to another folder stays open until its report or end has gone home, and
+    /// closes then: a folder removed afterwards lost nothing.
+    @MainActor
+    func testTheRecordOfASentTaskClosesWhenItsReportGoesHome() throws {
+        let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let task = try awayInbox.createTask(from: .claude, to: .codex, fromSessionId: "D1", prompt: "Do it", files: [], fromProject: home)
+        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: "D1", fromAgent: .claude, toAgent: .codex, open: true))
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "W1")
+        try awayInbox.reportTask(taskId: task.id, report: TaskReport(status: "done", summary: "did it"))
+        XCTAssertFalse(coordinator.settleResolvableTasks(workspacePath: away, inboxStore: awayInbox))
+        XCTAssertEqual(try homeInbox.sentTasks().first?.open, true, "its report has not gone home yet")
+
+        XCTAssertFalse(coordinator.forwardNoticesHome(workspacePath: away, inboxStore: awayInbox))
+
+        XCTAssertEqual(try homeInbox.sentTasks().first?.open, false)
+        XCTAssertEqual(try homeInbox.fetchPending().filter { $0.taskId == task.id }.count, 1, "the report is home")
+    }
+
+    @MainActor
+    func testTheRecordOfASentTaskClosesWhenItsFailureGoesHome() throws {
+        let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let task = try awayInbox.createTask(from: .claude, to: .codex, fromSessionId: "D1", prompt: "Do it", files: [], fromProject: home)
+        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: "D1", fromAgent: .claude, toAgent: .codex, open: true))
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "W1")
+        try awayInbox.failTaskAndNotify(taskId: task.id, reason: "the session ended", notifyBody: "failed — the session ended")
+
+        XCTAssertFalse(coordinator.forwardNoticesHome(workspacePath: away, inboxStore: awayInbox))
+
+        XCTAssertEqual(try homeInbox.sentTasks().first?.open, false)
+    }
+
+    /// A notice about a task that is still working (a stuck one) says nothing of its end.
+    @MainActor
+    func testANoticeAboutATaskStillOpenLeavesItsRecordOpen() throws {
+        let (home, away, homeInbox, awayInbox) = try makeHomeAndAway()
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let task = try awayInbox.createTask(from: .claude, to: .codex, fromSessionId: "D1", prompt: "Do it", files: [], fromProject: home)
+        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: "D1", fromAgent: .claude, toAgent: .codex, open: true))
+        try awayInbox.markTaskDelivered(taskId: task.id, sessionId: "W1")
+        _ = try awayInbox.enqueue(from: .codex, to: .claude, kind: .completion, taskId: task.id, body: "stuck — still working")
+
+        XCTAssertFalse(coordinator.forwardNoticesHome(workspacePath: away, inboxStore: awayInbox))
+
+        XCTAssertEqual(try homeInbox.sentTasks().first?.open, true)
+        XCTAssertEqual(try homeInbox.fetchPending().filter { $0.taskId == task.id }.count, 1, "the notice itself went home")
+    }
+
     /// A rerouted copy is the same question from the same project, and the sender's pointer follows it, so
     /// its answer still finds the session that asked.
     @MainActor
@@ -6322,7 +6493,7 @@ final class AppCoordinatorRelayTests: XCTestCase {
             from: .codex, to: .claude, fromSessionId: asker.id, prompt: "What is the ledger?", files: [],
             fromProject: home, isQuestion: true
         )
-        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: asker.id))
+        try homeInbox.recordSent(SentTask(taskId: task.id, project: away, fromSessionId: asker.id, fromAgent: .codex, toAgent: .claude))
         try awayInbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
         try awayInbox.markTaskStarted(taskId: task.id)
 
@@ -6341,6 +6512,9 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertEqual(pointers.map(\.taskId), [copy.id], "the sender's pointer names the copy, not the cancelled original")
         XCTAssertEqual(pointers.first?.project, away)
         XCTAssertEqual(pointers.first?.fromSessionId, asker.id)
+        XCTAssertEqual(pointers.first?.fromAgent, .codex, "still the agent that asked")
+        XCTAssertEqual(pointers.first?.toAgent, .cursor, "now the agent the copy is for")
+        XCTAssertEqual(pointers.first?.open, true, "a copy is a new task, open again")
 
         // The copy's worker answers; the answer goes home to the asking session.
         let delivered = try await waitUntil {

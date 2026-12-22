@@ -138,9 +138,25 @@ extension AppCoordinator {
             } catch {
                 if isRelayLockTimeout(error) { return true }
                 NSLog("[linkC relay] forwardNoticesHome: mark delivered — %@", String(describing: error))
+                continue
             }
+            // A notice about a task that is over is its report or end: the delegator has it now, so its record of
+            // the task is closed, and the folder is no longer watched for it.
+            if !task.state.isOpen { closeSentRecord(of: task, inProject: fromProject) }
         }
         return false
+    }
+
+    /// Closes `home`'s record of `task`, which sent it. A contended lock is left to the sweep, which closes the
+    /// record of a task it finds over with nothing in its folder still to forward; any other failure is logged.
+    private func closeSentRecord(of task: TaskRecord, inProject home: String) {
+        do {
+            try InboxStore(workspaceRoot: home).markSentClosed(taskId: task.id, timeout: Self.relayLockTimeout)
+        } catch {
+            if isRelayLockTimeout(error) { return }
+            NSLog("[linkC relay] forwardNoticesHome: task %@ is over, but %@'s record of it could not be closed — %@",
+                  task.shortId, home, String(describing: error))
+        }
     }
 
     /// Marks a notice that cannot go home as failed, so it leaves the queue. True when the lock was
@@ -1829,6 +1845,15 @@ extension AppCoordinator {
             } catch {
                 NSLog("[linkC relay] checkLimitsAndReroute: task %@ cancel/hop %d copy — %@", currentTask.shortId, hop + 1, String(describing: error))
             }
+            // The cancelled original says where its work went, so a message addressed to it can name the copy.
+            if let copyId {
+                do {
+                    try inboxStore.markRerouted(taskId: currentTask.id, to: copyId)
+                } catch {
+                    NSLog("[linkC relay] checkLimitsAndReroute: task %@ rerouted to %@, but could not record the copy on it — %@",
+                          currentTask.shortId, String(copyId.prefix(8)), String(describing: error))
+                }
+            }
             // Whoever sent the task waits on it, whatever kind of agent it is. With no session named, a sender
             // of the limited agent's own kind cannot be told apart from the session that hit the limit.
             if cancelled, currentTask.fromSessionId.map({ $0 != session.id }) ?? (currentTask.fromAgent != session.agentKind) {
@@ -1837,7 +1862,7 @@ extension AppCoordinator {
             // This project's inbox lock is released: the sending project's pointer follows the copy, so
             // its answer still finds the session that asked. Never both locks at once.
             if let copyId, let fromProject = currentTask.fromProject {
-                followReroute(from: currentTask, toCopy: copyId, inProject: fromProject)
+                followReroute(from: currentTask, toCopy: copyId, to: target, inProject: fromProject)
             }
         } else {
             // Nothing is in flight, so there is nothing to move. linkC does NOT invent work
@@ -1874,7 +1899,7 @@ extension AppCoordinator {
             files: task.files, hop: hop, force: true,
             verification: task.verification, gate: task.gate,
             fromProject: task.fromProject, isQuestion: task.isQuestion,
-            context: task.context, outputFormat: task.outputFormat
+            context: task.context, outputFormat: task.outputFormat, worktreePath: task.worktreePath
         ).id
     }
 
@@ -1887,7 +1912,7 @@ extension AppCoordinator {
 
     /// Points the sending project's record of `task` at its reroute copy, `copyId`. A failure leaves the
     /// record on the cancelled original, so it is logged with both ids.
-    fileprivate func followReroute(from task: TaskRecord, toCopy copyId: String, inProject home: String) {
+    fileprivate func followReroute(from task: TaskRecord, toCopy copyId: String, to target: AgentKind, inProject home: String) {
         let copyShortId = String(copyId.prefix(8))
         guard workspaceExists(home) else {
             NSLog("[linkC relay] checkLimitsAndReroute: task %@ rerouted to %@, but its sending project is gone — %@",
@@ -1895,7 +1920,7 @@ extension AppCoordinator {
             return
         }
         do {
-            if try InboxStore(workspaceRoot: home).replaceSent(taskId: task.id, with: copyId) == false {
+            if try InboxStore(workspaceRoot: home).replaceSent(taskId: task.id, with: copyId, toAgent: target) == false {
                 NSLog("[linkC relay] checkLimitsAndReroute: task %@ rerouted to %@, but %@ holds no record of having sent it",
                       task.shortId, copyShortId, home)
             }
