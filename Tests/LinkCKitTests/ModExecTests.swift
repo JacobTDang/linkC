@@ -153,6 +153,7 @@ final class ModExecTests: XCTestCase {
         let host = try await start()
         try Data("#!/bin/sh\necho changed\n".utf8).write(to: bin.appendingPathComponent("tool"))
         host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await host.idle()
         await harness.settle { (try? self.stored("why")) != nil }
         XCTAssertEqual(try stored("why"), .string(
             "$.exec: \(bin.path)/tool changed since the mod loaded, so it was not run: turn the mod off and on to use the new one"))

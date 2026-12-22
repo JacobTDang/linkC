@@ -17,7 +17,7 @@ final class ModSurfaceTests: XCTestCase {
 
     private func status(_ host: ModHost, _ name: String) -> ModStatus? { host.mods.first { $0.name == name } }
 
-    private func settleRenders(_ host: ModHost) async { await host.pendingRender?.value }
+    private func settleRenders(_ host: ModHost) async { await host.idle() }
 
     private func surface(_ host: ModHost, _ kind: ModSurface.Kind, project: String? = nil, _ id: String = "x") -> ModSurface? {
         host.surfaces(kind, project: project).first { $0.surfaceID == id }
@@ -257,7 +257,7 @@ final class ModSurfaceTests: XCTestCase {
         await host.start(projects: [])
         XCTAssertEqual(surface(host, .tab)?.elements, [.text("count 0", tone: .primary, bold: false)])
         host.run(try XCTUnwrap(host.commands(for: nil).first))
-        XCTAssertEqual(surface(host, .tab)?.elements, [.text("count 0", tone: .primary, bold: false)], "a refresh waits for the call to end")
+        XCTAssertEqual(surface(host, .tab)?.elements, [.text("count 0", tone: .primary, bold: false)], "running a command waits for nothing")
         await settleRenders(host)
         XCTAssertEqual(surface(host, .tab)?.elements, [.text("count 1", tone: .primary, bold: false)])
     }
@@ -289,7 +289,7 @@ final class ModSurfaceTests: XCTestCase {
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(ModEvent(name: .sessionStarted, project: nil, payload: .object([:])))
+        await host.deliver(ModEvent(name: .sessionStarted, project: nil, payload: .object([:])))
         await settleRenders(host)
         XCTAssertEqual(status(host, "events")?.lastError, "mod events: render broke (index.ts:4)")
         XCTAssertEqual(host.surfaces.count, 0, "a mod that is off draws nothing")
@@ -336,7 +336,9 @@ final class ModSurfaceTests: XCTestCase {
         }
         XCTAssertNil(rows[1].action)
         host.perform(button, in: tab)
+        await host.idle()
         host.perform(row, in: tab)
+        await host.idle()
         XCTAssertEqual(harness.said, ["button", "row"])
     }
 
@@ -351,6 +353,7 @@ final class ModSurfaceTests: XCTestCase {
         let tab = try XCTUnwrap(surface(host, .tab))
         guard case .button(_, let action, _, _) = tab.elements[0] else { return XCTFail("no button") }
         host.perform(action, in: tab)
+        await host.idle()
         XCTAssertEqual(status(host, "brittle")?.lastError, "mod brittle: clicked wrong (index.ts:2)")
         XCTAssertEqual(host.surfaces.count, 0)
     }
@@ -369,6 +372,7 @@ final class ModSurfaceTests: XCTestCase {
         host.run(try XCTUnwrap(host.commands(for: nil).first))
         await settleRenders(host)
         host.perform(action, in: old)
+        await host.idle()
         XCTAssertEqual(harness.said, [])
         XCTAssertEqual(harness.logged.last, "mod stale: a click on an element that has been drawn over was ignored")
         XCTAssertEqual(status(host, "stale")?.state, .on)

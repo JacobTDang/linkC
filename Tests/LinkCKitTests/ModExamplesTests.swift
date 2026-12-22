@@ -97,12 +97,12 @@ final class ModExamplesTests: XCTestCase {
         await host.start(projects: [])
         XCTAssertEqual(status(host, "session-sounds")?.state, .on, status(host, "session-sounds")?.lastError ?? "")
 
-        host.deliver(ModEvent(name: .sessionWaiting, project: nil, payload: .object(["id": .string("S1")])))
+        await host.deliver(ModEvent(name: .sessionWaiting, project: nil, payload: .object(["id": .string("S1")])))
         XCTAssertEqual(harness.played, ["Glass"])
-        host.deliver(ModEvent(name: .limitHit, project: nil, payload: .object(["agent": .string("codex")])))
+        await host.deliver(ModEvent(name: .limitHit, project: nil, payload: .object(["agent": .string("codex")])))
         XCTAssertEqual(harness.played, ["Glass", "Basso"])
-        host.deliver(ModEvent(name: .sessionWorking, project: nil, payload: .object([:])))
-        host.deliver(ModEvent(name: .sessionIdle, project: nil, payload: .object([:])))
+        await host.deliver(ModEvent(name: .sessionWorking, project: nil, payload: .object([:])))
+        await host.deliver(ModEvent(name: .sessionIdle, project: nil, payload: .object([:])))
         XCTAssertEqual(harness.played, ["Glass", "Basso"], "only those two")
         XCTAssertEqual(status(host, "session-sounds")?.state, .on)
     }

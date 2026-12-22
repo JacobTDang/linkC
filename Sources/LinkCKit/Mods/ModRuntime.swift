@@ -62,7 +62,6 @@ struct ModRegistrations {
     /// A folder the mod watches with `$.fs.watch`.
     struct Watch {
         let token: Int
-        let handle: any ModFolderWatching
         let handler: JSValue
     }
 
@@ -88,39 +87,29 @@ struct ModAPIError: Error {
 /// Every way into the mod's JavaScript (loading it, `register`, a handler, a command) goes through
 /// `enter`, which starts the machine's time limit, runs the work, and turns whatever JavaScript threw into
 /// a `ModFailure` that says where.
-@MainActor
+///
+/// It lives on the mod's own thread, inside its `ModWorker`. What a call wants done on screen is kept in `result` for
+/// the host to do when the call has ended; the few `$` calls that need an answer from the main actor wait for it
+/// (`onMain`).
 final class ModRuntime {
-    /// What a runtime tells the host that owns it.
-    struct Sinks {
-        let toast: (ModToast) -> Void
-        /// The mod asked for a system sound by name, one of `ModSounds.names`.
-        let sound: (String) -> Void
-        /// Who has `shortcut` already: "linkC", or "mod <name>". Nil when it is free.
-        let shortcutOwner: (ModShortcut) -> String?
-        /// The mod asked to be drawn again (`$.ui.refresh()`, a store write).
-        let refresh: () -> Void
-        /// The mod published this JSON to its web page.
-        let webData: (String) -> Void
-        let webMedia: ([String: ModWebMedia]) -> Void
+    /// What a runtime asks of the host that owns it, on the main actor.
+    struct Links: Sendable {
+        let gate: ModMainGate
+        /// Gives `shortcut` to the mod, or says who has it already: "linkC", or "mod <name>".
+        let claimShortcut: @MainActor @Sendable (ModShortcut) -> String?
         /// Starts watching `folder` for the watch with this token.
-        let watch: (URL, Int) throws -> any ModFolderWatching
+        let watch: @MainActor @Sendable (_ folder: URL, _ token: Int) throws -> Void
         /// Starts watching the mod's post folder.
-        let watchPosts: (URL) throws -> any ModFolderWatching
-        /// A post that could not be read: said, and skipped.
-        let postProblem: (ModFailure) -> Void
+        let watchPosts: @MainActor @Sendable (URL) throws -> Void
         /// The sessions this mod may see.
-        let sessions: () -> [ModSessionSnapshot]
+        let sessions: @MainActor @Sendable () -> [ModSessionSnapshot]
         /// Delivers `text` to the session with this id, which the host has checked the mod may reach.
-        let sendToSession: (_ session: String, _ text: String) throws -> Void
-        /// The mod defined a theme after it had started (in a command or a handler).
-        let themesChanged: () -> Void
-        /// The mod labelled or unlabelled a session.
-        let labelsChanged: () -> Void
+        let sendToSession: @MainActor @Sendable (_ session: String, _ text: String) throws -> Void
         /// The mod failed outside any call into it: a promise rejected with nothing to catch it, seen after
         /// the call that rejected it had ended.
-        let failedLater: (ModFailure) -> Void
-        /// A `$.http.fetch` or `$.exec` with this token has finished: the host has the runtime settle its promise.
-        let settled: (Int) -> Void
+        let failedLater: @Sendable (ModFailure) -> Void
+        /// How the `$.http.fetch` or `$.exec` with this token ended: the host has the runtime settle its promise.
+        let ended: @Sendable (Int, Result<JSONValue, ModFailure>) -> Void
     }
 
     static let entryFile = "index.ts"
@@ -140,7 +129,7 @@ final class ModRuntime {
     private let machine: ModMachine
     private let transformer: ModTransformer
     private let store: ModStore
-    private let sinks: Sinks
+    private let links: Links
     /// Where agents' posts to this mod are written.
     private let postFolder: URL
     /// What the connectors reach.
@@ -151,17 +140,25 @@ final class ModRuntime {
     /// The `PATH` the programs it runs get: the login shell's, when linkC read it.
     private let execPath: String?
     private(set) var context: JSContext?
-    private(set) var registrations = ModRegistrations()
-    /// The JSON published last, for a page made after it.
-    private(set) var webData: String?
-    private(set) var webMedia: [String: ModWebMedia] = [:]
+    private var registrations = ModRegistrations()
+    /// Set when `registrations` changed in a way the host is told of.
+    private var registrationsChanged = false
+    /// The call in progress, and what it has come to so far.
+    private var token = ModCallToken()
+    private var result = ModCallResult()
+    /// How many toasts and sounds the call in progress has raised.
+    private var toasts = 0
+    private var sounds = 0
+    /// The sessions as the call in progress saw them first: one call sees one state of them.
+    private var sessionsSeen: [ModSessionSnapshot]?
+    /// The files registered for the mod's web page, by the token in their URL.
+    private var webMedia: [String: ModWebMedia] = [:]
 
     func publishWebData(_ json: String) throws {
         guard json.utf8.count <= 512 * 1024 else {
             throw ModAPIError(message: "$.web.publish: data exceeds 512 KB")
         }
-        webData = json
-        sinks.webData(json)
+        result.webData = json
     }
     private var modules: [String: JSValue] = [:]
     private var registerFunction: JSValue?
@@ -182,17 +179,17 @@ final class ModRuntime {
     /// element that has since been drawn over finds nothing instead of the wrong function.
     private var actions: [Int: JSValue] = [:]
     private var actionsBySurface: [String: [Int]] = [:]
-    private var nextAction = 0
+    private var nextAction: Int
     private var nextWatch = 0
-    /// The watch on `postFolder`, while the mod has `data`.
-    private var postWatch: (any ModFolderWatching)?
     /// The posts already seen, delivered or not: a post is looked at once.
     private var postsSeen: Set<String> = []
     private var latestPost: ModPost?
 
+    /// `firstAction` is the first id its drawn elements get: above every id of the mod's earlier runs, so a click on
+    /// what one of those drew is never taken for a click on something else.
     init(id: ModID, manifest: ModManifest, folder: URL, snapshot: ModCodeSnapshot, machine: ModMachine, transformer: ModTransformer,
          store: ModStore, postFolder: URL, connectors: ModConnectors, commands: [String: ModPinnedProgram] = [:], execPath: String? = nil,
-         sinks: Sinks) {
+         firstAction: Int = 0, links: Links) {
         self.id = id
         self.manifest = manifest
         self.folder = folder.resolvingSymlinksInPath()
@@ -204,21 +201,70 @@ final class ModRuntime {
         self.connectors = connectors
         self.commands = commands
         self.execPath = execPath
-        self.sinks = sinks
+        self.nextAction = firstAction
+        self.links = links
     }
 
     var name: String { id.name }
 
     var commandInfos: [ModCommandInfo] { registrations.commands.map(\.info) }
 
-    var hasSurfaces: Bool { !registrations.surfaces.isEmpty }
+    // MARK: - One call
 
-    var themes: [ModTheme] { registrations.themes }
+    /// Starts a call: what it does counts for as long as `token` does.
+    func begin(_ token: ModCallToken) {
+        self.token = token
+        result = ModCallResult()
+        (toasts, sounds) = (0, 0)
+        sessionsSeen = nil
+    }
 
-    var labels: [(session: String, badge: ModBadge)] { registrations.labels }
+    /// What the call came to, once it has ended. `took` is the time it waited for the main actor.
+    func takeResult() -> ModCallResult {
+        defer { result = ModCallResult() }
+        if registrationsChanged {
+            registrationsChanged = false
+            result.registered = ModRegistered(
+                events: Set(registrations.listeners.map(\.event)), commands: commandInfos, themes: registrations.themes,
+                labels: registrations.labels, hasSurfaces: !registrations.surfaces.isEmpty)
+        }
+        return result
+    }
 
-    /// Whether the mod has a handler for `event`.
-    func listens(to event: ModEventName) -> Bool { registrations.listeners.contains { $0.event == event } }
+    /// Makes `call`. A mod with nothing registered for it is not entered.
+    func make(_ call: ModCall) throws {
+        switch call {
+        case .register: try start()
+        case .render: result.surfaces = try renderSurfaces()
+        case .event(let event): try dispatch(event)
+        case .command(let id): try runCommand(id)
+        case .click(let action): result.clickMissed = try !perform(action)
+        case .watch(let token): try runWatch(token)
+        case .findPosts: result.posts = newPosts()
+        case .post(let post): try dispatch(post: post)
+        case .settle(let token, let outcome): try settle(token, outcome)
+        case .unregister: try unregister()
+        }
+    }
+
+    /// Fails a `$` call of a mod that was turned off, reloaded or failed while it runs.
+    func requireRunning() throws {
+        guard !token.isRevoked else { throw ModAPIError(message: "the mod was stopped") }
+    }
+
+    /// Asks the main actor, and waits for its answer: for the `$` calls that need it before the mod's JavaScript goes
+    /// on. The wait is not counted as the mod's time.
+    private func onMain<Answer: Sendable>(_ body: @escaping @MainActor @Sendable () throws -> Answer) throws -> Answer {
+        let clock = ContinuousClock()
+        let asked = clock.now
+        defer { result.took += asked.duration(to: clock.now) }
+        let token = token
+        return try links.gate.ask {
+            // Turned off while the question waited.
+            guard !token.isRevoked else { throw ModAPIError(message: "the mod was stopped") }
+            return try body()
+        }
+    }
 
     /// Drops the context and everything registered: nothing of the mod can run any more.
     func dispose() {
@@ -226,10 +272,6 @@ final class ModRuntime {
         // goes on after it.
         for call in pending.values { call.task?.cancel() }
         pending = [:]
-        outcomes = [:]
-        for watch in registrations.watches { watch.handle.stop() }
-        postWatch?.stop()
-        postWatch = nil
         postsSeen = []
         latestPost = nil
         registrations = ModRegistrations()
@@ -248,8 +290,15 @@ final class ModRuntime {
 
     // MARK: - The mod's own entries
 
-    /// Loads `index.ts` and its imports, then calls `register($)` with a `$` built from `capabilities`.
-    func start(capabilities: [any ModCapability]) throws {
+    /// The pieces of `$`.
+    private static let capabilities: [any ModCapability] = [
+        ToastCapability(), StoreCapability(), WebDataCapability(), EventsCapability(), CommandCapability(), SurfacesCapability(),
+        UICapability(), FSCapability(), DataCapability(), SessionCapability(), ThemeCapability(), SoundCapability(),
+        OpenCapability(), HTTPCapability(), ExecCapability(),
+    ]
+
+    /// Loads `index.ts` and its imports, then calls `register($)`.
+    private func start() throws {
         let context = machine.makeContext()
         self.context = context
         parse = context.evaluateScript("JSON.parse")
@@ -283,19 +332,19 @@ final class ModRuntime {
                 unregisterFunction = unregister
             }
             let api = ModAPI(runtime: self, root: JSValue(newObjectIn: context))
-            for capability in capabilities { capability.install(into: api) }
+            for capability in Self.capabilities { capability.install(into: api) }
             _ = register.call(withArguments: [api.root])
         }
     }
 
     /// Calls the mod's `unregister`, when it has one.
-    func unregister() throws {
+    private func unregister() throws {
         guard let unregisterFunction else { return }
         try enter { _ = unregisterFunction.call(withArguments: []) }
     }
 
     /// Calls every handler the mod registered for `event`, each with its own copy of the payload.
-    func dispatch(_ event: ModEvent) throws {
+    private func dispatch(_ event: ModEvent) throws {
         for listener in registrations.listeners where listener.event == event.name {
             try enter {
                 guard let payload = toJS(event.payload) else { return }
@@ -305,7 +354,7 @@ final class ModRuntime {
     }
 
     /// Runs the command with this id.
-    func runCommand(_ commandID: String) throws {
+    private func runCommand(_ commandID: String) throws {
         guard let command = registrations.commands.first(where: { $0.info.id == commandID }) else { return }
         try whileUserAsks { try enter { _ = command.run.call(withArguments: []) } }
     }
@@ -398,7 +447,7 @@ final class ModRuntime {
         guard webMedia.count < 2000 else { throw ModAPIError(message: "$.web.media: at most 2000 media files per mod") }
         let token = UUID().uuidString.lowercased()
         webMedia[token] = ModWebMedia(path: url.path, root: root.path, mime: mime)
-        sinks.webMedia(webMedia)
+        result.webMedia = webMedia
         return "media/\(token)"
     }
 
@@ -438,11 +487,13 @@ final class ModRuntime {
         }
         let token = nextWatch
         nextWatch += 1
-        registrations.watches.append(.init(token: token, handle: try sinks.watch(url, token), handler: handler))
+        let watch = links.watch
+        try onMain { try watch(url, token) }
+        registrations.watches.append(.init(token: token, handler: handler))
     }
 
     /// A folder the mod watches changed.
-    func runWatch(_ token: Int) throws {
+    private func runWatch(_ token: Int) throws {
         guard let watch = registrations.watches.first(where: { $0.token == token }) else { return }
         try enter { _ = watch.handler.call(withArguments: []) }
     }
@@ -458,7 +509,10 @@ final class ModRuntime {
             throw ModFailure(message: "the post folder \(postFolder.path) could not be made: \(error.localizedDescription)")
         }
         // Watching first: a post that comes while the folder is looked at is then seen by the watch.
-        do { postWatch = try sinks.watchPosts(postFolder) } catch {
+        do {
+            let (watchPosts, folder) = (links.watchPosts, postFolder)
+            try onMain { try watchPosts(folder) }
+        } catch {
             throw ModFailure(message: "posts cannot be watched: \((error as? ModFailure)?.message ?? error.localizedDescription)")
         }
         let names: [String]
@@ -471,24 +525,24 @@ final class ModRuntime {
                 latestPost = try ModPosts.read(name, in: postFolder)
                 break
             } catch {
-                sinks.postProblem(ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)"))
+                result.said.append(.postProblem(ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)")))
             }
         }
     }
 
     /// The posts that came since the last look, oldest first. One that cannot be read is reported, once, and
     /// skipped.
-    func newPosts() -> [ModPost] {
+    private func newPosts() -> [ModPost] {
         let names: [String]
         do { names = try ModPosts.names(in: postFolder) } catch {
-            sinks.postProblem(ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)"))
+            result.said.append(.postProblem(ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)")))
             return []
         }
         var fresh: [ModPost] = []
         for name in names where !postsSeen.contains(name) {
             postsSeen.insert(name)
             do { fresh.append(try ModPosts.read(name, in: postFolder)) } catch {
-                sinks.postProblem(ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)"))
+                result.said.append(.postProblem(ModFailure(message: (error as? ModPostError)?.errorDescription ?? "\(error)")))
             }
         }
         // A post pruned away is forgotten, so the set stays as small as the folder.
@@ -497,7 +551,7 @@ final class ModRuntime {
     }
 
     /// Hands `post` to every `$.data.on` handler, each with its own copy.
-    func dispatch(post: ModPost) throws {
+    private func dispatch(post: ModPost) throws {
         latestPost = post
         for handler in registrations.dataHandlers {
             try enter {
@@ -518,17 +572,27 @@ final class ModRuntime {
     // MARK: - Sessions
 
     func sessionList() throws -> JSValue? {
-        toJS(.array(sinks.sessions().map(\.json)))
+        toJS(.array(try sessions().map(\.json)))
+    }
+
+    /// The sessions the mod may see. Asked for once in a call, so that the call sees one state of them however often
+    /// it looks, as it would if linkC stood still for it.
+    private func sessions() throws -> [ModSessionSnapshot] {
+        if let sessionsSeen { return sessionsSeen }
+        let seen = try onMain(links.sessions)
+        sessionsSeen = seen
+        return seen
     }
 
     func send(_ text: String, toSession id: String) throws {
-        try sinks.sendToSession(id, text)
+        let send = links.sendToSession
+        try onMain { try send(id, text) }
     }
 
     /// Puts `badge` on the session with this id, in place of the mod's earlier label there. `call` names the
     /// call in the error for a session the mod cannot see.
     func label(session id: String, with badge: ModBadge?, call: String) throws {
-        guard sinks.sessions().contains(where: { $0.id == id }) else {
+        guard try sessions().contains(where: { $0.id == id }) else {
             let place = self.id.scope.project == nil ? "" : " in this project"
             throw ModAPIError(message: #"\#(call): no session "\#(ModText.line(id, limit: 80))"\#(place)"#)
         }
@@ -541,7 +605,7 @@ final class ModRuntime {
         } else {
             registrations.labels.removeAll { $0.session == id }
         }
-        sinks.labelsChanged()
+        registrationsChanged = true
     }
 
     // MARK: - Connectors
@@ -557,8 +621,6 @@ final class ModRuntime {
     }
 
     private var pending: [Int: Pending] = [:]
-    /// How the finished ones ended, until their promises are settled.
-    private var outcomes: [Int: Result<JSONValue, ModFailure>] = [:]
     private var nextPending = 0
 
     /// `$.open(target)`: an http(s) link, a file or folder `$.fs` reaches whose opening cannot run code, or
@@ -585,7 +647,8 @@ final class ModRuntime {
         }
         let (url, isFolder) = try fsPath(target, call: call)
         guard let isFolder else { throw ModAPIError(message: #"\#(call): no such file "\#(target)""#) }
-        guard !ModOpenRules.couldRun(url, isFolder: isFolder, isPackage: connectors.workspace.isPackage) else {
+        let workspace = connectors.workspace
+        guard try !onMain({ ModOpenRules.couldRun(url, isFolder: isFolder, isPackage: workspace.isPackage) }) else {
             throw ModAPIError(message: #"\#(call): "\#(target)" could run code when opened, so it is not opened"#)
         }
         guard isFolder || ModOpenRules.isOpenableContent(url) else {
@@ -595,7 +658,10 @@ final class ModRuntime {
     }
 
     private func reach(_ target: ModOpenTarget, call: String) throws {
-        do { try ModOpener.open(target, workspace: connectors.workspace, roots: connectors.appRoots) } catch {
+        let (workspace, roots) = (connectors.workspace, connectors.appRoots)
+        do { try onMain { try ModOpener.open(target, workspace: workspace, roots: roots) } } catch let error as ModAPIError {
+            throw error
+        } catch {
             throw ModAPIError(message: "\(call): \((error as? ModFailure)?.message ?? error.localizedDescription)")
         }
     }
@@ -712,8 +778,8 @@ final class ModRuntime {
         }
     }
 
-    /// A Promise in the mod's context for `work`, which runs off the main thread. Its outcome is settled on the
-    /// mod's queue: the host calls `settle`, which enters the mod like any other call.
+    /// A Promise in the mod's context for `work`, which runs on neither the main thread nor the mod's. Its outcome waits
+    /// its turn among the calls into the mod, and `settle` enters the mod with it like any other call.
     private func promise(
         _ kind: Connector, call: String, limit: Int, noun: String, work: @escaping @Sendable () async throws -> JSONValue
     ) throws -> JSValue {
@@ -730,7 +796,8 @@ final class ModRuntime {
         let token = nextPending
         nextPending += 1
         pending[token] = Pending(kind: kind, resolve: settle.resolve, reject: settle.reject)
-        pending[token]?.task = Task { [weak self] in
+        let ended = links.ended
+        pending[token]?.task = Task.detached {
             let outcome: Result<JSONValue, ModFailure>
             do {
                 outcome = .success(try await work())
@@ -738,21 +805,15 @@ final class ModRuntime {
                 let said = (error as? ModFailure)?.message ?? (error is CancellationError ? "cancelled: the mod stopped" : "\(error)")
                 outcome = .failure(ModFailure(message: "\(call): \(said)"))
             }
-            self?.finish(token, outcome)
+            ended(token, outcome)
         }
         return promise
     }
 
-    private func finish(_ token: Int, _ outcome: Result<JSONValue, ModFailure>) {
-        guard context != nil, pending[token] != nil else { return }
-        outcomes[token] = outcome
-        sinks.settled(token)
-    }
-
     /// Resolves or rejects the promise of `token` in the mod: its callbacks run now, under the time limit, and
     /// one that throws, or a rejection nothing catches, fails the call.
-    func settle(_ token: Int) throws {
-        guard let call = pending.removeValue(forKey: token), let outcome = outcomes.removeValue(forKey: token) else { return }
+    private func settle(_ token: Int, _ outcome: Result<JSONValue, ModFailure>) throws {
+        guard let call = pending.removeValue(forKey: token) else { return }
         try enter {
             guard let context else { return }
             switch outcome {
@@ -841,12 +902,12 @@ final class ModRuntime {
     /// Runs every render the mod registered and returns what they drew. Each is its own entry into the mod's
     /// JavaScript, with its own time limit. A render that throws, runs long or returns something that is not
     /// a tree of elements is a `ModFailure`, and the mod draws nothing.
-    func renderSurfaces() throws -> [ModSurface] {
+    private func renderSurfaces() throws -> [ModSurface] {
         var drawn: [ModSurface] = []
         // One budget for the whole pass: each render has its own time limit, and without this a mod with many
-        // surfaces could hold linkC for the sum of them.
-        let clock = ContinuousClock()
-        let started = clock.now
+        // surfaces could hold its own clicks up for the sum of them. It counts the time this thread ran, as
+        // JavaScriptCore's limit does: a busy Mac, or a wait for the main actor, is not the mod's doing.
+        let started = Self.threadTime()
         for surface in registrations.surfaces {
             let key = "\(surface.kind.rawValue)#\(surface.id)"
             var elements: [ModElement] = []
@@ -876,7 +937,7 @@ final class ModRuntime {
                 nextAction += functions.count
             }
             drawn.append(ModSurface(mod: id, kind: surface.kind, surfaceID: surface.id, title: surface.title, elements: elements))
-            let took = started.duration(to: clock.now)
+            let took = Self.threadTime() - started
             if took > .seconds(machine.timeLimit) {
                 throw ModFailure(message: "its renders took \(Int((took / .milliseconds(1)).rounded())) ms together, "
                     + "over the \(Int((machine.timeLimit * 1000).rounded())) ms for one pass")
@@ -884,6 +945,9 @@ final class ModRuntime {
         }
         return drawn
     }
+
+    /// How long this thread has run.
+    private static func threadTime() -> Duration { .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) }
 
     /// `element` with each image's and video's path made the file it names. A file outside what `$.fs` may reach
     /// fails the render: a mod does not get to show files it cannot read.
@@ -962,7 +1026,7 @@ final class ModRuntime {
     }
 
     /// Runs what a click on an element asked for. False when the element has been drawn over since.
-    func perform(_ action: ModActionID) throws -> Bool {
+    private func perform(_ action: ModActionID) throws -> Bool {
         guard let function = actions[action.raw] else { return false }
         try whileUserAsks { try enter { _ = function.call(withArguments: []) } }
         return true
@@ -981,6 +1045,7 @@ final class ModRuntime {
     /// comes out as a thrown `ModFailure` carrying the file and line.
     private func enter(_ work: () throws -> Void) throws {
         guard let context else { throw ModFailure(message: "the mod is not running") }
+        try requireRunning()
         // The time limit and the context's exception belong to the run in progress: a second entry would
         // reset both under it. Refused, loudly, and the host turns the mod off.
         guard running == 0 else {
@@ -1018,7 +1083,7 @@ final class ModRuntime {
     /// callbacks waiting to run have run, which is before the call that rejected them returns: the call fails
     /// with it, the way it would with a throw.
     private func trackRejections(in context: JSContext) throws {
-        let tracker: @convention(block) @MainActor () -> Void = { [weak self] in
+        let tracker: @convention(block) () -> Void = { [weak self] in
             guard let self else { return }
             let arguments = JSContext.currentArguments() as? [JSValue] ?? []
             guard let reason = arguments.dropFirst().first ?? arguments.first else { return }
@@ -1027,7 +1092,7 @@ final class ModRuntime {
             if self.running > 0 {
                 if self.uncaughtRejection == nil { self.uncaughtRejection = failure }
             } else {
-                self.sinks.failedLater(failure)
+                self.links.failedLater(failure)
             }
         }
         guard let handler = JSValue(object: unsafeBitCast(tracker, to: AnyObject.self), in: context) else {
@@ -1105,7 +1170,7 @@ final class ModRuntime {
 
     /// `require` for a module in `directory`: relative files inside the mod folder, and nothing else.
     private func makeRequire(from directory: String, in context: JSContext) -> JSValue {
-        let block: @convention(block) @MainActor (JSValue) -> Any? = { [weak self] specifier in
+        let block: @convention(block) (JSValue) -> Any? = { [weak self] specifier in
             guard let self, let context = self.context else { return nil }
             do {
                 let path = try self.resolve(specifier.isString ? specifier.toString() ?? "" : "", from: directory)
@@ -1148,7 +1213,7 @@ final class ModRuntime {
     private func installConsole(in context: JSContext) {
         let console = JSValue(newObjectIn: context)!
         for level in ["log", "info", "warn", "error", "debug"] {
-            let block: @convention(block) @MainActor () -> Void = { [name] in
+            let block: @convention(block) () -> Void = { [name] in
                 let parts = (JSContext.currentArguments() as? [JSValue] ?? []).map { $0.toString() ?? "" }
                 NSLog("[linkC mod %@] %@: %@", name, level, parts.joined(separator: " "))
             }
@@ -1182,18 +1247,36 @@ final class ModRuntime {
         }
     }
 
-    func toast(_ toast: ModToast) { sinks.toast(toast) }
+    /// The most toasts, and the most sounds, one call hands the host: more than a mod may show in ten seconds. A loop
+    /// can raise a hundred thousand in 250 ms, and only a count of the rest goes to the main thread.
+    static let saidLimit = 10
 
-    func play(sound name: String) { sinks.sound(name) }
-
-    func shortcutOwner(_ shortcut: ModShortcut) -> String? {
-        if registrations.commands.contains(where: { $0.info.shortcut == shortcut }) { return "mod \(name)" }
-        return sinks.shortcutOwner(shortcut)
+    func toast(_ toast: ModToast) {
+        toasts += 1
+        if toasts > Self.saidLimit { result.unsaid += 1 } else { result.said.append(.toast(toast)) }
     }
 
-    func add(listener: ModRegistrations.Listener) { registrations.listeners.append(listener) }
+    func play(sound name: String) {
+        sounds += 1
+        if sounds > Self.saidLimit { result.unsaid += 1 } else { result.said.append(.sound(name)) }
+    }
 
-    func add(command: ModRegistrations.Command) { registrations.commands.append(command) }
+    /// Gives `shortcut` to the mod, or says who has it: another command of its own, linkC, or another mod.
+    func claim(_ shortcut: ModShortcut) throws -> String? {
+        if registrations.commands.contains(where: { $0.info.shortcut == shortcut }) { return "mod \(name)" }
+        let claim = links.claimShortcut
+        return try onMain { claim(shortcut) }
+    }
+
+    func add(listener: ModRegistrations.Listener) {
+        registrations.listeners.append(listener)
+        registrationsChanged = true
+    }
+
+    func add(command: ModRegistrations.Command) {
+        registrations.commands.append(command)
+        registrationsChanged = true
+    }
 
     /// Registers a surface. At most `surfaceLimit` of one kind, and each id once per kind.
     func add(surface: ModRegistrations.Surface) throws {
@@ -1205,7 +1288,8 @@ final class ModRuntime {
             throw ModAPIError(message: "a mod may add at most \(Self.surfaceLimit) of one kind of surface")
         }
         registrations.surfaces.append(surface)
-        sinks.refresh()
+        registrationsChanged = true
+        result.needsRender = true
     }
 
     /// Registers a theme: each name once per mod, and at most `themeLimit`.
@@ -1217,7 +1301,7 @@ final class ModRuntime {
             throw ModAPIError(message: "$.theme.define: a mod may define at most \(Self.themeLimit) themes")
         }
         registrations.themes.append(theme)
-        sinks.themesChanged()
+        registrationsChanged = true
     }
 
     /// A call with an effect (a refresh, a store write, a message, a sound) is not allowed inside a render.
@@ -1228,7 +1312,7 @@ final class ModRuntime {
     /// `$.ui.refresh()`, or a store write: draw the mod again, soon. Not from inside a render.
     func requestRefresh(call: String) throws {
         try requireNotRendering(call: call)
-        sinks.refresh()
+        result.needsRender = true
     }
 
     func storeValue(_ key: String) throws -> JSValue? {
@@ -1238,7 +1322,7 @@ final class ModRuntime {
     func setStoreValue(_ key: String, _ value: JSONValue) throws {
         try requireNotRendering(call: "$.store.set")
         try store.set(key, value)
-        sinks.refresh()
+        result.needsRender = true
     }
 
     func toJS(_ json: JSONValue) -> JSValue? {
