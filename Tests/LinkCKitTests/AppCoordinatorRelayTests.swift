@@ -3421,7 +3421,8 @@ final class AppCoordinatorRelayTests: XCTestCase {
         _ = try inbox.createTask(from: .claude, to: .codex, tier: .standard, prompt: "needs a gate", files: [], verification: verification())
         let brief = try inbox.createTask(from: .claude, to: .codex, tier: .standard, prompt: "plain brief", files: [])
 
-        // All three start in one tick, as three workspaces do: the first two take the room, the third is refused.
+        // All three start in one tick, as three workspaces do. The third asks once the other two have the room.
+        verifier.ask(last: "w3", after: 2)
         for w in full { coordinator.launchVerifications(workspacePath: w.path, inboxStore: w.inbox) }
         coordinator.launchVerifications(workspacePath: third, inboxStore: inbox)
         let two = try await waitUntil { verifier.calls.count == 2 && verifier.startedWaits == 3 }
@@ -7500,6 +7501,7 @@ private final class ScriptedVerifier: TaskVerifier, @unchecked Sendable {
     private var started = 0
     private var stopped = 0
     private var held: [CheckedContinuation<Void, Never>] = []
+    private var last: (workspace: String, runs: Int)?
     private let hold: Bool
     private let gateVerdict: Verdict
     private let verifyVerdict: Verdict
@@ -7524,17 +7526,25 @@ private final class ScriptedVerifier: TaskVerifier, @unchecked Sendable {
     /// From now on an attempt ends at its first look with a verdict that says the lock could not be taken.
     func failToLock(_ reason: String) { lock.withLock { lockFailure = reason } }
 
+    /// An attempt in the folder `workspace` asks to start only once `runs` others run: attempts that begin together
+    /// ask in any order.
+    func ask(last workspace: String, after runs: Int) { lock.withLock { last = (workspace, runs) } }
+
+    private func mustWait(_ workspace: URL) -> Bool {
+        lock.withLock { last.map { $0.workspace == workspace.lastPathComponent && recorded.count < $0.runs } ?? false }
+    }
+
     private func holderNow() -> String? { lock.withLock { repositoryHolder } }
 
     func gate(_ verification: Verification, in workspace: URL, progress: VerificationProgress) async -> VerificationAttempt {
-        await attempt(progress) { await self.record("gate \(workspace.lastPathComponent)"); return self.gateVerdict }
+        await attempt(in: workspace, progress) { await self.record("gate \(workspace.lastPathComponent)"); return self.gateVerdict }
     }
 
     func verify(_ verification: Verification, sha: String, in workspace: URL, progress: VerificationProgress) async -> VerificationAttempt {
-        await attempt(progress) { await self.record("verify \(sha.prefix(7))"); return self.verifyVerdict }
+        await attempt(in: workspace, progress) { await self.record("verify \(sha.prefix(7))"); return self.verifyVerdict }
     }
 
-    private func attempt(_ progress: VerificationProgress, _ run: () async -> Verdict) async -> VerificationAttempt {
+    private func attempt(in workspace: URL, _ progress: VerificationProgress, _ run: () async -> Verdict) async -> VerificationAttempt {
         lock.withLock { started += 1 }
         var announced: String?
         if let reason = lock.withLock({ lockFailure }) { return .finished(.notRun(reason: reason)) }
@@ -7549,7 +7559,7 @@ private final class ScriptedVerifier: TaskVerifier, @unchecked Sendable {
                     announced = holder
                     progress.repositoryHeld(holder)
                 }
-            } else {
+            } else if !mustWait(workspace) {
                 switch await progress.mayStart() {
                 case .start: return .finished(await run())
                 case .notNow: break

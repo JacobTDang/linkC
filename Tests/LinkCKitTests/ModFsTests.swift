@@ -154,10 +154,10 @@ final class ModFsTests: XCTestCase {
         XCTAssertTrue(root.hasSuffix("/progress"), root)
 
         harness.watchers.fire(path: harness.projectA + "/progress/a.txt")
-        for _ in 0..<10_000 where harness.said.isEmpty { await Task.yield() }
+        await harness.settle { !self.harness.said.isEmpty }
         XCTAssertEqual(harness.said, ["changed"])
         harness.watchers.fire(path: harness.projectA + "/elsewhere/a.txt")
-        for _ in 0..<100 { await Task.yield() }
+        await harness.letTasksRun(host)
         XCTAssertEqual(harness.said, ["changed"], "a change elsewhere is not this watch's")
 
         try Data("export function register($: LinkC): void {}  ".utf8).write(to: folder.appendingPathComponent("index.ts"))
@@ -176,7 +176,7 @@ final class ModFsTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [harness.projectA])
         harness.watchers.fire(path: harness.projectA + "/progress/a.txt")
-        for _ in 0..<10_000 where host.mods.first?.state == .on { await Task.yield() }
+        await harness.settle { host.mods.first?.state != .on }
         XCTAssertEqual(host.mods.first?.lastError, "mod bad-watch: watch broke (index.ts:2)")
     }
 }

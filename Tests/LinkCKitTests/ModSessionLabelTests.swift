@@ -92,6 +92,7 @@ final class ModSessionLabelTests: XCTestCase {
         await host.start(projects: [])
         XCTAssertEqual(host.labels(forSession: "a"), [ModSessionLabel(mod: user("roles"), badge: ModBadge(text: "second", tone: .success))])
         host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await host.idle()
         XCTAssertEqual(host.labels(forSession: "a"), [])
         XCTAssertEqual(host.sessionLabels, [:])
     }
@@ -205,6 +206,7 @@ final class ModSessionLabelTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await host.idle()
         XCTAssertEqual(host.labels(forSession: "a").count, 1)
         try labelMod("roles", permissions: ["sessions:label", "commands"], """
           $.command.add({ id: "tag2", title: "Tag", run: () => $.session.label("a", { text: "tutor" }) })
@@ -224,6 +226,7 @@ final class ModSessionLabelTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await host.idle()
         XCTAssertEqual(status(host, "roles")?.state, .error)
         XCTAssertEqual(host.sessionLabels, [:])
     }

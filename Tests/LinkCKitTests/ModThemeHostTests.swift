@@ -152,6 +152,7 @@ final class ModThemeHostTests: XCTestCase {
         await host.start(projects: [])
         XCTAssertEqual(host.themes, [])
         host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await host.idle()
         XCTAssertEqual(host.themes.map(\.id), ["late/Late"])
     }
 
@@ -201,6 +202,7 @@ final class ModThemeHostTests: XCTestCase {
         await host.start(projects: [])
         XCTAssertEqual(host.themes.map(\.id), ["brittle/Night"])
         host.run(try XCTUnwrap(host.commands(for: nil).first))
+        await host.idle()
         XCTAssertEqual(status(host, "brittle")?.state, .error)
         XCTAssertEqual(host.themes, [])
     }

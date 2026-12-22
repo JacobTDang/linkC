@@ -2,8 +2,7 @@ import CryptoKit
 import Foundation
 
 /// `$.store`: the JSON values one mod keeps, saved in a file of its own in Application Support. Read
-/// once, on first use; every `set` writes the file at once.
-@MainActor
+/// once, on first use; every `set` writes the file at once. It belongs to the mod's thread, as the rest of its runtime does.
 public final class ModStore {
     private let file: URL
     private var values: [String: JSONValue]?

@@ -165,7 +165,8 @@ final class ModSessionTests: XCTestCase {
         await host.start(projects: [])
         harness.sessions = [snapshot("a", project: harness.projectA), snapshot("b", project: harness.projectB)]
         host.run(try XCTUnwrap(host.commands(for: nil).first))
-        await host.pendingRender?.value
+        await host.idle()
+        await host.idle()
         guard case .text(let text, _, _, _)? = host.surfaces(.tab, project: nil).first?.elements.first else { return XCTFail("no tab") }
         XCTAssertEqual(text, "2")
     }

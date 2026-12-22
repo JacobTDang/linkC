@@ -92,16 +92,16 @@ final class ModSoundTests: XCTestCase {
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.played, ["Ping", "Ping", "Ping"], "the other two were logged, not played")
         XCTAssertEqual(status(host, "noisy")?.state, .on, "being quiet is not an error")
 
         harness.advanceUptime(by: 9)
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.played.count, 3, "still inside the window")
 
         harness.advanceUptime(by: 2)
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.played.count, 6)
     }
 
@@ -113,7 +113,7 @@ final class ModSoundTests: XCTestCase {
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         let limit = ModToastLimiter()
         XCTAssertEqual(harness.logged, [
             "mod noisy: sound held back (more than \(limit.count) in \(Int(limit.window)) seconds): Ping",
@@ -131,7 +131,7 @@ final class ModSoundTests: XCTestCase {
         """)
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.said, ["n1", "n2", "n3"])
         XCTAssertEqual(harness.played, ["Pop", "Pop", "Pop"])
     }
@@ -146,7 +146,7 @@ final class ModSoundTests: XCTestCase {
         }
         let host = try harness.makeHost()
         await host.start(projects: [])
-        host.deliver(event(.sessionStarted))
+        await host.deliver(event(.sessionStarted))
         XCTAssertEqual(harness.played.count, 6)
     }
 }

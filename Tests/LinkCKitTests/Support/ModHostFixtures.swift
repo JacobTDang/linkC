@@ -55,6 +55,8 @@ final class ModHostHarness {
     private(set) var logged: [String] = []
     /// What `$.session.list()` reads: every session linkC has.
     var sessions: [ModSessionSnapshot] = []
+    /// Runs as linkC is asked for the sessions, before it answers: a moment in the middle of a mod's call.
+    var onSessions: (() -> Void)?
     /// What mods sent with `$.session.send`, as linkC was asked to deliver it.
     private(set) var sent: [(session: String, text: String, mod: ModID)] = []
     /// Why delivering a message fails, when it does.
@@ -113,7 +115,10 @@ final class ModHostHarness {
             log: { [unowned self] line in logged.append(line) },
             timeLimit: timeLimit,
             watch: { [watchers] root, filter, onChange in try watchers.make(root: root, filter: filter, onChange: onChange) },
-            sessions: { [unowned self] in sessions },
+            sessions: { [unowned self] in
+                onSessions?()
+                return sessions
+            },
             sendToSession: { [unowned self] session, text, mod in
                 if let sendFailure { throw sendFailure }
                 sent.append((session, text, mod))
@@ -194,13 +199,17 @@ final class ModHostHarness {
     /// Lets the host's tasks run until `condition` holds (or says it never did).
     func settle(_ message: String = "the host never got there", file: StaticString = #filePath, line: UInt = #line,
                 until condition: () -> Bool) async {
-        for _ in 0..<10_000 where !condition() { await Task.yield() }
+        // By the clock, not by a number of tries: the mods run on threads of their own.
+        let deadline = Date().addingTimeInterval(20)
+        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(1)) }
         XCTAssertTrue(condition(), message, file: file, line: line)
     }
 
-    /// Lets the host's tasks run for a while, for a test that waits for something not to happen.
-    func letTasksRun() async {
+    /// Lets the host take in what was fired and its mods do all of it, for a test that waits for something not to
+    /// happen.
+    func letTasksRun(_ host: ModHost) async {
         for _ in 0..<300 { await Task.yield() }
+        await host.idle()
     }
 
     /// Forgets what was said, for a test that runs several mods one after another.
@@ -375,5 +384,13 @@ final class FakeModWorkspace: ModWorkspace {
     func open(_ url: URL?, with app: URL) throws {
         if let failure { throw failure }
         opened.append(Opened(url: url, app: app))
+    }
+}
+
+extension ModHost {
+    /// Posts `event` and waits until the mods are done with it, and with whatever they asked for because of it.
+    func deliver(_ event: ModEvent) async {
+        post(event)
+        await idle()
     }
 }

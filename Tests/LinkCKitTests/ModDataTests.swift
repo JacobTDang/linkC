@@ -85,7 +85,7 @@ final class ModDataTests: XCTestCase {
         await harness.settle { self.tabText(host) == "a1,b1,a2,b2" }
 
         harness.firePosts(feed)
-        await harness.letTasksRun()
+        await harness.letTasksRun(host)
         XCTAssertEqual(tabText(host), "a1,b1,a2,b2", "a post is delivered once")
 
         try post(3)
@@ -124,7 +124,7 @@ final class ModDataTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         harness.firePosts(feed)
-        await harness.letTasksRun()
+        await harness.letTasksRun(host)
         XCTAssertEqual(tabText(host), "none")
 
         try post(3)
@@ -152,7 +152,7 @@ final class ModDataTests: XCTestCase {
         await host.start(projects: [])
         XCTAssertEqual(tabText(host), "n2", "a mod that starts again draws the newest post at once")
         harness.firePosts(feed)
-        await harness.letTasksRun()
+        await harness.letTasksRun(host)
         XCTAssertEqual(tabText(host), "n2", "and the old posts are not replayed")
     }
 
@@ -207,7 +207,7 @@ final class ModDataTests: XCTestCase {
         XCTAssertTrue(errors.first?.text.hasPrefix("mod feed: the post 001800000000000-aaaa.json is not a post") == true, errors.first?.text ?? "")
 
         harness.firePosts(feed)
-        await harness.letTasksRun()
+        await harness.letTasksRun(host)
         XCTAssertEqual(harness.toasts.filter { $0.tone == .error }.count, 1, "reported once, not on every look at the folder")
     }
 
@@ -307,7 +307,7 @@ final class ModDataTests: XCTestCase {
         XCTAssertEqual(harness.watchers.stopped.filter { $0 == path }.count, 1, "the watch ended")
         try post(1)
         harness.firePosts(feed)
-        await harness.letTasksRun()
+        await harness.letTasksRun(host)
         XCTAssertEqual(status(host)?.state, .off)
 
         await host.setEnabled(feed, true)

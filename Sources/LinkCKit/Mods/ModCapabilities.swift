@@ -4,13 +4,11 @@ import JavaScriptCore
 /// A piece of `$`: the calls of one capability (events, commands, the store, toasts). `$` is built by
 /// installing the capabilities one after another, so a later phase adds a surface by adding a capability,
 /// and the permission checks all go through `ModAPI.define`.
-@MainActor
-protocol ModCapability {
+protocol ModCapability: Sendable {
     func install(into api: ModAPI)
 }
 
 /// The `$` of one mod while it is being built.
-@MainActor
 final class ModAPI {
     private unowned let runtime: ModRuntime
     let root: JSValue
@@ -32,12 +30,13 @@ final class ModAPI {
     /// refuses, throws into the mod's JavaScript, at the line that made the call.
     func define(
         _ name: String, on target: JSValue, needs permission: ModPermission? = nil,
-        _ body: @escaping @MainActor (ModArguments) throws -> Any?
+        _ body: @escaping (ModArguments) throws -> Any?
     ) {
-        let block: @convention(block) @MainActor () -> Any? = { [weak runtime] in
+        let block: @convention(block) () -> Any? = { [weak runtime] in
             guard let runtime, let context = runtime.context else { return nil }
             let arguments = ModArguments(values: JSContext.currentArguments() as? [JSValue] ?? [], runtime: runtime)
             do {
+                try runtime.requireRunning()
                 if let permission { try runtime.require(permission) }
                 return try body(arguments)
             } catch let error as ModAPIError {
@@ -54,7 +53,6 @@ final class ModAPI {
 }
 
 /// The arguments of one `$` call.
-@MainActor
 struct ModArguments {
     let values: [JSValue]
     let runtime: ModRuntime
@@ -175,7 +173,7 @@ struct CommandCapability: ModCapability {
             if let value = spec.forProperty("shortcut"), !value.isUndefined, !value.isNull {
                 guard value.isString, let raw = value.toString() else { throw ModAPIError(message: "$.command.add needs a shortcut string") }
                 let parsed = try ModShortcut.parse(raw)
-                if let owner = runtime.shortcutOwner(parsed) {
+                if let owner = try runtime.claim(parsed) {
                     throw ModAPIError(message: #"shortcut "\#(raw)" is already used by \#(owner)"#)
                 }
                 shortcut = parsed

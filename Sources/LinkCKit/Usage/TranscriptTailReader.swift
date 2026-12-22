@@ -13,9 +13,23 @@ public final class TranscriptTailReader {
     /// `firstReadTailCap` (bytes) optionally seeks to `size - cap` and drops the leading
     /// partial line — bounding the cost of scanning a large historical file.
     public func readNewLines(at path: String, firstReadTailCap: Int? = nil) -> [String] {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
+        (try? readNewLinesReportingErrors(at: path, firstReadTailCap: firstReadTailCap)) ?? []
+    }
+
+    /// The same incremental read, exposing failures to a caller that can report them. The public
+    /// convenience above keeps its historical "missing or unreadable is empty" contract; live usage
+    /// uses this form so a failed read is never cached as though it succeeded.
+    func readNewLinesReportingErrors(at path: String, firstReadTailCap: Int? = nil) throws -> [String] {
+        let handle: FileHandle
+        do {
+            handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch CocoaError.fileNoSuchFile {
+            return []
+        }
         defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return [] }
+        let size = try handle.seekToEnd()
 
         var start: UInt64
         var dropFirstLine = false
@@ -29,8 +43,8 @@ public final class TranscriptTailReader {
         }
         guard start < size else { return [] }
 
-        guard (try? handle.seek(toOffset: start)) != nil,
-              var data = try? handle.readToEnd() else { return [] }
+        try handle.seek(toOffset: start)
+        var data = try handle.readToEnd() ?? Data()
 
         // A capped first read almost certainly landed mid-line — and possibly mid multi-byte
         // UTF-8 character. Skip through the first newline BYTE, in the raw Data, before ever
@@ -49,7 +63,9 @@ public final class TranscriptTailReader {
             data = data[data.index(after: firstNewline)...]
         }
 
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw LinkCError.process("transcript at \(path) contains invalid UTF-8")
+        }
 
         // Consume only through the last newline; a partial trailing line stays for next time.
         guard let lastNewline = text.lastIndex(of: "\n") else {

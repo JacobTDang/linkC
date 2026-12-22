@@ -162,6 +162,22 @@ No permission is needed for `$.toast`, `$.sound`, `$.store`, `$.ui.*` and the `I
 - `console.log`, `info`, `warn`, `error` and `debug` write to the system log, tagged with the mod.
 - Code limits: 16 MB a file, 64 MB in all.
 
+### How calls run
+
+Each mod runs on a thread of its own. A slow handler holds up neither linkC nor another mod, but it holds up the
+mod's own clicks and drawing. A handler that takes over 50 ms is noted in the log.
+
+- A mod is called with one thing at a time. A click or a command goes first, then a render that is due, then the
+  events, posts, folder changes and promise results that wait, oldest first. Two mods hear the same event in either order.
+- Changes in a watched folder that come while the mod is busy become one more call of the `$.fs.watch` handler,
+  which starts after the last of them.
+- What a call shows or publishes (`$.toast`, `$.sound`, `$.web.publish`, labels, themes, commands) appears when the
+  call ends. Files, the store, `$.open`, `$.session.send`, `$.http.fetch` and `$.exec` act at once.
+- `$.session.list()` gives the same list however often one call asks.
+- When a mod is turned off, reloaded or its project leaves in the middle of a call, the call has no effect from
+  then on: every `$` call in it throws `the mod was stopped`, and what it was going to show is dropped. `unregister`
+  runs next, and a new `register` after that.
+
 ## The `$` API
 
 Every call can throw: bad arguments, a missing file, a missing permission. An uncaught throw turns the mod off.
@@ -407,19 +423,35 @@ snapshot bytes. Changes to the bundle reload the mod; a repo mod needs trust aga
 `node_modules`, and paths escaping the mod are not supported. Remote scripts and navigation are blocked;
 keep resources local. A web tab is removed when its mod is disabled, untrusted, unloaded or reloaded.
 
+A page whose tab is left stays loaded for up to five minutes, for the last two pages left, so coming back is
+quick and finds it as it was: its scroll position, its open section. Meanwhile its media is paused and does not
+resume by itself, and about ten seconds after it is left all its scripts are suspended, timers and workers
+included. It may be closed earlier, when memory is short, so do not count on its state.
+
+Everything a page moves costs power for as long as it can be seen. A CSS animation that never ends makes WebKit
+draw 60 times a second, and inside an SVG it repaints each time. End animations once they have said what they had
+to, or give them a few `steps()`.
+
 ### Sending data to a web tab
 
 Declare `web` and publish a JSON value from `register` or a callback, outside a render:
 
 ```ts
 export function register($: LinkC): void {
-  const publish = () => $.web.publish(JSON.parse($.fs.read("progress/feed.json")))
+  const publish = () => {
+    try {
+      $.web.publish({ feed: JSON.parse($.fs.read("progress/feed.json")) })
+    } catch (e) {
+      $.web.publish({ problem: e.message }) // missing, or read while it was being written
+    }
+  }
   publish()
   $.fs.watch("progress", publish)
 }
 ```
 
-This example also needs `fs:read`, and the folder and file must exist. In a script loaded by
+This example also needs `fs:read`, and the folder must exist. Without the `catch`, one half-written file would turn
+the mod off; a writer avoids it by writing another file in the folder and renaming it. In a script loaded by
 `web/index.html`, listen before the document finishes loading:
 
 ```js
@@ -429,7 +461,8 @@ window.addEventListener("linkc:data", (event) => {
 ```
 
 LinkC retains the latest published value and delivers it after the page finishes loading, then delivers
-updates as the mod publishes them; publishing the value the page already has sends nothing. The event
+updates as the mod publishes them; publishing the value the page already has sends nothing. While the
+page cannot be seen (linkC is hidden or covered), updates wait and only the newest is delivered when it can. The event
 contains a JSON snapshot in `detail`; it is state, not a reliable queue of every intermediate update. A value must serialize as JSON and be at most 512 KiB
 encoded; invalid or oversized values throw. `$.web.publish` requires `web` and is forbidden in a render.
 Disabling or reloading the mod discards its published state. Publishing does not give the page access to
@@ -540,7 +573,7 @@ font or a size; colour is `tone?` or `color?`. A field that is not listed is an 
 - An unknown name throws `unknown event "<x>"`.
 - A user mod hears every event. A repo mod hears only events whose project is exactly its own. A session in a
   subfolder of the project is a different project.
-- Events reach a mod one at a time, after the change that caused them. A mod keeps at most 256 waiting.
+- Events reach a mod one at a time, in order, after the change that caused them. A mod keeps at most 256 waiting.
 
 ## Agent posts
 
