@@ -14,7 +14,13 @@ public enum SettingsComposer {
         // stick at "needs permission" until the turn ends.
         ("PostToolUse", .toolFinished),
         ("PostToolUseFailure", .toolFinished),
+        // Asked before a permission prompt goes up. linkC answers in a project whose prompts you had it accept.
+        ("PermissionRequest", .permissionRequest),
     ]
+
+    /// The CLI holds a permission prompt back until linkC has answered, and gives up on a hook after ten minutes
+    /// by default. linkC answers at once, so one that has stopped answering is not waited for.
+    private static let permissionTimeoutSeconds = 5
 
     /// The hooks block linkC injects, pointing every relevant event at the local server.
     public static func linkcHooks(port: UInt16, token: String) -> [String: Any] {
@@ -158,23 +164,21 @@ public enum SettingsComposer {
     // MARK: - linkcHooks construction
 
     private static func matcherBlock(matcher: String?, kind: HookEventKind, port: UInt16, token: String) -> [String: Any] {
-        var block: [String: Any] = [
-            "hooks": [
-                [
-                    "type": "http",
-                    "url": "http://127.0.0.1:\(port)/hook",
-                    "headers": [
-                        "X-LinkC-Session": "$LINKC_SESSION",
-                        SessionLaunches.header: "$\(SessionLaunches.environmentKey)",
-                        "X-LinkC-Event": kind.rawValue,
-                        // Per-run shared secret: the server drops events without it, so no
-                        // other local process can spoof session state at the loopback port.
-                        "X-LinkC-Token": token,
-                    ],
-                    "allowedEnvVars": ["LINKC_SESSION", SessionLaunches.environmentKey],
-                ],
+        var hook: [String: Any] = [
+            "type": "http",
+            "url": "http://127.0.0.1:\(port)/hook",
+            "headers": [
+                "X-LinkC-Session": "$LINKC_SESSION",
+                SessionLaunches.header: "$\(SessionLaunches.environmentKey)",
+                "X-LinkC-Event": kind.rawValue,
+                // Per-run shared secret: the server drops events without it, so no
+                // other local process can spoof session state at the loopback port.
+                "X-LinkC-Token": token,
             ],
+            "allowedEnvVars": ["LINKC_SESSION", SessionLaunches.environmentKey],
         ]
+        if kind == .permissionRequest { hook["timeout"] = permissionTimeoutSeconds }
+        var block: [String: Any] = ["hooks": [hook]]
         if let matcher {
             block["matcher"] = matcher
         }

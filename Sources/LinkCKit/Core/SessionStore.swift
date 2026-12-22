@@ -18,6 +18,7 @@ public enum SessionReducer {
         // tool finishing is what says the prompt was answered. Nothing else is moved, so a late
         // tool event cannot revive a finished turn.
         case .toolFinished: return current == .waitingPermission ? .working : current
+        case .permissionRequest: return current
         }
     }
 

@@ -50,6 +50,8 @@ struct ProjectHeaderRow<Actions: View>: View {
     let wantsYou: Int
     /// The sessions and terminals under it: counted only while it is collapsed.
     let rowCount: Int
+    /// Marks a project whose permission prompts linkC accepts, so that it never does so unnoticed.
+    var acceptsPermissions = false
     var help: String? = nil
     let onToggle: () -> Void
     @ViewBuilder let actions: () -> Actions
@@ -68,6 +70,10 @@ struct ProjectHeaderRow<Actions: View>: View {
             }
             .buttonStyle(.plain)
             if hovering { actions() }
+            if acceptsPermissions {
+                Text(" auto").foregroundStyle(Theme.working)
+                    .help("Permission prompts here are accepted for you, except for commands that delete")
+            }
             switch ProjectHeaderTrailing.of(wantsYou: wantsYou, rowCount: rowCount, isExpanded: isExpanded) {
             case .wantsYou(let count):
                 Text(" \(Theme.glyph(.needsYou)) \(count)").foregroundStyle(Theme.attention).monospacedDigit()

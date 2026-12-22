@@ -358,6 +358,9 @@ public final class AppCoordinator {
     /// The readings the app keeps of other agents' plans (Codex's, read off the main actor), published
     /// beside Claude's own in `projects.json`.
     public var agentUsage: (() -> [AgentUsage])?
+    /// Whether the user has permission prompts accepted for them in the project `session` is listed under. Asked at
+    /// each prompt, so a change holds from the next one on.
+    public var acceptsPermissions: ((Session) -> Bool)?
     /// Every live session's row title as the app's sidebar resolves it (conversation title, held task,
     /// or the agent's numbered name), keyed by session id, for `projects.json`.
     public var sessionTitles: (() -> [String: String])?
@@ -744,6 +747,7 @@ public final class AppCoordinator {
         hookServer.contextFor = { [fileTouches, launches] event in
             launches.isStale(event) ? nil : fileTouches.answer(to: event)
         }
+        hookServer.acceptsPermission = { [weak self] event in await self?.acceptsPermission(event) ?? false }
         if let cached = ClaudeRateLimits.cachedReading(at: hookServer.statusLineCacheURL) {
             claudeUsage = ClaudeRateLimits.newer(claudeUsage, cached)
         }
@@ -1121,6 +1125,18 @@ public final class AppCoordinator {
             }
             lastPublishedProjects = nil
         }
+    }
+
+    /// Whether linkC says yes for the user to the permission prompt `event` announces.
+    func acceptsPermission(_ event: HookEvent) -> Bool {
+        if let unreadable = event.unreadable {
+            LogOnce.shared.say("a permission prompt was left to you: \(unreadable)")
+        }
+        guard let prompt = event.permission, !launches.isStale(event),
+              let session = event.linkcSessionId.flatMap({ store.session(id: $0) }),
+              acceptsPermissions?(session) == true, prompt.keepsForUser == nil else { return false }
+        NSLog("[linkC] accepted a %@ permission prompt in %@", prompt.toolName, session.cwd)
+        return true
     }
 
     // MARK: - Hook events → store → focus-aware notification

@@ -438,6 +438,10 @@ final class AppModel {
             coordinator.sessionTitles = { [weak self] in self?.sessionTitles ?? [:] }
             // Codex's plan reading, which the app keeps, goes to projects.json beside Claude's.
             coordinator.agentUsage = { [weak self] in [self?.codexUsage].compactMap { $0 } }
+            coordinator.acceptsPermissions = { [weak self] session in
+                guard let self else { return false }
+                return sidebarState.acceptsPermissions(in: projectPath(of: session))
+            }
             coordinator.panelSweep = { [weak self] in
                 self?.browsers.sampleSessions()
                 await self?.sampleShells()
