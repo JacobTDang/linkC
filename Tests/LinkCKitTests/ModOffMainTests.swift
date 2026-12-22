@@ -290,13 +290,13 @@ final class ModOffMainTests: XCTestCase {
 
     func testChangesThatComeWhileAWatchHandlerRunsAreOneMoreCall() async throws {
         try FileManager.default.createDirectory(atPath: harness.projectA + "/progress", withIntermediateDirectories: true)
-        try harness.writeMod("follower", in: harness.repoMods(harness.projectA), permissions: ["fs:read"], index: """
+        try harness.writeMod("follower", in: harness.repoMods(harness.projectA), permissions: ["fs:read", "sessions"], index: """
         let calls = 0
         export function register($: LinkC): void {
           $.fs.watch("progress", () => {
             calls++
             $.store.set("read", $.fs.read("progress/n.txt") + " in call " + calls)
-            const start = Date.now(); while (Date.now() - start < 60) {}
+            if (calls === 1) $.session.list()
           })
         }
         """)
@@ -304,13 +304,16 @@ final class ModOffMainTests: XCTestCase {
         await host.start(projects: [harness.projectA])
         let store = ModStore.file(in: harness.storeDirectory, for: ModID(scope: .repo(project: harness.projectA), name: "follower"))
         let file = URL(fileURLWithPath: harness.projectA + "/progress/n.txt")
+        // The first call asks for the sessions, so linkC's answer is a moment in the middle of it.
+        harness.onSessions = { [harness] in
+            for n in 2...10 {
+                do { try Data("\(n)".utf8).write(to: file) } catch { XCTFail("\(error)") }
+                harness!.watchers.fire(path: file.path)
+            }
+        }
         try Data("1".utf8).write(to: file)
         harness.watchers.fire(path: file.path)
         try await waitUntil("it never began") { FileManager.default.fileExists(atPath: store.path) }
-        for n in 2...10 {
-            try Data("\(n)".utf8).write(to: file)
-            harness.watchers.fire(path: file.path)
-        }
         await harness.letTasksRun(host)
         XCTAssertEqual(try ModStore(file: store).get("read"), .string("10 in call 2"), "the last call began after the last change")
     }
