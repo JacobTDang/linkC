@@ -72,7 +72,7 @@ struct ProjectHeaderRow<Actions: View>: View {
             if hovering { actions() }
             if acceptsPermissions {
                 Text(" auto").foregroundStyle(Theme.working)
-                    .help("Permission prompts here are accepted for you, except for commands that delete")
+                    .help("linkC says yes to the permission prompts of sessions it started here, except to delete something")
             }
             switch ProjectHeaderTrailing.of(wantsYou: wantsYou, rowCount: rowCount, isExpanded: isExpanded) {
             case .wantsYou(let count):

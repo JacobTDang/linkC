@@ -1135,7 +1135,7 @@ public final class AppCoordinator {
         guard let prompt = event.permission, !launches.isStale(event),
               let session = event.linkcSessionId.flatMap({ store.session(id: $0) }),
               acceptsPermissions?(session) == true, prompt.keepsForUser == nil else { return false }
-        NSLog("[linkC] accepted a %@ permission prompt in %@", prompt.toolName, session.cwd)
+        NSLog("[linkC] said yes to a %@ permission prompt in %@", prompt.toolName, session.cwd)
         return true
     }
 

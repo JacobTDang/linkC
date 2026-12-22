@@ -91,7 +91,7 @@ private struct HookBody: Decodable {
     /// not there as a string: another tool's input is its own business, and none may cost the event its ids.
     let toolPath: String?
     private let permissionMode: String?
-    /// The command a shell tool's input names, read for `PermissionPrompt.shellTools` alone, like `toolPath`.
+    /// `PermissionPrompt.command`, read for a permission request alone.
     private let command: String?
 
     /// What a permission request asks; nil for the body of any other event.
@@ -132,6 +132,24 @@ private struct HookBody: Decodable {
             return try? input?.decode(String.self, forKey: InputKey(stringValue: key))
         }
         toolPath = toolName.flatMap { FileTouch.tools[$0] }.flatMap { input($0.pathKey) }
-        command = toolName.flatMap { PermissionPrompt.shellTools.contains($0) ? input("command") : nil }
+        if hookEventName == "PermissionRequest", let toolName, PermissionPrompt.isFromMCPServer(toolName) {
+            command = try body.decodeIfPresent(JSONValue.self, forKey: .toolInput)?.texts.joined(separator: "\n")
+        } else if hookEventName == "PermissionRequest", let toolName, PermissionPrompt.shellTools.contains(toolName) {
+            command = input("command")
+        } else {
+            command = nil
+        }
+    }
+}
+
+private extension JSONValue {
+    /// Every string in it, however deep.
+    var texts: [String] {
+        switch self {
+        case .string(let text): [text]
+        case .array(let values): values.flatMap(\.texts)
+        case .object(let fields): fields.values.flatMap(\.texts)
+        case .null, .bool, .int, .double: []
+        }
     }
 }

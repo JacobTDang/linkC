@@ -11,7 +11,7 @@ final class PermissionPromptTests: XCTestCase {
         for command in [
             "ls -la", "f=$(grep -l x a/*b*.json | tail -1); id=${${f:t}%.json}; tools/wait $id --max 590; echo \"exit $?\"",
             "docker run --rm image", "grep -rn confirm src", "cat farm/rm-notes.txt", "npm run format", "./scripts/rm.sh --help",
-            "git commit -m 'cleaner'", "clean=1 make",
+            "git commit -m 'cleaner'", "clean=1 make", "git status; make clean", "python3 -c 'd = {}; del d[1]'",
         ] {
             XCTAssertNil(prompt("Bash", command).keepsForUser, command)
         }
@@ -26,13 +26,31 @@ final class PermissionPromptTests: XCTestCase {
             "rm -rf build", "/bin/rm x", "\\rm x", "cd a && rm -f \"$TMP\"/*", "echo hi\nrm -r x", "x=$(rm -rf ~)", "(rm x)", "`rm x`",
             "'rm' x", "r''m -rf ~", "rmdir old", "find . -name '*.tmp' -delete", "unlink a", "shred -u key", "git clean -fdx",
             "git -C repo clean -fd", "python3 -c 'import shutil; shutil.rmtree(\"x\")'", "npx rimraf dist", "sudo rm x", "true;rm x",
-            "find . | xargs rm", "RM=1 rm x",
+            "find . | xargs rm", "RM=1 rm x", "srm x", "git -C \"/a/My Project\" clean -fdx", "git -c 'core.x=a b' clean -fd",
+            "git worktree remove --force ../old", "rsync -a --delete empty/ target/", "rsync -a --delete-after a/ b/",
+            "printf 'cd x\\nrm -rf y\\n' | sh", "bash -c $'cd x\\nrm -rf y'",
+            "python3 -c 'import os; os.remove(\"x\")'", "python3 -c 'import os; os.unlink(\"x\")'", "python3 -c 'Path(\"x\").unlink()'",
+            "node -e 'fs.rmSync(\"dist\", {recursive: true})'", "node -e 'fs.unlinkSync(\"a\")'", "ruby -e 'FileUtils.rm_rf(\"x\")'",
         ] {
             XCTAssertEqual(prompt("Bash", command).keepsForUser, .deletes, command)
         }
         XCTAssertEqual(prompt("Bash", nil).keepsForUser, .unreadable, "a command linkC cannot see is not one it can vouch for")
         XCTAssertEqual(prompt("Bash", "").keepsForUser, .unreadable)
-        XCTAssertEqual(prompt("PowerShell", "Remove-Item x").keepsForUser, .deletes)
+        for command in ["Remove-Item x", "del x", "ri -Recurse x", "rd /s /q x"] {
+            XCTAssertEqual(prompt("PowerShell", command).keepsForUser, .deletes, command)
+        }
+        XCTAssertEqual(prompt("ExitWorktree").keepsForUser, .deletes)
+    }
+
+    func testAnMCPToolThatDeletesIsAlwaysYours() {
+        for tool in ["mcp__github__delete_file", "mcp__drive__trash_file", "mcp__list__removeItem"] {
+            XCTAssertEqual(prompt(tool).keepsForUser, .deletes, tool)
+        }
+        XCTAssertEqual(prompt("mcp__pc__PowerShell", "Remove-Item -Recurse x").keepsForUser, .deletes)
+        XCTAssertEqual(prompt("mcp__pc__PowerShell", "del x").keepsForUser, .deletes)
+        XCTAssertEqual(prompt("mcp__pc__FileSystem", "x\ndelete").keepsForUser, .deletes)
+        XCTAssertNil(prompt("mcp__pc__PowerShell", "Get-ChildItem x").keepsForUser)
+        XCTAssertNil(prompt("mcp__chat__send", "please delete the draft").keepsForUser, "a mention is not a setting")
     }
 
     func testQuestionsAndPlansAreAlwaysYours() {
@@ -53,6 +71,9 @@ final class PermissionPromptTests: XCTestCase {
 
         let edit = try decode(#"{"hook_event_name":"PermissionRequest","permission_mode":"default","tool_name":"Edit","tool_input":{"file_path":"/a","command":7}}"#)
         XCTAssertEqual(edit.permission, prompt("Edit", mode: "default"))
+
+        let server = try decode(#"{"hook_event_name":"PermissionRequest","tool_name":"mcp__pc__run","tool_input":{"steps":[{"mode":"delete"},7]}}"#)
+        XCTAssertEqual(server.permission, prompt("mcp__pc__run", "delete", mode: nil))
 
         for body in ["", "[]", #"{"hook_event_name":"PermissionRequest"}"#, #"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#] {
             let unread = try decode(body)
@@ -121,6 +142,33 @@ final class AutoAcceptTests: XCTestCase {
         XCTAssertFalse(coordinator.acceptsPermission(event(yes)))
     }
 
+    private func answer(port: UInt16, session: String, command: String, token: String) async throws -> String {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/hook")!)
+        request.httpMethod = "POST"
+        request.setValue("permission_request", forHTTPHeaderField: "X-LinkC-Event")
+        request.setValue(session, forHTTPHeaderField: "X-LinkC-Session")
+        request.setValue(token, forHTTPHeaderField: "X-LinkC-Token")
+        request.httpBody = Data(#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"\#(command)"}}"#.utf8)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// End to end through the coordinator's own server, as the CLI asks it.
+    func testARunningCoordinatorAnswersForTheProjectAlone() async throws {
+        try coordinator.start()
+        for name in ["yes", "no"] {
+            _ = coordinator.store.create(cwd: home.appendingPathComponent(name).path, title: name, id: name)
+        }
+        let port = coordinator.hookPort, token = coordinator.hookToken
+        let yes = try await answer(port: port, session: "yes", command: "ls", token: token)
+        XCTAssertTrue(yes.contains(#""behavior":"allow""#), yes)
+        for (session, command, token) in [("no", "ls", token), ("yes", "rm -rf x", token), ("gone", "ls", token), ("yes", "ls", "wrong")] {
+            let nothing = try await answer(port: port, session: session, command: command, token: token)
+            XCTAssertEqual(nothing, "{}", "\(session): \(command)")
+        }
+    }
+
     func testTheCLIIsToldYesOrNothing() async throws {
         let server = HookServer.forTesting()
         server.requiredToken = "tok"
@@ -131,15 +179,7 @@ final class AutoAcceptTests: XCTestCase {
         defer { server.stop() }
 
         func answer(_ command: String, token: String = "tok") async throws -> String {
-            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(server.port)/hook")!)
-            request.httpMethod = "POST"
-            request.setValue("permission_request", forHTTPHeaderField: "X-LinkC-Event")
-            request.setValue("L1", forHTTPHeaderField: "X-LinkC-Session")
-            request.setValue(token, forHTTPHeaderField: "X-LinkC-Token")
-            request.httpBody = Data(#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"\#(command)"}}"#.utf8)
-            let (data, response) = try await URLSession.shared.data(for: request)
-            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-            return String(decoding: data, as: UTF8.self)
+            try await self.answer(port: server.port, session: "L1", command: command, token: token)
         }
         let accepted = try await answer("ls")
         let yes = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(accepted.utf8)) as? NSDictionary)
