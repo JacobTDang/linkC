@@ -151,7 +151,7 @@ final class TeammateRunTests: XCTestCase {
 
     /// A long transcript is read from its tail: the first read of one can be 100 MB.
     func testOnlyTheTailOfALongTranscriptIsRead() throws {
-        let long = String(repeating: "x", count: UsageTracker.subagentFirstRead)
+        let long = String(repeating: "x", count: UsageTracker.firstRead)
         try teammate(frames, [turnEnd(10), message(long, 20), tool("shots.json", 60)], modified: 60)
         XCTAssertEqual(try tracker(framesSpawned()).sessionSubagentRuns("S1", now: at(90))?.map(\.step), ["⊙ shots.json"])
     }

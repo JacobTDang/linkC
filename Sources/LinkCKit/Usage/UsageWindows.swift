@@ -35,14 +35,18 @@ public enum UsageWindows {
             blockStart = floorToHour(entry.timestamp)
         }
 
-        let weekTokens = sorted
+        // A message has a line per content block, each with the usage of the whole message.
+        var seen: Set<String> = []
+        let messages = sorted.filter { $0.messageId.map { seen.insert($0).inserted } ?? true }
+
+        let weekTokens = messages
             .filter { $0.timestamp >= now.addingTimeInterval(-week) }
             .reduce(0) { $0 + $1.totalTokens }
 
         guard let start = blockStart, now < start.addingTimeInterval(blockLength) else {
             return WindowUsage(blockTokens: 0, blockResetAt: nil, weekTokens: weekTokens)
         }
-        let blockTokens = sorted
+        let blockTokens = messages
             .filter { $0.timestamp >= start }
             .reduce(0) { $0 + $1.totalTokens }
         return WindowUsage(
