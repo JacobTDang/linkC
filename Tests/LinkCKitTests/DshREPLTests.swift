@@ -63,6 +63,14 @@ final class DshREPLTests: XCTestCase {
         (file("argv-\(n)") ?? "").split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init)
     }
 
+    /// The overlay file run `n` of dsh was given (`--patch <it>`). A run that never started has no arguments at
+    /// all: that fails the test with what was recorded, where indexing into the arguments would crash the run.
+    private func overlayArgument(ofRun n: Int) throws -> String {
+        let arguments = argv(n)
+        return try XCTUnwrap(arguments.count > 3 ? arguments[3] : nil,
+                             "dsh was not launched for run \(n) with an overlay: its arguments were \(arguments)")
+    }
+
     final class ScriptedInput: DshInput, @unchecked Sendable {
         private let lock = NSLock()
         private var lines: [String?]
@@ -167,12 +175,13 @@ final class DshREPLTests: XCTestCase {
         XCTAssertEqual(status, 0)
 
         let first = argv(1)
-        XCTAssertTrue(first.count > 3 && first[3].hasPrefix(overlays.path) && first[3].hasSuffix(".yml"), "\(first)")
-        XCTAssertEqual(first, ["--profile", "headless", "--patch", first[3], "--json", "-"], "no --session-id on the first run")
+        let overlay = try overlayArgument(ofRun: 1)
+        XCTAssertTrue(overlay.hasPrefix(overlays.path) && overlay.hasSuffix(".yml"), "\(first)")
+        XCTAssertEqual(first, ["--profile", "headless", "--patch", overlay, "--json", "-"], "no --session-id on the first run")
         XCTAssertEqual(file("stdin-1"), "say pong", "the task goes in on standard input")
         XCTAssertTrue(file("cwd-1")?.hasSuffix("/\(dir.lastPathComponent)\n") == true, "runs in the REPL's folder")
 
-        XCTAssertEqual(argv(2), ["--profile", "headless", "--patch", first[3], "--json", "--session-id", firstSession, "-"],
+        XCTAssertEqual(argv(2), ["--profile", "headless", "--patch", overlay, "--json", "--session-id", firstSession, "-"],
                        "--patch is a launcher flag: it comes before the app's flags")
         XCTAssertEqual(file("stdin-2"), "and again")
 
@@ -189,7 +198,7 @@ final class DshREPLTests: XCTestCase {
         let output = Output()
         _ = make(DshCommand.Options(resume: nil, model: "nvidia/nemotron-3-ultra-550b-a55b:free", prompt: nil),
                  input: ScriptedInput(["a", "b", nil]), output: output).run()
-        XCTAssertEqual(argv(1)[3], argv(2)[3], "one overlay file for the session")
+        XCTAssertEqual(try overlayArgument(ofRun: 1), try overlayArgument(ofRun: 2), "one overlay file for the session")
         XCTAssertEqual(file("overlay-1"), try DshOverlay.yaml(model: "nvidia/nemotron-3-ultra-550b-a55b:free"))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: overlays.path), [], "removed on exit")
         XCTAssertTrue(output.all.contains("dsh · nvidia/nemotron-3-ultra-550b-a55b:free"))
@@ -296,8 +305,9 @@ final class DshREPLTests: XCTestCase {
         let output = Output()
         XCTAssertEqual(make(input: ScriptedInput(["a", nil]), output: output).run(), 0)
         let errors = output.all.split(separator: "\n").filter { $0.hasPrefix("dsh error ") }
+        let error = try XCTUnwrap(errors.first, "dsh printed no error marker: \(output.all)")
         XCTAssertEqual(errors.count, 1, output.all)
-        XCTAssertTrue(errors[0].hasPrefix("dsh error MISSING_CREDENTIAL: "), String(errors[0]))
+        XCTAssertTrue(error.hasPrefix("dsh error MISSING_CREDENTIAL: "), String(error))
         XCTAssertTrue(output.all.hasSuffix("\ndsh> \n"))
     }
 

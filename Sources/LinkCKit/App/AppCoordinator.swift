@@ -155,6 +155,10 @@ public final class AppCoordinator {
     /// Workspaces with a verification run in flight, mapped to the task id running there — at
     /// most one run per workspace. The task id lets expiry skip exactly the task being verified.
     var verificationsInFlight: [String: String] = [:]
+    /// Workspaces whose next verification is waiting for its repository's lock, mapped to that wait. A
+    /// wait is not a run: it takes no slot in `verificationsInFlight`, so the workspace keeps delivering and
+    /// expiring tasks while it lasts. The run takes the slot only once it holds the lock.
+    var verificationWaiters: [String: VerificationWaiter] = [:]
     /// What linkC has typed into each session's terminal, newest last, keyed by session id.
     /// `checkLimitsAndReroute` uses this to recognize its own text echoed back by the CLI so it is
     /// never read as that agent's own limit banner. Lives here rather than on `TerminalSession`:
@@ -856,6 +860,7 @@ public final class AppCoordinator {
         knownPaths.formUnion(foldersTasksWereSentTo(from: knownPaths))
         let watched = workspaces.union(knownPaths)
         relayWork.retain(only: watched)
+        stopVerificationWaits(except: watched)
         taskEvents.retain(only: watched)
         inboxWatcher?.watch(workspaces: watched)
         // Before the sampling, so a session held in `.error` by a limit just cleared recovers in this pass.
@@ -1073,6 +1078,7 @@ public final class AppCoordinator {
         eventContinuation.finish()
         consumerTask?.cancel()
         consumerTask = nil
+        stopVerificationWaits(except: [])
         sweepTicker?.stop()
         sweepTicker = nil
         inboxWatcher?.stop()

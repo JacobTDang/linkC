@@ -175,6 +175,10 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public var verification: Verification?
     public var gate: Verdict?
     public var verdict: Verdict?
+    /// Who holds the repository while this task's gate or verification waits for it, as "1234 (swift test)";
+    /// nil when nothing is in the way. Set by the relay when it finds the repository held, and cleared when
+    /// the run starts. Optional for the same reason as `tier`: an older row has no such key and must still decode.
+    public var verificationHeldBy: String?
     /// Set when the delegator or the worker asked for the assignee's session to be closed. Optional
     /// for the same reason as `tier`: `loadUnlocked` throws on a decode error, so a required field
     /// would make every task row written before it unreadable and take the inbox with it. An
@@ -230,6 +234,7 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         verification: Verification? = nil,
         gate: Verdict? = nil,
         verdict: Verdict? = nil,
+        verificationHeldBy: String? = nil,
         closeRequest: CloseRequest? = nil,
         targetSessionId: String? = nil,
         fromProject: String? = nil,
@@ -264,6 +269,7 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         self.verification = verification
         self.gate = gate
         self.verdict = verdict
+        self.verificationHeldBy = verificationHeldBy
         self.closeRequest = closeRequest
         self.targetSessionId = targetSessionId
         self.fromProject = fromProject

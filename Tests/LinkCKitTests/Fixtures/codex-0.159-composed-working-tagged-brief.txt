@@ -9,10 +9,12 @@
   the sender sees the task was picked up.
   2. If something you need is missing or unclear, do not guess: report status "failed"
   and say what is missing in the summary, so the sender can resend with it.
-  3. When you finish, commit your work and call
+  3. Run full test suites and other repository-wide heavy commands through `linkc
+  exclusive -- <command>`, so two runs never overlap in one repository.
+  4. When you finish, commit your work and call
   linkc_complete_task("5EB4C0DE-0000-4000-8000-000000000001", status, summary). linkC
   reads the result only from that call.
-  4. Do not start a task or message with this brief's first line: linkC refuses text
+  5. Do not start a task or message with this brief's first line: linkC refuses text
   that begins with its marker, to stop loops.
   </instructions>
 

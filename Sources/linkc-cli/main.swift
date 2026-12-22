@@ -7,6 +7,16 @@ if CommandLine.arguments.dropFirst().first == "dsh" {
     exit(DshCommand.main(arguments: Array(CommandLine.arguments.dropFirst(2))))
 }
 
+// `linkc exclusive` waits for its repository's lock and runs a command under it. It is asynchronous, so like
+// `linkc mod` it runs on a task that `dispatchMain()` keeps the process alive for.
+if CommandLine.arguments.dropFirst().first == "exclusive" {
+    let arguments = Array(CommandLine.arguments.dropFirst(2))
+    Task {
+        exit(await ExclusiveCommand.main(arguments: arguments))
+    }
+    dispatchMain()
+}
+
 // `linkc mod new` and `linkc mod check` are the tools for writing a linkC mod. They run on the main actor,
 // which `dispatchMain()` serves; everything else here stays synchronous.
 if CommandLine.arguments.dropFirst().first == "mod" {

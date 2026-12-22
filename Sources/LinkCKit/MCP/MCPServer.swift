@@ -1648,6 +1648,10 @@ public final class MCPServer: Sendable {
         if let worktree = t.worktreePath { text += "- **Worktree:** \(worktree)\n" }
         if !t.files.isEmpty { text += "- **Files:** \(t.files.joined(separator: ", "))\n" }
         if let r = t.cancelReason { text += "- **Reason:** \(r)\n" }
+        // Only while the task waits for it: a note left on a task that has moved on means nothing.
+        if let holder = t.verificationHeldBy, t.state == .gating || t.state == .reported {
+            text += "- **Waiting:** the repository is held by \(holder); \(t.state == .gating ? "the gate" : "the verification") starts when it is free\n"
+        }
         if let close = t.closeRequest {
             let outcome = close.refusal.map { "refused — \($0)" } ?? close.closedAt.map { "closed at \(iso.string(from: $0))" } ?? "pending"
             text += "- **Close request:** \(outcome) (asked by the \(close.by.rawValue))\n"

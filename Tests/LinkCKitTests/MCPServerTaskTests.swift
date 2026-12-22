@@ -446,6 +446,47 @@ final class MCPServerTaskTests: XCTestCase {
         XCTAssertTrue(res.text.contains("GATE_STDOUT_MARKER"))
     }
 
+    /// While another run holds the repository the task's verification waits for, get_task says who does.
+    func testGetTaskNamesTheRunThatHoldsTheRepositoryWhileTheVerificationWaits() throws {
+        let base = String(repeating: "b", count: 40)
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Make check pass", files: [],
+                                        verification: Verification(branch: "task/x", baseSha: base, command: "./check.sh", testPaths: ["check.sh"]))
+        try inbox.setVerificationHeldBy(taskId: task.id, "4242 (swift test)")
+
+        let waiting = try mcpCall(server(as: .claude), "linkc_get_task", ["task_id": task.id])
+
+        XCTAssertFalse(waiting.isError, waiting.text)
+        XCTAssertTrue(waiting.text.contains("**Waiting:** the repository is held by 4242 (swift test); the gate starts when it is free"), waiting.text)
+
+        try inbox.setVerificationHeldBy(taskId: task.id, nil)
+        let started = try mcpCall(server(as: .claude), "linkc_get_task", ["task_id": task.id])
+        XCTAssertFalse(started.text.contains("Waiting"), started.text)
+    }
+
+    func testGetTaskSaysTheVerificationWaitsForAReportedTaskToo() throws {
+        let base = String(repeating: "b", count: 40)
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Make check pass", files: [],
+                                        verification: Verification(branch: "task/x", baseSha: base, command: "./check.sh", testPaths: ["check.sh"]))
+        try inbox.resolveGate(taskId: task.id, verdict: Verdict(passed: true, sha: base, exitStatus: 1, reason: nil, stdoutTail: "", stderrTail: ""))
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: "s1")
+        try inbox.reportTask(taskId: task.id, report: TaskReport(status: "done", summary: "added marker", sha: String(repeating: "c", count: 40)))
+        try inbox.setVerificationHeldBy(taskId: task.id, "another run")
+
+        let res = try mcpCall(server(as: .claude), "linkc_get_task", ["task_id": task.id])
+
+        XCTAssertTrue(res.text.contains("**Waiting:** the repository is held by another run; the verification starts when it is free"), res.text)
+    }
+
+    /// A note left on a task that has moved on is not shown: it only means something while the task waits.
+    func testGetTaskDoesNotShowAWaitingNoteOnATaskThatIsNoLongerWaiting() throws {
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Plain", files: [])
+        try inbox.setVerificationHeldBy(taskId: task.id, "4242 (swift test)")
+
+        let res = try mcpCall(server(as: .claude), "linkc_get_task", ["task_id": task.id])
+
+        XCTAssertFalse(res.text.contains("Waiting"), res.text)
+    }
+
     func testGetTaskShowsShaAndBaseShaTruncatedToSevenCharacters() throws {
         let base = "1234567890abcdef1234567890abcdef12345678"
         let reportSha = "abcdef1234567890abcdef1234567890abcdef12"

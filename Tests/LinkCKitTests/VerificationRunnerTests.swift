@@ -94,6 +94,34 @@ final class CommandStub: ProcessRunner, @unchecked Sendable {
     }
 }
 
+/// A lock nothing else holds: the tests that are not about locking take it without touching the machine's real locks.
+struct FreeLocking: RepositoryLocking {
+    private struct Hold: RepositoryHold {
+        var environment: [String: String] { [:] }
+        func release() {}
+    }
+
+    func repository(of folder: URL) async throws -> String { folder.path }
+    func tryAcquire(repository: String, command: String) throws -> RepositoryLockAttempt { .acquired(Hold()) }
+}
+
+extension VerificationRunner {
+    /// The verdict of a gate that found the repository free, which every test that is not about locking has.
+    func gateVerdict(_ verification: Verification, in workspace: URL) async -> Verdict {
+        switch await gate(verification, in: workspace, progress: .none) {
+        case .finished(let verdict): return verdict
+        case .stopped: return .notRun(reason: "the test's gate was stopped")
+        }
+    }
+
+    func verifyVerdict(_ verification: Verification, sha: String, in workspace: URL) async -> Verdict {
+        switch await verify(verification, sha: sha, in: workspace, progress: .none) {
+        case .finished(let verdict): return verdict
+        case .stopped: return .notRun(reason: "the test's verification was stopped")
+        }
+    }
+}
+
 final class VerificationRunnerTests: XCTestCase {
     private let base = String(repeating: "b", count: 40)
     private let head = String(repeating: "c", count: 40)
@@ -110,14 +138,14 @@ final class VerificationRunnerTests: XCTestCase {
     }
 
     private func runner(_ git: ScriptedGit, _ command: CommandStub) -> VerificationRunner {
-        VerificationRunner(git: git, runner: command, shell: "/bin/zsh")
+        VerificationRunner(git: git, runner: command, shell: "/bin/zsh", locking: FreeLocking())
     }
 
     // MARK: gate
 
     func testGateRunsTheCommandThroughALoginShellInTheWorkspace() async {
         let command = exits(1)
-        let verdict = await runner(ScriptedGit(heads: [base]), command).gate(verification, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [base]), command).gateVerdict(verification, in: workspace)
         XCTAssertTrue(verdict.passed)
         XCTAssertNil(verdict.reason)
         XCTAssertEqual(verdict.exitStatus, 1)
@@ -132,7 +160,7 @@ final class VerificationRunnerTests: XCTestCase {
         let git = ScriptedGit(heads: [base])
         git.worktrees = ["task/x": checkout]
         let command = exits(1)
-        let verdict = await runner(git, command).gate(verification, in: workspace)
+        let verdict = await runner(git, command).gateVerdict(verification, in: workspace)
         XCTAssertTrue(verdict.passed)
         XCTAssertEqual(command.calls.map(\.cwd), [checkout])
         XCTAssertEqual(git.worktreeLookups, [workspace], "the lookup starts from the project root")
@@ -145,7 +173,7 @@ final class VerificationRunnerTests: XCTestCase {
         let git = ScriptedGit(heads: [head])
         git.worktrees = ["task/x": checkout]
         let command = exits(0)
-        let verdict = await runner(git, command).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(git, command).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertTrue(verdict.passed, verdict.reason ?? "")
         XCTAssertEqual(command.calls.map(\.cwd), [checkout])
         XCTAssertEqual(git.worktreeLookups, [workspace])
@@ -159,39 +187,39 @@ final class VerificationRunnerTests: XCTestCase {
         let git = ScriptedGit(heads: [base])
         git.worktreeError = LinkCError.process("git worktree list failed")
         let command = exits(1)
-        let gate = await runner(git, command).gate(verification, in: workspace)
+        let gate = await runner(git, command).gateVerdict(verification, in: workspace)
         XCTAssertFalse(gate.passed)
         XCTAssertEqual(gate.reason, "gate failed: couldn't find the checkout for task/x: git worktree list failed")
-        let verify = await runner(git, command).verify(verification, sha: head, in: workspace)
+        let verify = await runner(git, command).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertEqual(verify.reason, "couldn't find the checkout for task/x: git worktree list failed")
         XCTAssertTrue(command.calls.isEmpty)
     }
 
     func testGateRefusesWhenTestsAlreadyPass() async {
-        let verdict = await runner(ScriptedGit(heads: [base]), exits(0)).gate(verification, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [base]), exits(0)).gateVerdict(verification, in: workspace)
         XCTAssertFalse(verdict.passed)
         XCTAssertEqual(verdict.reason, "tests already pass at bbbbbbb; brief refused")
     }
 
     func testGateRefusesACommandThatCouldNotRunOrWasKilled() async {
-        let missing = await runner(ScriptedGit(heads: [base]), exits(127)).gate(verification, in: workspace)
+        let missing = await runner(ScriptedGit(heads: [base]), exits(127)).gateVerdict(verification, in: workspace)
         XCTAssertEqual(missing.reason, "gate failed: command could not run (exit 127)")
-        let killed = await runner(ScriptedGit(heads: [base]), exits(130)).gate(verification, in: workspace)
+        let killed = await runner(ScriptedGit(heads: [base]), exits(130)).gateVerdict(verification, in: workspace)
         XCTAssertEqual(killed.reason, "gate failed: command was killed (exit 130)")
     }
 
     func testGateRefusesACommandKilledBySignal() async {
-        let verdict = await runner(ScriptedGit(heads: [base]), killed(bySignal: 9)).gate(verification, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [base]), killed(bySignal: 9)).gateVerdict(verification, in: workspace)
         XCTAssertFalse(verdict.passed)
         XCTAssertEqual(verdict.reason, "gate failed: command was killed (signal 9)")
     }
 
     func testGateChecksTheCheckoutBeforeRunning() async {
         let command = exits(1)
-        let wrongHead = await runner(ScriptedGit(heads: [head]), command).gate(verification, in: workspace)
+        let wrongHead = await runner(ScriptedGit(heads: [head]), command).gateVerdict(verification, in: workspace)
         XCTAssertEqual(wrongHead.reason, "gate failed: HEAD is ccccccc, expected base bbbbbbb")
         XCTAssertTrue(command.calls.isEmpty, "nothing runs on the wrong commit")
-        let dirty = await runner(ScriptedGit(heads: [base], statuses: [" M edited.swift"]), exits(1)).gate(verification, in: workspace)
+        let dirty = await runner(ScriptedGit(heads: [base], statuses: [" M edited.swift"]), exits(1)).gateVerdict(verification, in: workspace)
         XCTAssertEqual(dirty.reason, "gate failed: working tree is not clean")
     }
 
@@ -199,31 +227,31 @@ final class VerificationRunnerTests: XCTestCase {
     /// listed in the verdict as a warning instead, and the gate still runs and can still pass.
     func testGateWarnsAboutUntrackedFilesWithoutFailing() async {
         let git = ScriptedGit(heads: [base], statuses: ["?? stray.swift"])
-        let verdict = await runner(git, exits(1)).gate(verification, in: workspace)
+        let verdict = await runner(git, exits(1)).gateVerdict(verification, in: workspace)
         XCTAssertTrue(verdict.passed, "an untracked file must not fail the gate")
         XCTAssertEqual(verdict.reason, "left untracked: stray.swift")
     }
 
     func testGateRejectsAWorkspaceThatChangedDuringTheRun() async {
-        let verdict = await runner(ScriptedGit(heads: [base, head]), exits(1)).gate(verification, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [base, head]), exits(1)).gateVerdict(verification, in: workspace)
         XCTAssertFalse(verdict.passed)
         XCTAssertEqual(verdict.reason, "gate failed: workspace changed during the gate")
     }
 
     func testGateTimeoutAndGitErrorBecomeReasons() async {
         let slow = CommandStub(.failure(ProcessRunnerError.timedOut(seconds: 5)))
-        let timedOut = await runner(ScriptedGit(heads: [base]), slow).gate(verification, in: workspace)
+        let timedOut = await runner(ScriptedGit(heads: [base]), slow).gateVerdict(verification, in: workspace)
         XCTAssertEqual(timedOut.reason, "gate failed: timed out after 5s")
         let git = ScriptedGit(heads: [base])
         git.error = LinkCError.process("git rev-parse HEAD exited 128: fatal: not a git repository")
-        let broken = await runner(git, exits(1)).gate(verification, in: workspace)
+        let broken = await runner(git, exits(1)).gateVerdict(verification, in: workspace)
         XCTAssertEqual(broken.reason, "gate failed: git rev-parse HEAD exited 128: fatal: not a git repository")
     }
 
     // MARK: verify
 
     func testVerifyPassesOnExitZero() async {
-        let verdict = await runner(ScriptedGit(heads: [head]), exits(0)).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [head]), exits(0)).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertTrue(verdict.passed)
         XCTAssertEqual(verdict.sha, head)
         XCTAssertEqual(verdict.exitStatus, 0)
@@ -232,7 +260,7 @@ final class VerificationRunnerTests: XCTestCase {
     func testVerifyFailureKeepsTheOutputTail() async {
         // The marker is the last thing the command printed; it is not in the command string.
         let stdout = String(repeating: "noise ", count: 1_000) + "FIXTURE_TAIL_MARKER"
-        let verdict = await runner(ScriptedGit(heads: [head]), exits(1, stdout: stdout)).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [head]), exits(1, stdout: stdout)).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertFalse(verdict.passed)
         XCTAssertEqual(verdict.reason, "tests failed at ccccccc (exit 1)")
         XCTAssertEqual(verdict.stdoutTail.count, Verdict.tailLimit)
@@ -240,19 +268,19 @@ final class VerificationRunnerTests: XCTestCase {
     }
 
     func testVerifyFailureFromASignalReportsTheSignalNotTheExitCode() async {
-        let verdict = await runner(ScriptedGit(heads: [head]), killed(bySignal: 9)).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [head]), killed(bySignal: 9)).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertFalse(verdict.passed)
         XCTAssertEqual(verdict.reason, "tests failed at ccccccc (signal 9)")
     }
 
     func testVerifyDistinguishesACommandThatCouldNotRunFromAFailingTest() async {
-        let verdict = await runner(ScriptedGit(heads: [head]), exits(127)).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [head]), exits(127)).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertFalse(verdict.passed)
         XCTAssertEqual(verdict.reason, "command could not run at ccccccc (exit 127)")
     }
 
     func testVerifyRejectsTheWrongCheckout() async {
-        let verdict = await runner(ScriptedGit(heads: [base]), exits(0)).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [base]), exits(0)).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertEqual(verdict.reason, "HEAD is bbbbbbb, expected ccccccc")
     }
 
@@ -260,7 +288,7 @@ final class VerificationRunnerTests: XCTestCase {
         let git = ScriptedGit(heads: [head])
         git.ancestor = false
         let command = exits(0)
-        let verdict = await runner(git, command).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(git, command).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertEqual(verdict.reason, "ccccccc does not descend from base bbbbbbb")
         XCTAssertTrue(command.calls.isEmpty)
     }
@@ -269,20 +297,20 @@ final class VerificationRunnerTests: XCTestCase {
         let git = ScriptedGit(heads: [head])
         git.changed = ["T.swift"]
         let command = exits(0)
-        let verdict = await runner(git, command).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(git, command).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertEqual(verdict.reason, "test files modified: T.swift")
         XCTAssertTrue(command.calls.isEmpty, "modified tests must never run")
     }
 
     func testVerifyRejectsAWorkspaceThatChangedDuringTheRun() async {
-        let verdict = await runner(ScriptedGit(heads: [head, base]), exits(0)).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [head, base]), exits(0)).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertEqual(verdict.reason, "workspace changed during verification")
     }
 
     /// D18a: applies identically on the verify path — an untracked file warns, never fails.
     func testVerifyWarnsAboutUntrackedFilesWithoutFailing() async {
         let git = ScriptedGit(heads: [head], statuses: ["?? stray.swift"])
-        let verdict = await runner(git, exits(0)).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(git, exits(0)).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertTrue(verdict.passed)
         XCTAssertEqual(verdict.reason, "left untracked: stray.swift")
     }
@@ -292,7 +320,7 @@ final class VerificationRunnerTests: XCTestCase {
     /// that runs it instead of the file itself.
     func testVerifyProtectsTheHarnessAlongsideTestPaths() async {
         let git = ScriptedGit(heads: [head])
-        _ = await runner(git, exits(0)).verify(verification, sha: head, in: workspace)
+        _ = await runner(git, exits(0)).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertEqual(
             git.changedFilesCalls.first,
             ["T.swift", "Package.swift", "*.xcodeproj/project.pbxproj"]
@@ -303,14 +331,14 @@ final class VerificationRunnerTests: XCTestCase {
         let git = ScriptedGit(heads: [head])
         git.changed = ["Package.swift"]
         let command = exits(0)
-        let verdict = await runner(git, command).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(git, command).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertEqual(verdict.reason, "test files modified: Package.swift")
         XCTAssertTrue(command.calls.isEmpty, "a changed harness file must block the run just like a changed test")
     }
 
     func testVerifyTimeout() async {
         let slow = CommandStub(.failure(ProcessRunnerError.timedOut(seconds: 5)))
-        let verdict = await runner(ScriptedGit(heads: [head]), slow).verify(verification, sha: head, in: workspace)
+        let verdict = await runner(ScriptedGit(heads: [head]), slow).verifyVerdict(verification, sha: head, in: workspace)
         XCTAssertEqual(verdict.reason, "timed out after 5s")
         XCTAssertEqual(verdict.sha, head)
         XCTAssertNil(verdict.exitStatus)

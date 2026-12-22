@@ -22,6 +22,11 @@ public enum LinkCCommand {
           --        the rest is the prompt, even words that start with -
           -h, --help
                     show this help
+
+        Other commands:
+          linkc exclusive [--] <command> [args ...]
+                    runs <command> once nothing else holds this repository, so two full test suites
+                    never run at once in two worktrees of it (see linkc exclusive --help)
         """
 
     /// The options that give a task more than its prompt, each with what its value is.
