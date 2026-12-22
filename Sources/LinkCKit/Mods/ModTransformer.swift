@@ -7,26 +7,36 @@ import JavaScriptCore
 /// Sucrase runs in a context of its own, in a `JSVirtualMachine` of its own: no mod can reach it, and
 /// the mods' 250 ms limit, which belongs to their machine, never cuts a transform short. Sucrase keeps
 /// every line where it was, so a line in an error is a line in the mod's source.
-@MainActor
-public final class ModTransformer {
-    private let context: JSContext
-    private let transformFunction: JSValue
+///
+/// It has a thread of its own too: the mods that load ask it from theirs, one at a time.
+public final class ModTransformer: Sendable {
+    /// Safe to hand between threads, though not marked so: the transformer uses it only on `thread`.
+    private struct Sucrase: @unchecked Sendable {
+        let context: JSContext
+        let transform: JSValue
+    }
+
+    private let thread = ModThread(name: "linkC mod transform")
+    private let sucrase: Sucrase
 
     /// The marker the bundle's missing-file and broken-file failures start with.
-    nonisolated static let startFailure = "the TypeScript transform could not start"
+    static let startFailure = "the TypeScript transform could not start"
 
     public init(sucraseSource: String) throws {
-        guard let context = JSContext() else { throw ModFailure(message: "\(Self.startFailure): no JavaScript context") }
+        sucrase = try thread.sync { try Self.load(sucraseSource) }
+    }
+
+    private static func load(_ sucraseSource: String) throws -> Sucrase {
+        guard let context = JSContext() else { throw ModFailure(message: "\(startFailure): no JavaScript context") }
         context.evaluateScript(sucraseSource, withSourceURL: URL(string: "sucrase.js"))
         if let exception = context.exception {
-            throw ModFailure(message: "\(Self.startFailure): \(exception.toString() ?? "unknown error")")
+            throw ModFailure(message: "\(startFailure): \(exception.toString() ?? "unknown error")")
         }
         guard let transform = context.objectForKeyedSubscript("sucrase")?.objectForKeyedSubscript("transform"),
               transform.isObject else {
-            throw ModFailure(message: "\(Self.startFailure): the bundle does not define sucrase.transform")
+            throw ModFailure(message: "\(startFailure): the bundle does not define sucrase.transform")
         }
-        self.context = context
-        transformFunction = transform
+        return Sucrase(context: context, transform: transform)
     }
 
     /// The transformer over the Sucrase this build of linkC ships.
@@ -36,16 +46,21 @@ public final class ModTransformer {
 
     /// `source` as plain CommonJS JavaScript. `file` is the path inside the mod folder, for errors.
     public func transform(_ source: String, file: String) throws -> String {
+        let sucrase = sucrase
+        return try thread.sync { try Self.transform(source, file: file, with: sucrase) }
+    }
+
+    private static func transform(_ source: String, file: String, with sucrase: Sucrase) throws -> String {
         let options: [String: Any] = [
             "transforms": ["typescript", "imports"],
             // JavaScriptCore runs modern syntax as it is.
             "disableESTransforms": true,
             "filePath": file,
         ]
-        let result = transformFunction.call(withArguments: [source, options])
-        if let exception = context.exception {
-            context.exception = nil
-            throw Self.failure(from: exception, file: file)
+        let result = sucrase.transform.call(withArguments: [source, options])
+        if let exception = sucrase.context.exception {
+            sucrase.context.exception = nil
+            throw failure(from: exception, file: file)
         }
         guard let code = result?.forProperty("code")?.toString(), result?.forProperty("code")?.isString == true else {
             throw ModFailure(message: "the TypeScript transform returned no code", file: file)
