@@ -145,6 +145,21 @@ final class SidebarStateTests: XCTestCase {
         XCTAssertEqual(SidebarState(defaults: defaults).orchestrators, ["s2"])
     }
 
+    func testAcceptingPermissionPromptsIsSetPerProjectAndKept() {
+        let state = SidebarState(defaults: defaults)
+        XCTAssertFalse(state.acceptsPermissions(in: "/a"), "off until the user turns it on")
+        state.setAcceptsPermissions(in: "/a/", true)
+        XCTAssertTrue(state.acceptsPermissions(in: "/a"))
+        XCTAssertFalse(state.acceptsPermissions(in: "/a/b"), "a folder inside it is another project")
+        XCTAssertFalse(state.acceptsPermissions(in: "/b"))
+
+        state.prune(keeping: [])
+        let reloaded = SidebarState(defaults: defaults)
+        XCTAssertTrue(reloaded.acceptsPermissions(in: "/a"), "a project without a session keeps its setting")
+        reloaded.setAcceptsPermissions(in: "/a", false)
+        XCTAssertFalse(SidebarState(defaults: defaults).acceptsPermissions(in: "/a"))
+    }
+
     func testOrchestratorLabelsOfGoneSessionsArePruned() {
         let state = SidebarState(defaults: defaults)
         state.setOrchestrator("s1", true)

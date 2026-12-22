@@ -65,6 +65,9 @@ public enum HookEventKind: String, Sendable, Equatable, CaseIterable {
     /// A tool call ended (`PostToolUse` or `PostToolUseFailure`). The only sign a turn resumed
     /// after an answered permission prompt, since answering one submits no prompt.
     case toolFinished = "tool_finished"
+    /// The CLI is about to ask you about a tool call, and takes linkC's answer first (`PermissionPrompt`). It
+    /// moves no session: whether you were asked is known once a prompt is up.
+    case permissionRequest = "permission_request"
 }
 
 public struct HookEvent: Sendable, Equatable {
@@ -77,6 +80,8 @@ public struct HookEvent: Sendable, Equatable {
     public let transcriptPath: String?
     /// Set when the event fired inside a subagent (`agent_id`); nil for the main conversation.
     public let agentId: String?
+    /// What a `.permissionRequest` asks.
+    public let permission: PermissionPrompt?
     /// Set when linkC's answer to this event can add context for the model.
     public let contextEvent: HookContextEvent?
     /// The file a finished tool call read or edited; nil for a call that failed or names no file.
@@ -94,6 +99,7 @@ public struct HookEvent: Sendable, Equatable {
         cwd: String?,
         transcriptPath: String? = nil,
         agentId: String? = nil,
+        permission: PermissionPrompt? = nil,
         contextEvent: HookContextEvent? = nil,
         fileTouch: FileTouch? = nil,
         unreadable: String? = nil,
@@ -105,6 +111,7 @@ public struct HookEvent: Sendable, Equatable {
         self.cwd = cwd
         self.transcriptPath = transcriptPath
         self.agentId = agentId
+        self.permission = permission
         self.contextEvent = contextEvent
         self.fileTouch = fileTouch
         self.unreadable = unreadable

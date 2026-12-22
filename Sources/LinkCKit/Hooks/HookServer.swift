@@ -3,8 +3,8 @@ import Network
 import os
 
 /// Local loopback HTTP server that receives Claude Code HTTP hooks.
-/// Responds 200 immediately and never blocks a turn. The body is an empty JSON object, or the
-/// context `contextFor` gives for the event.
+/// Responds 200 immediately and never blocks a turn. The body is an empty JSON object, the
+/// context `contextFor` gives for the event, or the yes `acceptsPermission` gives to a permission prompt.
 ///
 /// Binds `127.0.0.1` ONLY (never `0.0.0.0`/`::`) via `NWParameters.requiredLocalEndpoint`.
 /// Accepted connections are driven on a single dedicated serial queue. `start()`/`stop()`
@@ -40,6 +40,15 @@ public final class HookServer: @unchecked Sendable {
     public var contextFor: (@Sendable (HookEvent) -> String?)? {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _contextFor }
         set { stateLock.lock(); _contextFor = newValue; stateLock.unlock() }
+    }
+
+    private var _acceptsPermission: (@Sendable (HookEvent) async -> Bool)?
+
+    /// Whether to say yes to the permission prompt an event announces. Asked instead of `contextFor` and
+    /// `onEvent`; without a yes the CLI asks the user as it always does. The agent waits for the answer.
+    public var acceptsPermission: (@Sendable (HookEvent) async -> Bool)? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _acceptsPermission }
+        set { stateLock.lock(); _acceptsPermission = newValue; stateLock.unlock() }
     }
 
     private var _onStatusLine: (@Sendable (AgentUsage) -> Void)?
@@ -235,23 +244,38 @@ public final class HookServer: @unchecked Sendable {
         }
     }
 
-    /// Decode (if recognized) then ALWAYS respond 200 immediately, with `{}` or the context
-    /// `contextFor` gives — no other work on this path. Never withholds or delays the response
-    /// for an unrecognized event, and never returns anything but success: this must never be
-    /// able to deny a Claude tool.
+    /// Decode (if recognized) then ALWAYS respond 200 immediately, with `{}`, the context
+    /// `contextFor` gives or a yes to a permission prompt — no other work on this path. Never withholds
+    /// or delays the response for an unrecognized event, and never returns anything but success: this
+    /// must never be able to deny a Claude tool.
     private func respond(on connection: NWConnection, request: ParsedRequest) {
         var answer = Data("{}".utf8)
         if tokenMatches(request.headers) {
             if Self.header("X-LinkC-Event", in: request.headers) == Self.statusLineEvent {
                 deliverStatusLine(request.body)
             } else if let event = HookEventDecoder.decode(headers: request.headers, body: request.body) {
+                if event.kind == .permissionRequest {
+                    guard let acceptsPermission else { return send(answer, on: connection) }
+                    Task { [weak self] in
+                        let accepted = await acceptsPermission(event)
+                        self?.send(accepted ? Self.acceptance : Data("{}".utf8), on: connection)
+                    }
+                    return
+                }
                 if let context = contextFor?(event), let name = event.contextEvent {
                     answer = Self.answer(context, to: name)
                 }
                 onEvent?(event) // synchronized read (see `onEvent`)
             }
         }
+        send(answer, on: connection)
+    }
 
+    /// The hook output that accepts the permission prompt it answers.
+    private static let acceptance = Data(
+        #"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#.utf8)
+
+    private func send(_ answer: Data, on connection: NWConnection) {
         // The connection is closed right after this response, so say so: without it an HTTP/1.1
         // client keeps the socket for its next request and finds it gone.
         let head = "HTTP/1.1 200 OK\r\nContent-Length: \(answer.count)\r\nConnection: close\r\n\r\n"

@@ -23,6 +23,7 @@ public final class SidebarState {
         var splits: StoredSplits?
         var windows: StoredWindows?
         var orchestrators: [String]?
+        var acceptsPermissions: [String]?
     }
 
     /// One project's stored split. An entry that doesn't decode keeps the error instead of failing the
@@ -79,6 +80,9 @@ public final class SidebarState {
     /// The sessions the user labelled orchestrator, by session id. Any number may carry it: the prompt bar
     /// sends to one of the project on screen, and nothing else routes on it.
     public private(set) var orchestrators: Set<String> = []
+    /// The projects whose permission prompts linkC accepts for the user (`PermissionPrompt.keepsForUser` says which
+    /// it leaves). Kept while a project has no session, so it stays as the user set it.
+    private var acceptingProjects: Set<String> = []
     /// The torn-off windows, in the order they opened.
     public private(set) var tornOff = TornOff()
     private let defaults: UserDefaults
@@ -178,6 +182,7 @@ public final class SidebarState {
 
         openAppsByProject = Self.mergeCanonical(stored.openApps ?? [:], canonicalize: ProjectPath.canonical)
         orchestrators = Set(stored.orchestrators ?? [])
+        acceptingProjects = Set((stored.acceptsPermissions ?? []).map(ProjectPath.canonical))
 
         var readableSplits: [String: ProjectSplit] = [:]
         var droppedSplits = false
@@ -280,6 +285,17 @@ public final class SidebarState {
         save()
     }
 
+    public func acceptsPermissions(in project: String) -> Bool {
+        acceptingProjects.contains(ProjectPath.canonical(project))
+    }
+
+    public func setAcceptsPermissions(in project: String, _ accepts: Bool) {
+        let canonical = ProjectPath.canonical(project)
+        guard acceptingProjects.contains(canonical) != accepts else { return }
+        if accepts { acceptingProjects.insert(canonical) } else { acceptingProjects.remove(canonical) }
+        save()
+    }
+
     /// Drops the label of every session not in `ids`: one that is gone for good.
     public func pruneOrchestrators(keeping ids: Set<String>) {
         let kept = orchestrators.intersection(ids)
@@ -376,7 +392,7 @@ public final class SidebarState {
     }
 
     private func save() {
-        let stored = Stored(projectOrder: projectOrder, expandOverrides: expandOverrides, openSections: openSections, boardViewports: boardViewports.isEmpty ? nil : boardViewports, terminalProjects: terminalProjects.isEmpty ? nil : terminalProjects, openApps: openAppsByProject.isEmpty ? nil : openAppsByProject, splits: splitsByProject.isEmpty ? nil : StoredSplits(splitsByProject), windows: tornOff.isEmpty ? nil : StoredWindows(tornOff.windows), orchestrators: orchestrators.isEmpty ? nil : orchestrators.sorted())
+        let stored = Stored(projectOrder: projectOrder, expandOverrides: expandOverrides, openSections: openSections, boardViewports: boardViewports.isEmpty ? nil : boardViewports, terminalProjects: terminalProjects.isEmpty ? nil : terminalProjects, openApps: openAppsByProject.isEmpty ? nil : openAppsByProject, splits: splitsByProject.isEmpty ? nil : StoredSplits(splitsByProject), windows: tornOff.isEmpty ? nil : StoredWindows(tornOff.windows), orchestrators: orchestrators.isEmpty ? nil : orchestrators.sorted(), acceptsPermissions: acceptingProjects.isEmpty ? nil : acceptingProjects.sorted())
         do {
             defaults.set(try JSONEncoder().encode(stored), forKey: Self.key)
         } catch {

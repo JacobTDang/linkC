@@ -317,6 +317,7 @@ struct ProjectGroupView: View {
                 wantsYou: project.sessions.filter { $0.status.tone == .attention }.count
                     + project.terminals.filter { TUIGlyph.terminal($0) == .needsYou }.count,
                 rowCount: project.rowCount,
+                acceptsPermissions: model.sidebarState.acceptsPermissions(in: project.path),
                 help: (project.path as NSString).abbreviatingWithTildeInPath,
                 onToggle: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
             ) {
@@ -332,21 +333,13 @@ struct ProjectGroupView: View {
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("Add an agent to \(project.name)")
-                Menu {
-                    Button("Blackboard & handoff") { onInspect() }
-                    Divider()
-                    // A terminal the user started an agent in is theirs: closing it takes its shell too, so it is
-                    // closed from its own row or tab.
-                    Button("Stop all sessions") {
-                        for session in project.sessions where !session.adopted { model.stop(session.id) }
-                    }
-                    .disabled(!project.hasLaunchedSessions)
-                } label: {
+                Menu { menu } label: {
                     Text(" … ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("More for \(project.name)")
             }
+            .contextMenu { menu }
             .overlay {
                 if isTargeted { Rectangle().stroke(Theme.ui, lineWidth: 1) }
             }
@@ -364,6 +357,20 @@ struct ProjectGroupView: View {
                 }
             }
         }
+    }
+    /// The project's menu, under `…` and on a right-click.
+    @ViewBuilder private var menu: some View {
+        Button("Blackboard & handoff") { onInspect() }
+        Toggle("Auto-accept permission prompts", isOn: Binding(
+            get: { model.sidebarState.acceptsPermissions(in: project.path) },
+            set: { model.sidebarState.setAcceptsPermissions(in: project.path, $0) }))
+        Divider()
+        // A terminal the user started an agent in is theirs: closing it takes its shell too, so it is
+        // closed from its own row or tab.
+        Button("Stop all sessions") {
+            for session in project.sessions where !session.adopted { model.stop(session.id) }
+        }
+        .disabled(!project.hasLaunchedSessions)
     }
 }
 

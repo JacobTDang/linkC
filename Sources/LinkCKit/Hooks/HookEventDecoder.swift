@@ -27,6 +27,7 @@ public enum HookEventDecoder {
         let parsedBody = try? JSONDecoder().decode(HookBody.self, from: body)
 
         let reply = replyParts(kind: kind, body: parsedBody)
+        let permission = kind == .permissionRequest ? parsedBody?.permission : nil
 
         return HookEvent(
             kind: kind,
@@ -35,9 +36,11 @@ public enum HookEventDecoder {
             cwd: parsedBody?.cwd,
             transcriptPath: parsedBody?.transcriptPath,
             agentId: parsedBody?.agentId,
+            permission: permission,
             contextEvent: reply.contextEvent,
             fileTouch: reply.fileTouch,
-            unreadable: reply.unreadable,
+            unreadable: kind == .permissionRequest && permission == nil
+                ? "the body is not the permission request linkC expects" : reply.unreadable,
             launchId: expanded(header(named: SessionLaunches.header, in: headers))
         )
     }
@@ -76,7 +79,7 @@ public enum HookEventDecoder {
 }
 
 /// The subset of Claude's hook JSON body we care about. Every other real key
-/// (`permission_mode`, `prompt_id`, `tool_response`, ...) is ignored by the decoder.
+/// (`prompt_id`, `tool_response`, ...) is ignored by the decoder.
 private struct HookBody: Decodable {
     let sessionId: String?
     let cwd: String?
@@ -87,6 +90,15 @@ private struct HookBody: Decodable {
     /// The file a file tool's input names. Read for the tools in `FileTouch.tools` alone, and nil when it is
     /// not there as a string: another tool's input is its own business, and none may cost the event its ids.
     let toolPath: String?
+    private let permissionMode: String?
+    /// `PermissionPrompt.command`, read for a permission request alone.
+    private let command: String?
+
+    /// What a permission request asks; nil for the body of any other event.
+    var permission: PermissionPrompt? {
+        guard hookEventName == "PermissionRequest", let toolName else { return nil }
+        return PermissionPrompt(toolName: toolName, command: command, mode: permissionMode)
+    }
 
     enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -96,6 +108,7 @@ private struct HookBody: Decodable {
         case hookEventName = "hook_event_name"
         case toolName = "tool_name"
         case toolInput = "tool_input"
+        case permissionMode = "permission_mode"
     }
 
     private struct InputKey: CodingKey {
@@ -113,11 +126,30 @@ private struct HookBody: Decodable {
         agentId = try body.decodeIfPresent(String.self, forKey: .agentId)
         hookEventName = try body.decodeIfPresent(String.self, forKey: .hookEventName)
         toolName = try body.decodeIfPresent(String.self, forKey: .toolName)
-        if let tool = toolName.flatMap({ FileTouch.tools[$0] }) {
+        permissionMode = try body.decodeIfPresent(String.self, forKey: .permissionMode)
+        func input(_ key: String) -> String? {
             let input = try? body.nestedContainer(keyedBy: InputKey.self, forKey: .toolInput)
-            toolPath = try? input?.decode(String.self, forKey: InputKey(stringValue: tool.pathKey))
+            return try? input?.decode(String.self, forKey: InputKey(stringValue: key))
+        }
+        toolPath = toolName.flatMap { FileTouch.tools[$0] }.flatMap { input($0.pathKey) }
+        if hookEventName == "PermissionRequest", let toolName, PermissionPrompt.isFromMCPServer(toolName) {
+            command = try body.decodeIfPresent(JSONValue.self, forKey: .toolInput)?.texts.joined(separator: "\n")
+        } else if hookEventName == "PermissionRequest", let toolName, PermissionPrompt.shellTools.contains(toolName) {
+            command = input("command")
         } else {
-            toolPath = nil
+            command = nil
+        }
+    }
+}
+
+private extension JSONValue {
+    /// Every string in it, however deep.
+    var texts: [String] {
+        switch self {
+        case .string(let text): [text]
+        case .array(let values): values.flatMap(\.texts)
+        case .object(let fields): fields.values.flatMap(\.texts)
+        case .null, .bool, .int, .double: []
         }
     }
 }

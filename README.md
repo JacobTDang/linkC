@@ -32,6 +32,8 @@ work and which need you. The agents can hand tasks and messages to each other.
 - **Restart.** Right-click a session to restart its agent on the same conversation, so new settings,
   plugins or a CLI update reach it. Codex, Antigravity, Cursor, Grok and Freebuff reopen their newest
   conversation in the folder. Kilo and Crush can't restart.
+- **Auto-accept.** Right-click a project to have linkC say yes to the permission prompts of the Claude Code
+  sessions it started there. Deleting something, questions and plans are still yours to answer.
 - **Hand off.** Right-click a session to continue its work on another agent.
 - **Restore.** Ended sessions and terminals are under **+ new** > **Restore earlier**.
 - **Dictation.** Press ⌥Q and speak into the session's prompt. Speech stays on this Mac.
