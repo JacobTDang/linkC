@@ -48,10 +48,12 @@ do {
 // MCP stdio server loop: reads lines or Content-Length headers from stdin
 let stdin = FileHandle.standardInput
 let stdout = FileHandle.standardOutput
+// Writing to an agent that is gone fails, instead of ending the server where it stands.
+signal(SIGPIPE, SIG_IGN)
 
 var readBuffer = Data()
 
-while true {
+serving: while true {
     let chunk = stdin.availableData
     if chunk.isEmpty {
         break // EOF reached
@@ -75,8 +77,13 @@ while true {
 
         // Process line as JSON message
         if let responseData = server.handleMessage(lineData) {
-            stdout.write(responseData)
-            stdout.write(Data([0x0A])) // \n
+            do {
+                try stdout.write(contentsOf: responseData + Data([0x0A])) // \n
+            } catch {
+                // Nobody reads the answers any more, so there is nobody to serve. Its stderr may be gone too.
+                try? FileHandle.standardError.write(contentsOf: Data("linkc-mcp: could not answer — \(error)\n".utf8))
+                break serving
+            }
         }
     }
 }
