@@ -116,6 +116,13 @@ final class ExclusiveCommandTests: XCTestCase {
         XCTAssertEqual(result.status, 0, "git \(arguments): \(result.stderr)")
     }
 
+    /// Under the thread sanitizer a signal's handler runs only at the next call the sanitizer watches, and linkc's
+    /// main thread waits in a run loop, which makes none: a signal sent to linkc does not reach it.
+    private func skipWhereSignalsWait() throws {
+        let sanitizer = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init")
+        try XCTSkipIf(sanitizer != nil, "the thread sanitizer holds back signals sent to linkc")
+    }
+
     private func cli() throws -> URL {
         let url = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("linkc-cli")
         return try XCTUnwrap(FileManager.default.isExecutableFile(atPath: url.path) ? url : nil,
@@ -312,6 +319,7 @@ final class ExclusiveCommandTests: XCTestCase {
     // MARK: Holding the lock
 
     func testASecondRunWaitsForTheFirstAndNamesIt() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let sandbox = repo.folder.deletingLastPathComponent()
         let started = sandbox.appendingPathComponent("started")
@@ -341,6 +349,7 @@ final class ExclusiveCommandTests: XCTestCase {
     }
 
     func testTheLockFileNamesTheHolder() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let started = repo.folder.deletingLastPathComponent().appendingPathComponent("started")
         let holder = try start(["--", "/bin/sh", "-c", "touch '\(started.path)'; exec sleep 120"], in: repo.folder)
@@ -382,6 +391,7 @@ final class ExclusiveCommandTests: XCTestCase {
     }
 
     func testASignalSentToItReachesTheCommand() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let sandbox = repo.folder.deletingLastPathComponent()
         let ready = sandbox.appendingPathComponent("ready")
@@ -401,6 +411,7 @@ final class ExclusiveCommandTests: XCTestCase {
     /// Sent to linkc alone, not by a terminal: linkc is in a group of its own, so the terminal's own signals
     /// cannot have reached the command.
     func testHangupAndInterruptArePassedOnToo() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let sandbox = repo.folder.deletingLastPathComponent()
         for (signal, status) in [(SIGHUP, Int32(6)), (SIGINT, Int32(7))] {
@@ -418,6 +429,7 @@ final class ExclusiveCommandTests: XCTestCase {
     }
 
     func testEveryWorktreeOfARepositoryHoldsTheSameLock() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let worktree = repo.folder.deletingLastPathComponent().appendingPathComponent("wt", isDirectory: true)
         try git(["worktree", "add", "-q", worktree.path], in: repo.folder)
@@ -575,6 +587,7 @@ final class ExclusiveCommandTests: XCTestCase {
     /// One Ctrl-C at a terminal gives the command one SIGINT: the terminal sends it to the command, and
     /// linkc does not send it again. A command that counts what it is sent shows how many arrived.
     func testOneCtrlCAtTheTerminalReachesTheCommandOnce() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let sandbox = repo.folder.deletingLastPathComponent()
         let ready = sandbox.appendingPathComponent("ready")
@@ -740,6 +753,7 @@ final class ExclusiveCommandTests: XCTestCase {
     /// runs it directly): the kernel hangs up linkc alone, and the command only has linkc to hear it from.
     /// If the command did not get it, linkc would wait for it while holding the lock.
     func testAHangupWhenLinkcLeadsTheSessionReachesTheCommandAndFreesTheLock() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let sandbox = repo.folder.deletingLastPathComponent()
         let command = try counter(in: sandbox, endsOnHangup: true)
@@ -761,6 +775,7 @@ final class ExclusiveCommandTests: XCTestCase {
     /// get an answer and not wait for the terminal, which would hold back every signal behind it, SIGTERM
     /// included.
     func testAnInterruptAsTheTerminalHangsUpDoesNotHoldBackTheSignalsAfterIt() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let command = try counter(in: repo.folder.deletingLastPathComponent())
         let terminal = try startOnTerminal(try cli().path, ["exclusive", "--"] + command.arguments, in: repo.folder)
@@ -779,6 +794,7 @@ final class ExclusiveCommandTests: XCTestCase {
     /// `kill -HUP` and `kill -TERM` sent to linkc are a process's own signals, not the terminal's, even when
     /// linkc is in the terminal's foreground group: the command has had nothing from the terminal.
     func testAHangupOrTerminateSentToLinkcInTheForegroundGroupReachesTheCommand() async throws {
+        try skipWhereSignalsWait()
         for (signal, name) in [(SIGHUP, "hup"), (SIGTERM, "term")] {
             let repo = try makeRepository()
             let command = try counter(in: repo.folder.deletingLastPathComponent())
@@ -799,6 +815,7 @@ final class ExclusiveCommandTests: XCTestCase {
     /// A signal before the command is started means it is not started, whether it comes while linkc waits for
     /// the lock or in the moment after: the run stops, with the status a shell reports for it.
     func testASignalWhileWaitingForTheLockStopsTheRunBeforeTheCommandStarts() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let sandbox = repo.folder.deletingLastPathComponent()
         let held = sandbox.appendingPathComponent("held")
@@ -830,6 +847,7 @@ final class ExclusiveCommandTests: XCTestCase {
 
     /// A process left over from an earlier run keeps that run's token; the next holder has a new one.
     func testATokenLeftOverFromAnEarlierRunDoesNotBypassTheLock() async throws {
+        try skipWhereSignalsWait()
         let repo = try makeRepository()
         let sandbox = repo.folder.deletingLastPathComponent()
         let variable = RepositoryLock.tokenVariable(forRoot: repo.root)
