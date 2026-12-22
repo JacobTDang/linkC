@@ -694,13 +694,8 @@ final class AppModel {
     }
 
     private func readInboxFromDisk(norm: String) -> Inbox? {
-        let inboxURL = URL(fileURLWithPath: (norm as NSString).appendingPathComponent(".linkc/inbox.json"))
-        guard FileManager.default.fileExists(atPath: inboxURL.path) else { return nil }
         do {
-            let data = try Data(contentsOf: inboxURL)
-            let dec = JSONDecoder()
-            dec.dateDecodingStrategy = .iso8601
-            return try dec.decode(Inbox.self, from: data)
+            return try InboxStore(workspaceRoot: norm).current()
         } catch {
             NSLog("[linkC] inbox for %@ could not be read — %@", norm, String(describing: error))
             return nil

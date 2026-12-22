@@ -426,7 +426,7 @@ final class ProjectTabsTests: XCTestCase {
         let baseline = ThreadCPUTime.elapsed {
             for _ in 0..<500 {
                 for _ in 0..<20 {
-                    _ = ProjectPath.canonical(canonical)
+                    _ = ProjectPath.onDisk(canonical)
                 }
             }
         }
@@ -436,6 +436,6 @@ final class ProjectTabsTests: XCTestCase {
                 _ = ProjectTabs.tabs(project: canonical, sessions: sessions, shells: [], titles: [:], boardAdded: true)
             }
         }
-        XCTAssertLessThan(elapsed, baseline / 2, "500 calls over 20 sessions should avoid per-session syscalls, took \(elapsed)s vs baseline \(baseline)s")
+        XCTAssertLessThan(elapsed, baseline / 2, "500 calls over 20 sessions should avoid per-session disk lookups, took \(elapsed)s vs baseline \(baseline)s")
     }
 }
