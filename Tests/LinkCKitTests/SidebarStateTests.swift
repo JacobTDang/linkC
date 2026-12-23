@@ -130,19 +130,33 @@ final class SidebarStateTests: XCTestCase {
         XCTAssertEqual(reloaded.terminalProjects, ["t2": "/p/linkc"])
     }
 
-    // MARK: - Orchestrator labels
+    // MARK: - Role labels
 
-    func testAnOrchestratorLabelSurvivesARelaunchAndCanBeRemoved() {
+    func testARoleLabelSurvivesARelaunchAndCanBeChangedAndRemoved() {
         let state = SidebarState(defaults: defaults)
-        XCTAssertFalse(state.isOrchestrator("s1"))
-        state.setOrchestrator("s1", true)
-        state.setOrchestrator("s2", true)
-        XCTAssertEqual(state.orchestrators, ["s1", "s2"], "several sessions may carry the label")
+        XCTAssertNil(state.label(of: "s1"))
+        state.setLabel(.orchestrator, of: "s1")
+        state.setLabel(.orchestrator, of: "s2")
+        state.setLabel(.manager, of: "s3")
+        XCTAssertEqual(state.orchestrators, ["s1", "s2"], "several sessions may carry one label")
 
         let reloaded = SidebarState(defaults: defaults)
-        XCTAssertTrue(reloaded.isOrchestrator("s1"))
-        reloaded.setOrchestrator("s1", false)
-        XCTAssertEqual(SidebarState(defaults: defaults).orchestrators, ["s2"])
+        XCTAssertEqual(reloaded.labels, ["s1": .orchestrator, "s2": .orchestrator, "s3": .manager])
+        reloaded.setLabel(nil, of: "s1")
+        reloaded.setLabel(.worker, of: "s2")
+        XCTAssertEqual(SidebarState(defaults: defaults).labels, ["s2": .worker, "s3": .manager])
+    }
+
+    /// linkC had only the orchestrator label before, kept as a list of sessions.
+    func testOrchestratorLabelsAnOlderLinkCWroteAreKept() {
+        let json = """
+        {"projectOrder":[],"expandOverrides":{},"openSections":[],"orchestrators":["s1","s2"]}
+        """
+        defaults.set(Data(json.utf8), forKey: SidebarState.key)
+        let state = SidebarState(defaults: defaults)
+        XCTAssertEqual(state.orchestrators, ["s1", "s2"])
+        state.setLabel(nil, of: "s1")
+        XCTAssertEqual(SidebarState(defaults: defaults).labels, ["s2": .orchestrator], "and a removed one does not come back")
     }
 
     func testAcceptingPermissionPromptsIsSetPerProjectAndKept() {
@@ -160,22 +174,22 @@ final class SidebarStateTests: XCTestCase {
         XCTAssertFalse(SidebarState(defaults: defaults).acceptsPermissions(in: "/a"))
     }
 
-    func testOrchestratorLabelsOfGoneSessionsArePruned() {
+    func testLabelsOfGoneSessionsArePruned() {
         let state = SidebarState(defaults: defaults)
-        state.setOrchestrator("s1", true)
-        state.setOrchestrator("s2", true)
-        state.pruneOrchestrators(keeping: ["s2", "s3"])
-        XCTAssertEqual(state.orchestrators, ["s2"])
-        XCTAssertEqual(SidebarState(defaults: defaults).orchestrators, ["s2"])
+        state.setLabel(.orchestrator, of: "s1")
+        state.setLabel(.manager, of: "s2")
+        state.pruneLabels(keeping: ["s2", "s3"])
+        XCTAssertEqual(state.labels, ["s2": .manager])
+        XCTAssertEqual(SidebarState(defaults: defaults).labels, ["s2": .manager])
     }
 
-    func testAFileWithoutOrchestratorsLoadsWithNone() {
+    func testAFileWithoutLabelsLoadsWithNone() {
         let json = """
         {"projectOrder":["/a"],"expandOverrides":{},"openSections":[],"terminalProjects":{"t1":"/a"}}
         """
         defaults.set(Data(json.utf8), forKey: SidebarState.key)
         let state = SidebarState(defaults: defaults)
-        XCTAssertEqual(state.orchestrators, [])
+        XCTAssertEqual(state.labels, [:])
         XCTAssertEqual(state.terminalProjects, ["t1": "/a"], "the rest of the file still loads")
     }
 

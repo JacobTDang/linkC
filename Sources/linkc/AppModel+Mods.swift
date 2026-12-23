@@ -24,7 +24,7 @@ extension AppModel {
                     guard let coordinator else { return [] }
                     return ModSessionSnapshot.list(
                         coordinator.store.sessions, tasks: { self?.inbox(for: $0)?.tasks ?? [] },
-                        subagents: { coordinator.subagentRuns(of: $0) })
+                        subagents: { coordinator.subagentRuns(of: $0) }, role: { coordinator.role(of: $0) })
                 },
                 sendToSession: { [weak coordinator] session, text, mod in
                     guard let found = coordinator?.store.session(id: session) else {

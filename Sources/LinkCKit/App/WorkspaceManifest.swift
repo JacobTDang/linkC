@@ -23,6 +23,8 @@ public struct RestorableSession: Codable, Equatable, Identifiable, Sendable {
     /// A session linkC started to carry a delegated task, not one the user opened. Workers leave
     /// nothing to restore and come back on relaunch only while they still hold a task.
     public var isWorker: Bool
+    /// What linkC started it for; nil for a session the user opened, and in a manifest an older linkC wrote.
+    public var origin: SessionOrigin?
 
     public var id: String { linkcId }
 
@@ -34,7 +36,8 @@ public struct RestorableSession: Codable, Equatable, Identifiable, Sendable {
         agentKind: AgentKind = .claude,
         wasActiveOnQuit: Bool = false,
         endedAt: Date? = nil,
-        isWorker: Bool = false
+        isWorker: Bool = false,
+        origin: SessionOrigin? = nil
     ) {
         self.linkcId = linkcId
         self.claudeSessionId = claudeSessionId
@@ -44,6 +47,7 @@ public struct RestorableSession: Codable, Equatable, Identifiable, Sendable {
         self.wasActiveOnQuit = wasActiveOnQuit
         self.endedAt = endedAt
         self.isWorker = isWorker
+        self.origin = origin
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -55,6 +59,7 @@ public struct RestorableSession: Codable, Equatable, Identifiable, Sendable {
         case wasActiveOnQuit
         case endedAt
         case isWorker
+        case origin
     }
 
     public init(from decoder: Decoder) throws {
@@ -67,6 +72,7 @@ public struct RestorableSession: Codable, Equatable, Identifiable, Sendable {
         wasActiveOnQuit = try container.decodeIfPresent(Bool.self, forKey: .wasActiveOnQuit) ?? false
         endedAt = try container.decodeIfPresent(Date.self, forKey: .endedAt)
         isWorker = try container.decodeIfPresent(Bool.self, forKey: .isWorker) ?? false
+        origin = try container.decodeIfPresent(SessionOrigin.self, forKey: .origin)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -79,6 +85,7 @@ public struct RestorableSession: Codable, Equatable, Identifiable, Sendable {
         try container.encode(wasActiveOnQuit, forKey: .wasActiveOnQuit)
         try container.encodeIfPresent(endedAt, forKey: .endedAt)
         try container.encode(isWorker, forKey: .isWorker)
+        try container.encodeIfPresent(origin, forKey: .origin)
     }
 }
 
@@ -176,6 +183,13 @@ public final class WorkspaceManifest {
     public func markAdopted(linkcId: String) {
         guard let i = entries.firstIndex(where: { $0.linkcId == linkcId }), entries[i].isWorker else { return }
         entries[i].isWorker = false
+        save()
+    }
+
+    /// The worker was given another task. No-op for an unknown id or no change.
+    func setOrigin(linkcId: String, to origin: SessionOrigin) {
+        guard let i = entries.firstIndex(where: { $0.linkcId == linkcId }), entries[i].origin != origin else { return }
+        entries[i].origin = origin
         save()
     }
 

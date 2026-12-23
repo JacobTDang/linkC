@@ -675,7 +675,7 @@ public final class MCPServer: Sendable {
             ],
             [
                 "name": "linkc_delegate_task",
-                "description": "Delegate a coding task, subtask, or follow-up prompt to a peer agent (e.g. \(AgentKind.peerList)), claiming files and enqueuing the prompt for delivery. Omit `to` (or pass \"auto\") to let linkC pick the agent, tier and effort. Freebuff is only for long-running work (deep research, large implementations, reverse engineering), because a Freebuff session costs the same however short it is. State the request in `prompt` as an action, put the background the worker cannot see in `context`, and say what you need back in `output_format`. Pass `worktree` (a branch name) to have the worker work in that branch's git worktree, which linkC finds or creates, instead of the project folder.",
+                "description": "Delegate a coding task, subtask, or follow-up prompt to a peer agent (e.g. \(AgentKind.peerList)), claiming files and enqueuing the prompt for delivery. Omit `to` (or pass \"auto\") to let linkC pick the agent, tier and effort. Freebuff is only for long-running work (deep research, large implementations, reverse engineering), because a Freebuff session costs the same however short it is. State the request in `prompt` as an action, put the background the worker cannot see in `context`, and say what you need back in `output_format`. Pass `worktree` (a branch name) to have the worker work in that branch's git worktree, which linkC finds or creates, instead of the project folder. Pass `role: \"manager\"` for a piece of work with several parts: a manager plans it, starts workers of its own and sends you one report, so the details stay out of your context.",
                 "inputSchema": [
                     "type": "object",
                     "properties": [
@@ -693,6 +693,10 @@ public final class MCPServer: Sendable {
                             "type": "string",
                             "enum": ReasoningEffort.allCases.map(\.rawValue),
                             "description": "Reasoning effort for the worker launch. Defaults to the agent's configured effort for the tier. Refused for an agent that cannot take an effort from linkC, a level the agent does not take, and for agy a level it does not list for the model."
+                        ],
+                        "role": [
+                            "type": "string", "enum": [SessionRole.worker.rawValue, SessionRole.manager.rawValue],
+                            "description": "Optional. worker (the default) carries the task out. manager leads it: linkC starts a new session for it, shown as mgr in its project tree, which starts workers of its own (linkc_delegate_task, or its own subagents) and reports to you once. A manager is Claude Code unless to names an agent, and runs on the agent's deep tier unless tier or model says otherwise. It stays open for follow-ups (linkc_send_message with its session id) until you close it with linkc_close_worker or it has been idle for an hour. Refused when you carry a linkC task yourself, or are a manager or a worker."
                         ],
                         "project": ["type": "string", "description": "Optional. Another project's folder name or path; the task is created there."],
                         "worktree": ["type": "string", "description": "Optional. A branch name. The worker starts in the git worktree that has the branch checked out; when none does, linkC creates <main worktree>/.worktrees/<branch with / as -> (the repository's first worktree, whichever worktree you call from; on a new branch started at base, or on the branch where it exists) and the worker starts there. The task lives in that worktree: linkc_get_task shows its path, file leases are kept per worktree, and a verify runs there (verify.branch, when given, must equal worktree). Refused before anything is queued: not a git repository, a bare repository when a worktree has to be made, the branch checked out in the repository's main worktree or in the folder you call from, the path taken by something that is not that branch's worktree, a git failure (its message is given)."],
@@ -1631,7 +1635,8 @@ public final class MCPServer: Sendable {
 
     func taskLine(_ t: TaskRecord) -> String {
         let firstLine = t.prompt.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? t.prompt
-        return "\(t.shortId) [\(t.state.rawValue)] from \(t.fromAgent.displayName) → \(t.toAgent.displayName): \(firstLine.prefix(80))"
+        let role = t.isForManager ? " (manager)" : ""
+        return "\(t.shortId) [\(t.state.rawValue)] from \(t.fromAgent.displayName) → \(t.toAgent.displayName)\(role): \(firstLine.prefix(80))"
     }
 
     private func taskMarkdown(_ t: TaskRecord) -> String {
@@ -1640,6 +1645,9 @@ public final class MCPServer: Sendable {
         text += "- **ID:** \(t.id)\n"
         text += "- **From:** \(t.fromAgent.displayName) → **To:** \(t.toAgent.displayName)\n"
         text += "- **Hop:** \(t.hop)\n"
+        if let role = t.role { text += "- **Role:** \(role.rawValue)\n" }
+        // The session to write to with linkc_send_message, which outlasts the task.
+        if let session = t.assigneeSessionId { text += "- **Session:** \(session)\n" }
         text += "- **Created:** \(iso.string(from: t.createdAt))\n"
         if let d = t.deliveredAt { text += "- **Delivered:** \(iso.string(from: d))\n" }
         if let s = t.startedAt { text += "- **Started:** \(iso.string(from: s))\n" }
@@ -2313,6 +2321,13 @@ public final class MCPServer: Sendable {
             return toolResultResponse(id: id, text: "Error: verify must be an object.", isError: true)
         }
 
+        let role: SessionRole
+        do {
+            role = try delegatedRole(args)
+        } catch {
+            return toolResultResponse(id: id, text: "Error: \(error.localizedDescription)", isError: true)
+        }
+
         // Read once per request: a stable view of the mapping for the whole handler,
         // never cached across calls — the next request reads whatever is on disk then.
         let settings = modelSettings()
@@ -2344,7 +2359,12 @@ public final class MCPServer: Sendable {
         var routeReason: String?
 
         let toAgent: AgentKind
-        if autoRoute {
+        if autoRoute, role == .manager {
+            // Routing weighs what one task needs. Leading others needs an agent that can start them and be told of
+            // their reports, whatever the work is.
+            toAgent = .claude
+            routeReason = "a manager is Claude Code unless you name an agent"
+        } else if autoRoute {
             if isQuestion {
                 return toolResultResponse(id: id, text: "Error: an ask needs an explicit `to` agent — auto-routing is for linkc_delegate_task.", isError: true)
             }
@@ -2370,7 +2390,7 @@ public final class MCPServer: Sendable {
                     crossProject: crossProject, isQuestion: isQuestion,
                     toAgent: toAgent, prompt: prompt, files: files, force: force,
                     verification: verification, settings: settings, sources: sources, routeReason: routeReason,
-                    worktree: worktree)
+                    worktree: worktree, role: role)
             } catch {
                 return toolResultResponse(id: id, text: "Error: \(error.localizedDescription)", isError: true)
             }
@@ -2396,8 +2416,8 @@ public final class MCPServer: Sendable {
             id: id, caller: caller, args: args, destStore: destStore, destRoot: destRoot,
             crossProject: crossProject, isQuestion: isQuestion,
             toAgent: toAgent, prompt: prompt, files: files, force: force,
-            verification: verification, settings: settings, sources: sources, routeReason: nil,
-            worktree: worktree)
+            verification: verification, settings: settings, sources: sources, routeReason: routeReason,
+            worktree: worktree, role: role)
     }
 
     /// Routes `prompt` from the live limits, usage and agents open in `destRoot`, through the routing
@@ -2452,7 +2472,8 @@ public final class MCPServer: Sendable {
         settings: AgentModelSettings,
         sources: TierModelSources,
         routeReason: String?,
-        worktree: WorktreeRequest?
+        worktree: WorktreeRequest?,
+        role: SessionRole
     ) throws -> Data? {
         var briefFields: [String: String] = [:]
         for key in ["context", "output_format"] {
@@ -2608,7 +2629,7 @@ public final class MCPServer: Sendable {
             tier = nil
             model = nil
         } else {
-            tier = settings.defaultTier(for: toAgent)
+            tier = role == .manager ? .deep : settings.defaultTier(for: toAgent)
             model = nil
         }
         if let tier {
@@ -2727,6 +2748,8 @@ public final class MCPServer: Sendable {
             fromProject: fromProject, isQuestion: isQuestion,
             context: briefFields["context"], outputFormat: briefFields["output_format"],
             worktreePath: placed?.path,
+            role: role == .manager ? .manager : nil,
+            worktreeOf: placed.map { _ in ProjectPath.canonical(destRoot) },
             onReuse: { _ in reused = true }
         )
 
@@ -2771,7 +2794,8 @@ public final class MCPServer: Sendable {
             }
         }
 
-        let routeNote = routeReason.map { " Routed: \($0)." } ?? ""
+        let routeNote = (routeReason.map { " Routed: \($0)." } ?? "")
+            + (role == .manager ? " It goes to a new manager session, which reports to you once." : "")
         let successText: String
         if let worktree, let placed {
             let confirm = verification.map { " linkC will confirm the tests fail at \(VerificationRunner.short($0.baseSha)) before delivery." } ?? ""
@@ -2810,6 +2834,32 @@ public final class MCPServer: Sendable {
         }
 
         return toolResultResponse(id: id, text: "\(successText)\(usageNote)")
+    }
+
+    /// The `role` of a delegation: worker unless it says manager. Throws a refusal for anything else, and for a
+    /// manager asked for by a session that carries a task or is itself a manager or a worker: a manager's workers are
+    /// the last level, or work would be handed down with nobody doing it.
+    private func delegatedRole(_ args: [String: Any]) throws -> SessionRole {
+        switch args["role"] {
+        case nil, is NSNull: return .worker
+        case let text as String where text == SessionRole.worker.rawValue: return .worker
+        case let text as String where text == SessionRole.manager.rawValue: break
+        default: throw LinkCError.server("role must be worker or manager.")
+        }
+        let rule = "only an orchestrator can start a manager. Do the work, or give it to a worker."
+        guard try newTaskHop() == 0 else { throw LinkCError.server("this session carries a linkC task, and \(rule)") }
+        guard let own = callerSessionId() else { return .manager }
+        let known: [KnownProject]
+        do {
+            known = try knownProjects.read()
+        } catch KnownProjectsError.linkCNotRunning {
+            return .manager
+        }
+        let listed = known.lazy.flatMap(\.sessions).first { $0.id == own }?.role
+        if let listed, listed != SessionRole.orchestrator.rawValue {
+            throw LinkCError.server("this session is a \(listed), and \(rule)")
+        }
+        return .manager
     }
 
     /// The hop of a task this caller creates now: one past the open task this caller's session holds in its own
@@ -2857,6 +2907,12 @@ public final class MCPServer: Sendable {
         }
         if let state = session.state { parts.append("state \(state)") }
         if session.adopted == true { parts.append("started in a terminal") }
+        switch (session.role, session.parent) {
+        case (let role?, let parent?): parts.append("\(role) started by session \(parent)")
+        case (let role?, nil): parts.append(role)
+        case (nil, let parent?): parts.append("started by session \(parent)")
+        case (nil, nil): break
+        }
         if isCaller { parts.append("this is you") }
         return "  " + parts.joined(separator: ", ")
     }

@@ -288,6 +288,9 @@ interface LinkCPost {
 
 type LinkCSessionState = "working" | "waiting" | "idle" | "ended"
 
+/** An orchestrator starts managers, a manager starts workers, a worker carries out one task. */
+type LinkCSessionRole = "orchestrator" | "manager" | "worker"
+
 interface LinkCSession {
   id: string
   agent: string
@@ -296,8 +299,15 @@ interface LinkCSession {
   state: LinkCSessionState
   /** ISO 8601 time, in UTC, of the last change of state. */
   since: string
-  /** linkC started the session to carry a delegated task. */
+  /** linkC started the session to carry a delegated task, as a manager or a worker. */
   worker: boolean
+  /** What it is for: the user's own label, else what linkC started it as. null when it has neither. */
+  role: LinkCSessionRole | null
+  /**
+   * The id of the session that delegated the work linkC started this one for. It stays when the task has ended. null
+   * when none is known, or when the mod may not see that session.
+   */
+  parent: string | null
   /**
    * The subagents it runs now, as its agent's own files record them. null when linkC cannot tell for this session (it
    * does not read this agent's files for them, or has not yet), which is not the same as none.

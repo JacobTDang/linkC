@@ -388,8 +388,9 @@ private struct SessionTreeRow: View {
                     : "\(row.agentKind.displayName) — \(row.title)",
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
-                if row.isOrchestrator {
-                    SessionRowTag(text: "orch", color: Theme.ui, help: "Labelled orchestrator")
+                if let role = row.role {
+                    SessionRowTag(text: role.tag, color: role == .worker ? Theme.textSecondary : Theme.ui,
+                                  help: row.label != nil ? "Labelled \(role.rawValue)" : "A \(role.rawValue) linkC started for a task")
                 }
                 SessionLabelTags(labels: model.modHost?.labels(forSession: row.id) ?? [])
                 SessionStatusLabel(status: row.status)
@@ -402,8 +403,15 @@ private struct SessionTreeRow: View {
         }
         .draggable(LinkCTerminalDrag(id: row.id))
         .contextMenu {
-            Button(row.isOrchestrator ? "Remove orchestrator label" : "Label as orchestrator") {
-                model.sidebarState.setOrchestrator(row.id, !row.isOrchestrator)
+            Menu("Label as") {
+                ForEach(SessionRole.allCases, id: \.self) { role in
+                    Toggle(role.rawValue.capitalized, isOn: Binding(
+                        get: { row.role == role },
+                        set: { model.sidebarState.setLabel($0 ? role : nil, of: row.id) }))
+                }
+            }
+            if let label = row.label {
+                Button("Remove \(label.rawValue) label") { model.sidebarState.setLabel(nil, of: row.id) }
             }
             // A terminal the user filed under another project goes back to its folder's.
             if let filed = row.filedUnder {

@@ -62,12 +62,17 @@ public struct KnownProject: Codable, Equatable, Sendable {
         /// True for a terminal the user started an agent in: a session linkC never picks for a message or a task
         /// addressed to its agent kind, only to its id. Absent for a launched session, and in a file an older app wrote.
         public let adopted: Bool?
+        /// `SessionRole.rawValue`: the user's label, else what linkC started the session as. Absent when it has none,
+        /// and in a file an older app wrote.
+        public let role: String?
+        /// The session that delegated the work linkC started this one for; absent when none is known.
+        public let parent: String?
 
         public init(id: String, agent: String, activity: Activity, title: String? = nil, state: String? = nil,
                     since: String? = nil, model: String? = nil, worker: Bool? = nil, action: String? = nil,
                     subagents: Int? = nil, cacheExpiresAt: String? = nil, cacheEstimate: Bool? = nil,
                     contextPercent: Int? = nil, step: String? = nil, subagentSteps: [Subagent]? = nil,
-                    adopted: Bool? = nil) {
+                    adopted: Bool? = nil, role: String? = nil, parent: String? = nil) {
             self.id = id
             self.agent = agent
             self.activity = activity
@@ -84,6 +89,8 @@ public struct KnownProject: Codable, Equatable, Sendable {
             self.step = step
             self.subagentSteps = subagentSteps
             self.adopted = adopted
+            self.role = role
+            self.parent = parent
         }
 
         public var agentKind: AgentKind? { AgentKind(rawValue: agent) }

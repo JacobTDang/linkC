@@ -192,7 +192,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.command.add({ id, title, shortcut?, run })` | `commands` | Adds a command to the prompt bar. |
 | `$.data.on(fn)` | `data` | Calls `fn(post)` once for each post an agent sends. |
 | `$.data.latest()` | `data` | The newest post, or `null`. |
-| `$.session.list()` | `sessions` | `[{ id, agent, title, project, state, since, worker, subagents, task }]`. |
+| `$.session.list()` | `sessions` | `[{ id, agent, title, project, state, since, worker, role, parent, subagents, task }]`. |
 | `$.session.send(id, text)` | `sessions:send` | Queues a note to a session. |
 | `$.session.label(id, { text, tone?, color? })` | `sessions:label` | Shows a badge on the session's row in the project tree. |
 | `$.session.unlabel(id)` | `sessions:label` | Takes the mod's badge off the session's row. |
@@ -248,7 +248,14 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 ### Sessions: `$.session`
 
 - `list()` gives `state` as `working`, `waiting`, `idle` or `ended`, and `since` as an ISO time. `worker` is true for
-  a session linkC started to carry a delegated task.
+  a session linkC started to carry a delegated task, as a manager or a worker.
+- `role` is what the session is for: `orchestrator`, `manager`, `worker` or null. It is the label the user gave it
+  (right-click > **Label as**), else what linkC started it as. A session started with
+  `linkc_delegate_task(role: "manager")` is a `manager` from its first moment.
+- `parent` is the id of the session that delegated the work linkC started this one for. It stays when the task has
+  ended, where `task` goes. It is null when none is known, or when a repo mod may not see that session. A worker
+  that is given another task gets the parent of that one.
+- No event says that a label changed. A manager linkC starts comes with `session.started`, its role already set.
 - `subagents` lists the subagents a session runs now, as its agent's own files record them:
   `[{ id, name, title, type, step, since, activeAt }]`, where `name`, `type`, `step` and `activeAt` may be null.
   `[]` is none; **`null` is "linkC cannot tell"**, so do not draw it as none.
@@ -270,7 +277,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 - `send(id, text)` queues 1 to 4000 characters. linkC delivers them as `[Peer Note from mod <name>]` when the
   session can take input. It throws for an unknown, ended or (for a repo mod) other-project session.
 - `label(id, { text, tone?, color? })` shows a badge on the session's row in the project tree, between the
-  title and the age, beside the `orch` tag (**Label as orchestrator**). Its fields are a `Badge`'s: `text` is
+  title and the age, beside the tag of its role (`orch`, `mgr` or `worker`). Its fields are a `Badge`'s: `text` is
   one line of 1 to 24 characters, `tone` and `color` as below. Labelling a session again replaces the mod's
   earlier label on it, so a mod has at most one label per session. A row shows at most 2 labels, in the order
   of Settings > Mods, then `+n` for the rest (their names are in its help).
@@ -282,7 +289,8 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
   string`, `$.session.label text must not be empty`, `$.session.label text is <n> characters, over the 24 limit`,
   `$.session.label tone must be one of ...`, `$.session.label color must be "#RRGGBB", six hex digits, not "<x>"`,
   `$.session.label has no field "<x>" (it has text, tone, color)`. Neither is allowed inside a render.
-- A user mod sees every session. A repo mod sees only sessions whose folder is exactly its project.
+- A user mod sees every session. A repo mod sees only sessions whose folder is exactly its project, and those linkC
+  started for the project in a git worktree (their `project` is the worktree's folder).
 
 ```ts
 // mod.json: "permissions": ["sessions", "sessions:label"]
@@ -291,6 +299,28 @@ export function register($: LinkC): void {
   for (const s of $.session.list()) {
     if (roles[s.id] === "orchestrator") $.session.label(s.id, { text: "orchestrator", tone: "attention" })
     if (roles[s.id] === "tutor") $.session.label(s.id, { text: "tutor", color: "#2A9D8F" })
+  }
+}
+```
+
+The managers of each orchestrator, with the workers of each manager:
+
+```ts
+// mod.json: "permissions": ["sessions", "events", "tab"]
+export function register($: LinkC): void {
+  $.tab.add("team", "team", () => {
+    const all = $.session.list().filter((s) => s.state !== "ended")
+    const startedBy = (id: string) => all.filter((s) => s.parent === id)
+    return all.filter((s) => s.role === "orchestrator").flatMap((lead) => [
+      $.ui.Text({ text: lead.title }),
+      ...startedBy(lead.id).filter((s) => s.role === "manager").flatMap((m) => [
+        $.ui.Text({ text: `  ${m.title}: ${m.state}` }),
+        ...startedBy(m.id).map((w) => $.ui.Text({ text: `    ${w.title}: ${w.state}`, tone: "secondary" })),
+      ]),
+    ])
+  })
+  for (const name of ["session.started", "session.working", "session.idle", "session.waiting", "session.ended"] as const) {
+    $.events.on(name, () => $.ui.refresh())
   }
 }
 ```
@@ -571,8 +601,9 @@ font or a size; colour is `tone?` or `color?`. A field that is not listed is an 
 - `agent` is the agent's id, such as `codex` or `agy`. `project` is the folder the session works in.
 - `session.waiting` means the session needs you: a permission, a finished turn, an error.
 - An unknown name throws `unknown event "<x>"`.
-- A user mod hears every event. A repo mod hears only events whose project is exactly its own. A session in a
-  subfolder of the project is a different project.
+- A user mod hears every event. A repo mod hears only events whose project is exactly its own, and those of
+  sessions linkC started for the project in a git worktree. A session in a subfolder of the project is a different
+  project.
 - Events reach a mod one at a time, in order, after the change that caused them. A mod keeps at most 256 waiting.
 
 ## Agent posts

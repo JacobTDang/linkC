@@ -297,7 +297,7 @@ final class AppCoordinatorRestartTests: XCTestCase {
         coordinator.remoteControl.lastUserInput[id] = Date()
         coordinator.remoteControl.runs[id] = RemoteControlRun(name: "proj", startedAt: Date(), baseline: .nothing)
         coordinator.limitSignatures[id] = "x"
-        coordinator.limitHeldModelTasks[id] = "T1"
+        coordinator.limitHeldTasks[id] = "T1"
         coordinator.openingPrompts[id] = OpeningPrompt(text: "later", since: Date())
         coordinator.sessionStatuses.accept(sessionId: id, body: Data(#"{"model":{"id":"m1"}}"#.utf8))
 
@@ -310,7 +310,7 @@ final class AppCoordinatorRestartTests: XCTestCase {
         XCTAssertNil(coordinator.limitSignatures[id])
         XCTAssertNil(coordinator.sessionStatuses.status(for: id))
         XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: id), ["a brief"], "the conversation still shows it")
-        XCTAssertEqual(coordinator.limitHeldModelTasks[id], "T1")
+        XCTAssertEqual(coordinator.limitHeldTasks[id], "T1")
         XCTAssertEqual(coordinator.openingPrompts[id]?.text, "later")
     }
 
@@ -397,14 +397,14 @@ final class AppCoordinatorRestartTests: XCTestCase {
         let task = try inbox.createTask(from: .codex, to: .claude, prompt: "build it", files: [])
         try inbox.markTaskDelivered(taskId: task.id, sessionId: session.id)
         try inbox.recordLimit(agent: .claude, reason: "limit", cooldown: 3600, pool: nil)
-        coordinator.limitHeldModelTasks[session.id] = task.id
+        coordinator.limitHeldTasks[session.id] = task.id
         coordinator.store.updateState(id: session.id, to: .error)
 
         try await coordinator.restart(sessionId: session.id)
-        coordinator.resumeModelTaskAfterLimit(of: session.id)
+        coordinator.resumeTaskAfterLimit(of: session.id)
 
         XCTAssertFalse(try inbox.fetchPending().contains { $0.toSessionId == session.id })
-        XCTAssertEqual(coordinator.limitHeldModelTasks[session.id], task.id)
+        XCTAssertEqual(coordinator.limitHeldTasks[session.id], task.id)
     }
 
     // MARK: - Refused, with the running agent left alone

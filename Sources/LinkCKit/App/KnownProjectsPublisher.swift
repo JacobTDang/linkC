@@ -46,12 +46,13 @@ public enum KnownProjectsPublisher {
     /// also carries what its row shows; `action` reads the action line of a session working or waiting on a
     /// permission, and is never asked of another.
     /// `liveModel` is the model a session runs now where its agent reports one, else its launch model.
-    /// `live` is what its agent reports first-hand (`SessionLiveDetail`).
+    /// `live` is what its agent reports first-hand (`SessionLiveDetail`), and `role` what the session is for.
     public static func projects(
         sidebar: [String], mcpFolders: Set<String>, sessions: [Session], action: (Session) -> String? = { _ in nil },
         subagents: (Session) -> Int = { _ in 0 }, liveModel: (Session) -> String? = { _ in nil },
         title: (Session) -> String? = { _ in nil }, cache: (Session) -> CacheExpiry? = { _ in nil },
-        live: (Session) -> SessionLiveDetail = { _ in SessionLiveDetail() }
+        live: (Session) -> SessionLiveDetail = { _ in SessionLiveDetail() },
+        role: (Session) -> SessionRole? = { SessionRole.of($0, label: nil) }
     ) -> [KnownProject] {
         let (paths, liveByPath) = resolve(sidebar: sidebar, mcpFolders: mcpFolders, sessions: sessions)
         return paths.sorted().map { path in
@@ -79,7 +80,9 @@ public enum KnownProjectsPublisher {
                         contextPercent: detail.contextPercent,
                         step: atWork ? detail.step : nil,
                         subagentSteps: detail.subagents.isEmpty ? nil : detail.subagents,
-                        adopted: session.adoptedTerminal ? true : nil
+                        adopted: session.adoptedTerminal ? true : nil,
+                        role: role(session)?.rawValue,
+                        parent: session.origin?.parentSessionId
                     )
                 }
             return KnownProject(path: path, sessions: open)

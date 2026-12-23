@@ -117,6 +117,8 @@ public struct Verdict: Codable, Sendable, Equatable {
 /// A delegated unit of work with exactly one assignee and an exclusive lease on `files`.
 public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     public static let leaseDuration: TimeInterval = 4 * 3600
+    /// A manager's task lasts as long as the work of all its workers.
+    public static let managerLeaseDuration: TimeInterval = 24 * 3600
     /// Cap on `context` and on `outputFormat`, each. `prompt` has none, so this is the size a sender may
     /// spend on background or on the shape of the answer.
     public static let briefFieldLimit = 8_000
@@ -203,7 +205,15 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
     /// For a task cancelled because its agent hit a limit: the id of the copy that carries on with the same work
     /// on another agent. nil for every other task. Optional for the same reason as `tier`.
     public var reroutedTo: String?
+    /// What the session that carries the task is started as; nil for a worker. Optional for the same reason as `tier`.
+    public let role: SessionRole?
+    /// The project whose repository `worktreePath` is a worktree of: the sender's own, unless it named another.
+    /// Optional for the same reason as `tier`.
+    public let worktreeOf: String?
 
+    public var isForManager: Bool { role == .manager }
+    /// How long the task may go without a report once it is delivered or started.
+    public var leaseSpan: TimeInterval { isForManager ? Self.managerLeaseDuration : Self.leaseDuration }
     public var shortId: String { String(id.prefix(8)) }
     public var isQuestion: Bool { question == true }
 
@@ -241,9 +251,13 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         isQuestion: Bool = false,
         context: String? = nil,
         outputFormat: String? = nil,
-        worktreePath: String? = nil
+        worktreePath: String? = nil,
+        role: SessionRole? = nil,
+        worktreeOf: String? = nil
     ) {
         self.id = id
+        self.role = role
+        self.worktreeOf = worktreeOf
         self.fromAgent = fromAgent
         self.fromSessionId = fromSessionId
         self.tier = tier
@@ -260,7 +274,8 @@ public struct TaskRecord: Codable, Sendable, Identifiable, Equatable {
         self.deliveredAt = deliveredAt
         self.startedAt = startedAt
         self.finishedAt = finishedAt
-        self.leaseExpiresAt = leaseExpiresAt ?? createdAt.addingTimeInterval(TaskRecord.leaseDuration)
+        self.leaseExpiresAt = leaseExpiresAt
+            ?? createdAt.addingTimeInterval(role == .manager ? Self.managerLeaseDuration : Self.leaseDuration)
         self.report = report
         self.cancelReason = cancelReason
         self.unreportedTurnEndNotified = unreportedTurnEndNotified
@@ -702,6 +717,9 @@ public struct SentTask: Codable, Equatable, Sendable {
 
     /// Whether the task may still be working. A record that does not say is closed, so an old one raises no alarm.
     public var isOpen: Bool { open == true }
+
+    /// Whether its report may still come: open, and not lost with its folder.
+    public var isAwaited: Bool { isOpen && lostAt == nil }
 
     /// True when the folder the task was sent to is no longer a directory. The inbox the task lived in went
     /// with it, so its state cannot be read: a removed git worktree, or a deleted or moved project.

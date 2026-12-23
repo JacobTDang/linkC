@@ -442,6 +442,7 @@ final class AppModel {
                 guard let self else { return false }
                 return sidebarState.acceptsPermissions(in: projectPath(of: session))
             }
+            coordinator.roleLabels = { [weak self] in self?.sidebarState.labels ?? [:] }
             coordinator.panelSweep = { [weak self] in
                 self?.browsers.sampleSessions()
                 await self?.sampleShells()
@@ -484,10 +485,10 @@ final class AppModel {
             // lose it.
             let keptTerminals = Set(shellRows.map(\.id)).union(restorableShells.map(\.id))
             sidebarState.pruneTerminals(keeping: keptTerminals)
-            // An orchestrator label stays while its session can come back: live or offered for restore. A
+            // A role label stays while its session can come back: live or offered for restore. A
             // session started in a terminal takes the terminal's id, so the kept terminals count too.
             let keptSessions = Set(sessions.map(\.id)).union(restorables.map(\.linkcId)).union(keptTerminals)
-            sidebarState.pruneOrchestrators(keeping: keptSessions)
+            sidebarState.pruneLabels(keeping: keptSessions)
             // Forget remembered folders with no live session, no restorable session, and no filing.
             let standardized: (String) -> String = { ProjectPath.canonical($0) }
             var inUse = Set(sessions.map { standardized($0.cwd) })

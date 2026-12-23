@@ -61,7 +61,8 @@ public enum WorkerClaims {
         }
 
         for task in queued where task.targetSessionId == nil {
-            let carriers = live.filter { $0.canCarry(task) }
+            let own = live.filter { $0.leads(task) && $0.canCarry(task) }
+            let carriers = own.isEmpty ? live.filter { $0.canCarry(task) } : own
             let unclaimed = carriers.filter { !claimed.contains($0.id) && !holdingUnreported.contains($0.id) }
             let free = unclaimed.filter(isFree)
             let pick = free.first { idleStates.contains($0.state) && ready.contains($0.id) }
