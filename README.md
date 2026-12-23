@@ -43,6 +43,10 @@ work and which need you. The agents can hand tasks and messages to each other.
 - **Delegation.** Through linkC's MCP server, agents give each other tasks, send messages and ask
   questions across projects. A task can run in its own git worktree. When an agent hits its limit, its
   task moves to another agent.
+- **Managers.** An orchestrator can hand a large piece of work to a manager: a session of its own that splits
+  it, starts workers and sends back one report, so the details stay out of the orchestrator's context. Rows
+  are tagged `orch`, `mgr` or `worker`. Right-click a session to label it yourself.
+  ![A project with an orchestrator, the manager it started and that manager's worker, each with its tag](docs/images/roles.png)
 - **No lost tasks.** A worker that stops without reporting is reminded once. If it stops again, the
   agent that gave it the task is told, with the commits made since.
 - **File notices.** When a Claude Code session edits a file another one has read, linkC tells the other.

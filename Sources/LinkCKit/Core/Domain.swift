@@ -163,6 +163,8 @@ public struct Session: Sendable, Identifiable, Equatable {
     public var adoptedTerminal: Bool
     /// Whether the folder's newest conversation for the agent is sure to be this session's (`SessionRestart`).
     public var folderConversation: FolderConversation
+    /// What linkC started the session for; nil for one the user opened, and for a worker an older linkC started.
+    public internal(set) var origin: SessionOrigin?
 
     public init(
         id: String,
@@ -179,7 +181,8 @@ public struct Session: Sendable, Identifiable, Equatable {
         effort: ReasoningEffort? = nil,
         isWorker: Bool = false,
         adoptedTerminal: Bool = false,
-        folderConversation: FolderConversation = .unspoken
+        folderConversation: FolderConversation = .unspoken,
+        origin: SessionOrigin? = nil
     ) {
         self.id = id
         self.cwd = ProjectPath.canonical(cwd)
@@ -196,6 +199,7 @@ public struct Session: Sendable, Identifiable, Equatable {
         self.isWorker = isWorker
         self.adoptedTerminal = adoptedTerminal
         self.folderConversation = folderConversation
+        self.origin = origin
     }
 }
 
@@ -205,10 +209,13 @@ extension Session {
     /// task names one, and, for a task pinned to a session, only that session. A task written before tiers has none and keeps the rule
     /// that any session of its kind will do. Never the session that delegated it, whose terminal
     /// is mid-turn. An adopted terminal takes only a task pinned to it: no one chose it for the work.
+    /// A manager's task goes only to the session started for it, so a manager begins with an empty context, and a
+    /// manager takes no other task unless it is pinned to it.
     /// Whether the session is idle and in the right workspace is the caller's to check.
     func canCarry(_ task: TaskRecord) -> Bool {
         agentKind == task.toAgent && id != task.fromSessionId
             && (!adoptedTerminal || task.targetSessionId == id)
+            && (isManager ? leads(task) || task.targetSessionId == id : !task.isForManager)
             && (task.tier == nil || modelTier == task.tier)
             && (task.model == nil || model == task.model)
             && (task.effort == nil || effort == task.effort)

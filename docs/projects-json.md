@@ -23,6 +23,8 @@ ignore keys it does not know.
           "since": "2026-11-24T18:00:00Z",
           "model": "model id",
           "worker": true,
+          "role": "worker",
+          "parent": "linkC session id",
           "action": "The action line its row reads",
           "subagents": 2,
           "cacheExpiresAt": "2026-11-24T18:30:00Z",
@@ -51,7 +53,9 @@ ignore keys it does not know.
 | `state` | linkC's finer state: `starting`, `ready`, `working`, `waitingPermission`, `waitingIdle`, `finished`, `error`. |
 | `since` | When `state` began, ISO 8601. |
 | `model` | The model it runs now where its agent reports one, else the model it was launched on. |
-| `worker` | linkC started it to carry a delegated task. |
+| `worker` | linkC started it to carry a delegated task, as a manager or a worker. |
+| `role` | `orchestrator`, `manager` or `worker`: the user's label, else what linkC started it as. |
+| `parent` | The session that delegated the work linkC started this one for. |
 | `action` | Its row's action line: the agent's own record of the step where linkC has one, else read off its screen. Only while it works or waits on a permission. |
 | `subagents` | How many subagents it runs now. |
 | `cacheExpiresAt`, `cacheEstimate` | When its prompt cache goes cold; `cacheEstimate` when that is worked out from the provider's cache lifetime rather than reported. |

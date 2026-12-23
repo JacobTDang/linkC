@@ -149,6 +149,36 @@ final class AppCoordinatorModelTaskTests: XCTestCase {
         XCTAssertTrue(text.contains("Not limited:"), text)
     }
 
+    /// A manager's workers report to its session, and it holds the plan: another agent could take up neither. It
+    /// stays, and goes on when the limit ends.
+    func testAManagerIsNeverReroutedWhenItHitsALimit() async throws {
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: "lead", prompt: "Lead it", files: [], role: .manager)
+        let manager = try coordinator.newSession(
+            cwd: tempDir.path, agent: .codex, asWorker: true,
+            origin: SessionOrigin(role: .manager, taskId: task.id, parentSessionId: "lead", homeProject: nil))
+        coordinator.store.updateState(id: manager.id, to: .finished)
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: manager.id)
+        try inbox.markTaskStarted(taskId: task.id)
+        coordinator.terminals.sendInput(sessionId: manager.id, text: "You've hit your usage limit\n")
+        let shown = try await waitUntil {
+            coordinator.terminals.session(id: manager.id)?.recentOutput(lines: 10).contains("usage limit") ?? false
+        }
+        XCTAssertTrue(shown, "the mock agent never printed the banner")
+
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: manager.id))
+
+        XCTAssertEqual(try inbox.task(id: task.id)?.state, .started, "the task stays with its manager")
+        XCTAssertEqual(try inbox.load().tasks.count, 1, "no copy for another agent")
+        XCTAssertEqual(coordinator.store.session(id: manager.id)?.state, .error)
+        XCTAssertEqual(coordinator.limitHeldTasks[manager.id], task.id, "it is told to go on when the limit ends")
+        let told = try notices(inbox, for: task)
+        XCTAssertEqual(told.count, 1)
+        XCTAssertTrue(try XCTUnwrap(told.first).prompt.contains("A manager's task is never moved to another agent"), told.first?.prompt ?? "")
+    }
+
     // MARK: - A limited worker carries on
 
     /// A worker on a Gemini model, holding a started task for that model, that has just hit its limit.

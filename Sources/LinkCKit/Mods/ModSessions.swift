@@ -17,6 +17,13 @@ public struct ModSessionSnapshot: Equatable, Sendable {
     public let since: String
     /// linkC started the session to carry a delegated task.
     public let worker: Bool
+    /// What it is for: the user's label, else what linkC started it as; nil when it has neither.
+    public let role: SessionRole?
+    /// The session that delegated the work linkC started it for. It stays when the task has ended. nil when none is
+    /// known, or the mod may not see it.
+    public let parent: String?
+    /// The project it works for from a git worktree: that project's own mods see it too.
+    let homeProject: String?
     /// The subagents it runs now; nil when linkC cannot tell for this session, which is not the same as none.
     public let subagents: [SessionSubagent]?
     /// The delegated task it holds, and the session that delegated it.
@@ -57,7 +64,8 @@ public struct ModSessionSnapshot: Equatable, Sendable {
     }
 
     public init(id: String, agent: String, title: String, project: String, state: State, since: String,
-                worker: Bool = false, subagents: [SessionSubagent]? = nil, task: Task? = nil) {
+                worker: Bool = false, role: SessionRole? = nil, parent: String? = nil, homeProject: String? = nil,
+                subagents: [SessionSubagent]? = nil, task: Task? = nil) {
         self.id = id
         self.agent = agent
         self.title = title
@@ -65,32 +73,37 @@ public struct ModSessionSnapshot: Equatable, Sendable {
         self.state = state
         self.since = since
         self.worker = worker
+        self.role = role
+        self.parent = parent
+        self.homeProject = homeProject
         self.subagents = subagents
         self.task = task
     }
 
-    /// Every session with what it runs and what it was given. `tasks` reads a project's delegated tasks.
+    /// Every session with what it is for, what it runs and what it was given. `tasks` reads a project's delegated tasks.
     public static func list(
-        _ sessions: [Session], tasks: (_ project: String) -> [TaskRecord], subagents: (Session) -> [SessionSubagent]?
+        _ sessions: [Session], tasks: (_ project: String) -> [TaskRecord], subagents: (Session) -> [SessionSubagent]?,
+        role: (Session) -> SessionRole? = { SessionRole.of($0, label: nil) }
     ) -> [ModSessionSnapshot] {
         let live = sessions.filter { $0.state != .ended }
         let byProject = Dictionary(uniqueKeysWithValues: Set(live.map(\.cwd)).map { ($0, tasks($0)) })
         return sessions.map { session in
-            guard session.state != .ended else { return ModSessionSnapshot(session) }
-            return ModSessionSnapshot(session, subagents: subagents(session),
+            guard session.state != .ended else { return ModSessionSnapshot(session, role: role(session)) }
+            return ModSessionSnapshot(session, role: role(session), subagents: subagents(session),
                                       task: SessionTitles.heldTask(for: session, in: byProject[session.cwd] ?? []))
         }
     }
 
     /// The snapshot for a mod that sees only the sessions in `ids`: a delegator outside them keeps its agent, not its id.
     func scoped(to ids: Set<String>) -> ModSessionSnapshot {
-        guard let task, let from = task.fromSessionId, !ids.contains(from) else { return self }
+        func seen(_ session: String?) -> String? { session.flatMap { ids.contains($0) ? $0 : nil } }
         return ModSessionSnapshot(id: id, agent: agent, title: title, project: project, state: state, since: since, worker: worker,
-                                  subagents: subagents, task: Task(id: task.id, title: task.title, state: task.state, since: task.since,
-                                                                   fromAgent: task.fromAgent, fromSessionId: nil))
+                                  role: role, parent: seen(parent), homeProject: homeProject, subagents: subagents,
+                                  task: task.map { Task(id: $0.id, title: $0.title, state: $0.state, since: $0.since,
+                                                        fromAgent: $0.fromAgent, fromSessionId: seen($0.fromSessionId)) })
     }
 
-    public init(_ session: Session, subagents: [SessionSubagent]? = nil, task: TaskRecord? = nil) {
+    public init(_ session: Session, role: SessionRole? = nil, subagents: [SessionSubagent]? = nil, task: TaskRecord? = nil) {
         let state: State
         if session.state == .ended {
             state = .ended
@@ -103,13 +116,15 @@ public struct ModSessionSnapshot: Equatable, Sendable {
         }
         self.init(
             id: session.id, agent: session.agentKind.rawValue, title: session.title, project: session.cwd, state: state,
-            since: ModEvents.iso(session.stateChangedAt), worker: session.isWorker, subagents: subagents, task: task.map(Task.init))
+            since: ModEvents.iso(session.stateChangedAt), worker: session.isWorker, role: role,
+            parent: session.origin?.parentSessionId, homeProject: session.origin?.homeProject, subagents: subagents, task: task.map(Task.init))
     }
 
     var json: JSONValue {
         .object([
             "id": .string(id), "agent": .string(agent), "title": .string(title), "project": .string(project),
             "state": .string(state.rawValue), "since": .string(since), "worker": .bool(worker),
+            "role": .string(orNull: role?.rawValue), "parent": .string(orNull: parent),
             "subagents": subagents.map { .array($0.map(\.json)) } ?? .null, "task": task?.json ?? .null,
         ])
     }

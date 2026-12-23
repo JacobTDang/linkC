@@ -117,11 +117,11 @@ public struct AgentCard: Equatable, Sendable, Identifiable {
     public var id: String { session.id }
     public var title: String { session.title ?? agentName }
 
-    /// The model as a person names it, else the agent when the title does not already name it; a
-    /// worker says so.
+    /// The model as a person names it, else the agent when the title does not already name it; then what the
+    /// session is for. A worker an older app listed says so only in `worker`.
     public var subtitle: String {
         let who = session.model.map(Self.modelLabel) ?? (session.title == nil ? nil : agentName)
-        return [who, session.worker == true ? "worker" : nil].compactMap { $0 }.joined(separator: " · ")
+        return [who, session.role ?? (session.worker == true ? "worker" : nil)].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// The agent as the list names it (`codex`), as the mod shows it.

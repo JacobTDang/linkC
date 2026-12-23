@@ -769,7 +769,7 @@ public final class ModHost {
     /// Whether the mod may hear `event` (a repo mod only its own project's) and has a handler for it. While it starts
     /// that is not known yet, and the event is kept for it.
     private func hears(_ lane: ModLane, _ event: ModEvent) -> Bool {
-        if let project = lane.id.scope.project, project != event.project { return false }
+        if let project = lane.id.scope.project, project != event.project, project != event.home { return false }
         return lane.phase == .starting || lane.registered.events.contains(event.name)
     }
 
@@ -929,11 +929,12 @@ public final class ModHost {
         configuration.toast(ModToast(mod: id.name, text: text, tone: .error))
     }
 
-    /// The sessions `id` may see: a user mod's every one, a repo mod's those of its own project.
+    /// The sessions `id` may see: a user mod's every one, a repo mod's those of its own project, with the ones linkC
+    /// started for it in a git worktree.
     private func sessions(visibleTo id: ModID) -> [ModSessionSnapshot] {
         let all = configuration.sessions()
         guard let project = id.scope.project else { return all }
-        let mine = all.filter { ProjectPath.canonical($0.project) == project }
+        let mine = all.filter { ProjectPath.canonical($0.project) == project || $0.homeProject == project }
         let ids = Set(mine.map(\.id))
         return mine.map { $0.scoped(to: ids) }
     }

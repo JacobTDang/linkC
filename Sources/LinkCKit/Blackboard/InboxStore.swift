@@ -574,8 +574,9 @@ public final class InboxStore: Sendable {
     /// Creates a task with an exclusive lease on `files`. A task with a verification starts in
     /// `gating`; linkC delivers it only after confirming its tests fail at base. Given the gate
     /// it already passed (a rerouted copy), it starts `queued` and keeps that gate. Refuses when
-    /// another assignee holds an open lease on any of the files unless `force`. Idempotent for
-    /// an identical assignee, prompt, context, output format, base and session pin; the same work
+    /// another assignee holds an open lease on any of the files unless `force`, or it is the caller's own: one
+    /// that passes on part of what it was given is not in its own way. Idempotent for
+    /// an identical sender, assignee, role, prompt, context, output format, base and session pin; the same work
     /// pinned to another session is a new task. When an identical open task is returned instead of a new one,
     /// `onReuse` is called with it, so a caller can tell a task it made from one that was already there.
     public func createTask(
@@ -597,6 +598,8 @@ public final class InboxStore: Sendable {
         context: String? = nil,
         outputFormat: String? = nil,
         worktreePath: String? = nil,
+        role: SessionRole? = nil,
+        worktreeOf: String? = nil,
         onReuse: ((TaskRecord) -> Void)? = nil,
         timeout: TimeInterval = 5.0
     ) throws -> TaskRecord {
@@ -619,7 +622,9 @@ public final class InboxStore: Sendable {
                     && $0.verification?.baseSha == verification?.baseSha
                     && $0.targetSessionId == targetSessionId
                     && $0.model == model
+                    && $0.isForManager == (role == .manager)
                     && $0.fromProject == fromProject
+                    && $0.fromSessionId == fromSessionId
                     && $0.context == context && $0.outputFormat == outputFormat
             }) {
                 onReuse?(existing)
@@ -627,8 +632,10 @@ public final class InboxStore: Sendable {
             }
 
             if !force && !normalized.isEmpty {
+                let own = Self.tasksAbove(fromSessionId, in: inbox.tasks)
                 let holders = inbox.tasks.filter { other in
-                    other.state.isOpen && other.toAgent != to && !Set(other.files).isDisjoint(with: normalized)
+                    other.state.isOpen && other.toAgent != to && !own.contains(other.id)
+                        && !Set(other.files).isDisjoint(with: normalized)
                 }
                 if !holders.isEmpty { throw InboxError.leaseConflict(holders: holders) }
             }
@@ -640,13 +647,28 @@ public final class InboxStore: Sendable {
                 state: verification == nil || gate != nil ? .queued : .gating, hop: hop,
                 verification: verification, gate: gate, targetSessionId: targetSessionId,
                 fromProject: fromProject, isQuestion: isQuestion,
-                context: context, outputFormat: outputFormat, worktreePath: worktreePath
+                context: context, outputFormat: outputFormat, worktreePath: worktreePath,
+                role: role, worktreeOf: worktreeOf
             )
             inbox.tasks.append(task)
             inbox.updatedAt = Date()
             try saveUnlocked(inbox)
             return task
         }
+    }
+
+    /// The open tasks `session` works under: those it holds, and those the sessions that delegated them hold.
+    private static func tasksAbove(_ session: String?, in tasks: [TaskRecord]) -> Set<String> {
+        var found: Set<String> = []
+        var holders = Set([session].compactMap { $0 })
+        while !holders.isEmpty {
+            let held = tasks.filter { task in
+                task.state.isOpen && !found.contains(task.id) && task.assigneeSessionId.map(holders.contains) == true
+            }
+            found.formUnion(held.map(\.id))
+            holders = Set(held.compactMap(\.fromSessionId))
+        }
+        return found
     }
 
     public func recordSent(_ sent: SentTask, timeout: TimeInterval = 5.0) throws {
@@ -851,7 +873,8 @@ public final class InboxStore: Sendable {
         try transition(taskId: taskId, to: .started, timeout: timeout) { task in
             let now = Date()
             task.startedAt = now
-            task.leaseExpiresAt = now.addingTimeInterval(TaskRecord.leaseDuration)
+            // Never shorter than it was: an older linkC may have dropped the role that made it long.
+            task.leaseExpiresAt = max(task.leaseExpiresAt, now.addingTimeInterval(task.leaseSpan))
         }
     }
 
@@ -877,7 +900,7 @@ public final class InboxStore: Sendable {
             return .reported
         }, mutate: { task in
             task.report = report
-            task.leaseExpiresAt = Date().addingTimeInterval(TaskRecord.leaseDuration)
+            task.leaseExpiresAt = max(task.leaseExpiresAt, Date().addingTimeInterval(task.leaseSpan))
         })
     }
 
@@ -950,7 +973,7 @@ public final class InboxStore: Sendable {
             guard let idx = inbox.tasks.firstIndex(where: { $0.id == taskId }) else {
                 throw InboxError.taskNotFound(taskId)
             }
-            if let reason = CloseRequest.refusal(for: inbox.tasks[idx], among: inbox.tasks) {
+            if let reason = CloseRequest.refusal(for: inbox.tasks[idx], among: inbox.tasks, sent: inbox.sentTasks) {
                 throw InboxError.closeRefused(reason)
             }
             if let existing = inbox.tasks[idx].closeRequest, existing.isPending, existing.by == requester {

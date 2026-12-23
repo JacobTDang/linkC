@@ -342,7 +342,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         coordinator.limitSignatures["T1"] = "banner"
         coordinator.limitScans["T1"] = LimitScan(screen: 1, agent: .claude, injected: [], windowSpent: false)
         coordinator.limitHolds["T1"] = LimitHold(taskId: "task", since: Date())
-        coordinator.limitHeldModelTasks["T1"] = "task"
+        coordinator.limitHeldTasks["T1"] = "task"
         coordinator.remoteControl.lastUserInput["T1"] = Date()
         coordinator.sessionStatuses.accept(sessionId: "T1", body: Data(#"{"model":{"id":"claude-opus-5-5"}}"#.utf8))
         coordinator.store.updateState(id: "T1", to: .finished)
@@ -371,7 +371,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertNil(coordinator.limitSignatures["T1"])
         XCTAssertNil(coordinator.limitScans["T1"])
         XCTAssertNil(coordinator.limitHolds["T1"])
-        XCTAssertNil(coordinator.limitHeldModelTasks["T1"])
+        XCTAssertNil(coordinator.limitHeldTasks["T1"])
         XCTAssertEqual(coordinator.remoteControl.lastUserInput["T1"] != nil, userInputIsKept)
         XCTAssertNil(coordinator.screenUnchangedSince("T1"))
         XCTAssertNil(coordinator.sessionStatuses.status(for: "T1"))
@@ -444,7 +444,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         _ = coordinator.store.create(cwd: world.folder, title: "launched", id: "L1", agentKind: .claude)
         coordinator.recordInjection(sessionId: "L1", text: "typed by the relay")
         coordinator.limitSignatures["L1"] = "banner"
-        coordinator.limitHeldModelTasks["L1"] = "task"
+        coordinator.limitHeldTasks["L1"] = "task"
         coordinator.remoteControl.lastUserInput["L1"] = Date()
 
         coordinator.cleanup(sessionId: "L1", end: .stopped)
@@ -453,7 +453,7 @@ final class AppCoordinatorAdoptionTests: XCTestCase {
         XCTAssertNil(coordinator.lastInjectionAt["L1"])
         XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: "L1"), [])
         XCTAssertNil(coordinator.limitSignatures["L1"])
-        XCTAssertNil(coordinator.limitHeldModelTasks["L1"])
+        XCTAssertNil(coordinator.limitHeldTasks["L1"])
         XCTAssertNil(coordinator.remoteControl.lastUserInput["L1"])
     }
 

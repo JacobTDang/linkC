@@ -18,7 +18,7 @@ struct SessionRowTag: View {
     }
 }
 
-/// The labels mods put on a session (`$.session.label`), beside its `orch` tag: at most
+/// The labels mods put on a session (`$.session.label`), beside the tag of its role: at most
 /// `ModSessionLabel.rowLimit`, then `+n` for the rest.
 struct SessionLabelTags: View {
     let labels: [ModSessionLabel]

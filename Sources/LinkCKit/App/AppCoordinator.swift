@@ -245,10 +245,10 @@ public final class AppCoordinator {
     /// Notices for a delegator that the inbox could not take when they were sent. The next relay
     /// tick of their workspace sends them again; one leaves only when it has been written.
     var pendingDelegatorNotices: [PendingDelegatorNotice] = []
-    /// Per session id, the task a limit has held with that worker: one that names its model, which is
-    /// never moved to another agent, so it carries on with its worker once the limit ends. The worker
+    /// Per session id, the task a limit has held with that worker: one that names its model or a manager's,
+    /// neither of which is moved to another agent, so it carries on with its worker once the limit ends. The worker
     /// is told to when its session recovers; the entry is dropped then, or with the session.
-    var limitHeldModelTasks: [String: String] = [:]
+    var limitHeldTasks: [String: String] = [:]
     /// The sessions linkC left in `.error` because their agent hit a usage limit. The reaper closes one of
     /// these that holds no open task, which an `.error` session otherwise never is. An entry is dropped when
     /// the session leaves `.error`, or with the session.
@@ -361,6 +361,11 @@ public final class AppCoordinator {
     /// Whether the user has permission prompts accepted for them in the project `session` is listed under. Asked at
     /// each prompt, so a change holds from the next one on.
     public var acceptsPermissions: ((Session) -> Bool)?
+    /// The roles the user gave sessions, by session id: the app's own state.
+    public var roleLabels: (() -> [String: SessionRole])?
+    /// The sessions idle at the end of a turn that may still go on by itself, by when that was last seen: work they
+    /// handed on is out, or linkC has just reopened them (`settleWaitedTurnEnds`).
+    var waitedTurnEnds: [String: Date] = [:]
     /// Every live session's row title as the app's sidebar resolves it (conversation title, held task,
     /// or the agent's numbered name), keyed by session id, for `projects.json`.
     public var sessionTitles: (() -> [String: String])?
@@ -1037,9 +1042,15 @@ public final class AppCoordinator {
         await sweepTick()
     }
 
+    /// What the session is for: the user's label, else what linkC started it as.
+    public func role(of session: Session) -> SessionRole? {
+        SessionRole.of(session, label: roleLabels?()[session.id])
+    }
+
     private func publishKnownProjects(sidebar: [String], mcpFolders: Set<String>) {
         // Resolved once for the whole publish: a title can depend on the other sessions (numbering).
         let titles = sessionTitles?() ?? [:]
+        let labels = roleLabels?() ?? [:]
         let projects = KnownProjectsPublisher.projects(sidebar: sidebar, mcpFolders: mcpFolders, sessions: store.sessions,
                                                        action: { [sessionAction] in sessionAction?($0) },
                                                        subagents: { [usageTracker, at = now()] session in
@@ -1052,7 +1063,8 @@ public final class AppCoordinator {
                                                                for: session,
                                                                reported: sessionStatuses.status(for: session.id)?.cacheExpiresAt)
                                                        },
-                                                       live: { self.liveDetail(for: $0) })
+                                                       live: { self.liveDetail(for: $0) },
+                                                       role: { SessionRole.of($0, label: labels[$0.id]) })
         let limits = KnownProjectsPublisher.limits(from: [claudeUsage].compactMap { $0 } + (agentUsage?() ?? []), now: now())
         knownProjects.publish(projects, limits: limits)
         guard let knownProjectsFile else { return }
@@ -1087,7 +1099,8 @@ public final class AppCoordinator {
                 agentKind: liveAgent,
                 wasActiveOnQuit: true,
                 endedAt: nil,
-                isWorker: s.isWorker
+                isWorker: s.isWorker,
+                origin: s.origin
             ))
         }
         let sel = selectedId ?? terminals.selectedId
@@ -1322,10 +1335,11 @@ public final class AppCoordinator {
         launches.forget(sessionId)
         transcriptPaths.removeValue(forKey: sessionId)
         typedAtPrompt.remove(sessionId)
+        waitedTurnEnds.removeValue(forKey: sessionId)
         usageTracker?.unbind(sessionId: sessionId)
         fileTouches.forget(sessionId: sessionId)
         injectedText.removeValue(forKey: sessionId)
-        limitHeldModelTasks.removeValue(forKey: sessionId)
+        limitHeldTasks.removeValue(forKey: sessionId)
         openCodeIdSearches.removeValue(forKey: sessionId)?.lookup?.cancel()
         adoptedStatusWaiting.removeValue(forKey: sessionId)
     }
@@ -1391,7 +1405,7 @@ public final class AppCoordinator {
         outputFormat: String? = nil, tier: ModelTier? = nil,
         model: String? = nil,
         effort: ReasoningEffort? = nil,
-        asWorker: Bool = false
+        asWorker: Bool = false, origin: SessionOrigin? = nil
     ) throws -> Session {
         let norm = ProjectPath.canonical(workspacePath)
         let existingSession = store.sessions.last { session in
@@ -1426,7 +1440,7 @@ public final class AppCoordinator {
         // A teammate starts in the background — the relay spawns these while the user is
         // working elsewhere, and selecting one raises the panel over whatever they were doing.
         return try newSession(cwd: workspacePath, agent: agent, mode: .new, tier: tier, model: model,
-                              effort: effort, select: false, asWorker: asWorker)
+                              effort: effort, select: false, asWorker: asWorker, origin: origin)
     }
 
     @discardableResult
@@ -1434,11 +1448,11 @@ public final class AppCoordinator {
         cwd: String, agent: AgentKind = .claude, mode: LaunchMode = .new, tier: ModelTier? = nil,
         model: String? = nil,
         effort: ReasoningEffort? = nil,
-        select: Bool = true, asWorker: Bool = false
+        select: Bool = true, asWorker: Bool = false, origin: SessionOrigin? = nil
     ) throws -> Session {
         let title = URL(fileURLWithPath: cwd).lastPathComponent
         return try launch(cwd: cwd, title: title, agent: agent, mode: mode, tier: tier, model: model,
-                          effort: effort, asWorker: asWorker, select: select)
+                          effort: effort, asWorker: asWorker, origin: origin, select: select)
     }
 
     /// agy's models as its last good refresh listed them, or nil when they are not known. Settings >
@@ -1572,6 +1586,7 @@ public final class AppCoordinator {
         model: String? = nil,
         effort: ReasoningEffort? = nil,
         asWorker: Bool = false,
+        origin: SessionOrigin? = nil,
         select: Bool
     ) throws -> Session {
         // A tier or model only ever pins a brand-new process. For Codex, `.continueLast`/`.resume`
@@ -1586,7 +1601,7 @@ public final class AppCoordinator {
         let session = store.create(cwd: cwd, title: title, id: id ?? UUID().uuidString, agentKind: agent,
                                    model: plan.model, modelTier: plan.modelTier, effort: plan.effort,
                                    claudeSessionId: plan.conversationId, isWorker: asWorker,
-                                   folderConversation: FolderConversation(openedAs: mode))
+                                   folderConversation: FolderConversation(openedAs: mode), origin: origin)
         do {
             let terminal = terminals.makeSession(id: session.id, cwd: cwd, title: title, agentKind: agent, select: false)
             wire(terminal, to: session)
@@ -1613,7 +1628,8 @@ public final class AppCoordinator {
                 agentKind: agent,
                 wasActiveOnQuit: true,
                 endedAt: nil,
-                isWorker: asWorker
+                isWorker: asWorker,
+                origin: origin
             ))
             syncRestorables()
             // A starting session is sampled every second: don't let it wait out a slow sleep.
@@ -1926,8 +1942,11 @@ public final class AppCoordinator {
                         resumeId: RelaunchPlan.conversationToReopen(r, as: r.agentKind),
                         id: r.linkcId,
                         asWorker: r.isWorker,
+                        origin: r.origin,
                         select: !r.isWorker
                     )
+                    // The turn it was in, and any subagents, ended with the last linkC, and no turn end will say so.
+                    waitedTurnEnds[r.linkcId] = now()
                 } catch {
                     NSLog("[linkC] relaunch: %@ could not restart — %@", r.title, String(describing: error))
                     // A worker that never came back holds nothing for the user to restore by
@@ -1992,6 +2011,7 @@ public final class AppCoordinator {
             agent: targetAgent,
             mode: .continueLast,
             resumeId: conversationId,
+            origin: r.origin,
             select: true
         )
         manifest.remove(linkcId: r.linkcId)
@@ -2125,7 +2145,7 @@ public final class AppCoordinator {
             } else {
                 limitedWorkers.remove(session.id)
             }
-            resumeModelTaskAfterLimit(of: session.id)
+            resumeTaskAfterLimit(of: session.id)
 
             // Detect dynamic agent kind changes in child process tree. Only for sessions that
             // could change: a hook-driven launch's kind is known, and walking its tree tells

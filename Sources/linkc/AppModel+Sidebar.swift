@@ -95,7 +95,7 @@ extension AppModel {
             order: sidebarState.projectOrder,
             expandOverrides: sidebarState.expandOverrides,
             selectedId: selectedId,
-            orchestrators: sidebarState.orchestrators
+            labels: sidebarState.labels
         )
     }
 

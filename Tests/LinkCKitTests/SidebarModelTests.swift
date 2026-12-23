@@ -13,16 +13,20 @@ final class SidebarModelTests: XCTestCase {
 
     private func build(
         _ inputs: [SidebarModel.Input], shells: [ShellRow] = [], filed: [String: String] = [:], order: [String] = [], overrides: [String: Bool] = [:], selected: String? = nil,
-        orchestrators: Set<String> = []
+        labels: [String: SessionRole] = [:]
     ) -> [SidebarProject] {
         SidebarModel.projects(inputs: inputs, shells: shells, filed: filed, order: order, expandOverrides: overrides, selectedId: selected,
-                              orchestrators: orchestrators).projects
+                              labels: labels).projects
     }
 
-    func testALabelledSessionsRowSaysItOrchestrates() {
-        let projects = build([input("1", cwd: "/p/a"), input("2", cwd: "/p/a"), input("3", cwd: "/p/b")],
-                             orchestrators: ["1", "3"])
-        XCTAssertEqual(projects.flatMap(\.sessions).map(\.isOrchestrator), [true, false, true])
+    func testARowSaysWhatItsSessionIsAndWhetherTheUserLabelledIt() {
+        let manager = SidebarModel.Input(
+            session: Session(id: "2", cwd: "/p/a", title: "a", isWorker: true,
+                             origin: SessionOrigin(role: .manager, taskId: "T", parentSessionId: "1", homeProject: nil)),
+            title: "title-2", status: SessionRowStatus(text: "", tone: .quiet))
+        let rows = build([input("1", cwd: "/p/a"), manager, input("3", cwd: "/p/b")], labels: ["1": .orchestrator]).flatMap(\.sessions)
+        XCTAssertEqual(rows.map(\.role), [.orchestrator, .manager, nil])
+        XCTAssertEqual(rows.map(\.label), [.orchestrator, nil, nil], "only the user's own label can be taken off")
     }
 
     func testProjectsFollowTheStoredOrderAndUnknownOnesComeLastInOpenedOrder() {

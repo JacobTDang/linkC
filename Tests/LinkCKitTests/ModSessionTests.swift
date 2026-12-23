@@ -39,7 +39,7 @@ final class ModSessionTests: XCTestCase {
         XCTAssertEqual(snapshot("S1", project: "/work/repo", state: .waiting).json, .object([
             "id": .string("S1"), "agent": .string("claude"), "title": .string("title of S1"), "project": .string("/work/repo"),
             "state": .string("waiting"), "since": .string("2027-01-15T08:00:00Z"),
-            "worker": .bool(false), "subagents": .null, "task": .null,
+            "worker": .bool(false), "role": .null, "parent": .null, "subagents": .null, "task": .null,
         ]))
     }
 
@@ -142,7 +142,7 @@ final class ModSessionTests: XCTestCase {
         XCTAssertEqual(rows[1]["title"] as? String, "title of b")
         XCTAssertEqual(rows[1]["project"] as? String, harness.projectB)
         XCTAssertEqual(rows[1]["since"] as? String, "2027-01-15T08:00:00Z")
-        XCTAssertEqual(Set(rows[1].keys), ["id", "agent", "title", "project", "state", "since", "worker", "subagents", "task"])
+        XCTAssertEqual(Set(rows[1].keys), ["id", "agent", "title", "project", "state", "since", "worker", "role", "parent", "subagents", "task"])
     }
 
     func testARepoModSeesOnlyItsOwnProjectsSessions() async throws {
@@ -151,6 +151,25 @@ final class ModSessionTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [harness.projectA])
         XCTAssertEqual(listed(host, project: harness.projectA)?.map { $0["id"] as? String }, ["a"])
+    }
+
+    /// A manager works in a git worktree of the project, which is another folder: the project's own mods still see
+    /// it. The session that started it is named only when the mod may see that one too.
+    func testARepoModSeesTheManagersItsProjectStartedInAWorktree() async throws {
+        func started(_ id: String, home: String, by parent: String) -> ModSessionSnapshot {
+            ModSessionSnapshot(id: id, agent: "claude", title: id, project: harness.projectA + "/.worktrees/" + id, state: .working, since: "s",
+                               worker: true, role: .manager, parent: parent, homeProject: home)
+        }
+        harness.sessions = [snapshot("lead", project: harness.projectA), started("mine-1", home: harness.projectA, by: "lead"),
+                            started("mine-2", home: harness.projectA, by: "elsewhere"), started("other", home: harness.projectB, by: "x"),
+                            snapshot("elsewhere", project: harness.projectB)]
+        try listMod("mine", in: harness.repoMods(harness.projectA))
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        let rows = try XCTUnwrap(listed(host, project: harness.projectA))
+        XCTAssertEqual(rows.map { $0["id"] as? String }, ["lead", "mine-1", "mine-2"])
+        XCTAssertEqual(rows.map { $0["role"] as? String }, [nil, "manager", "manager"])
+        XCTAssertEqual(rows.map { $0["parent"] as? String }, [nil, "lead", nil])
     }
 
     func testListIsTakenWhenItIsCalled() async throws {

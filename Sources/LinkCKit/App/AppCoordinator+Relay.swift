@@ -66,6 +66,7 @@ extension AppCoordinator {
         guard !watchStuckTasks(workspacePath: norm, inboxStore: inboxStore) else {
             return logRelayLockContention(workspacePath: norm)
         }
+        settleWaitedTurnEnds(workspacePath: norm, inboxStore: inboxStore)
         guard !reapIdleWorkers(workspacePath: norm, inboxStore: inboxStore) else {
             return logRelayLockContention(workspacePath: norm)
         }
@@ -242,7 +243,8 @@ extension AppCoordinator {
     /// hold one kind of content, the sender's `context` first and the request near the end.
     /// `inGitRepository` is whether the worker's own folder is in a git repository: `linkc exclusive` takes a
     /// lock per repository, so a worker in none is not asked to use it.
-    static func deliveryFrame(for task: TaskRecord, inGitRepository: Bool = true) -> String {
+    static func deliveryFrame(for task: TaskRecord, toManager: Bool = false, inGitRepository: Bool = true) -> String {
+        let leads = toManager || task.isForManager
         let origin: String
         if let fromProject = task.fromProject {
             let name = URL(fileURLWithPath: fromProject).lastPathComponent
@@ -264,6 +266,7 @@ extension AppCoordinator {
             reportRule = "summary: lead with the direct answer, then the evidence it rests on (file:line where you can). At most \(summaryLimit) characters."
         } else {
             var work = ["Call linkc_start_task(\"\(task.id)\") before you start, so the sender sees the task was picked up."]
+            if leads { work += managerSteps(for: task) }
             if let v = task.verification {
                 work.append("Work on branch \(v.branch). linkC checks your work by running `\(v.command)` at the commit you report, so do not modify: \(v.testPaths.joined(separator: ", ")).")
             }
@@ -278,7 +281,9 @@ extension AppCoordinator {
             work.append("When you finish, commit your work and call linkc_complete_task(\"\(task.id)\", \(completionArgs)). linkC reads the result only from that call.")
             work.append("Do not start a task or message with this brief's first line: linkC refuses text that begins with its marker, to stop loops.")
             steps = work
-            reportRule = "Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most \(summaryLimit) characters."
+            reportRule = leads
+                ? "Report with linkc_complete_task. summary: what was done and why, how it was checked, and anything left undone or for the sender to decide; say plainly if a check was skipped. Leave out the steps in between and who did them. At most \(summaryLimit) characters."
+                : "Report with linkc_complete_task. summary: what you changed and why, how you checked it (the commands and their results), and anything left undone; say plainly if a check was skipped. At most \(summaryLimit) characters."
         }
         let numbered = steps.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
         let format = task.outputFormat.map { "\($0)\n\n\(reportRule)" } ?? reportRule
@@ -288,6 +293,22 @@ extension AppCoordinator {
             LinkCFrame.block("task", task.prompt),
             LinkCFrame.block("output_format", format),
         ])
+    }
+
+    /// What a manager is told beyond what every worker is. The user's own rules may say that a linkC task is never
+    /// passed on, which holds for workers.
+    private static func managerSteps(for task: TaskRecord) -> [String] {
+        var steps = [
+            "You are the manager of this work. The session that sent it keeps its own context clean for the user, so the plan, the details and the checking are yours. A standing rule that a linkC task is not passed on is meant for workers, not for you.",
+            "Split the work. Give each part that stands alone to a worker, one of your own subagents or another agent through linkc_delegate_task, and do yourself what is small or depends on another part. A worker sees none of this brief, so give it all it needs. You cannot start another manager.",
+            "When only workers are left running, end your turn: linkC types each one's report into this session. Check what comes back before you build on it.",
+        ]
+        if let sender = task.fromSessionId {
+            steps.append("If only the sender can decide something, ask it with linkc_send_message(session: \"\(sender)\") and carry on with what does not depend on the answer. Do not send progress notes.")
+        } else {
+            steps.append("Do not send progress notes: the sender hears from you once, when you report.")
+        }
+        return steps
     }
 
     // MARK: - Expiry
@@ -618,8 +639,10 @@ extension AppCoordinator {
                 NSLog("[linkC relay] dispatchTasks: task %@ mark delivered — %@", task.shortId, String(describing: error))
                 continue
             }
+            bind(assignee, to: task, in: norm)
             // The worker's folder is the workspace: only sessions started there are given its tasks.
-            let frame = Self.deliveryFrame(for: task, inGitRepository: GitClient.isRepository(URL(fileURLWithPath: norm)))
+            let frame = Self.deliveryFrame(for: task, toManager: store.session(id: assignee)?.leads(task) ?? false,
+                                           inGitRepository: GitClient.isRepository(URL(fileURLWithPath: norm)))
             // The mark above is a real disk write — under lock contention it can take up to
             // `Self.relayLockTimeout` — so the terminal confirmed live and settled just above can
             // still have gone stale (child exited, session torn down) by the time the text
@@ -644,6 +667,17 @@ extension AppCoordinator {
         // A task is told about again only if a later hold meets it: forget the ones no longer held.
         limitHoldNoticesSent[norm] = limitHoldNoticesSent[norm]?.filter { heldThisPass.contains($0.key) }
         return false
+    }
+
+    private func delegator(of task: TaskRecord) -> Session? { task.fromSessionId.flatMap { store.session(id: $0) } }
+
+    /// A worker given `task` works for the session that delegated it, whoever it was started by. The user's own
+    /// session stays theirs, and a manager is bound to the task it was started for.
+    private func bind(_ sessionId: String, to task: TaskRecord, in folder: String) {
+        guard let session = store.session(id: sessionId), session.isWorker, !session.isManager else { return }
+        let origin = SessionOrigin(task, in: folder, parent: delegator(of: task))
+        store.setOrigin(id: sessionId, to: origin)
+        manifest.setOrigin(linkcId: sessionId, to: origin)
     }
 
     /// Whether `sessionId`'s terminal has negotiated bracketed paste and stayed ready for the settle margin.
@@ -734,7 +768,8 @@ extension AppCoordinator {
         do {
             _ = try spawnTeammate(in: workspacePath, agent: task.toAgent, goal: task.prompt,
                                   context: task.context, outputFormat: task.outputFormat,
-                                  tier: task.tier, model: task.model, effort: task.effort, asWorker: true)
+                                  tier: task.tier, model: task.model, effort: task.effort, asWorker: true,
+                                  origin: SessionOrigin(task, in: ProjectPath.canonical(workspacePath), parent: delegator(of: task)))
         } catch {
             // Swallowing this used to leave the task `.queued` forever, retried every second, with
             // nothing anywhere saying why.
@@ -1617,6 +1652,8 @@ extension AppCoordinator {
     /// line would be stale by the time the delegator reads it. `checkLimitsAndReroute` sends it if
     /// the banner leaves the screen and the task stays. A task a limit keeps with its worker (one
     /// that names its model) is skipped too: its delegator was already told why it stopped.
+    /// A session waiting for work it handed on, to workers or to subagents of its own, has not stopped short: each
+    /// report starts its next turn. It is left alone here, and `settleWaitedTurnEnds` looks at it again.
     @discardableResult
     public func relayTurnEnd(sessionId: String, workspacePath: String) -> Int {
         relayTurnEnd(sessionId: sessionId, workspacePath: workspacePath,
@@ -1635,12 +1672,18 @@ extension AppCoordinator {
             NSLog("[linkC relay] relayTurnEnd: open tasks — %@", String(describing: error))
             return 0
         }
+        if open.contains(where: { $0.assigneeSessionId == sessionId && UnreportedTurnEnd.step(for: $0) != .nothing }),
+           isWaitingOnOthers(session, inboxStore: inboxStore) {
+            waitedTurnEnds[sessionId] = now()
+            return 0
+        }
+        waitedTurnEnds[sessionId] = nil
 
         var nudged = 0
         var notified = 0
         for task in open where task.assigneeSessionId == sessionId
             && limitHolds[sessionId]?.taskId != task.id
-            && limitHeldModelTasks[sessionId] != task.id {
+            && limitHeldTasks[sessionId] != task.id {
             let reason: UnreportedTurnEnd.Reason
             switch UnreportedTurnEnd.step(for: task) {
             case .nothing:
@@ -1680,6 +1723,44 @@ extension AppCoordinator {
             processPendingMessages(workspacePath: norm)
         }
         return nudged + notified
+    }
+
+    /// How long after the last work it handed on ended a session may sit idle, its own task still open: the report
+    /// that sets it going again is typed within seconds.
+    static let waitedTurnEndGrace: TimeInterval = 2 * 60
+
+    /// Whether `session` runs subagents, or has a task out with another session here, in a git worktree or in
+    /// another project.
+    private func isWaitingOnOthers(_ session: Session, inboxStore: InboxStore) -> Bool {
+        if (usageTracker?.runningSubagents(session.id, now: now()) ?? 0) > 0 { return true }
+        do {
+            let inbox = try inboxStore.load(timeout: Self.relayLockTimeout)
+            return inbox.tasks.contains { $0.state.isOpen && $0.fromSessionId == session.id }
+                || inbox.sentTasks.contains { $0.isAwaited && $0.fromSessionId == session.id }
+        } catch {
+            // Not known is not "nothing out": `settleWaitedTurnEnds` asks again on the next pass.
+            LogOnce.shared.say("turn end: what session \(session.id) handed on could not be read, so it is asked again — \(error)")
+            return true
+        }
+    }
+
+    /// Looks again at the sessions in `waitedTurnEnds`. One that has sat idle for `waitedTurnEndGrace` with nothing
+    /// out any more did not take up its work again, and is treated as any turn that ended without a report. Without
+    /// this nobody would hear of it: no other turn of its ends. Only a new turn, which ends by itself, takes a
+    /// session off the list; one that is starting, held at a prompt or stopped at a limit is looked at once it is idle.
+    func settleWaitedTurnEnds(workspacePath: String, inboxStore: InboxStore) {
+        for (id, seen) in waitedTurnEnds {
+            guard let session = store.session(id: id), session.state != .ended, session.state != .working else {
+                waitedTurnEnds[id] = nil
+                continue
+            }
+            guard session.cwd == ProjectPath.canonical(workspacePath), isIdle(session.state) else { continue }
+            if isWaitingOnOthers(session, inboxStore: inboxStore) {
+                waitedTurnEnds[id] = now()
+            } else if now().timeIntervalSince(max(seen, session.stateChangedAt)) > Self.waitedTurnEndGrace {
+                relayTurnEnd(sessionId: id, workspacePath: workspacePath, inboxStore: inboxStore)
+            }
+        }
     }
 
     private enum NudgeOutcome {
@@ -1867,11 +1948,12 @@ extension AppCoordinator {
         }
         limitHolds[sessionId] = nil
 
-        // A task that names its model is never moved: the model means nothing to another agent. It
-        // stays with its worker until the limit ends, and its delegator is told now.
-        if let currentTask, let model = currentTask.model {
-            tellDelegatorModelTaskStays(currentTask, model: model, of: session, inboxStore: inboxStore)
-            limitHeldModelTasks[session.id] = currentTask.id
+        // A task that names its model is never moved: the model means nothing to another agent. Nor is a
+        // manager's: its workers report to its session, and it holds the plan. It
+        // stays with its session until the limit ends, and its delegator is told now.
+        if let currentTask, let why = Self.staysAtLimit(currentTask, with: session) {
+            tellDelegatorTaskStays(currentTask, because: why, of: session, inboxStore: inboxStore)
+            limitHeldTasks[session.id] = currentTask.id
             stopAtLimit(session)
             return true
         }
@@ -2106,7 +2188,8 @@ extension AppCoordinator {
             files: task.files, hop: hop, force: true,
             verification: task.verification, gate: task.gate,
             fromProject: task.fromProject, isQuestion: task.isQuestion,
-            context: task.context, outputFormat: task.outputFormat, worktreePath: task.worktreePath
+            context: task.context, outputFormat: task.outputFormat, worktreePath: task.worktreePath,
+            worktreeOf: task.worktreeOf
         ).id
     }
 
@@ -2274,9 +2357,17 @@ extension AppCoordinator {
         return true
     }
 
-    /// Tells the delegator of a task with a model that it stays with its limited worker, and why.
-    private func tellDelegatorModelTaskStays(_ task: TaskRecord, model: String, of session: Session, inboxStore: InboxStore) {
-        var why = "\(session.agentKind.displayName) reached its usage limit on model \(model)."
+    /// The rule that keeps `task` with `session` through a usage limit, as its delegator is told it; nil for a
+    /// task that moves to another agent.
+    private static func staysAtLimit(_ task: TaskRecord, with session: Session) -> String? {
+        if task.model != nil { return "A task with a model is never moved to another agent" }
+        return task.isForManager || session.leads(task) ? "A manager's task is never moved to another agent" : nil
+    }
+
+    /// Tells the delegator of a task that it stays with its limited session, and by which `rule`.
+    private func tellDelegatorTaskStays(_ task: TaskRecord, because rule: String, of session: Session, inboxStore: InboxStore) {
+        let model = task.model ?? session.model
+        var why = "\(session.agentKind.displayName) reached its usage limit\(model.map { " on model \($0)" } ?? "")."
         do {
             if let limit = try inboxStore.isAgentLimited(agent: session.agentKind, model: model, timeout: Self.relayLockTimeout) {
                 why += try " " + MCPServer.limitRefusal(
@@ -2286,11 +2377,11 @@ extension AppCoordinator {
         } catch {
             NSLog("[linkC relay] task %@ — limit status for its notice — %@", task.shortId, String(describing: error))
         }
-        NSLog("[linkC relay] checkLimitsAndReroute: task %@ names model %@ and is never rerouted — %@", task.shortId, model, why)
+        NSLog("[linkC relay] checkLimitsAndReroute: task %@ stays — %@ — %@", task.shortId, rule, why)
         notifications.post(title: "linkC: \(session.agentKind.displayName) Rate Limited", body: why, project: session.cwd)
         guard task.fromAgent != session.agentKind else { return }
         sendDelegatorNotice(
-            "Task \(task.shortId) stays with \(session.agentKind.displayName): \(why) A task with a model is never moved to another agent; it carries on when the limit ends. linkc_cancel_task(\"\(task.id)\") to stop it.",
+            "Task \(task.shortId) stays with \(session.agentKind.displayName): \(why) \(rule); it carries on when the limit ends. linkc_cancel_task(\"\(task.id)\") to stop it.",
             from: session.agentKind, to: task.fromAgent, taskId: task.id, inboxStore: inboxStore)
     }
 
@@ -2327,13 +2418,13 @@ extension AppCoordinator {
         return false
     }
 
-    /// Tells a worker whose model task stayed with it through a limit that the limit has ended, once
+    /// Tells a worker whose task stayed with it through a limit that the limit has ended, once
     /// its session is out of `.error`. Nothing else would: the task is still started, and the worker
     /// is idle at its prompt with no one asking it to go on. A notice that cannot be written is tried
     /// again on the next sample, since the entry stays until it is. A task that has ended meanwhile, or
     /// moved to another worker, needs no word.
-    func resumeModelTaskAfterLimit(of sessionId: String) {
-        guard let taskId = limitHeldModelTasks[sessionId],
+    func resumeTaskAfterLimit(of sessionId: String) {
+        guard let taskId = limitHeldTasks[sessionId],
               let session = store.session(id: sessionId), session.state != .error, session.state != .ended else { return }
         let inbox = InboxStore(workspaceRoot: session.cwd)
         do {
@@ -2345,18 +2436,17 @@ extension AppCoordinator {
                     from: session.agentKind, to: session.agentKind, kind: .command, toSessionId: sessionId,
                     body: "linkC: the limit has ended. Carry on with task \(task.id).", timeout: Self.relayLockTimeout)
             }
-            limitHeldModelTasks[sessionId] = nil
+            limitHeldTasks[sessionId] = nil
         } catch {
-            NSLog("[linkC relay] resumeModelTaskAfterLimit: session %@ task %@ — %@ (trying again next sample)",
+            NSLog("[linkC relay] resumeTaskAfterLimit: session %@ task %@ — %@ (trying again next sample)",
                   sessionId, taskId, String(describing: error))
         }
     }
 
     private func tellDelegatorOfHold(task: TaskRecord, of session: Session, busy: String, inboxStore: InboxStore) {
         guard task.fromAgent != session.agentKind else { return }
-        let outcome = task.model == nil
-            ? "It moves to another agent once the worker is quiet, or at most \(Int(Self.limitHoldCap / 60)) minutes after the limit rule first matched."
-            : "A task with a model is never moved to another agent, so it stays with this worker."
+        let outcome = Self.staysAtLimit(task, with: session).map { "\($0), so it stays with this one." }
+            ?? "It moves to another agent once the worker is quiet, or at most \(Int(Self.limitHoldCap / 60)) minutes after the limit rule first matched."
         do {
             _ = try inboxStore.enqueue(
                 from: session.agentKind, to: task.fromAgent, kind: .notice, taskId: task.id,

@@ -22,7 +22,9 @@ public final class SidebarState {
         var openApps: [String: [OpenApp]]?
         var splits: StoredSplits?
         var windows: StoredWindows?
+        /// The orchestrator labels as an older linkC kept them, read once and written as `labels`.
         var orchestrators: [String]?
+        var labels: [String: SessionRole]?
         var acceptsPermissions: [String]?
     }
 
@@ -77,9 +79,10 @@ public final class SidebarState {
     public private(set) var terminalProjects: [String: String] = [:]
     private var openAppsByProject: [String: [OpenApp]] = [:]
     private var splitsByProject: [String: ProjectSplit] = [:]
-    /// The sessions the user labelled orchestrator, by session id. Any number may carry it: the prompt bar
-    /// sends to one of the project on screen, and nothing else routes on it.
-    public private(set) var orchestrators: Set<String> = []
+    /// The roles the user gave sessions, by session id. Any number may carry the same one.
+    public private(set) var labels: [String: SessionRole] = [:]
+    /// The sessions labelled orchestrator: the prompt bar sends to one of the project on screen.
+    public var orchestrators: Set<String> { Set(labels.filter { $0.value == .orchestrator }.keys) }
     /// The projects whose permission prompts linkC accepts for the user (`PermissionPrompt.keepsForUser` says which
     /// it leaves). Kept while a project has no session, so it stays as the user set it.
     private var acceptingProjects: Set<String> = []
@@ -181,7 +184,7 @@ public final class SidebarState {
         terminalProjects = canonicalTerminals
 
         openAppsByProject = Self.mergeCanonical(stored.openApps ?? [:], canonicalize: ProjectPath.canonical)
-        orchestrators = Set(stored.orchestrators ?? [])
+        labels = stored.labels ?? Dictionary((stored.orchestrators ?? []).map { ($0, .orchestrator) }, uniquingKeysWith: { first, _ in first })
         acceptingProjects = Set((stored.acceptsPermissions ?? []).map(ProjectPath.canonical))
 
         var readableSplits: [String: ProjectSplit] = [:]
@@ -274,14 +277,20 @@ public final class SidebarState {
         save()
     }
 
-    public func isOrchestrator(_ session: String) -> Bool {
-        orchestrators.contains(session)
+    public func label(of session: String) -> SessionRole? { labels[session] }
+
+    /// Labels a session, in place of the label it had, or takes its label off with nil.
+    public func setLabel(_ role: SessionRole?, of session: String) {
+        guard labels[session] != role else { return }
+        labels[session] = role
+        save()
     }
 
-    /// Labels a session orchestrator, or takes the label off.
-    public func setOrchestrator(_ session: String, _ labelled: Bool) {
-        guard orchestrators.contains(session) != labelled else { return }
-        if labelled { orchestrators.insert(session) } else { orchestrators.remove(session) }
+    /// Drops the label of every session not in `ids`: one that is gone for good.
+    public func pruneLabels(keeping ids: Set<String>) {
+        let kept = labels.filter { ids.contains($0.key) }
+        guard kept != labels else { return }
+        labels = kept
         save()
     }
 
@@ -293,14 +302,6 @@ public final class SidebarState {
         let canonical = ProjectPath.canonical(project)
         guard acceptingProjects.contains(canonical) != accepts else { return }
         if accepts { acceptingProjects.insert(canonical) } else { acceptingProjects.remove(canonical) }
-        save()
-    }
-
-    /// Drops the label of every session not in `ids`: one that is gone for good.
-    public func pruneOrchestrators(keeping ids: Set<String>) {
-        let kept = orchestrators.intersection(ids)
-        guard kept != orchestrators else { return }
-        orchestrators = kept
         save()
     }
 
@@ -392,7 +393,7 @@ public final class SidebarState {
     }
 
     private func save() {
-        let stored = Stored(projectOrder: projectOrder, expandOverrides: expandOverrides, openSections: openSections, boardViewports: boardViewports.isEmpty ? nil : boardViewports, terminalProjects: terminalProjects.isEmpty ? nil : terminalProjects, openApps: openAppsByProject.isEmpty ? nil : openAppsByProject, splits: splitsByProject.isEmpty ? nil : StoredSplits(splitsByProject), windows: tornOff.isEmpty ? nil : StoredWindows(tornOff.windows), orchestrators: orchestrators.isEmpty ? nil : orchestrators.sorted(), acceptsPermissions: acceptingProjects.isEmpty ? nil : acceptingProjects.sorted())
+        let stored = Stored(projectOrder: projectOrder, expandOverrides: expandOverrides, openSections: openSections, boardViewports: boardViewports.isEmpty ? nil : boardViewports, terminalProjects: terminalProjects.isEmpty ? nil : terminalProjects, openApps: openAppsByProject.isEmpty ? nil : openAppsByProject, splits: splitsByProject.isEmpty ? nil : StoredSplits(splitsByProject), windows: tornOff.isEmpty ? nil : StoredWindows(tornOff.windows), labels: labels.isEmpty ? nil : labels, acceptsPermissions: acceptingProjects.isEmpty ? nil : acceptingProjects.sorted())
         do {
             defaults.set(try JSONEncoder().encode(stored), forKey: Self.key)
         } catch {

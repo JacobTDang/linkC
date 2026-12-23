@@ -21,11 +21,14 @@ public struct ModEvent: Equatable, Sendable {
     /// The project it happened in, canonical. A repo mod hears only the events of its own project; a user
     /// mod hears them all, and the ones with no project.
     public let project: String?
+    /// For a session linkC started in a git worktree, the project it works for: that project's mods hear of it too.
+    public let home: String?
     public let payload: JSONValue
 
-    public init(name: ModEventName, project: String?, payload: JSONValue) {
+    public init(name: ModEventName, project: String?, home: String? = nil, payload: JSONValue) {
         self.name = name
         self.project = project
+        self.home = home
         self.payload = payload
     }
 }
@@ -64,7 +67,7 @@ public enum ModEvents {
         if [.sessionWorking, .sessionIdle, .sessionWaiting].contains(name) {
             payload["since"] = .string(iso(session.stateChangedAt))
         }
-        return ModEvent(name: name, project: session.cwd, payload: .object(payload))
+        return ModEvent(name: name, project: session.cwd, home: session.origin?.homeProject, payload: .object(payload))
     }
 
     public static func projectSelected(_ path: String) -> ModEvent {

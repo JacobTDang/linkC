@@ -5034,6 +5034,159 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertTrue(spawned.isWorker)
     }
 
+    // MARK: - Managers
+
+    /// The relay starts a manager for a manager's task and binds the role to that session, with who started it.
+    /// It is delivered there and nowhere else, however many idle sessions could carry the task.
+    @MainActor
+    func testAManagersTaskStartsASessionThatIsItsManager() async throws {
+        let ws = ProjectPath.canonical(tempDir.path)
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let lead = try coordinator.newSession(cwd: ws, agent: .claude)
+        let idle = try coordinator.newSession(cwd: ws, agent: .codex)
+        coordinator.store.updateState(id: idle.id, to: .ready)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: lead.id, prompt: "Lead it", files: [], role: .manager)
+
+        coordinator.dispatchTasks(workspacePath: ws, inboxStore: inbox)
+
+        let manager = try XCTUnwrap(coordinator.store.sessions.first { $0.id != lead.id && $0.id != idle.id })
+        XCTAssertEqual(manager.origin, SessionOrigin(role: .manager, taskId: task.id, parentSessionId: lead.id, homeProject: nil))
+        XCTAssertEqual(coordinator.role(of: manager), .manager)
+        XCTAssertEqual(coordinator.manifest.entries.first { $0.linkcId == manager.id }?.origin, manager.origin, "kept across a relaunch")
+
+        coordinator.store.updateState(id: manager.id, to: .ready)
+        let delivered = try await waitUntil {
+            coordinator.processPendingMessages(workspacePath: ws)
+            return (try? inbox.task(id: task.id))?.assigneeSessionId == manager.id
+        }
+        XCTAssertTrue(delivered, "the task goes to the session started for it")
+        XCTAssertTrue(coordinator.recentlyInjectedTexts(sessionId: manager.id).contains { $0.contains("You are the manager of this work") })
+    }
+
+    /// A worker is reused, so its parent is whoever gave it the task it holds now.
+    @MainActor
+    func testAReusedWorkersParentIsTheSessionThatGaveItItsTask() async throws {
+        let ws = ProjectPath.canonical(tempDir.path)
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer {
+            coordinator.store.sessions.forEach { coordinator.stopSession($0.id) }
+            coordinator.shutdown()
+        }
+        let first = SessionOrigin(role: .worker, taskId: "earlier", parentSessionId: "manager-1", homeProject: nil)
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true, origin: first)
+        coordinator.store.updateState(id: worker.id, to: .ready)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: "manager-2", prompt: "Do it", files: [])
+
+        let delivered = try await waitUntil {
+            coordinator.processPendingMessages(workspacePath: ws)
+            return (try? inbox.task(id: task.id))?.assigneeSessionId == worker.id
+        }
+
+        XCTAssertTrue(delivered)
+        let bound = SessionOrigin(role: .worker, taskId: task.id, parentSessionId: "manager-2", homeProject: nil)
+        XCTAssertEqual(coordinator.store.session(id: worker.id)?.origin, bound)
+        XCTAssertEqual(coordinator.manifest.entries.first { $0.linkcId == worker.id }?.origin, bound)
+    }
+
+    /// A manager that ends its turn to wait for its workers has not stopped short: nothing is typed into it and the
+    /// orchestrator hears nothing. Once nothing is out and it still sits idle without a report, the usual line goes.
+    @MainActor
+    func testATurnThatEndsToWaitForWorkersIsNotASilentOne() throws {
+        let ws = ProjectPath.canonical(tempDir.path)
+        let elsewhere = tempDir.appendingPathComponent("worktree")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = ControllableClock()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer { coordinator.shutdown() }
+        let manager = try coordinator.newSession(cwd: ws, agent: .codex)
+        let lead = try inbox.createTask(from: .claude, to: .codex, prompt: "Lead it", files: [], role: .manager)
+        try inbox.markTaskDelivered(taskId: lead.id, sessionId: manager.id)
+        try inbox.markTaskStarted(taskId: lead.id)
+        let part = try inbox.createTask(from: .codex, to: .agy, fromSessionId: manager.id, prompt: "Part a", files: [], hop: 1)
+        try inbox.recordSent(SentTask(taskId: "far", project: ProjectPath.canonical(elsewhere.path), fromSessionId: manager.id,
+                                      fromAgent: .codex, toAgent: .agy, open: true))
+        coordinator.store.updateState(id: manager.id, to: .finished)
+
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: manager.id, workspacePath: ws), 0, "a worker is out")
+        try inbox.cancelTask(taskId: part.id, reason: "done with it")
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: manager.id, workspacePath: ws), 0, "one is out in a worktree")
+        XCTAssertTrue(coordinator.recentlyInjectedTexts(sessionId: manager.id).isEmpty)
+
+        // Another turn state in between, such as a question from a subagent, does not make linkC forget it.
+        coordinator.store.updateState(id: manager.id, to: .waitingPermission)
+        coordinator.settleWaitedTurnEnds(workspacePath: ws, inboxStore: inbox)
+        coordinator.store.updateState(id: manager.id, to: .finished)
+
+        XCTAssertEqual(try inbox.markSentLost(taskId: "far", body: "its folder is gone"), .told)
+        coordinator.settleWaitedTurnEnds(workspacePath: ws, inboxStore: inbox)
+        XCTAssertTrue(coordinator.recentlyInjectedTexts(sessionId: manager.id).isEmpty, "the last report may be on its way to it")
+        clock.set(clock.now().addingTimeInterval(AppCoordinator.waitedTurnEndGrace + 1))
+        coordinator.settleWaitedTurnEnds(workspacePath: ws, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: manager.id).filter { $0.contains("still open") }.count, 1)
+        XCTAssertNil(try inbox.load().messages.first { $0.kind == .completion && $0.taskId == lead.id }, "the orchestrator hears nothing")
+    }
+
+    /// linkC quit while a manager waited for its own subagents, which ended with it. No turn end will come, so it is
+    /// asked for its report once it has sat idle.
+    @MainActor
+    func testASessionRelaunchedWithItsTaskOpenIsAskedForItsReport() throws {
+        let ws = ProjectPath.canonical(tempDir.path)
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = ControllableClock()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer { coordinator.shutdown() }
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: "lead", prompt: "Lead it", files: [], role: .manager)
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: "m")
+        try inbox.markTaskStarted(taskId: task.id)
+        coordinator.manifest.upsert(RestorableSession(
+            linkcId: "m", cwd: ws, title: "Lead it", agentKind: .codex, wasActiveOnQuit: true, isWorker: true,
+            origin: SessionOrigin(role: .manager, taskId: task.id, parentSessionId: "lead", homeProject: nil)))
+        coordinator.restoreActiveSessions()
+        XCTAssertEqual(coordinator.store.session(id: "m")?.isManager, true)
+
+        coordinator.settleWaitedTurnEnds(workspacePath: ws, inboxStore: inbox)
+        coordinator.store.updateState(id: "m", to: .ready)
+        coordinator.settleWaitedTurnEnds(workspacePath: ws, inboxStore: inbox)
+        XCTAssertTrue(coordinator.recentlyInjectedTexts(sessionId: "m").isEmpty)
+        clock.set(clock.now().addingTimeInterval(AppCoordinator.waitedTurnEndGrace + 1))
+        coordinator.settleWaitedTurnEnds(workspacePath: ws, inboxStore: inbox)
+        XCTAssertEqual(coordinator.recentlyInjectedTexts(sessionId: "m").filter { $0.contains("still open") }.count, 1)
+    }
+
+    /// The same for the subagents it started itself, which only its own files tell of.
+    @MainActor
+    func testATurnThatEndsWithSubagentsRunningIsNotASilentOne() throws {
+        let ws = ProjectPath.canonical(tempDir.path)
+        let inbox = InboxStore(workspaceRoot: ws)
+        let clock = wholeSecondClock()
+        let coordinator = makeCoordinator(now: clock.now)
+        defer { coordinator.shutdown() }
+        let tracker = UsageTracker()
+        coordinator.usageTracker = tracker
+        let manager = try coordinator.newSession(cwd: ws, agent: .codex)
+        let task = try inbox.createTask(from: .claude, to: .codex, prompt: "Lead it", files: [], role: .manager)
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: manager.id)
+        try inbox.markTaskStarted(taskId: task.id)
+        let transcript = try workerTranscript(spawnedAt: clock.now(), subagentWrittenAt: clock.now())
+        tracker.bind(sessionId: manager.id, transcriptPath: transcript.path)
+        tracker.refreshSession(manager.id)
+        XCTAssertEqual(tracker.runningSubagents(manager.id, now: clock.now()), 1)
+        coordinator.store.updateState(id: manager.id, to: .finished)
+
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: manager.id, workspacePath: ws), 0)
+        XCTAssertTrue(coordinator.recentlyInjectedTexts(sessionId: manager.id).isEmpty)
+
+        tracker.sweepAgents(manager.id, at: clock.now())
+        XCTAssertEqual(coordinator.relayTurnEnd(sessionId: manager.id, workspacePath: ws), 1, "none runs now: the usual line")
+    }
+
     /// An idle worker is closed once past the grace; the user's session never is.
     @MainActor
     func testAnIdleWorkerIsClosedAfterTheGraceAndTheUsersSessionIsNot() throws {

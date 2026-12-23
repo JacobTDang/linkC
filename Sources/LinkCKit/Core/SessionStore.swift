@@ -118,10 +118,11 @@ public final class SessionStore {
     public func create(cwd: String, title: String, id: String = UUID().uuidString, agentKind: AgentKind = .claude,
                        model: String? = nil, modelTier: ModelTier? = nil, effort: ReasoningEffort? = nil,
                        claudeSessionId: String? = nil, isWorker: Bool = false,
-                       adoptedTerminal: Bool = false, folderConversation: FolderConversation = .unspoken) -> Session {
+                       adoptedTerminal: Bool = false, folderConversation: FolderConversation = .unspoken,
+                       origin: SessionOrigin? = nil) -> Session {
         let s = Session(id: id, cwd: cwd, title: title, claudeSessionId: claudeSessionId, agentKind: agentKind,
                         model: model, modelTier: modelTier, effort: effort, isWorker: isWorker,
-                        adoptedTerminal: adoptedTerminal, folderConversation: folderConversation)
+                        adoptedTerminal: adoptedTerminal, folderConversation: folderConversation, origin: origin)
         sessions.append(s)
         onChange?(s, .created)
         return s
@@ -184,6 +185,12 @@ public final class SessionStore {
     public func adopt(id: String) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }), sessions[idx].isWorker else { return }
         sessions[idx].isWorker = false
+    }
+
+    /// A worker was given another task: it now works for whoever delegated that one.
+    func setOrigin(id: String, to origin: SessionOrigin) {
+        guard let idx = sessions.firstIndex(where: { $0.id == id }), sessions[idx].origin != origin else { return }
+        sessions[idx].origin = origin
     }
 
     /// Directly update a session's state and record stateChangedAt on real transitions.

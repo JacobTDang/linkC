@@ -94,13 +94,13 @@ extension AppCoordinator {
     }
 
     /// The restart cut a turn off, and the agent comes back idle: with a task still open, nobody else would ask it
-    /// to go on. A task a limit holds is left to `resumeModelTaskAfterLimit`.
+    /// to go on. A task a limit holds is left to `resumeTaskAfterLimit`.
     private func askToCarryOn(_ session: Session) {
         let inbox = InboxStore(workspaceRoot: session.cwd)
         do {
             for task in try inbox.openTasks(for: session.agentKind)
             where task.assigneeSessionId == session.id && (task.state == .delivered || task.state == .started)
-                && limitHeldModelTasks[session.id] != task.id {
+                && limitHeldTasks[session.id] != task.id {
                 _ = try inbox.enqueue(
                     from: session.agentKind, to: session.agentKind, kind: .command, toSessionId: session.id,
                     body: "linkC: your session was restarted. Carry on with task \(task.id).")
