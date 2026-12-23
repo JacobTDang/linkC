@@ -17,8 +17,11 @@ work and which need you. The agents can hand tasks and messages to each other.
   **attention** lists everything that does.
 - **Usage meters.** Each agent's 5-hour and weekly windows. A meter turns amber near the limit. An agent
   at its limit shows a full red bar and when linkC retries it.
-- **Layout.** Settings > Layout orders and hides the sections under the projects, or moves them to the
-  right.
+- **System bar.** A line along the top shows the Mac's processor, memory and network, whether Claude's API
+  answers, and what linkC and everything it started take.
+  ![The top of the panel: processor use with a block per core, memory, network speed, the API's answer time, and linkC's own share](docs/images/system-bar.png)
+- **Layout.** Settings > Layout orders and hides the sections under the projects, moves them to the right,
+  or turns the system bar off.
 
 ### Sessions
 

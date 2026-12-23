@@ -188,6 +188,7 @@ final class AppModel {
         didSet {
             syncSweepVisibility()
             updateUsageTimer()
+            updateSystemMonitor()
             if !panelVisible {
                 // The inspector laid over the center closes with the panel, so it does not reopen with it.
                 inspectorOverlayOpen = false
@@ -218,6 +219,8 @@ final class AppModel {
     let usage = UsageTracker()
     /// linkC's own settings (hotkey preset, panel toggles) — UserDefaults-backed.
     let preferences = AppPreferences()
+    /// The system bar's readings, running only while the bar shows.
+    let systemMonitor = SystemMonitor()
     /// When each session was last on screen — decides whether a finished turn still reads coral.
     let attention = SessionAttention()
     /// The sidebar's remembered project order, expansion, and open sections.
@@ -510,6 +513,7 @@ final class AppModel {
             self.recents = RecentFoldersStore(directory: linkCSupport)
             startDictation()
             navigationKey.start(for: self)
+            trackSystemBarSwitch()
             // Ship each bundled mod into Application Support before the rest of start continues;
             // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)
@@ -1536,6 +1540,23 @@ final class AppModel {
                         envFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".dsh/.env")
                     ).read()
                 }
+            }
+        }
+    }
+
+    /// The system bar's readings run while the panel shows and its switch is on, and not otherwise.
+    private func updateSystemMonitor() {
+        systemMonitor.setRunning(panelVisible && preferences.showsSystemBar)
+    }
+
+    /// Starts and stops them as the switch in Settings changes, and arms itself again.
+    func trackSystemBarSwitch() {
+        withObservationTracking {
+            _ = preferences.showsSystemBar
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.updateSystemMonitor()
+                self?.trackSystemBarSwitch()
             }
         }
     }

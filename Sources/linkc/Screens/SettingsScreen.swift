@@ -640,8 +640,8 @@ private struct DiscordWebhookRow: View {
     }
 }
 
-/// Settings > Layout: where the inspector goes, the left column's sections (their order, and which show), and
-/// the mod canvas. Each change takes effect at once.
+/// Settings > Layout: the system bar, where the inspector goes, the left column's sections (their order, and
+/// which show), and the mod canvas. Each change takes effect at once.
 private struct LayoutPage: View {
     let preferences: AppPreferences
     /// Every mod's inspector section, whichever project it shows for.
@@ -653,6 +653,14 @@ private struct LayoutPage: View {
     }
 
     var body: some View {
+        SettingRow(title: "system bar",
+                   detail: "A line across the top: this Mac's processor, memory and network, and linkC's share.") {
+            Toggle("", isOn: Binding(
+                get: { preferences.showsSystemBar },
+                set: { preferences.showsSystemBar = $0 }
+            ))
+            .settingsSwitch()
+        }
         SettingRow(title: "inspector side",
                    detail: "Left: the inspector's sections stack under the project tree, and the mod canvas is "
                        + "on the right. Right: the inspector is the right column, and the canvas is off.") {

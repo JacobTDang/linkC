@@ -5,8 +5,8 @@ import LinkCKit
 // MARK: - Panel
 
 /// The panel content: the left tree, the center (the selected terminal, an open screen, or the launcher)
-/// and the inspector, folded by width, over the hint bar, on the solid `Theme.surface` that
-/// `StatusPanelController`'s `SolidSurfaceView` also paints behind it.
+/// and the inspector, folded by width, under the system bar and over the hint bar, on the solid
+/// `Theme.surface` that `StatusPanelController`'s `SolidSurfaceView` also paints behind it.
 struct PanelView: View {
     let model: AppModel
 
@@ -29,6 +29,11 @@ struct PanelView: View {
                         side: preferences.inspectorSide, inspectorOn: preferences.showsInspector,
                         canvasOn: preferences.showsCanvas, canvasWidth: preferences.canvasWidth)
                     VStack(spacing: 0) {
+                        if preferences.showsSystemBar {
+                            // In front of the columns: their drag handles and the tab strip reach up into the
+                            // title bar's strip, which the bar now takes.
+                            SystemBarHost(model: model).zIndex(1)
+                        }
                         HStack(spacing: 0) {
                             if columns.stacked {
                                 // One column at a time: a session, screen or tab replaces the tree, with «.
@@ -84,6 +89,8 @@ struct PanelView: View {
                     .onAppear { projectListKey.start(for: model) }
                     .onDisappear { projectListKey.stop() }
                 }
+                // The system bar takes the title bar's strip; inside it, the bar would sit under an empty one.
+                .ignoresSafeArea(edges: model.preferences.showsSystemBar ? .top : [])
             }
         }
         .frame(minWidth: 300, maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
