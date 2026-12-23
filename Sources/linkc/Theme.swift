@@ -99,10 +99,14 @@ enum Theme {
     }
 
     /// One character cell of the body font: what the hint bar measures how many hints fit by.
-    static let cellWidth: CGFloat = {
-        let font = NSFont.monospacedSystemFont(ofSize: bodySize, weight: .regular)
+    static let cellWidth = cellWidth(ofSize: bodySize)
+    /// One character cell of the small font, for the system bar's own measure.
+    static let smallCellWidth = cellWidth(ofSize: smallSize)
+
+    private static func cellWidth(ofSize size: CGFloat) -> CGFloat {
+        let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
         return font.advancement(forGlyph: font.glyph(withName: "W")).width
-    }()
+    }
 
     /// Native brand colors for each AI agent kind. The shell draws agents by name; the agent pill (the
     /// blackboard, dashboard, activity and terminals screens) and the prompt bar's preview still color them.

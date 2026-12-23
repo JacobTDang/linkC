@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The only places a drag moves the panel. Put it behind a top row (`.background`): where the
-/// row's own controls sit, they get the click; in the empty space around them, this does, and
+/// The only places a drag moves the panel. Put it behind a top row (`.background`), or over words that take
+/// no click of their own: where the row's own controls sit, they get the click; elsewhere, this does, and
 /// hands the drag to the window server — so the panel moves exactly as a title bar would.
 struct WindowDragHandle: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { DragView() }

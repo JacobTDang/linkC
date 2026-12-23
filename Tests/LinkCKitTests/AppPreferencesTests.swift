@@ -257,6 +257,16 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(reloaded.hiddenLeftSections, ["usage"])
     }
 
+    func testTheSystemBarStartsOnAndTheChoiceIsKept() {
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertTrue(prefs.showsSystemBar)
+        XCTAssertNil(defaults.object(forKey: "showsSystemBar"), "reading the default saves nothing")
+        prefs.showsSystemBar = false
+        XCTAssertFalse(AppPreferences(defaults: defaults).showsSystemBar)
+        prefs.showsSystemBar = true
+        XCTAssertTrue(AppPreferences(defaults: defaults).showsSystemBar)
+    }
+
     func testAnUnknownStoredSideStartsOnTheLeft() {
         defaults.set("middle", forKey: "inspectorSide")
         XCTAssertEqual(AppPreferences(defaults: defaults).inspectorSide, .left)

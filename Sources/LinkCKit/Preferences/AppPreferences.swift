@@ -65,6 +65,7 @@ public final class AppPreferences {
         static let inspectorSide = "inspectorSide"
         static let showsCanvas = "showsCanvas"
         static let canvasWidth = "canvasWidth"
+        static let showsSystemBar = "showsSystemBar"
         static let leftSectionOrder = "leftSectionOrder"
         static let hiddenLeftSections = "hiddenLeftSections"
         static let boardProjects = "boardProjects"
@@ -167,6 +168,11 @@ public final class AppPreferences {
         didSet { defaults.set(showsCanvas, forKey: Keys.showsCanvas) }
     }
 
+    /// The line across the top of the panel: the Mac's processor, memory and network, and linkC's own share.
+    public var showsSystemBar: Bool {
+        didSet { defaults.set(showsSystemBar, forKey: Keys.showsSystemBar) }
+    }
+
     /// The canvas's width as last dragged; the panel keeps it between `ShellLayout.minimumCanvasWidth` and half
     /// its own width.
     public var canvasWidth: CGFloat {
@@ -263,6 +269,7 @@ public final class AppPreferences {
         self.showsCanvas = defaults.object(forKey: Keys.showsCanvas) as? Bool ?? true
         self.canvasWidth = (defaults.object(forKey: Keys.canvasWidth) as? Double).map { CGFloat($0) }
             ?? ShellLayout.defaultCanvasWidth
+        self.showsSystemBar = defaults.object(forKey: Keys.showsSystemBar) as? Bool ?? true
         self.leftSectionOrder = defaults.stringArray(forKey: Keys.leftSectionOrder) ?? []
         self.hiddenLeftSections = defaults.stringArray(forKey: Keys.hiddenLeftSections)
             ?? LeftSection.hiddenByDefault.map(\.key)
