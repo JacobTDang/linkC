@@ -63,7 +63,7 @@ public final class TerminalHostView: NSView {
     /// with no window yet, as a new grid cell is on its first update, takes the keyboard once it has one.
     func show(_ view: NSView?, takesFocus: Bool = true) {
         if let view, shown === view, view.superview === self {
-            view.frame = bounds
+            fit(view)
             wantsFocus = takesFocus && !tookFocus
         } else {
             if let shown, shown !== view, shown.superview === self {
@@ -71,8 +71,10 @@ public final class TerminalHostView: NSView {
             }
             shown = view
             if let view {
-                view.frame = bounds
-                view.autoresizingMask = [.width, .height]
+                // `resizeSubviews` sizes it: by the mask, a view waiting in a host with no size yet would grow by the
+                // host's whole size.
+                view.autoresizingMask = []
+                fit(view)
                 addSubview(view)
             }
             tookFocus = false
@@ -94,8 +96,20 @@ public final class TerminalHostView: NSView {
         giveFocus()
     }
 
+    /// Gives `view` the host's size. A host SwiftUI has just made has none yet, and a terminal keeps its own until
+    /// then; one that already has the size is left alone, since a terminal draws all of itself for each one it is given.
+    private func fit(_ view: NSView) {
+        guard !bounds.isEmpty, view.frame != bounds else { return }
+        view.frame = bounds
+    }
+
+    public override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if let shown, shown.superview === self { fit(shown) }
+    }
+
     public override func layout() {
         super.layout()
-        if let shown, shown.superview === self { shown.frame = bounds }
+        if let shown, shown.superview === self { fit(shown) }
     }
 }

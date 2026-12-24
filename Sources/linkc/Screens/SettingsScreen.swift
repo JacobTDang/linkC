@@ -2,13 +2,11 @@ import SwiftUI
 import LinkCKit
 
 /// linkC's own settings, one page at a time: the switcher at the top picks the page, and Settings opens on the
-/// page chosen last (`AppPreferences.settingsCategory`). Launch at login is the system's (SMAppService), read
-/// fresh each time the screen appears. Claude's config is deliberately not here; the other screens cover it.
+/// page chosen last (`AppPreferences.settingsCategory`). Launch at login is the system's (`LoginItemStatus`), read
+/// again each time the screen appears. Claude's config is deliberately not here; the other screens cover it.
 struct SettingsScreen: View {
     let model: AppModel
 
-    @State private var launchAtLogin = false
-    @State private var loginItemBusy = false
     @State private var errorText: String?
     /// Where Graphify is, or nil when it is not installed. Read when the screen appears, like the
     /// login item, not while drawing; `graphifyChecked` keeps "not found" off the first frame.
@@ -45,13 +43,13 @@ struct SettingsScreen: View {
             }
         }
         .onAppear {
-            launchAtLogin = LoginItem.isEnabled
             graphifyPath = Graphify.resolve()
             graphifyChecked = true
             if let refresher = model.coordinator?.modelListRefresher {
                 Task { await refresher.refreshNow() }
             }
         }
+        .task { await model.loginItem.refresh() }
     }
 
     @ViewBuilder private var page: some View {
@@ -73,11 +71,11 @@ struct SettingsScreen: View {
     @ViewBuilder private var generalPage: some View {
         SettingRow(title: "launch at login") {
             Toggle("", isOn: Binding(
-                get: { launchAtLogin },
+                get: { model.loginItem.isEnabled ?? false },
                 set: { setLaunchAtLogin($0) }
             ))
             .settingsSwitch()
-            .disabled(loginItemBusy)
+            .disabled(model.loginItem.isEnabled == nil || model.loginItem.isChanging)
         }
         SettingRow(title: "toggle panel shortcut") {
             Picker("", selection: Binding(
@@ -265,17 +263,13 @@ struct SettingsScreen: View {
     }
 
     private func setLaunchAtLogin(_ enabled: Bool) {
-        loginItemBusy = true
-        launchAtLogin = enabled  // reflect intent immediately; reverted below on failure
         Task {
-            defer { loginItemBusy = false }
             do {
-                try await LoginItem.setEnabled(enabled)
+                try await model.loginItem.set(enabled)
                 errorText = nil
             } catch {
                 errorText = "Couldn't update Login Items: \(error.localizedDescription)"
             }
-            launchAtLogin = LoginItem.isEnabled  // system truth, whatever happened
         }
     }
 

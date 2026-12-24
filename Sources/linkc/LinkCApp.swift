@@ -235,6 +235,8 @@ final class AppModel {
     /// The repo of each folder in use, for the inspector's repo list, the tree's worktrees and auto-accept. Filled by
     /// the panel's sweep (`resolveRepoRoots`) and as a session starts (`trackRepoFolders`).
     let repoRoots = RepoRoots()
+    /// Whether linkC opens at login, for Settings.
+    let loginItem = LoginItemStatus(read: { LoginItem.isEnabled }, write: { try await LoginItem.setEnabled($0) })
     /// The sessions whose folder `trackRepoFolders` has asked about.
     @ObservationIgnored var repoAskedSessions: Set<String> = []
 

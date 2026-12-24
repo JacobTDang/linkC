@@ -627,6 +627,33 @@ public final class LinkCTerminalView: LocalProcessTerminalView {
         hasDetachedUpdates = true
     }
 
+    /// Draws with `font`. SwiftTerm answers any font, the one it has included, by resetting the terminal and giving
+    /// it the columns of the whole width, scroller and all, and takes them back at its next change of size: an agent
+    /// drew its whole screen twice for each switch to it. So the same font does nothing, and a new one is set while
+    /// the view has no size, which leaves the one resize that its own frame asks for.
+    public func useFont(_ font: NSFont) {
+        guard self.font != font else { return }
+        measure(with: font)
+    }
+
+    private func measure(with font: NSFont) {
+        measuredScale = window?.backingScaleFactor
+        let size = frame.size
+        setFrameSize(.zero)
+        self.font = font
+        setFrameSize(size)
+    }
+
+    /// The scale of the screen the cells were measured for; nil when the view was in no window.
+    private var measuredScale: CGFloat?
+
+    /// Cells are whole pixels, so another screen's scale gives them another size.
+    public override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard let scale = window?.backingScaleFactor, scale != measuredScale ?? NSScreen.main?.backingScaleFactor else { return }
+        measure(with: font)
+    }
+
     /// Hands SwiftTerm `slice`, and after each frame of synchronized output that ends in it leaves dirty only the
     /// rows that already were and those the frame changed. SwiftTerm marks the whole screen dirty as a frame ends,
     /// whatever the frame changed, and an agent at work ends one for each step of its spinner.
