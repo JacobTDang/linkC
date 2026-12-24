@@ -886,6 +886,11 @@ public final class ModHost {
         surfaces.filter { $0.kind == kind && $0.shows(in: project) }
     }
 
+    /// The mods' inspector sections that have something to show: one whose render gives nothing takes no room.
+    public func inspectorSections(project: String?) -> [ModSurface] {
+        surfaces(.inspector, project: project).filter { !$0.elements.isEmpty }
+    }
+
     /// The tabs a tab strip lists. A mod with a line in the top bar is opened from there, so its tabs are listed only
     /// while they are among `open`, the ids of the tabs that show.
     public func listedTabs(project: String?, open: Set<String>) -> [ModSurface] {

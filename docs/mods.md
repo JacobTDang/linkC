@@ -197,7 +197,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.session.label(id, { text, tone?, color? })` | `sessions:label` | Shows a badge on the session's row in the project tree. |
 | `$.session.unlabel(id)` | `sessions:label` | Takes the mod's badge off the session's row. |
 | `$.tab.add(id, title, render)` | `tab` | A tab in the project's tab strip. |
-| `$.inspector.section(id, title, render)` | `inspector` | A section of the inspector, under its own sections. |
+| `$.inspector.section(id, title, render)` | `inspector` | A section of the inspector, under its own sections: with the inspector on the left, under `usage` in the left column. While `render` gives `[]` it is not there. |
 | `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column, under the project's rows. |
 | `$.canvas.section(id, title, render)` | `canvas` | A section of the mod canvas, the right column. |
 | `$.canvas.web(title)` | `canvas`, `web` | The mod's web page as a section of the mod canvas. |

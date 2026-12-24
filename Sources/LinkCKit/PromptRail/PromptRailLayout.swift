@@ -1,10 +1,10 @@
 import Foundation
 
-/// Where the rail's ticks stand: one for each message, `spacing` apart while there is room, then closer, and then
-/// one for several messages rather than ticks that touch.
+/// Where the rail's ticks stand: `spacing` apart or a little more, one for each message while there is room, then one
+/// for several. The rail stays short, so that it reads as a rail and not as a wall of dashes.
 public struct PromptRailLayout: Equatable, Sendable {
-    public static let spacing: CGFloat = 8
-    private static let closest: CGFloat = 5
+    public static let spacing: CGFloat = 12
+    private static let longest: CGFloat = 320
 
     public let count: Int
     /// From the first tick to the last.
@@ -13,8 +13,8 @@ public struct PromptRailLayout: Equatable, Sendable {
 
     public init(count: Int, room: CGFloat) {
         self.count = count
-        height = min(CGFloat(max(0, count - 1)) * Self.spacing, max(0, room))
-        ticks = min(count, max(min(count, 2), Int(height / Self.closest) + 1))
+        height = min(CGFloat(max(0, count - 1)) * Self.spacing, max(0, min(room, Self.longest)))
+        ticks = min(count, max(min(count, 2), Int(height / Self.spacing) + 1))
     }
 
     /// The tick that stands for message `index`.

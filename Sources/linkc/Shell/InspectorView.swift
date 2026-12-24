@@ -27,8 +27,9 @@ struct InspectorView: View {
                     InspectorRepoRows(content: content, onOpen: onOpen)
                 }
                 ForEach(modSections) { section in
-                    TUISectionHeader(title: section.title, qualifier: section.mod.name)
+                    TUISectionHeader(title: section.title, qualifier: section.qualifier)
                     ModElementView(elements: section.elements) { onModClick($0, section) }
+                        .environment(\.modMetersFillTheLine, true)
                         .padding(.horizontal, 6)
                 }
             }
@@ -190,13 +191,14 @@ private struct MeterLine: View {
 }
 
 /// How much of a window is used: a thin line, bright over the used part.
-private struct UsageBar: View {
+struct UsageBar: View {
     let percent: Int
+    var fill: Color = Theme.textSecondary
 
     var body: some View {
         Rectangle().fill(Theme.hairline)
             .overlay {
-                Rectangle().fill(Theme.textSecondary)
+                Rectangle().fill(fill)
                     .scaleEffect(x: CGFloat(min(max(percent, 0), 100)) / 100, anchor: .leading)
             }
             .frame(height: 3)
@@ -256,7 +258,7 @@ struct InspectorHost: View {
         TimelineView(.periodic(from: .now, by: interval)) { context in
             InspectorView(
                 content: model.inspectorContent(for: sessionId, now: context.date),
-                modSections: model.modHost?.surfaces(.inspector, project: project) ?? [],
+                modSections: model.modHost?.inspectorSections(project: project) ?? [],
                 onModClick: { model.modHost?.perform($0, in: $1) }
             ) { id in
                 model.openInspectorRow(id, beside: sessionId, inWindow: inWindow)

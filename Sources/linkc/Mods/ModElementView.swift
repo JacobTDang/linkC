@@ -24,6 +24,8 @@ extension EnvironmentValues {
     /// Off where a click on a mod's text does something: selecting text would take the click.
     @Entry var modTextIsSelectable = true
     @Entry var modTextSize = Theme.bodySize
+    /// On beside the usage meters: a mod's meter is drawn as they are, its bar as long as the line leaves room for.
+    @Entry var modMetersFillTheLine = false
 }
 
 extension ModTone {
@@ -118,12 +120,20 @@ private struct ModMeterLine: View {
     let fill: Color
     let detailColor: Color
 
+    @Environment(\.modMetersFillTheLine) private var fillsTheLine
+
     var body: some View {
+        let percent = Int((value * 100).rounded())
         HStack(spacing: 0) {
             Text(label.padding(toLength: max(8, label.count + 1), withPad: " ", startingAt: 0)).foregroundStyle(Theme.textSecondary)
-            TUIMeter(percent: Int((value * 100).rounded()), fill: fill)
-            if let detail { Text(" " + detail).foregroundStyle(detailColor).lineLimit(1) }
-            Spacer(minLength: 0)
+                .lineLimit(1)
+            if fillsTheLine {
+                UsageBar(percent: percent, fill: fill).frame(minWidth: 24, maxWidth: .infinity)
+            } else {
+                TUIMeter(percent: percent, fill: fill)
+            }
+            if let detail { Text(" " + detail).foregroundStyle(detailColor).lineLimit(1).fixedSize(horizontal: fillsTheLine, vertical: false) }
+            if !fillsTheLine { Spacer(minLength: 0) }
         }
         .font(Theme.mono())
         .accessibilityElement(children: .combine)

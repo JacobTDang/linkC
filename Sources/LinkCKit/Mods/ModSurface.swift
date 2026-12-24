@@ -37,6 +37,12 @@ public struct ModSurface: Identifiable, Equatable, Sendable {
     public let surfaceID: String
     /// The tab's name or the section's header; empty for a bar's line.
     public let title: String
+    /// The mod's name beside a section's title, unless the title says it already.
+    public var qualifier: String? {
+        func letters(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        return letters(title) == letters(mod.name) ? nil : mod.name
+    }
+
     public let elements: [ModElement]
     /// Immutable, trusted assets for a web tab, if this is one.
     public let web: ModWebContent?

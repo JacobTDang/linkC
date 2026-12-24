@@ -97,7 +97,7 @@ struct LeftColumnStack: View {
     private func stack(content: InspectorContent, sessionId: String?) -> some View {
         let session = model.sessions.first { $0.id == sessionId }
         let project = session.map { model.projectPath(of: $0) } ?? model.currentProject
-        let mods = model.modHost?.surfaces(.inspector, project: project) ?? []
+        let mods = model.modHost?.inspectorSections(project: project) ?? []
         let shown = LeftColumnLayout.shown(LeftColumnLayout.available(content, mods: mods.map(\.id)),
                                            order: model.preferences.leftSectionOrder,
                                            hidden: model.preferences.hiddenLeftSections)
@@ -121,8 +121,9 @@ struct LeftColumnStack: View {
                         }
                     case .mod(let id):
                         if let surface = mods.first(where: { $0.id == id }) {
-                            StackedSection(title: surface.title, qualifier: surface.mod.name) {
+                            StackedSection(title: surface.title, qualifier: surface.qualifier) {
                                 ModElementView(elements: surface.elements) { model.modHost?.perform($0, in: surface) }
+                                    .environment(\.modMetersFillTheLine, true)
                                     .padding(.horizontal, TUISectionHeader.horizontalInset)
                             }
                         }
@@ -191,11 +192,11 @@ struct ModCanvasView: View {
                 let section = sections[index]
                 if let web = section.web {
                     VStack(spacing: 0) {
-                        TUISectionHeader(title: section.title, qualifier: section.mod.name).padding(.horizontal, 6)
+                        TUISectionHeader(title: section.title, qualifier: section.qualifier).padding(.horizontal, 6)
                         ModWebView(content: web).id(web.generation)
                     }
                 } else {
-                    StackedSection(title: section.title, qualifier: section.mod.name) {
+                    StackedSection(title: section.title, qualifier: section.qualifier) {
                         ModElementView(elements: section.elements) { model.modHost?.perform($0, in: section) }
                             .padding(.horizontal, TUISectionHeader.horizontalInset)
                     }
