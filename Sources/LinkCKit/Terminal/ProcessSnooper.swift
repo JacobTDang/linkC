@@ -177,6 +177,16 @@ public struct ProcessSnooper: Sendable {
         return bytesReturned > 0
     }
 
+    /// What `pid` has used: processor time, memory, its start. Nil for one the kernel will not describe (another
+    /// user's, or gone by now).
+    static func usage(of pid: pid_t) -> rusage_info_v4? {
+        var usage = rusage_info_v4()
+        let result = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+        }
+        return result == 0 ? usage : nil
+    }
+
     /// Parent pid via `proc_pidinfo(PROC_PIDTBSDINFO)`. Nil for invalid pids or when the kernel refuses.
     public static func parentPid(of pid: pid_t) -> pid_t? {
         guard pid > 0 else { return nil }

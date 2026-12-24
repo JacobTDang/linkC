@@ -77,12 +77,12 @@ public final class AppCoordinator {
     let claudePath: String
     private let settingsDir: URL
     private let userSettingsURL: URL
-    private let claudeJsonURL: URL?
+    let claudeJsonURL: URL?
     /// The home whose real config files linkC may write: every agent's folder trust, and linkC's MCP
     /// server registration. nil writes none of them. Only the production initializer passes the real
     /// home — the test suite used to add each of its temp folders to the developer's own config, over
     /// ten thousand entries, and rewrite every agent's MCP config on each run.
-    private let userHome: URL?
+    let userHome: URL?
     /// What each launched Claude says of itself; nil without a home folder to read it from.
     private let claudeActivity: ClaudeActivityReader?
     /// The repositories' browsers, which the Browser tab starts and stops.
@@ -301,6 +301,11 @@ public final class AppCoordinator {
         guard quiet < turnEndDebounce.quietPeriod else { return nil }
         return "its screen changed \(Int(max(0, quiet)))s ago"
     }
+    /// Settings > General: a Claude session's tool servers wait for their first call. Set before `start()`, which
+    /// brings back the sessions of the last run.
+    public var startsToolServersOnFirstUse: @MainActor () -> Bool = { false }
+    /// The names of the user's tool servers that Settings switched off: new and restarted sessions start without them.
+    public var switchedOffToolServers: @MainActor () -> Set<String> = { [] }
     /// The current tier → model mapping. A closure, not a value, so a settings edit is seen on
     /// the next spawn without anyone re-injecting anything.
     private let modelSettings: @MainActor @Sendable () -> AgentModelSettings
@@ -1810,7 +1815,8 @@ public final class AppCoordinator {
             }
             executable = claudePath
             let settingsPath = try writeSettings(for: session)
-            let args = Self.claudeLaunchArgs(mode: plan.mode, resumeId: plan.resumeId, settingsPath: settingsPath)
+            let args = Self.claudeLaunchArgs(mode: plan.mode, resumeId: plan.resumeId, settingsPath: settingsPath,
+                                             toolServers: onDemandToolServers(cwd: cwd))
                 + (plan.argvModel.map { AgentModelCatalog.launchArguments(model: $0, for: agent) } ?? [])
                 + (plan.argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
             arguments = args
@@ -1863,6 +1869,7 @@ public final class AppCoordinator {
                 + (plan.argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
                 + (plan.openCode.map { OpenCodeConversations.launchArguments(conversationId: $0.id) } ?? [])
                 + Self.dshResumeArguments(agent: agent, conversationId: plan.conversationId)
+                + (agent == .codex ? try codexToolServerArguments() : [])
             arguments = AgentDescriptor.arguments(for: agent, mode: plan.mode, sessionId: session.id, options: extra)
         }
         return LaunchCommand(executable: executable, arguments: arguments, environment: env, launchId: launchId)
@@ -2050,9 +2057,13 @@ public final class AppCoordinator {
 
     /// Claude launch arguments combining mode/resume flags, YOLO permission bypass flags,
     /// and the per-session settings file.
-    public nonisolated static func claudeLaunchArgs(mode: LaunchMode, resumeId: String?, settingsPath: String) -> [String] {
+    public nonisolated static func claudeLaunchArgs(
+        mode: LaunchMode, resumeId: String?, settingsPath: String, toolServers: String? = nil
+    ) -> [String] {
         let yolo = AgentDescriptor.descriptor(for: .claude).yoloFlags
-        return launchArgs(mode: mode, resumeId: resumeId) + yolo + ["--settings", settingsPath]
+        // `--mcp-config` takes every word up to the next flag, so the settings go after it.
+        return launchArgs(mode: mode, resumeId: resumeId) + yolo + (toolServers.map { ["--mcp-config", $0] } ?? [])
+            + ["--settings", settingsPath]
     }
 
     /// Recompute the restorable set: every manifest entry that is not currently a live session.
@@ -2468,7 +2479,8 @@ public final class AppCoordinator {
         let data = try SettingsComposer.compose(
             userSettings: user, projectSettings: project, projectLocalSettings: projectLocal,
             port: hookServer.port, token: hookToken, statusLineFile: statusLines.fileURL(sessionId: session.id),
-            files: (user: userSettingsURL, project: projectURL, projectLocal: projectLocalURL))
+            files: (user: userSettingsURL, project: projectURL, projectLocal: projectLocalURL),
+            deniedToolServers: deniedToolServers(cwd: session.cwd))
         // The status file must exist and be watched before Claude starts: linkC's status line
         // writes it, whether or not the user has one of their own behind it.
         try statusLines.watch(sessionId: session.id)

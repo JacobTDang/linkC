@@ -67,6 +67,8 @@ public final class AppPreferences {
         static let canvasWidth = "canvasWidth"
         static let leftWidth = "leftColumnWidth"
         static let showsSystemBar = "showsSystemBar"
+        static let startsToolServersOnFirstUse = "startsToolServersOnFirstUse"
+        static let switchedOffToolServers = "switchedOffToolServers"
         static let leftSectionOrder = "leftSectionOrder"
         static let hiddenLeftSections = "hiddenLeftSections"
         static let boardProjects = "boardProjects"
@@ -174,6 +176,16 @@ public final class AppPreferences {
         didSet { defaults.set(showsSystemBar, forKey: Keys.showsSystemBar) }
     }
 
+    /// A Claude session's own tool servers start at their first call instead of with the session.
+    public var startsToolServersOnFirstUse: Bool {
+        didSet { defaults.set(startsToolServersOnFirstUse, forKey: Keys.startsToolServersOnFirstUse) }
+    }
+
+    /// The user's tool servers that new and restarted sessions start without, by name.
+    public var switchedOffToolServers: Set<String> {
+        didSet { defaults.set(switchedOffToolServers.sorted(), forKey: Keys.switchedOffToolServers) }
+    }
+
     /// The canvas's width as last dragged; `ShellLayout.columns` draws it narrower where there is less room.
     public var canvasWidth: CGFloat {
         didSet { defaults.set(Double(canvasWidth), forKey: Keys.canvasWidth) }
@@ -277,6 +289,8 @@ public final class AppPreferences {
         self.leftWidth = (defaults.object(forKey: Keys.leftWidth) as? Double).map { CGFloat($0) }
             ?? ShellLayout.defaultLeftWidth
         self.showsSystemBar = defaults.object(forKey: Keys.showsSystemBar) as? Bool ?? true
+        self.startsToolServersOnFirstUse = defaults.bool(forKey: Keys.startsToolServersOnFirstUse)
+        self.switchedOffToolServers = Set(defaults.stringArray(forKey: Keys.switchedOffToolServers) ?? [])
         self.leftSectionOrder = defaults.stringArray(forKey: Keys.leftSectionOrder) ?? []
         self.hiddenLeftSections = defaults.stringArray(forKey: Keys.hiddenLeftSections)
             ?? LeftSection.hiddenByDefault.map(\.key)

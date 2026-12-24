@@ -296,6 +296,18 @@ final class SettingsComposerTests: XCTestCase {
         XCTAssertNotNil(entries[0]["command"] as? String)
     }
 
+    /// Settings > Servers switches a server off for the session; what the user's settings deny stays denied.
+    func testServersSwitchedOffAreDeniedOnTopOfTheUsersOwn() throws {
+        func denied(_ off: [String]) throws -> [[String: String]]? {
+            let data = try SettingsComposer.compose(
+                userSettings: Data(#"{"deniedMcpServers":[{"serverName":"theirs"}]}"#.utf8), projectSettings: nil,
+                port: 1, token: "t", statusLineFile: URL(fileURLWithPath: "/tmp/status"), deniedToolServers: off)
+            return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["deniedMcpServers"] as? [[String: String]]
+        }
+        XCTAssertEqual(try denied(["sums"]), [["serverName": "theirs"], ["serverName": "sums"]])
+        XCTAssertEqual(try denied([]), [["serverName": "theirs"]])
+    }
+
     func testComposeAppendsLinkcStopHookToExistingUserStopHookAndPreservesModel() throws {
         let userJSON = """
         {

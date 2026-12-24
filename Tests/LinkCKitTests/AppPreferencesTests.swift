@@ -270,6 +270,22 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertTrue(AppPreferences(defaults: defaults).showsSystemBar)
     }
 
+    func testToolServersStartWithTheSessionUntilTheUserSaysOtherwise() {
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertFalse(prefs.startsToolServersOnFirstUse)
+        prefs.startsToolServersOnFirstUse = true
+        XCTAssertTrue(AppPreferences(defaults: defaults).startsToolServersOnFirstUse)
+    }
+
+    func testEveryToolServerIsOnUntilItIsSwitchedOff() {
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertTrue(prefs.switchedOffToolServers.isEmpty)
+        prefs.switchedOffToolServers = ["sums", "maps"]
+        XCTAssertEqual(AppPreferences(defaults: defaults).switchedOffToolServers, ["sums", "maps"])
+        prefs.switchedOffToolServers.remove("sums")
+        XCTAssertEqual(AppPreferences(defaults: defaults).switchedOffToolServers, ["maps"])
+    }
+
     func testAnUnknownStoredSideStartsOnTheLeft() {
         defaults.set("middle", forKey: "inspectorSide")
         XCTAssertEqual(AppPreferences(defaults: defaults).inspectorSide, .left)

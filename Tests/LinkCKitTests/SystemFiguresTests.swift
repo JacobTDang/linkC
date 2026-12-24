@@ -132,4 +132,18 @@ final class SystemFiguresTests: XCTestCase {
         XCTAssertEqual(now.swapUsed, 7)
         XCTAssertEqual(now.pressure, .warning)
     }
+
+    // MARK: - linkC itself
+
+    func testLinkCItselfIsToldApartFromWhatRunsInIt() throws {
+        let process = { (cpu: Double, memory: UInt64) in SystemSample.Process(cpuTime: cpu, started: 1, memory: memory) }
+        let before = SystemSample(time: 10, processes: [1: process(5, 200), 2: process(0, 900)], app: 1)
+        let after = SystemSample(time: 12, processes: [1: process(5.5, 210), 2: process(6, 1000)], app: 1)
+        let now = figures(before, after)
+        XCTAssertEqual(try XCTUnwrap(now.appCores), 0.25, accuracy: 1e-9)
+        XCTAssertEqual(now.appMemory, 210)
+        XCTAssertEqual(try XCTUnwrap(now.linkCCores), 3.25, accuracy: 1e-9)
+        XCTAssertEqual(now.linkCMemory, 1210)
+        XCTAssertNil(figures(before, SystemSample(time: 12)).appMemory, "the processes were refused")
+    }
 }
