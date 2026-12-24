@@ -22,6 +22,8 @@ if args.contains("--help") || args.contains("-h") {
     Usage:
       linkc-mcp            Run stdio MCP server for current working directory
       linkc-mcp --browser  Run the linkc-browser server: the browser linkC runs for this repository
+      linkc-mcp --on-demand <name> --config <file>
+                           Stand in for the tool server <name> of Claude's <file>, and start it on first use
       linkc-mcp --install  Register server with Claude, Cursor, Codex, Antigravity, OpenCode, Freebuff, and Kilo
 
     """
@@ -30,6 +32,11 @@ if args.contains("--help") || args.contains("-h") {
 }
 
 let cwd = FileManager.default.currentDirectoryPath
+
+if let helper = OnDemandServerRun.request(in: args) {
+    exit(OnDemandServerRun.run(name: helper.name, configFile: helper.configFile, cwd: cwd,
+                               environment: ProcessInfo.processInfo.environment))
+}
 
 if args.contains("--browser") {
     exit(BrowserMCPServer.run(cwd: cwd, environment: ProcessInfo.processInfo.environment))

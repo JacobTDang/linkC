@@ -301,6 +301,9 @@ public final class AppCoordinator {
         guard quiet < turnEndDebounce.quietPeriod else { return nil }
         return "its screen changed \(Int(max(0, quiet)))s ago"
     }
+    /// Settings > General: a Claude session's tool servers wait for their first call. Set before `start()`, which
+    /// brings back the sessions of the last run.
+    public var startsToolServersOnFirstUse: @MainActor () -> Bool = { false }
     /// The current tier → model mapping. A closure, not a value, so a settings edit is seen on
     /// the next spawn without anyone re-injecting anything.
     private let modelSettings: @MainActor @Sendable () -> AgentModelSettings
@@ -1810,7 +1813,8 @@ public final class AppCoordinator {
             }
             executable = claudePath
             let settingsPath = try writeSettings(for: session)
-            let args = Self.claudeLaunchArgs(mode: plan.mode, resumeId: plan.resumeId, settingsPath: settingsPath)
+            let args = Self.claudeLaunchArgs(mode: plan.mode, resumeId: plan.resumeId, settingsPath: settingsPath,
+                                             toolServers: onDemandToolServers(cwd: cwd))
                 + (plan.argvModel.map { AgentModelCatalog.launchArguments(model: $0, for: agent) } ?? [])
                 + (plan.argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
             arguments = args
@@ -2050,9 +2054,26 @@ public final class AppCoordinator {
 
     /// Claude launch arguments combining mode/resume flags, YOLO permission bypass flags,
     /// and the per-session settings file.
-    public nonisolated static func claudeLaunchArgs(mode: LaunchMode, resumeId: String?, settingsPath: String) -> [String] {
+    public nonisolated static func claudeLaunchArgs(
+        mode: LaunchMode, resumeId: String?, settingsPath: String, toolServers: String? = nil
+    ) -> [String] {
         let yolo = AgentDescriptor.descriptor(for: .claude).yoloFlags
-        return launchArgs(mode: mode, resumeId: resumeId) + yolo + ["--settings", settingsPath]
+        // `--mcp-config` takes every word up to the next flag, so the settings go after it.
+        return launchArgs(mode: mode, resumeId: resumeId) + yolo + (toolServers.map { ["--mcp-config", $0] } ?? [])
+            + ["--settings", settingsPath]
+    }
+
+    /// The launch's stand-ins for the user's tool servers, while Settings has them start on first use. Without
+    /// them Claude starts every server itself, so a config linkC cannot read costs memory and not the session.
+    private func onDemandToolServers(cwd: String) -> String? {
+        guard startsToolServersOnFirstUse(),
+              let config = claudeJsonURL ?? userHome?.appendingPathComponent(".claude.json") else { return nil }
+        do {
+            return try OnDemandConfig.launchConfig(configFile: config, cwd: cwd, binary: MCPRegistrar.defaultBinaryPath())
+        } catch {
+            NSLog("[linkC] launch: the tool servers start with the session in %@ — %@", cwd, String(describing: error))
+            return nil
+        }
     }
 
     /// Recompute the restorable set: every manifest entry that is not currently a live session.

@@ -41,6 +41,7 @@ final class AppCoordinatorEffortLaunchTests: XCTestCase {
             userSettingsURL: tempDir.appendingPathComponent("no-such-settings.json"),
             manifestDir: settingsDir,
             agentPathResolver: { _ in agent },
+            claudeJsonURL: tempDir.appendingPathComponent("claude.json"),
             modelSettings: { models },
             modelLists: TestModelLists.none,
             deliverySettle: 0,
@@ -103,5 +104,29 @@ final class AppCoordinatorEffortLaunchTests: XCTestCase {
         XCTAssertTrue(argv.contains("--settings"), "\(argv)")
         XCTAssertFalse(argv.contains("--effort"), "\(argv)")
         XCTAssertNil(session.effort)
+    }
+
+    // MARK: - Tool servers on first use
+
+    private func argumentsWithAToolServer(onFirstUse: Bool) throws -> [String] {
+        try Data(#"{"mcpServers":{"sums":{"command":"sums"}}}"#.utf8).write(to: tempDir.appendingPathComponent("claude.json"))
+        let coordinator = try makeCoordinator(models: .seeded)
+        defer { coordinator.shutdown() }
+        coordinator.startsToolServersOnFirstUse = { onFirstUse }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude, mode: .new)
+        return launchedArguments(of: session) { $0.contains("--settings") }
+    }
+
+    func testToolServersStartWithTheSessionByDefault() throws {
+        let argv = try argumentsWithAToolServer(onFirstUse: false)
+        XCTAssertTrue(argv.contains("--settings"), "\(argv)")
+        XCTAssertFalse(argv.contains("--mcp-config"), "\(argv)")
+    }
+
+    func testToolServersOnFirstUseAreStoodInForAtLaunchWithTheSettingsAfterThem() throws {
+        let argv = try argumentsWithAToolServer(onFirstUse: true)
+        let at = try XCTUnwrap(argv.firstIndex(of: "--mcp-config"), "\(argv)")
+        XCTAssertTrue(argv[at + 1].contains(#""--on-demand","sums""#), "\(argv)")
+        XCTAssertEqual(argv[at + 2], "--settings")
     }
 }

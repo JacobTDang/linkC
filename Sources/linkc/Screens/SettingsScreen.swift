@@ -102,6 +102,15 @@ struct SettingsScreen: View {
         if let problem = model.preferences.codeGraphProblem {
             SettingsNote(problem, tone: Theme.contextWarn)
         }
+        SettingRow(title: "tool servers on first use",
+                   detail: "A Claude session starts each of your MCP servers when it first calls it, not when it "
+                       + "opens. Saves memory. Applies to sessions opened or restarted from now on.") {
+            Toggle("", isOn: Binding(
+                get: { model.preferences.startsToolServersOnFirstUse },
+                set: { model.preferences.startsToolServersOnFirstUse = $0 }
+            ))
+            .settingsSwitch()
+        }
         modelsSaveRefusalNote
     }
 
