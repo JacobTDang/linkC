@@ -89,15 +89,17 @@ final class MCPServerProcessTests: XCTestCase {
         XCTAssertTrue(copy.isStandIn && copy.isRunning)
         XCTAssertEqual(copy.below.map(\.pid), [pid])
         XCTAssertEqual(ToolServerCopies.stop([copy], timeout: 10), 1)
-        XCTAssertEqual(kill(pid, 0), -1, "closing stops the real server")
+        // Not `kill(pid, 0)`: it still finds a process that has ended until its parent has collected it.
+        XCTAssertFalse(copy.below.contains(where: \.isRunning), "closing stops the real server")
         XCTAssertEqual(copies().map(\.isRunning), [false], "the stand-in stays")
         XCTAssertTrue(try ask(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}"#).contains("three"))
         let next = try XCTUnwrap(Int32(String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
         XCTAssertNotEqual(next, pid)
+        let nextServer = try XCTUnwrap(RunningProcess(next))
 
         try input.fileHandleForWriting.close()
         wait(for: [ended], timeout: 30)
         XCTAssertEqual(server.terminationStatus, 0)
-        XCTAssertEqual(kill(next, 0), -1, "the real server is gone too")
+        XCTAssertFalse(nextServer.isRunning, "the real server is gone too")
     }
 }
