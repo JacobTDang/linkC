@@ -142,12 +142,10 @@ struct Sidebar: View {
         let attention = AttentionBlock(items: model.attentionItems())
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Text("linkC").font(Theme.mono(weight: .semibold)).foregroundStyle(Theme.textPrimary)
-                    .allowsHitTesting(false)
-                Spacer()
                 Text("\(model.liveSessionCount) live")
                     .font(Theme.mono(Theme.smallSize)).monospacedDigit().foregroundStyle(Theme.textTertiary)
                     .allowsHitTesting(false)
+                Spacer()
                 if isSplit, model.leftColumnCanFold {
                     TUITextButton(label: "«", help: ProjectListShortcut.hideHelp) {
                         model.preferences.leftColumnCollapsed = true

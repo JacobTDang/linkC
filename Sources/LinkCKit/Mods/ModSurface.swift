@@ -11,6 +11,8 @@ public struct ModSurface: Identifiable, Equatable, Sendable {
         case sidebar
         /// One line in the bottom bar.
         case bar
+        /// One line in the system bar, at the top.
+        case topBar = "top bar"
         /// A section of the mod canvas, the right column.
         case canvas
 
@@ -20,17 +22,20 @@ public struct ModSurface: Identifiable, Equatable, Sendable {
             case .tab: return .tab
             case .inspector: return .inspector
             case .sidebar: return .sidebar
-            case .bar: return .bar
+            case .bar, .topBar: return .bar
             case .canvas: return .canvas
             }
         }
+
+        /// Whether it is a bar's line, which holds only what fits one.
+        var isLine: Bool { self == .bar || self == .topBar }
     }
 
     public let mod: ModID
     public let kind: Kind
     /// The id the mod gave it, unique among the mod's surfaces of this kind.
     public let surfaceID: String
-    /// The tab's name or the section's header; empty for a bar widget.
+    /// The tab's name or the section's header; empty for a bar's line.
     public let title: String
     public let elements: [ModElement]
     /// Immutable, trusted assets for a web tab, if this is one.

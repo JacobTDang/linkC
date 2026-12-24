@@ -3,7 +3,7 @@ import LinkCKit
 import SwiftUI
 
 /// A line between two panes or columns that resizes them. It takes `thickness` points of the layout, and the pointer
-/// gets hold of it `reach` points to either side as well, over its neighbours; a line lights up there to show it can be
+/// gets hold of it some points to either side as well (`before`, `after`), over its neighbours; a line lights up there to show it can be
 /// dragged. Dragged, it reports its translation along `axis` in `space`; double-clicked, it asks for the usual sizes
 /// back. The pointer shows the resize cursor over it and for the whole drag, even once the pointer has run ahead of a
 /// boundary that stopped at a minimum.
@@ -18,7 +18,8 @@ struct ResizeHandle: View {
     let onEnd: () -> Void
     let onDoubleClick: () -> Void
     /// Clear of the text beside it: a column's terminal has 12 points of padding.
-    private static let reach: CGFloat = 6
+    var before: CGFloat = 6
+    var after: CGFloat = 6
 
     @State private var hovering = false
     @State private var dragging = false
@@ -40,10 +41,12 @@ struct ResizeHandle: View {
         Rectangle()
             .fill(hovering || dragging ? Theme.ui : .clear)
             .frame(width: axis == .horizontal ? 2 : nil, height: axis == .vertical ? 2 : nil)
-            .padding(axis == .horizontal ? .horizontal : .vertical, (thickness + 2 * Self.reach - 2) / 2)
+            .padding(axis == .horizontal ? .leading : .top, before + thickness / 2 - 1)
+            .padding(axis == .horizontal ? .trailing : .bottom, after + thickness / 2 - 1)
             .fixedSize(horizontal: axis == .horizontal, vertical: axis == .vertical)
             .animation(Theme.hoverEase, value: hovering || dragging)
             .contentShape(Rectangle())
+            .offset(x: axis == .horizontal ? (after - before) / 2 : 0, y: axis == .vertical ? (after - before) / 2 : 0)
             .onHover { hovering = $0 }
             .gesture(
                 // Past a click's jitter, so a double-click evens the panes rather than resizing them first.
@@ -111,7 +114,9 @@ struct ColumnDivider: View {
                          onResize((start + (edge == .trailing ? distance : -distance)).clamped(to: range))
                      },
                      onEnd: { startWidth = nil },
-                     onDoubleClick: { onResize(usual) })
+                     onDoubleClick: { onResize(usual) },
+                     // The rail of the user's messages starts right after the left column.
+                     before: edge == .trailing ? 9 : 6, after: edge == .trailing ? 2 : 6)
             .background { Hairline(axis: .vertical) }
             .help(help)
             .zIndex(1)

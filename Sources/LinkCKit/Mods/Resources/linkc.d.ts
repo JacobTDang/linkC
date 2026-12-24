@@ -221,7 +221,7 @@ interface LinkCInlineRow extends LinkCRow {
   children: LinkCInlineElement[]
 }
 
-/** What a bottom-bar widget may hold: one line, so Text, Meter, Button, Badge and Row of those. */
+/** What a line in the top or bottom bar may hold: one line, so Text, Meter, Button, Badge and Row of those. */
 type LinkCInlineElement = LinkCText | LinkCMeter | LinkCButton | LinkCBadge | LinkCInlineRow
 
 // ---- What a mod receives ----
@@ -508,6 +508,8 @@ interface LinkC {
   bar: {
     /** Needs `bar`. One line in the bottom bar. */
     widget(id: string, render: () => LinkCInlineElement[]): void
+    /** Needs `bar`. One line in the bar at the top, beside this Mac's figures. A click on it opens the mod's tab. */
+    top(id: string, render: () => LinkCInlineElement[]): void
   }
 
   ui: {

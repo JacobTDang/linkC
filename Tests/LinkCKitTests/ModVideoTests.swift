@@ -130,7 +130,7 @@ final class ModVideoTests: XCTestCase {
     func testAVideoIsNotOneLineSoTheBottomBarRefusesIt() throws {
         let json: JSONValue = .array([.object(["type": .string("Video"), "path": .string("a.mp4")])])
         XCTAssertThrowsError(try ModElement.decodeRender(json, functionCount: 0, firstAction: 0, inline: true)) {
-            XCTAssertEqual(($0 as? ModElementError)?.message, "a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those")
+            XCTAssertEqual(($0 as? ModElementError)?.message, "a bar widget is one line: only Text, Meter, Button, Badge and Row of those")
         }
     }
 

@@ -125,7 +125,7 @@ public indirect enum ModElement: Equatable, Sendable {
         var decoder = Decoder(functionCount: functionCount, firstAction: firstAction)
         let elements = try items.enumerated().map { try decoder.element($0.element, at: "[\($0.offset)]", depth: 1, inherited: nil) }
         if inline, let index = elements.firstIndex(where: { !$0.isInline }) {
-            throw ModElementError(path: "[\(index)]", message: "a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those")
+            throw ModElementError(path: "[\(index)]", message: "a bar widget is one line: only Text, Meter, Button, Badge and Row of those")
         }
         return elements
     }

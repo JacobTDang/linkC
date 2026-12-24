@@ -102,6 +102,34 @@ final class AppCoordinatorDirectSendTests: XCTestCase {
     private static let draftPrompt = ["⏺ done", "────────────────", "❯ half a thought", "────────────────", "  ? for shortcuts"]
     private static let permission = ["  Do you want to proceed?", "  ❯ 1. Yes", "    2. No"]
 
+    // MARK: - Auto-accept's answer to a move
+
+    func testAMoveIsAnsweredOnceTheHighlightIsOnYes() async throws {
+        let coordinator = try makeCoordinator()
+        coordinator.acceptsPermissions = { _ in true }
+        let session = try await session(coordinator)
+        try show(DirectoryMovePromptTests.rows(), in: session, coordinator)
+        coordinator.sampleAgentStates()
+        try await poll("it never moved the highlight") { !self.typed(session.id).isEmpty }
+        coordinator.sampleAgentStates()
+        XCTAssertEqual(typed(session.id), "\u{1b}[B", "no Return before the highlight is seen on yes, and no second try")
+
+        try show(DirectoryMovePromptTests.rows(onYes: true), in: session, coordinator)
+        try await expectTyped("\u{1b}[B\r", into: session.id)
+    }
+
+    func testAMoveIsLeftToTheUserWithoutAutoAcceptOrOnceTheyAnswer() async throws {
+        let coordinator = try makeCoordinator()
+        let session = try await session(coordinator)
+        try show(DirectoryMovePromptTests.rows(), in: session, coordinator)
+        coordinator.sampleAgentStates()
+        coordinator.acceptsPermissions = { _ in true }
+        try show(DirectoryMovePromptTests.rows(onYes: true), in: session, coordinator)
+        coordinator.sampleAgentStates()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(typed(session.id), "")
+    }
+
     // MARK: - Typed
 
     /// The text alone, then Return: no peer-note frame, and nothing queued in the project's inbox.

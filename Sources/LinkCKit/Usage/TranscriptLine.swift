@@ -9,11 +9,16 @@ import Foundation
 struct TranscriptLine {
     /// `user`, `assistant`, `attachment`, …
     let type: String?
+    let uuid: String?
     let isSidechain: Bool
     let timestamp: Date?
     /// Why an assistant message stopped: `tool_use` goes on, `end_turn` hands over.
     let stopReason: String?
     let content: Content
+    /// What the user wrote, when this line is a message of theirs: typed at the prompt, or sent while the agent worked.
+    /// Nil for all that Claude Code writes in the user's name: tool results, commands and their output, summaries,
+    /// notices and other agents' messages.
+    let userPrompt: String?
 
     enum Content {
         case text(String)
@@ -81,10 +86,12 @@ struct TranscriptLine {
         }
         return TranscriptLine(
             type: raw.type,
+            uuid: raw.uuid,
             isSidechain: raw.isSidechain ?? false,
             timestamp: raw.timestamp.flatMap(parseTimestamp),
             stopReason: raw.message?.stopReason,
-            content: content
+            content: content,
+            userPrompt: raw.userPrompt
         )
     }
 
@@ -124,9 +131,63 @@ struct TranscriptLine {
 
     private struct RawLine: Decodable {
         let type: String?
+        let uuid: String?
         let isSidechain: Bool?
+        let isMeta: Bool?
+        let isCompactSummary: Bool?
+        let origin: Origin?
         let timestamp: String?
         let message: RawMessage?
+        let attachment: Attachment?
+
+        var userPrompt: String? {
+            let content: RawContent?
+            switch type {
+            case "user":
+                guard isMeta != true, isCompactSummary != true, origin?.isUser ?? true else { return nil }
+                content = message?.content
+            case "attachment":
+                guard let attachment, attachment.type == "queued_command", attachment.commandMode == "prompt",
+                      attachment.isMeta != true, attachment.origin?.isUser ?? true else { return nil }
+                content = attachment.prompt
+            default:
+                return nil
+            }
+            let text: String
+            switch content {
+            case .text(let words): text = words
+            case .blocks(let blocks):
+                guard !blocks.contains(where: { $0.type == "tool_result" }) else { return nil }
+                text = blocks.compactMap { $0.type == "text" ? $0.text : nil }.joined(separator: "\n")
+            case nil: return nil
+            }
+            let start = text.drop { $0.isWhitespace }
+            // `<command-name>`, `<bash-input>`, `<local-command-stdout>` and the like; a paste is the user's.
+            let isTagged = start.first == "<" && !start.hasPrefix("<pasted_content")
+                && start.wholeMatch(of: #/<[a-z][a-z-]*>.*/#.dotMatchesNewlines()) != nil
+            return isTagged || start.hasPrefix("[Request interrupted") ? nil : text
+        }
+    }
+
+    /// Who a message came from; older transcripts do not say.
+    private struct Origin: Decodable {
+        let kind: String?
+
+        var isUser: Bool { kind == nil || kind == "human" }
+
+        enum CodingKeys: CodingKey { case kind }
+
+        init(from decoder: Decoder) throws {
+            kind = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .kind)
+        }
+    }
+
+    private struct Attachment: Decodable {
+        let type: String?
+        let commandMode: String?
+        let isMeta: Bool?
+        let origin: Origin?
+        let prompt: RawContent?
     }
 
     private struct RawMessage: Decodable {

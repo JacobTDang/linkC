@@ -250,6 +250,11 @@ private struct TerminalPane: View {
         .padding(.horizontal, 12)
         .padding(.top, 8)
         .padding(.bottom, 8)
+        .overlay(alignment: .leading) {
+            if model.readingAgent == nil, let id = model.selectedId, model.host(of: id) == nil, let session = model.selectedTerminal {
+                PromptRailHost(model: model, session: session, id: id)
+            }
+        }
         .onChange(of: model.selectedId, initial: true) { _, _ in
             // A selection that did not come through `focus` or `select` (a notification, a session ending)
             // also ends the reading.

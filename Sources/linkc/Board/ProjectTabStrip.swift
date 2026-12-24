@@ -311,9 +311,9 @@ final class TabKeys {
     }
 }
 
-/// The selected session's line on the tab row's right: `project · model`, and under it the subagents
-/// menu and the session's tokens and spend. A shell shows `project · folder`. Nothing for the Board,
-/// a split or an app.
+/// The selected session's line on the tab row's right (`SessionLine`), and under it the subagents menu and the
+/// session's tokens and spend. A shell in the project's own folder has none. Nothing for the Board, a split or an
+/// app.
 private struct TabRowHeader: View {
     let model: AppModel
 
@@ -323,8 +323,8 @@ private struct TabRowHeader: View {
             if let session = model.sessions.first(where: { $0.id == id }) {
                 let agents = model.visibleAgents(session.id)
                 SessionLineView(
-                    line: [URL(fileURLWithPath: session.cwd).lastPathComponent,
-                           session.model.map(AgentCard.modelLabel) ?? session.agentKind.rawValue].joined(separator: " · "),
+                    line: SessionLine.words(project: model.currentProject, folder: session.cwd,
+                                            model: session.model.map(AgentCard.modelLabel) ?? session.agentKind.rawValue) ?? "",
                     usage: model.selectedUsageLabel
                 ) {
                     if !agents.isEmpty {
@@ -339,10 +339,9 @@ private struct TabRowHeader: View {
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     }
                 }
-            } else if let shell = model.shellRows.first(where: { $0.id == id }) {
-                SessionLineView(line: [model.currentProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "",
-                                       URL(fileURLWithPath: shell.cwd).lastPathComponent]
-                    .filter { !$0.isEmpty }.joined(separator: " · "))
+            } else if let shell = model.shellRows.first(where: { $0.id == id }),
+                      let line = SessionLine.words(project: model.currentProject, folder: shell.cwd, model: nil) {
+                SessionLineView(line: line)
             }
         }
     }

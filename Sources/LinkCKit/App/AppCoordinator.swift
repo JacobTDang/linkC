@@ -366,6 +366,8 @@ public final class AppCoordinator {
     /// Whether the user has permission prompts accepted for them for `session` (`AutoAccept.covers`). Asked at
     /// each prompt, so a change holds from the next one on.
     public var acceptsPermissions: ((Session) -> Bool)?
+    /// The sessions whose question about moving to a new folder linkC has answered, or tried to, while it is still up.
+    private var answeredMoves: Set<String> = []
     /// The roles the user gave sessions, by session id: the app's own state.
     public var roleLabels: (() -> [String: SessionRole])?
     /// The sessions idle at the end of a turn that may still go on by itself, by when that was last seen: work they
@@ -1155,6 +1157,30 @@ public final class AppCoordinator {
               acceptsPermissions?(session) == true, prompt.keepsForUser == nil else { return false }
         NSLog("[linkC] said yes to a %@ permission prompt in %@", prompt.toolName, session.cwd)
         return true
+    }
+
+    /// Says yes for the user to Claude Code's question about moving to a new folder, once for each time it is up.
+    private func answerDirectoryMove(of session: Session, in terminal: TerminalSession, screen: ScreenSnapshot) {
+        guard session.agentKind == .claude, !session.adoptedTerminal,
+              let asked = DirectoryMovePrompt(rows: screen.rows) else {
+            answeredMoves.remove(session.id)
+            return
+        }
+        // With the highlight on yes already, the user is answering it.
+        guard !asked.isOnYes, acceptsPermissions?(session) == true, answeredMoves.insert(session.id).inserted else { return }
+        Task {
+            terminal.sendKeys(["\u{1b}[B"])
+            // Return only once the highlight is seen on yes, for the same folder: never blind.
+            for _ in 0..<40 {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let now = DirectoryMovePrompt(rows: terminal.screenSnapshot().rows), now.folder == asked.folder else { break }
+                guard now.isOnYes else { continue }
+                terminal.sendKeys(["\r"])
+                NSLog("[linkC] said yes to moving a session from %@ to %@", session.cwd, asked.folder)
+                return
+            }
+            NSLog("[linkC] left the move from %@ to %@ to you: the highlight never reached yes", session.cwd, asked.folder)
+        }
     }
 
     // MARK: - Hook events → store → focus-aware notification
@@ -2131,6 +2157,8 @@ public final class AppCoordinator {
                 let since = previous?.signature == signature ? previous?.since : nil
                 screenSignatures[session.id] = (screen.fingerprint, signature, since ?? now())
             }
+
+            answerDirectoryMove(of: session, in: term, screen: screen)
 
             // Inspect terminal output for provider rate limits & auto-reroute
             checkLimitsAndReroute(for: session.id, screen: screen)

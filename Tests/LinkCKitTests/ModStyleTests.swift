@@ -159,6 +159,6 @@ final class ModStyleTests: XCTestCase {
     func testABadgeFitsTheBottomBar() throws {
         XCTAssertNoThrow(try decode(#"[{"type":"Badge","text":"a"},{"type":"Row","children":[{"type":"Badge","text":"b"}]}]"#, inline: true))
         XCTAssertEqual(refusal(#"[{"type":"Markdown","text":"a"}]"#, inline: true),
-                       "[0]: a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those")
+                       "[0]: a bar widget is one line: only Text, Meter, Button, Badge and Row of those")
     }
 }

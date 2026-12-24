@@ -112,6 +112,57 @@ final class ModHostTests: XCTestCase {
         }
     }
 
+    func testAModDrawsALineInTheTopBar() async throws {
+        let source = """
+        export function register($) {
+          let jobs = 1
+          $.bar.top("box", () => [$.ui.Text({ text: `${jobs} jobs` })])
+          $.bar.widget("box", () => [$.ui.Text({ text: "below" })])
+          $.events.on("session.started", () => { jobs = 2; $.ui.refresh() })
+        }
+        """
+        try harness.writeMod("top-line", permissions: ["bar", "events"], index: source)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let top = try XCTUnwrap(host.surfaces(.topBar, project: "/any/project").first)
+        XCTAssertEqual(host.surfaces(.bar, project: nil).count, 1, "the bottom bar's line is its own")
+        XCTAssertNotEqual(host.surfaces(.bar, project: nil).first?.id, top.id)
+        await host.deliver(event(.sessionStarted, project: nil))
+        XCTAssertNotEqual(host.surfaces(.topBar, project: nil).first?.elements, top.elements)
+    }
+
+    func testTheTopBarTakesOneLineAndNeedsThePermission() async throws {
+        let calls: [(name: String, permissions: [String], call: String, error: String)] = [
+            ("top-no-bar", [], #"$.bar.top("a", () => [])"#, #"permission "bar" not declared in mod.json"#),
+            ("top-no-id", ["bar"], "$.bar.top()", "$.bar.top needs an id"),
+            ("top-divider", ["bar"], #"$.bar.top("a", () => [$.ui.Divider({})])"#, "a bar widget is one line"),
+        ]
+        for one in calls {
+            try harness.writeMod(one.name, permissions: one.permissions, index: "export function register($) { \(one.call) }")
+        }
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        for one in calls {
+            XCTAssertTrue(status(host, one.name)?.lastError?.contains(one.error) == true,
+                          "\(one.name): \(status(host, one.name)?.lastError ?? "no error")")
+        }
+    }
+
+    /// A mod with a line in the top bar is opened from there: its tab is in the strip only while it is open.
+    func testTheTabOfAModInTheTopBarIsListedOnlyWhileOpen() async throws {
+        let line = #"$.bar.top("box", () => [$.ui.Text({ text: "1 job" })])"#
+        try harness.writeMod("lined", permissions: ["bar", "web"], index: "export function register($) { \(line) }", files: ["web/index.html": "page"])
+        try harness.writeMod("plain", permissions: ["web"], index: "export function register($) {}", files: ["web/index.html": "page"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let tabs = host.surfaces(.tab, project: nil)
+        let lined = try XCTUnwrap(tabs.first { $0.mod.name == "lined" }), plain = try XCTUnwrap(tabs.first { $0.mod.name == "plain" })
+        XCTAssertEqual(host.listedTabs(project: nil, open: []).map(\.id), [plain.id])
+        XCTAssertEqual(host.listedTabs(project: nil, open: [lined.id]).map(\.id), tabs.map(\.id))
+        let top = try XCTUnwrap(host.surfaces(.topBar, project: nil).first)
+        XCTAssertEqual(host.tab(besideLine: top, project: nil)?.id, lined.id)
+    }
+
     /// A publish reaches the mod's own page and nothing else: whatever draws the list of surfaces (the tab strip,
     /// the inspector, the canvas) is not told to draw again.
     func testAPublishChangesOnlyItsPage() async throws {

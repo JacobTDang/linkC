@@ -892,7 +892,9 @@ final class AppModel {
 
     /// The tabs the mods drew for `project`, as the tab strip and the split list them.
     func modTabEntries(in project: String) -> [(id: String, title: String)] {
-        (modHost?.surfaces(.tab, project: project) ?? []).map { (ProjectTabs.modTabID(surfaceID: $0.id), $0.title) }
+        let split = sidebarState.split(for: ProjectTabs.standardized(project))?.members ?? []
+        let open = Set(split.compactMap(ProjectTabs.modSurfaceID(fromTab:)) + [modTabRef?.surfaceID].compactMap { $0 })
+        return (modHost?.listedTabs(project: project, open: open) ?? []).map { (ProjectTabs.modTabID(surfaceID: $0.id), $0.title) }
     }
 
     /// Whether linkC knows which mod tabs exist: its mods have loaded, or could not start. Until then a split's

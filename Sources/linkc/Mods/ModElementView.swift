@@ -20,6 +20,12 @@ struct ModElementView: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Off where a click on a mod's text does something: selecting text would take the click.
+    @Entry var modTextIsSelectable = true
+    @Entry var modTextSize = Theme.bodySize
+}
+
 extension ModTone {
     var color: Color {
         switch self {
@@ -64,14 +70,17 @@ private struct ModNode: View {
     let element: ModElement
     let onClick: (ModActionID) -> Void
 
+    @Environment(\.modTextIsSelectable) private var isSelectable
+    @Environment(\.modTextSize) private var textSize
+
     var body: some View {
         switch element {
         case .text(let text, let tone, let bold, let color):
-            Text(text)
-                .font(Theme.mono(weight: bold ? .semibold : .regular))
+            let words = Text(text)
+                .font(Theme.mono(textSize, weight: bold ? .semibold : .regular))
                 .foregroundStyle(ModTone.color(tone, color, fallback: Theme.textPrimary))
                 .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
+            if isSelectable { words.textSelection(.enabled) } else { words }
         case .meter(let label, let value, let detail, let tone, let color):
             ModMeterLine(label: label, value: value, detail: detail, fill: ModTone.color(tone, color, fallback: Theme.ui),
                          detailColor: ModTone.color(tone, color, fallback: Theme.textSecondary))
