@@ -318,11 +318,11 @@ final class SidebarModelTests: XCTestCase {
     func testAProjectWithOnlyAdoptedSessionsHasNoLaunchedOnes() {
         let only = SidebarModel.projects(
             inputs: [adoptedInput("t1", cwd: "/p/linkc")], filed: [:], order: [], expandOverrides: [:], selectedId: nil)
-        XCTAssertFalse(only.projects[0].hasLaunchedSessions)
+        XCTAssertTrue(only.projects[0].launchedSessions.isEmpty)
         let mixed = SidebarModel.projects(
             inputs: [input("s1", cwd: "/p/linkc"), adoptedInput("t1", cwd: "/p/linkc")],
             filed: [:], order: [], expandOverrides: [:], selectedId: nil)
-        XCTAssertTrue(mixed.projects[0].hasLaunchedSessions)
+        XCTAssertFalse(mixed.projects[0].launchedSessions.isEmpty)
     }
 
     func testAnAdoptedSessionWithNoFilingIsListedUnderItsFolder() {

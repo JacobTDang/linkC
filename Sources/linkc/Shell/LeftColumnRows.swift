@@ -12,6 +12,8 @@ struct TreeRow<Trailing: View>: View {
     let help: String
     /// What VoiceOver says after the title.
     let spoken: Text
+    /// Under a worktree's line, one step in from the project's own rows.
+    var isNested = false
     let action: () -> Void
     @ViewBuilder let trailing: (_ hovering: Bool) -> Trailing
 
@@ -35,6 +37,7 @@ struct TreeRow<Trailing: View>: View {
             trailing(hovering).fixedSize()
         }
         .font(Theme.mono())
+        .padding(.leading, isNested ? WorktreeHeaderRow<EmptyView>.indent : 0)
         .padding(.horizontal, TUISectionHeader.horizontalInset)
         .padding(.vertical, 2)
         .tuiRow(selected: isSelected, hovering: hovering)
@@ -73,7 +76,7 @@ struct ProjectHeaderRow<Actions: View>: View {
             if hovering { actions() }
             if acceptsPermissions {
                 Text(" auto").font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textSecondary)
-                    .help("linkC says yes to the permission prompts of sessions it started here, except to delete something")
+                    .help("linkC says yes to the permission prompts of sessions it started here and in this repo's worktrees, except to delete something")
             }
             switch ProjectHeaderTrailing.of(wantsYou: wantsYou, rowCount: rowCount, isExpanded: isExpanded) {
             case .wantsYou(let count):
@@ -99,6 +102,42 @@ struct ProjectHeaderRow<Actions: View>: View {
         .tuiRow(selected: false, hovering: hovering)
         .onHover { hovering = $0 }
         .help(help ?? name)
+    }
+}
+
+/// A git worktree's line in its repo's project: its name, dim, under the project's titles. It never folds: the project
+/// does. `actions` show on hover.
+struct WorktreeHeaderRow<Actions: View>: View {
+    /// A status glyph and its space: the step a worktree's line and rows are set in by.
+    static var indent: CGFloat { 2 * Theme.cellWidth }
+
+    let name: String
+    /// Marks a worktree whose prompts linkC accepts on its own setting; one its project covers says nothing.
+    let acceptsPermissions: Bool
+    let help: String
+    @ViewBuilder let actions: () -> Actions
+
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(name).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.middle)
+                .accessibilityLabel("worktree \(name)")
+            Spacer(minLength: 6)
+            if hovering { actions() }
+            if acceptsPermissions {
+                Text(" auto").font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textSecondary)
+                    .help("linkC says yes to the permission prompts of sessions it started in this worktree, except to delete something")
+            }
+        }
+        .font(Theme.mono())
+        .padding(.leading, Self.indent)
+        .padding(.horizontal, TUISectionHeader.horizontalInset)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .tuiRow(selected: false, hovering: hovering)
+        .onHover { hovering = $0 }
+        .help(help)
     }
 }
 

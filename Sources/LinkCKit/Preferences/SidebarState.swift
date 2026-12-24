@@ -26,6 +26,7 @@ public final class SidebarState {
         var orchestrators: [String]?
         var labels: [String: SessionRole]?
         var acceptsPermissions: [String]?
+        var worktrees: [String: WorktreePlace]?
     }
 
     /// One project's stored split. An entry that doesn't decode keeps the error instead of failing the
@@ -86,6 +87,9 @@ public final class SidebarState {
     /// The projects whose permission prompts linkC accepts for the user (`PermissionPrompt.keepsForUser` says which
     /// it leaves). Kept while a project has no session, so it stays as the user set it.
     private var acceptingProjects: Set<String> = []
+    /// The folders in use that git last named as worktrees, so their rows sit under their repo from launch on, before
+    /// git has answered again. For showing only: a permission is never accepted on it.
+    public private(set) var worktrees: [String: WorktreePlace] = [:]
     /// The torn-off windows, in the order they opened.
     public private(set) var tornOff = TornOff()
     private let defaults: UserDefaults
@@ -185,6 +189,7 @@ public final class SidebarState {
 
         openAppsByProject = Self.mergeCanonical(stored.openApps ?? [:], canonicalize: ProjectPath.canonical)
         labels = stored.labels ?? Dictionary((stored.orchestrators ?? []).map { ($0, .orchestrator) }, uniquingKeysWith: { first, _ in first })
+        worktrees = stored.worktrees ?? [:]
         acceptingProjects = Set((stored.acceptsPermissions ?? []).map(ProjectPath.canonical))
 
         var readableSplits: [String: ProjectSplit] = [:]
@@ -305,13 +310,25 @@ public final class SidebarState {
         save()
     }
 
-    /// Append any project not seen before; everyone else keeps their place.
+    /// Remembers which folders git named as worktrees, and forgets those it says are none. A failure changes nothing.
+    public func noteWorktrees(_ roots: [String: RepoRoots.Root]) {
+        var noted = worktrees
+        for (folder, root) in roots {
+            if case .repo = root { noted[folder] = root.place }
+        }
+        guard noted != worktrees else { return }
+        worktrees = noted
+        save()
+    }
+
+    /// Append any project not seen before; everyone else keeps their place. A repo whose worktree has a place goes
+    /// just before it: that is where its group already shows.
     public func noteProjects(_ paths: [String]) {
         var order = projectOrder
         for path in paths {
             let canonical = ProjectPath.canonical(path)
             if !order.contains(canonical) {
-                order.append(canonical)
+                order.insert(canonical, at: order.firstIndex { worktrees[$0]?.repo == canonical } ?? order.endIndex)
             }
         }
         guard order != projectOrder else { return }
@@ -328,16 +345,20 @@ public final class SidebarState {
         return canonicalSessions.union(canonicalFiled)
     }
 
-    /// Forget folders that no longer have a live session or a restorable one. Run once at launch.
+    /// Forget folders that no longer have a live session or a restorable one, in them or in a worktree of theirs. Run
+    /// once at launch.
     public func prune(keeping paths: Set<String>) {
-        let canonicalPaths = Set(paths.map { ProjectPath.canonical($0) })
+        let inUse = Set(paths.map { ProjectPath.canonical($0) })
+        let trees = worktrees.filter { inUse.contains($0.key) }
+        let canonicalPaths = inUse.union(trees.values.map(\.repo))
         let order = projectOrder.filter { canonicalPaths.contains($0) }
         let overrides = expandOverrides.filter { canonicalPaths.contains($0.key) }
         let viewports = boardViewports.filter { key, _ in
             let project = key.split(separator: "#").first.map(String.init) ?? key
             return canonicalPaths.contains(project)
         }
-        guard order != projectOrder || overrides != expandOverrides || viewports != boardViewports else { return }
+        guard order != projectOrder || overrides != expandOverrides || viewports != boardViewports || trees != worktrees else { return }
+        worktrees = trees
         projectOrder = order
         expandOverrides = overrides
         boardViewports = viewports
@@ -393,7 +414,7 @@ public final class SidebarState {
     }
 
     private func save() {
-        let stored = Stored(projectOrder: projectOrder, expandOverrides: expandOverrides, openSections: openSections, boardViewports: boardViewports.isEmpty ? nil : boardViewports, terminalProjects: terminalProjects.isEmpty ? nil : terminalProjects, openApps: openAppsByProject.isEmpty ? nil : openAppsByProject, splits: splitsByProject.isEmpty ? nil : StoredSplits(splitsByProject), windows: tornOff.isEmpty ? nil : StoredWindows(tornOff.windows), labels: labels.isEmpty ? nil : labels, acceptsPermissions: acceptingProjects.isEmpty ? nil : acceptingProjects.sorted())
+        let stored = Stored(projectOrder: projectOrder, expandOverrides: expandOverrides, openSections: openSections, boardViewports: boardViewports.isEmpty ? nil : boardViewports, terminalProjects: terminalProjects.isEmpty ? nil : terminalProjects, openApps: openAppsByProject.isEmpty ? nil : openAppsByProject, splits: splitsByProject.isEmpty ? nil : StoredSplits(splitsByProject), windows: tornOff.isEmpty ? nil : StoredWindows(tornOff.windows), labels: labels.isEmpty ? nil : labels, acceptsPermissions: acceptingProjects.isEmpty ? nil : acceptingProjects.sorted(), worktrees: worktrees.isEmpty ? nil : worktrees)
         do {
             defaults.set(try JSONEncoder().encode(stored), forKey: Self.key)
         } catch {

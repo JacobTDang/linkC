@@ -49,8 +49,46 @@ final class RepoRootsTests: XCTestCase {
         let main = RepoRoots.Root.repo(ProjectPath.canonical(repo.path))
         XCTAssertEqual(roots.roots[repo.path], main)
         XCTAssertEqual(roots.roots[sources.path], main)
-        XCTAssertEqual(roots.roots[inside], main)
-        XCTAssertEqual(roots.roots[outside], main)
+        let canonical = ProjectPath.canonical(repo.path)
+        XCTAssertEqual(roots.roots[inside], .repo(canonical, worktree: ProjectPath.canonical(inside)))
+        XCTAssertEqual(roots.roots[outside], .repo(canonical, worktree: ProjectPath.canonical(outside)))
+    }
+
+    func testAFolderInsideAWorktreeNamesTheWorktree() async throws {
+        let repo = try makeRepo("repo")
+        try runGit(["worktree", "add", "-q", "-b", "fix", ".worktrees/fix"], in: repo)
+        let deep = try folder("repo/.worktrees/fix/Sources/Kit")
+        let roots = RepoRoots()
+
+        await roots.resolve([deep.path])
+
+        let top = ProjectPath.canonical(repo.appendingPathComponent(".worktrees/fix").path)
+        XCTAssertEqual(roots.roots[deep.path], .repo(ProjectPath.canonical(repo.path), worktree: top))
+    }
+
+    /// Another repo inside a project, a submodule or a plain clone, is no worktree of it.
+    func testARepoInsideAnotherIsItsOwn() async throws {
+        _ = try makeRepo("repo")
+        let nested = try makeRepo("repo/vendor")
+        let roots = RepoRoots()
+
+        await roots.resolve([nested.path])
+
+        XCTAssertEqual(roots.roots[nested.path], .repo(ProjectPath.canonical(nested.path)))
+    }
+
+    /// A bare repo has no checkout to show its worktrees under.
+    func testAWorktreeOfABareRepoStandsAlone() async throws {
+        let repo = try makeRepo("repo")
+        let bare = tempDir.appendingPathComponent("bare.git")
+        try runGit(["clone", "-q", "--bare", ".", bare.path], in: repo)
+        let tree = tempDir.appendingPathComponent("tree")
+        try runGit(["worktree", "add", "-q", tree.path, "main"], in: bare)
+        let roots = RepoRoots()
+
+        await roots.resolve([tree.path])
+
+        XCTAssertEqual(roots.roots[tree.path], .repo(ProjectPath.canonical(bare.path)))
     }
 
     func testTwoReposStayApart() async throws {
@@ -115,15 +153,43 @@ final class RepoRootsTests: XCTestCase {
         XCTAssertTrue(why.contains("/repo"), why)
     }
 
-    func testTheAppAsksGitForTheCommonDirOfEachFolderOnce() async {
-        let git = ScriptedGit { _ in ProcessResult(status: 0, stdout: "/repo/.git\n", stderr: "") }
+    func testTheAppAsksGitAboutEachFolderOnce() async {
+        let git = ScriptedGit { _ in ProcessResult(status: 0, stdout: "/repo/.git\n/repo/.git\na/\n", stderr: "") }
         let roots = RepoRoots(runner: git, gitPath: "/usr/bin/git")
 
         await roots.resolve(["/repo/a"])
         await roots.resolve(["/repo/a"])
 
-        XCTAssertEqual(git.runs, [["/usr/bin/git", "-C", "/repo/a", "rev-parse", "--path-format=absolute", "--git-common-dir"]])
+        XCTAssertEqual(git.runs, [["/usr/bin/git", "-C", "/repo/a", "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir", "--show-prefix"]])
         XCTAssertEqual(roots.roots["/repo/a"], .repo("/repo"))
+    }
+
+    /// A session starting in a folder may find another repo there than the last one did.
+    func testAFolderNamedAfreshIsAskedAgain() async {
+        let answers = OSAllocatedUnfairLock(initialState: "/one")
+        let git = ScriptedGit { _ in
+            let repo = answers.withLock { $0 }
+            return ProcessResult(status: 0, stdout: "\(repo)/.git\n\(repo)/.git/worktrees/w\n\n", stderr: "")
+        }
+        let roots = RepoRoots(runner: git, gitPath: "/usr/bin/git")
+        await roots.resolve(["/w"])
+        answers.withLock { $0 = "/two" }
+
+        await roots.resolve(["/w"])
+        XCTAssertEqual(roots.roots["/w"], .repo("/one", worktree: "/w"))
+        await roots.resolve(["/w"], afresh: ["/w"])
+        XCTAssertEqual(roots.roots["/w"], .repo("/two", worktree: "/w"))
+    }
+
+    func testAnAnswerLinkCCannotReadIsAFailure() async {
+        let roots = RepoRoots(runner: ScriptedGit { _ in ProcessResult(status: 0, stdout: "/repo/.git\n", stderr: "") }, gitPath: "/usr/bin/git")
+
+        await roots.resolve(["/repo"])
+
+        guard case .failed(let why) = roots.roots["/repo"] else {
+            return XCTFail("expected a failure, got \(String(describing: roots.roots["/repo"]))")
+        }
+        XCTAssertTrue(why.contains("/repo"), why)
     }
 
     /// A failure is tried again, but not on every sweep: a broken repo must not spawn git each second.
@@ -154,7 +220,7 @@ final class RepoRootsTests: XCTestCase {
     }
 
     func testAFolderNoLongerListedIsForgotten() async {
-        let git = ScriptedGit { args in ProcessResult(status: 0, stdout: "\(args[1])/.git\n", stderr: "") }
+        let git = ScriptedGit { args in ProcessResult(status: 0, stdout: "\(args[1])/.git\n\(args[1])/.git\n\n", stderr: "") }
         let roots = RepoRoots(runner: git, gitPath: "/usr/bin/git")
 
         await roots.resolve(["/a", "/b"])

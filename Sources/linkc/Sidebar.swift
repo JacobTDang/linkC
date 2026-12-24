@@ -306,78 +306,152 @@ private struct ScreensMenu: View {
     }
 }
 
-/// A project, then its sessions and filed terminals while it is open.
+/// A project, then, while it is open, its sessions and terminals and those of its worktrees.
 struct ProjectGroupView: View {
     let project: SidebarProject
     let model: AppModel
-    let onInspect: () -> Void
-
-    @State private var isTargeted = false
+    /// Opens the blackboard of a folder: the project's, or one of its worktrees'.
+    let onInspect: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ProjectHeaderRow(
                 name: project.name,
                 isExpanded: project.isExpanded,
-                wantsYou: project.sessions.filter { $0.status.tone == .attention }.count
-                    + project.terminals.filter { TUIGlyph.terminal($0) == .needsYou }.count,
+                wantsYou: project.wantsYou,
                 rowCount: project.rowCount,
                 acceptsPermissions: model.sidebarState.acceptsPermissions(in: project.path),
                 help: (project.path as NSString).abbreviatingWithTildeInPath,
                 onToggle: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
             ) {
-                Menu {
-                    ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
-                        Button("Add \(kind.displayName)") { model.spawnTeammate(in: project.path, agent: kind) }
-                    }
-                    Divider()
-                    Button("New terminal") { model.newTerminal(in: project.path) }
-                    AppsMenuSection(model: model, project: project.path)
-                } label: {
-                    Text("+ ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("Add an agent to \(project.name)")
-                Menu { menu } label: {
-                    Text("… ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("More for \(project.name)")
+                FolderActions(folder: project.path, name: project.name, model: model) { menu }
             }
             .contextMenu { menu }
-            .overlay {
-                if isTargeted { Rectangle().stroke(Theme.ui, lineWidth: 1) }
-            }
+            .modifier(TerminalDrop(folder: project.path, model: model))
             // The space that sets one project apart from the next.
             .padding(.top, 8)
-            .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
-                guard let id = droppedTerminalID(items, model: model) else { return false }
-                model.sidebarState.file(terminal: id, under: project.path)
-                return true
-            } isTargeted: { isTargeted = $0 }
             if project.isExpanded {
                 ForEach(project.sessions) { SessionTreeRow(row: $0, model: model) }
                 ForEach(project.terminals) { TerminalTreeRow(row: $0, model: model) }
-                // What mods draw sits under the selected project's rows.
-                if model.currentProject.map(ProjectPath.canonical) == ProjectPath.canonical(project.path) {
-                    ModSidebarBlocks(model: model, project: project.path)
+                modBlocks(project.path)
+                ForEach(project.worktrees) { worktree in
+                    WorktreeGroupView(worktree: worktree, projectAccepts: model.sidebarState.acceptsPermissions(in: project.path),
+                                      model: model, onInspect: onInspect)
+                    modBlocks(worktree.path)
                 }
             }
         }
     }
+
+    /// What mods draw sits under the rows of the folder on screen.
+    @ViewBuilder private func modBlocks(_ folder: String) -> some View {
+        if model.currentProject.map(ProjectPath.canonical) == ProjectPath.canonical(folder) {
+            ModSidebarBlocks(model: model, project: folder)
+        }
+    }
+
     /// The project's menu, under `…` and on a right-click.
     @ViewBuilder private var menu: some View {
-        Button("Blackboard & handoff") { onInspect() }
+        Button("Blackboard & handoff") { onInspect(project.path) }
         Toggle("Auto-accept permission prompts", isOn: Binding(
             get: { model.sidebarState.acceptsPermissions(in: project.path) },
             set: { model.sidebarState.setAcceptsPermissions(in: project.path, $0) }))
         Divider()
         // A terminal the user started an agent in is theirs: closing it takes its shell too, so it is
         // closed from its own row or tab.
-        Button("Stop all sessions") {
-            for session in project.sessions where !session.adopted { model.stop(session.id) }
+        Button(project.worktrees.isEmpty ? "Stop all sessions" : "Stop all sessions, worktrees too") {
+            project.launchedSessions.forEach(model.stop)
         }
-        .disabled(!project.hasLaunchedSessions)
+        .disabled(project.launchedSessions.isEmpty)
+    }
+}
+
+/// A worktree inside its project: its line, then its sessions and terminals one step in.
+private struct WorktreeGroupView: View {
+    let worktree: SidebarWorktree
+    /// Its project's auto-accept is on, and covers it.
+    let projectAccepts: Bool
+    let model: AppModel
+    let onInspect: (String) -> Void
+
+    private var acceptsByItself: Bool { model.sidebarState.acceptsPermissions(in: worktree.path) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WorktreeHeaderRow(
+                name: worktree.name,
+                acceptsPermissions: acceptsByItself && !projectAccepts,
+                help: (worktree.path as NSString).abbreviatingWithTildeInPath
+            ) {
+                FolderActions(folder: worktree.path, name: worktree.name, model: model) { menu }
+            }
+            .contextMenu { menu }
+            .modifier(TerminalDrop(folder: worktree.path, model: model))
+            .padding(.top, 4)
+            ForEach(worktree.sessions) { SessionTreeRow(row: $0, isNested: true, model: model) }
+            ForEach(worktree.terminals) { TerminalTreeRow(row: $0, isNested: true, model: model) }
+        }
+    }
+
+    @ViewBuilder private var menu: some View {
+        Button("Blackboard & handoff") { onInspect(worktree.path) }
+        // Its project's switch covers it. One set here before that did still holds, so it can be taken off.
+        if acceptsByItself {
+            Button("Stop auto-accepting for this worktree alone") {
+                model.sidebarState.setAcceptsPermissions(in: worktree.path, false)
+            }
+        }
+        Divider()
+        Button("Stop this worktree's sessions") { worktree.launchedSessions.forEach(model.stop) }
+            .disabled(worktree.launchedSessions.isEmpty)
+    }
+}
+
+/// `+` and `…` on the line of a project or a worktree: what to start in its folder, and its menu.
+private struct FolderActions<Items: View>: View {
+    let folder: String
+    let name: String
+    let model: AppModel
+    @ViewBuilder let menu: () -> Items
+
+    var body: some View {
+        Menu {
+            ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
+                Button("Add \(kind.displayName)") { model.spawnTeammate(in: folder, agent: kind) }
+            }
+            Divider()
+            Button("New terminal") { model.newTerminal(in: folder) }
+            AppsMenuSection(model: model, project: folder)
+        } label: {
+            Text("+ ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Add an agent to \(name)")
+        Menu(content: menu) {
+            Text("… ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("More for \(name)")
+    }
+}
+
+/// Files a terminal dropped on the line of a project or a worktree under its folder.
+private struct TerminalDrop: ViewModifier {
+    let folder: String
+    let model: AppModel
+
+    @State private var isTargeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if isTargeted { Rectangle().stroke(Theme.ui, lineWidth: 1) }
+            }
+            .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
+                guard let id = droppedTerminalID(items, model: model) else { return false }
+                model.sidebarState.file(terminal: id, under: folder)
+                return true
+            } isTargeted: { isTargeted = $0 }
     }
 }
 
@@ -385,6 +459,7 @@ struct ProjectGroupView: View {
 /// label it and one word of its own (`SidebarRowText.note`); the pointer swaps that word for its age or its subagents.
 private struct SessionTreeRow: View {
     let row: SidebarSessionRow
+    var isNested = false
     let model: AppModel
 
     /// The row's state, and since when: its age only shows under the pointer.
@@ -400,6 +475,7 @@ private struct SessionTreeRow: View {
                 isSelected: model.treeRowIsSelected(row.id),
                 help: SidebarRowText.help(row),
                 spoken: spoken,
+                isNested: isNested,
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
                 SessionLabelTags(labels: model.modHost?.labels(forSession: row.id) ?? [])
@@ -521,6 +597,7 @@ private struct SessionStatusLabel: View {
 /// A plain terminal in the tree, or among the unfiled ones.
 private struct TerminalTreeRow: View {
     let row: ShellRow
+    var isNested = false
     let model: AppModel
 
     /// An agent started in the terminal names itself and what it waits for; a plain one its folder.
@@ -538,6 +615,7 @@ private struct TerminalTreeRow: View {
                 isSelected: model.treeRowIsSelected(row.id),
                 help: help,
                 spoken: Text(status.words),
+                isNested: isNested,
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
                 if hovering {

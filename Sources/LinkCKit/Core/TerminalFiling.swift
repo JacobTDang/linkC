@@ -12,6 +12,17 @@ public enum TerminalFiling {
         return projects.map { ProjectPath.canonical($0) }.first { $0 == canonicalCwd }
     }
 
+    /// The folder whose rows in the project tree a terminal is among: its project, or the worktree whose top folder it
+    /// is in while that worktree's repo shows there (`projects`, by the folders sessions and filed terminals are in).
+    public static func treeFolder(forTerminal id: String, cwd: String, filed: [String: String], projects: Set<String>,
+                                  worktrees: [String: WorktreePlace]) -> String? {
+        if let project = project(forTerminal: id, cwd: cwd, filed: filed, projects: projects) { return project }
+        let folder = ProjectPath.canonical(cwd)
+        guard let place = worktrees[folder], place.top == folder,
+              projects.contains(where: { (worktrees[$0]?.repo ?? $0) == place.repo }) else { return nil }
+        return folder
+    }
+
     /// The project a session's row and tab sit under: its folder. An adopted session stands for a terminal, so
     /// it keeps the project that terminal was filed under, as the terminal's own row did.
     public static func project(forSession session: Session, filed: [String: String]) -> String {

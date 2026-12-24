@@ -358,7 +358,7 @@ public final class AppCoordinator {
     /// The readings the app keeps of other agents' plans (Codex's, read off the main actor), published
     /// beside Claude's own in `projects.json`.
     public var agentUsage: (() -> [AgentUsage])?
-    /// Whether the user has permission prompts accepted for them in the project `session` is listed under. Asked at
+    /// Whether the user has permission prompts accepted for them for `session` (`AutoAccept.covers`). Asked at
     /// each prompt, so a change holds from the next one on.
     public var acceptsPermissions: ((Session) -> Bool)?
     /// The roles the user gave sessions, by session id: the app's own state.

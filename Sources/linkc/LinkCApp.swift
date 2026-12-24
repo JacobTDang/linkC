@@ -232,9 +232,11 @@ final class AppModel {
     private(set) var askedUsage = AskedUsage()
     /// The sidebar's non-observable inputs, published by `sampleSidebar()` only when they change.
     let sidebarSignal = SidebarSignalFeed()
-    /// The repo of each known project folder, for the inspector's repo list. Filled by the
-    /// panel's sweep (`resolveRepoRoots`).
+    /// The repo of each folder in use, for the inspector's repo list, the tree's worktrees and auto-accept. Filled by
+    /// the panel's sweep (`resolveRepoRoots`) and as a session starts (`trackRepoFolders`).
     let repoRoots = RepoRoots()
+    /// The sessions whose folder `trackRepoFolders` has asked about.
+    @ObservationIgnored var repoAskedSessions: Set<String> = []
 
     /// Surface a one-off failure in the panel's hint bar (fail loud, stay standing).
     func surface(error message: String) { lastError = message }
@@ -443,7 +445,9 @@ final class AppModel {
             coordinator.agentUsage = { [weak self] in [self?.codexUsage].compactMap { $0 } }
             coordinator.acceptsPermissions = { [weak self] session in
                 guard let self else { return false }
-                return sidebarState.acceptsPermissions(in: projectPath(of: session))
+                return AutoAccept.covers(session, listedIn: projectPath(of: session), root: repoRoots.roots[session.cwd]) {
+                    self.sidebarState.acceptsPermissions(in: $0)
+                }
             }
             coordinator.roleLabels = { [weak self] in self?.sidebarState.labels ?? [:] }
             coordinator.panelSweep = { [weak self] in
@@ -453,6 +457,7 @@ final class AppModel {
                 self?.resolveRepoRoots()
             }
             self.coordinator = coordinator
+            trackRepoFolders()
             let promptBar = PromptBar(services: coordinator.promptBarServices(
                 folder: { [weak self] in self?.currentProject },
                 commands: { [weak self] project in self?.modHost?.commands(for: project) ?? [] },
@@ -672,8 +677,8 @@ final class AppModel {
     /// started in them turned into a session, whose row and tab are the session's.
     var visibleShellRows: [ShellRow] { TerminalAdoption.visible(shells: shellRows, sessions: sessions) }
 
-    /// The project `session`'s row and tab sit under: its folder, or for a terminal the user started an agent in,
-    /// the project that terminal was filed under.
+    /// The project `session` works in, whose tabs, inbox and mods it has: its folder, or for a terminal the user
+    /// started an agent in, the project that terminal was filed under. `treeProject(of:)` is where its row shows.
     func projectPath(of session: Session) -> String {
         TerminalFiling.project(forSession: session, filed: sidebarState.terminalProjects)
     }

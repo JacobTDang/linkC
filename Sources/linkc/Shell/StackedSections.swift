@@ -148,7 +148,7 @@ struct ProjectTreeSection: View {
         let sections = model.sidebarSections()
         StackedSection {
             ForEach(sections.projects) { project in
-                ProjectGroupView(project: project, model: model) { inspectingWorkspace = project.path }
+                ProjectGroupView(project: project, model: model) { inspectingWorkspace = $0 }
             }
             if !sections.unfiled.isEmpty {
                 UnfiledTerminalsView(unfiled: sections.unfiled, model: model)
