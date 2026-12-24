@@ -51,6 +51,67 @@ final class ModHostTests: XCTestCase {
         XCTAssertEqual(web.page.json, #"{"message":"ready"}"#)
     }
 
+    /// The canvas shows the mod's page beside its tab. Each is a page of its own, and both get what the mod publishes.
+    func testTheCanvasShowsTheModsPage() async throws {
+        let source = """
+        export function register($) {
+          $.canvas.web("Runs")
+          $.web.publish({ count: 1 })
+          $.events.on("session.started", () => $.web.publish({ count: 2 }))
+        }
+        """
+        try harness.writeMod("web-canvas", permissions: ["web", "canvas", "events"], index: source, files: ["web/index.html": "page"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        let section = try XCTUnwrap(host.surfaces(.canvas, project: nil).first)
+        let tab = try XCTUnwrap(host.surfaces(.tab, project: nil).first)
+        let page = try XCTUnwrap(section.web)
+        XCTAssertEqual(section.title, "Runs")
+        XCTAssertEqual(page.files["web/index.html"], Data("page".utf8))
+        XCTAssertNotEqual(page.generation, tab.web?.generation, "one loaded page can't be in two places")
+        XCTAssertNotEqual(section.id, tab.id)
+        XCTAssertEqual(page.page.json, #"{"count":1}"#)
+        await host.deliver(event(.sessionStarted, project: nil))
+        XCTAssertEqual(page.page.json, #"{"count":2}"#)
+        XCTAssertEqual(tab.web?.page.json, #"{"count":2}"#)
+        await host.setEnabled(ModID(scope: .user, name: "web-canvas"), false)
+        XCTAssertTrue(host.surfaces.isEmpty)
+    }
+
+    func testTheCanvasCanShowThePageLater() async throws {
+        let source = """
+        export function register($) {
+          $.web.publish({ count: 1 })
+          $.events.on("session.started", () => $.canvas.web("Runs"))
+        }
+        """
+        try harness.writeMod("web-later", permissions: ["web", "canvas", "events"], index: source, files: ["web/index.html": "page"])
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertTrue(host.surfaces(.canvas, project: nil).isEmpty)
+        await host.deliver(event(.sessionStarted, project: nil))
+        XCTAssertEqual(host.surfaces(.canvas, project: nil).first?.web?.page.json, #"{"count":1}"#)
+    }
+
+    func testTheCanvasPageNeedsBothPermissionsATitleAndIsShownOnce() async throws {
+        let calls: [(name: String, permissions: [String], call: String, error: String)] = [
+            ("no-canvas", ["web"], #"$.canvas.web("Runs")"#, #"permission "canvas" not declared in mod.json"#),
+            ("no-web", ["canvas"], #"$.canvas.web("Runs")"#, #"permission "web" not declared in mod.json"#),
+            ("no-title", ["canvas", "web"], "$.canvas.web()", "$.canvas.web needs a title"),
+            ("twice", ["canvas", "web"], #"$.canvas.web("A"); $.canvas.web("B")"#, "the canvas already shows this mod's page"),
+        ]
+        for one in calls {
+            try harness.writeMod(one.name, permissions: one.permissions, index: "export function register($) { \(one.call) }",
+                                 files: ["web/index.html": "page"])
+        }
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        for one in calls {
+            XCTAssertTrue(status(host, one.name)?.lastError?.contains(one.error) == true,
+                          "\(one.name): \(status(host, one.name)?.lastError ?? "no error")")
+        }
+    }
+
     /// A publish reaches the mod's own page and nothing else: whatever draws the list of surfaces (the tab strip,
     /// the inspector, the canvas) is not told to draw again.
     func testAPublishChangesOnlyItsPage() async throws {

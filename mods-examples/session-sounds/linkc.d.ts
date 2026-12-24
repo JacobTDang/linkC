@@ -501,6 +501,8 @@ interface LinkC {
   canvas: {
     /** Needs `canvas`. A section of the mod canvas, the right column. Sections stack, each with an even share. */
     section(id: string, title: string, render: () => LinkCElement[]): void
+    /** Needs `canvas` and `web`. Shows the mod's `web/index.html` as a section of the canvas, beside its tab: once a mod. Not allowed inside a render. */
+    web(title: string): void
   }
 
   bar: {

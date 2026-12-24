@@ -130,7 +130,7 @@ A call without its permission throws `permission "<name>" not declared in mod.js
 | `inspector` | `$.inspector.section` | add an inspector section |
 | `sidebar` | `$.sidebar.section` | add a sidebar section |
 | `bar` | `$.bar.widget` | add a bottom-bar widget |
-| `canvas` | `$.canvas.section` | add a mod canvas section |
+| `canvas` | `$.canvas.section`, `$.canvas.web` | add a mod canvas section |
 | `events` | `$.events.on` | watch agent activity |
 | `commands` | `$.command.add` | add commands |
 | `fs:read` | `$.fs.read`, `$.fs.list`, `$.fs.watch` | read files in this repo |
@@ -200,6 +200,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.inspector.section(id, title, render)` | `inspector` | A section of the inspector, under its own sections. |
 | `$.sidebar.section(id, title, render)` | `sidebar` | A block of the left column, under the project's rows. |
 | `$.canvas.section(id, title, render)` | `canvas` | A section of the mod canvas, the right column. |
+| `$.canvas.web(title)` | `canvas`, `web` | The mod's web page as a section of the mod canvas. |
 | `$.bar.widget(id, render)` | `bar` | One line in the bottom bar. |
 | `$.ui.refresh()` | none | Draws the mod again soon. |
 | `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Badge`, `Divider` | none | Build elements. |
@@ -461,6 +462,13 @@ included. It may be closed earlier, when memory is short, so do not count on its
 Everything a page moves costs power for as long as it can be seen. A CSS animation that never ends makes WebKit
 draw 60 times a second, and inside an SVG it repaints each time. End animations once they have said what they had
 to, or give them a few `steps()`.
+
+### The page in the canvas
+
+`$.canvas.web(title)` shows the same `web/index.html` as a section of the mod canvas, under `title`, and needs
+`canvas` as well as `web`. The tab stays. The canvas loads a page of its own: both get every published value, but
+scroll positions and open sections are apart. The canvas can be narrow, so lay the page out for its width. A mod can
+call it once, outside a render. Feature-detect `$.canvas.web` when supporting older linkC builds.
 
 ### Sending data to a web tab
 

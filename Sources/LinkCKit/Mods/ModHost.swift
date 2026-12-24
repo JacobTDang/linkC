@@ -260,7 +260,8 @@ public final class ModHost {
     @ObservationIgnored private var unwatchable: Set<String> = []
     /// What each mod's surfaces last drew, for the mods that are on.
     @ObservationIgnored private var drawn: [ModID: [ModSurface]] = [:]
-    @ObservationIgnored private var webTabs: [ModID: ModSurface] = [:]
+    /// Where each mod's web page shows: its tab, then its canvas section if it asked for one.
+    @ObservationIgnored private var webSurfaces: [ModID: [ModSurface]] = [:]
     /// Mods being loaded again whose old tabs and panels stay on screen until the new ones are drawn.
     @ObservationIgnored private var keptOnScreen: Set<ModID> = []
     @ObservationIgnored private var reportedTrustProblem: String?
@@ -505,10 +506,11 @@ public final class ModHost {
         entries[id]?.lane = lane
         guard await make(.register, in: lane) else { return }
         entries[id]?.state = .on
-        webTabs[id] = nil
+        webSurfaces[id] = nil
         if manifest.permissions.contains(.web) {
             let files = code.files.filter { $0.key.hasPrefix("web/") }
-            webTabs[id] = ModSurface(mod: id, kind: .tab, surfaceID: "__web__", title: manifest.name, elements: [], web: ModWebContent(files: files, page: ModWebPage(json: lane.webData, media: lane.webMedia)))
+            webSurfaces[id] = [webSurface(.tab, title: manifest.name, files: files, of: lane)]
+            addCanvasPage(of: lane)
         }
         if lane.registered.hasSurfaces {
             guard await make(.render, in: lane) else { return }
@@ -620,7 +622,7 @@ public final class ModHost {
     private func clearScreen(of id: ModID) {
         keptOnScreen.remove(id)
         drawn[id] = nil
-        webTabs[id] = nil
+        webSurfaces[id] = nil
         publishSurfaces()
     }
 
@@ -803,14 +805,15 @@ public final class ModHost {
             lane.registered = registered
             publishThemes()
             publishSessionLabels()
+            if entries[id]?.state == .on { addCanvasPage(of: lane) }
         }
         if let media = result.webMedia {
             lane.webMedia = media
-            webTabs[id]?.web?.page.media = media
+            for surface in webSurfaces[id] ?? [] { surface.web?.page.media = media }
         }
         if let json = result.webData {
             lane.webData = json
-            webTabs[id]?.web?.page.publish(json)
+            for surface in webSurfaces[id] ?? [] { surface.web?.page.publish(json) }
         }
         if let surfaces = result.surfaces {
             drawn[id] = surfaces
@@ -892,10 +895,24 @@ public final class ModHost {
         pump(lane)
     }
 
+    /// The mod's page in one place. Each place loads the page for itself: one web view can't be in two.
+    private func webSurface(_ kind: ModSurface.Kind, title: String, files: [String: Data], of lane: ModLane) -> ModSurface {
+        let page = ModWebPage(json: lane.webData, media: lane.webMedia)
+        return ModSurface(mod: lane.id, kind: kind, surfaceID: "__web__", title: title, elements: [], web: ModWebContent(files: files, page: page))
+    }
+
+    /// Shows the page in the canvas too, once the mod has asked for it with `$.canvas.web`.
+    private func addCanvasPage(of lane: ModLane) {
+        guard let title = lane.registered.canvasPage, let shown = webSurfaces[lane.id], let files = shown.first?.web?.files,
+              !shown.contains(where: { $0.kind == .canvas }) else { return }
+        webSurfaces[lane.id] = shown + [webSurface(.canvas, title: title, files: files, of: lane)]
+        publishSurfaces()
+    }
+
     private func publishSurfaces() {
         let list = orderedIDs.flatMap { id -> [ModSurface] in
             guard entries[id]?.state == .on || keptOnScreen.contains(id) else { return [] }
-            return [webTabs[id]].compactMap { $0 } + (drawn[id] ?? [])
+            return (webSurfaces[id] ?? []) + (drawn[id] ?? [])
         }
         if list != surfaces { surfaces = list }
     }

@@ -3,6 +3,7 @@ import JavaScriptCore
 
 /// `$.tab.add(id, title, render)`, `$.inspector.section(id, title, render)`, `$.sidebar.section(id, title, render)`,
 /// `$.canvas.section(id, title, render)` and `$.bar.widget(id, render)`: each needs the permission of its surface.
+/// `$.canvas.web(title)` puts the mod's web page in the canvas, and needs `web` too.
 struct SurfacesCapability: ModCapability {
     func install(into api: ModAPI) {
         let calls: [(kind: ModSurface.Kind, namespace: String, method: String, titled: Bool)] = [
@@ -20,6 +21,13 @@ struct SurfacesCapability: ModCapability {
                 try arguments.runtime.add(surface: .init(kind: kind, id: id, title: title, render: render))
                 return nil
             }
+        }
+        api.define("web", on: api.namespace("canvas"), needs: .canvas) { arguments in
+            try arguments.runtime.require(.web)
+            try arguments.runtime.requireNotRendering(call: "$.canvas.web")
+            let title = try arguments.string(0, call: "$.canvas.web", wants: "a title")
+            try arguments.runtime.showPageInCanvas(title: ModText.line(title, limit: ModRuntime.titleLimit))
+            return nil
         }
     }
 }

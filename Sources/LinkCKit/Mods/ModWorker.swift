@@ -52,6 +52,8 @@ struct ModRegistered: Sendable {
     /// One badge per session, in the order the mod first labelled each.
     var labels: [(session: String, badge: ModBadge)] = []
     var hasSurfaces = false
+    /// The title of the canvas section that shows the mod's web page; nil when it asked for none.
+    var canvasPage: String?
 }
 
 /// What a call into a mod came to. It is applied on the main actor, all at once, when the call has ended, and only
