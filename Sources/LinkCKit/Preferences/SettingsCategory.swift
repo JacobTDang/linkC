@@ -9,6 +9,8 @@ public enum SettingsCategory: String, CaseIterable, Sendable, Identifiable {
     case layout
     case providers
     case models
+    /// The user's own tool servers: when they start, which sessions get, and closing them.
+    case servers
     case mods
     case apps
     case discord

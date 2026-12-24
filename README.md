@@ -63,6 +63,9 @@ work and which need you. The agents can hand tasks and messages to each other.
 
 ### Tools and add-ons
 
+- **Tool servers.** Settings > Servers lists the MCP servers you set up for every project, with how many copies
+  run in linkC's Claude sessions and their memory. Switch one off for new sessions, close the running copies, or
+  have each server start only when a session first calls it.
 - **Browser.** `+` > Browser runs one headless Chrome for the repository. Every agent can use it, and you
   can watch and take over. Needs [`agent-browser`](https://github.com/vercel-labs/agent-browser) on your
   `PATH`.

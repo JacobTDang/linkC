@@ -16,6 +16,9 @@ public struct SystemFigures: Equatable, Sendable {
     /// The cores linkC's process tree kept busy.
     public var linkCCores: Double?
     public var linkCMemory: UInt64?
+    /// The part of both that is linkC itself and not what runs in it.
+    public var appCores: Double?
+    public var appMemory: UInt64?
 
     /// The cores' busy shares added up: two half-busy cores are one in use.
     public var coresInUse: Double? { coreLoads.map { $0.reduce(0, +) } }
@@ -26,7 +29,7 @@ public struct SystemFigures: Equatable, Sendable {
 
     public init(coreLoads: [Double]?, memoryUsed: UInt64?, memoryTotal: UInt64?, swapUsed: UInt64?,
                 pressure: MemoryPressure?, bytesInPerSecond: Double?, bytesOutPerSecond: Double?, linkCCores: Double?,
-                linkCMemory: UInt64?) {
+                linkCMemory: UInt64?, appCores: Double? = nil, appMemory: UInt64? = nil) {
         self.coreLoads = coreLoads
         self.memoryUsed = memoryUsed
         self.memoryTotal = memoryTotal
@@ -36,6 +39,8 @@ public struct SystemFigures: Equatable, Sendable {
         self.bytesOutPerSecond = bytesOutPerSecond
         self.linkCCores = linkCCores
         self.linkCMemory = linkCMemory
+        self.appCores = appCores
+        self.appMemory = appMemory
     }
 
     public init(from previous: SystemSample, to current: SystemSample) {
@@ -46,7 +51,9 @@ public struct SystemFigures: Equatable, Sendable {
             memoryUsed: current.memoryUsed, memoryTotal: current.memoryTotal, swapUsed: current.swapUsed,
             pressure: current.pressure, bytesInPerSecond: network?.in, bytesOutPerSecond: network?.out,
             linkCCores: Self.cores(previous, current),
-            linkCMemory: current.processes.map { $0.values.reduce(0) { $0 + $1.memory } })
+            linkCMemory: current.processes.map { $0.values.reduce(0) { $0 + $1.memory } },
+            appCores: Self.cores(previous.appAlone, current.appAlone),
+            appMemory: current.appAlone.processes?.values.first?.memory)
     }
 
     private static func loads(_ previous: [SystemSample.Core]?, _ current: [SystemSample.Core]?) -> [Double]? {
@@ -92,5 +99,14 @@ public struct SystemFigures: Equatable, Sendable {
             return total + (process.started > previous.time ? process.cpuTime : 0)
         }
         return used / seconds
+    }
+}
+
+private extension SystemSample {
+    /// The sample with no process but linkC itself; none when it was not read.
+    var appAlone: SystemSample {
+        var alone = self
+        alone.processes = app.flatMap { app in processes?[app].map { [app: $0] } }
+        return alone
     }
 }

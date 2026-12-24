@@ -30,7 +30,7 @@ public struct SystemReader: Sendable {
         return SystemSample(
             time: time, cores: cores(), memoryUsed: memoryUsed(),
             memoryTotal: value("hw.memsize", UInt64(0)), swapUsed: value("vm.swapusage", xsw_usage())?.xsu_used,
-            pressure: pressure(), interfaces: interfaces(), processes: processes())
+            pressure: pressure(), interfaces: interfaces(), processes: processes(), app: root)
     }
 
     private func refused(_ what: String, _ why: String) {
@@ -170,11 +170,7 @@ public struct SystemReader: Sendable {
         }
         var processes: [pid_t: SystemSample.Process] = [:]
         for pid in tree {
-            var usage = rusage_info_v4()
-            let result = withUnsafeMutablePointer(to: &usage) {
-                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
-            }
-            guard result == 0 else { continue }
+            guard let usage = ProcessSnooper.usage(of: pid) else { continue }
             processes[pid] = SystemSample.Process(
                 cpuTime: Double(usage.ri_user_time + usage.ri_system_time) * secondsPerTick,
                 started: Double(usage.ri_proc_start_abstime) * secondsPerTick,

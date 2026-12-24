@@ -61,10 +61,12 @@ public struct SystemSample: Equatable, Sendable {
     public var interfaces: [String: Interface]?
     /// linkC and every process under it.
     public var processes: [pid_t: Process]?
+    /// linkC itself, among `processes`.
+    public var app: pid_t?
 
     public init(time: TimeInterval, cores: [Core]? = nil, memoryUsed: UInt64? = nil, memoryTotal: UInt64? = nil,
                 swapUsed: UInt64? = nil, pressure: MemoryPressure? = nil, interfaces: [String: Interface]? = nil,
-                processes: [pid_t: Process]? = nil) {
+                processes: [pid_t: Process]? = nil, app: pid_t? = nil) {
         self.time = time
         self.cores = cores
         self.memoryUsed = memoryUsed
@@ -73,5 +75,6 @@ public struct SystemSample: Equatable, Sendable {
         self.pressure = pressure
         self.interfaces = interfaces
         self.processes = processes
+        self.app = app
     }
 }

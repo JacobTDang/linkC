@@ -14,7 +14,7 @@ final class SettingsCategoryTests: XCTestCase {
 
     func testTheCategoriesInTheOrderTheSwitcherShowsThem() {
         XCTAssertEqual(SettingsCategory.allCases.map(\.label),
-                       ["general", "layout", "providers", "models", "mods", "apps", "discord"])
+                       ["general", "layout", "providers", "models", "servers", "mods", "apps", "discord"])
     }
 
     func testSettingsOpensOnGeneralAtFirstAndRemembersTheLastPage() {

@@ -61,6 +61,7 @@ struct SettingsScreen: View {
                                  modSections: (model.modHost?.surfaces ?? []).filter { $0.kind == .inspector })
         case .providers: providersPage
         case .models: modelsPage
+        case .servers: ServersPage(model: model)
         case .mods: ModsPage(model: model)
         case .apps: appsPage
         case .discord: discordPage
@@ -732,7 +733,7 @@ private struct LayoutPage: View {
 }
 
 /// One settings row: the title, a dim detail under it when there is one, and the control on the right.
-private struct SettingRow<Control: View>: View {
+struct SettingRow<Control: View>: View {
     let title: String
     var detail = ""
     @ViewBuilder let control: () -> Control

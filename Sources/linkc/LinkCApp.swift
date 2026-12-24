@@ -434,6 +434,8 @@ final class AppModel {
             )
             coordinator.onEvent = { [weak discord] event in discord?.post(event) }
             self.discord = discord
+            coordinator.startsToolServersOnFirstUse = { prefs.startsToolServersOnFirstUse }
+            coordinator.switchedOffToolServers = { prefs.switchedOffToolServers }
             try coordinator.start()
             browsers.configure(browser: coordinator.sharedBrowser, preferences: prefs)
             coordinator.usageTracker = usage
