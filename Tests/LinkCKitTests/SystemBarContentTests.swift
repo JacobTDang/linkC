@@ -46,7 +46,7 @@ final class SystemBarContentTests: XCTestCase {
         XCTAssertEqual(text(item(.memory, in: layout)), "mem 21.4/36 GB")
         XCTAssertEqual(text(item(.network, in: layout)), "net ↓ 1.2 MB/s ↑  80 KB/s")
         XCTAssertEqual(text(item(.api, in: layout)), "api 24 ms      ")
-        XCTAssertEqual(text(item(.linkC, in: layout)), "linkC  1.9 cores  3.2 GB")
+        XCTAssertEqual(text(item(.linkC, in: layout)), "app  1.9 cores  3.2 GB")
     }
 
     func testABlockPerCoreRunsFromTheLowestToTheFull() {
@@ -94,7 +94,7 @@ final class SystemBarContentTests: XCTestCase {
         XCTAssertEqual(text(item(.cpu, in: pending)), "cpu    … \(noBlocks)   …/14 cores", "the blocks' cells are held")
         XCTAssertEqual(text(item(.memory, in: pending)), "mem    …/36 GB")
         XCTAssertEqual(text(item(.network, in: pending)), "net ↓        … ↑        …")
-        XCTAssertEqual(text(item(.linkC, in: pending)), "linkC    … cores    … GB")
+        XCTAssertEqual(text(item(.linkC, in: pending)), "app    … cores    … GB")
         let measured = wide(content(figures()))
         for kind in [SystemBarContent.Item.Kind.cpu, .memory, .network, .linkC] {
             XCTAssertEqual(item(kind, in: pending)?.columns, item(kind, in: measured)?.columns, "\(kind)")
@@ -106,7 +106,40 @@ final class SystemBarContentTests: XCTestCase {
         XCTAssertEqual(text(item(.cpu, in: refused)), "cpu    – \(noBlocks)   –/14 cores")
         XCTAssertEqual(text(item(.memory, in: refused)), "mem    –/36 GB")
         XCTAssertEqual(text(item(.network, in: refused)), "net ↓        – ↑        –")
-        XCTAssertEqual(text(item(.linkC, in: refused)), "linkC    – cores    – GB")
+        XCTAssertEqual(text(item(.linkC, in: refused)), "app    – cores    – GB")
+    }
+
+    // MARK: - Mods' lines
+
+    func testAModsLineTakesItsRoomBeforeTheNetworkAndTheAPI() {
+        let content = content(figures())
+        let all = content.fitting(columns: 500, beside: 37)
+        XCTAssertTrue(all.showsModLines)
+        XCTAssertEqual(kinds(all), [.cpu, .memory, .network, .api, .linkC])
+        let own = kinds(all).reduce(0) { $0 + (item($1, in: all)?.columns ?? 0) + SystemBarContent.gap }
+        let exact = content.fitting(columns: own + 37, beside: 37)
+        XCTAssertEqual(kinds(exact), [.cpu, .memory, .network, .api, .linkC])
+        XCTAssertEqual(text(item(.cpu, in: exact)), text(item(.cpu, in: all)), "with the cores' blocks")
+        let narrower = content.fitting(columns: own + 36, beside: 37)
+        XCTAssertTrue(narrower.showsModLines)
+        XCTAssertFalse(text(item(.cpu, in: narrower)).contains("▁"))
+    }
+
+    func testAModsLineGoesWhereTheMacsProcessorAndMemoryWouldNotFitBesideIt() {
+        let content = content(figures())
+        let layout = wide(content)
+        let blocks = noBlocks.count
+        let least = (item(.cpu, in: layout)?.columns ?? 0) - blocks + SystemBarContent.gap
+            + (item(.memory, in: layout)?.columns ?? 0) + SystemBarContent.gap + 37
+        XCTAssertEqual(kinds(content.fitting(columns: least, beside: 37)), [.cpu, .memory])
+        XCTAssertTrue(content.fitting(columns: least, beside: 37).showsModLines)
+        let without = content.fitting(columns: least - 1, beside: 37)
+        XCTAssertFalse(without.showsModLines)
+        XCTAssertEqual(without, content.fitting(columns: least - 1), "its room goes back to linkC's own items")
+    }
+
+    func testNoModsLineTakesNoRoom() {
+        XCTAssertFalse(content(figures()).fitting(columns: 500).showsModLines)
     }
 
     // MARK: - Help

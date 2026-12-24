@@ -19,7 +19,7 @@ public enum ModPermission: String, CaseIterable, Sendable, Hashable {
         case .tab: return "add a tab"
         case .inspector: return "add an inspector section"
         case .sidebar: return "add a sidebar section"
-        case .bar: return "add a bottom-bar widget"
+        case .bar: return "add a line to the top or bottom bar"
         case .events: return "watch agent activity"
         case .commands: return "add commands"
         case .theme: return "restyle linkC"

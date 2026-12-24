@@ -125,9 +125,9 @@ final class ModElementTests: XCTestCase {
     func testABottomBarWidgetIsOneLine() throws {
         XCTAssertNoThrow(try decode(#"[{"type":"Row","children":[{"type":"Text","text":"a"},{"type":"Meter","label":"b","value":0.1}]}]"#, inline: true))
         XCTAssertEqual(refusal(#"[{"type":"Text","text":"a"},{"type":"Column","children":[]}]"#, inline: true),
-                       "[1]: a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those")
+                       "[1]: a bar widget is one line: only Text, Meter, Button, Badge and Row of those")
         XCTAssertEqual(refusal(#"[{"type":"Row","children":[{"type":"Divider"}]}]"#, inline: true),
-                       "[0]: a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those")
+                       "[0]: a bar widget is one line: only Text, Meter, Button, Badge and Row of those")
         XCTAssertNoThrow(try decode(#"[{"type":"Column","children":[]}]"#), "other surfaces take columns")
     }
 }

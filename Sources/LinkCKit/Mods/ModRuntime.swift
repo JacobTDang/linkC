@@ -929,7 +929,7 @@ final class ModRuntime {
                 }
                 do {
                     elements = try ModElement.decodeRender(
-                        json, functionCount: functions.count, firstAction: nextAction, inline: surface.kind == .bar)
+                        json, functionCount: functions.count, firstAction: nextAction, inline: surface.kind.isLine)
                 } catch let error as ModElementError {
                     throw ModFailure(message: "\(what): \(error.description)")
                 }

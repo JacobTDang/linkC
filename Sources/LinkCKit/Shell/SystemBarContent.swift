@@ -37,6 +37,8 @@ public struct SystemBarContent: Equatable, Sendable {
         public var leading: [Item]
         /// linkC's own share, at the right edge.
         public var trailing: Item?
+        /// Whether mods' lines have their room, between the two.
+        public var showsModLines = false
     }
 
     /// Cells between two items.
@@ -114,7 +116,7 @@ public struct SystemBarContent: Equatable, Sendable {
                 + "The rest is the agents, their tool servers and what they run"
         }
         linkC = Item(kind: .linkC, spans: [
-            Span(text: "linkC ", tone: .label),
+            Span(text: "app ", tone: .label),
             Span(text: pad(figures?.linkCCores.map(Self.tenth), coresWidth) + " cores "
                  + pad(figures?.linkCMemory.map { Self.gigabytes($0, decimals: 1) }, gigabytesWidth) + " GB",
                  tone: .value),
@@ -122,8 +124,16 @@ public struct SystemBarContent: Equatable, Sendable {
     }
 
     /// What a bar `columns` character cells wide shows: whole items only, the most important first, and the
-    /// cores' blocks only once every item has its place.
-    public func fitting(columns: Int) -> Layout {
+    /// cores' blocks only once every item has its place. Mods' lines, `modColumns` wide together, come right after
+    /// the processor and the memory; where those two do not fit beside them, the lines go.
+    public func fitting(columns: Int, beside modColumns: Int = 0) -> Layout {
+        if modColumns > 0 {
+            var layout = fitting(columns: columns - modColumns - Self.gap)
+            if layout.leading.contains(where: { $0.kind == .memory }) {
+                layout.showsModLines = true
+                return layout
+            }
+        }
         var used = 0
         var kept: [Item.Kind] = []
         for item in [cpu, memory, network, linkC, api] {

@@ -129,7 +129,7 @@ A call without its permission throws `permission "<name>" not declared in mod.js
 | `web` | a bundled web tab | display a bundled web interface that runs JavaScript |
 | `inspector` | `$.inspector.section` | add an inspector section |
 | `sidebar` | `$.sidebar.section` | add a sidebar section |
-| `bar` | `$.bar.widget` | add a bottom-bar widget |
+| `bar` | `$.bar.widget`, `$.bar.top` | add a line to the top or bottom bar |
 | `canvas` | `$.canvas.section`, `$.canvas.web` | add a mod canvas section |
 | `events` | `$.events.on` | watch agent activity |
 | `commands` | `$.command.add` | add commands |
@@ -202,6 +202,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.canvas.section(id, title, render)` | `canvas` | A section of the mod canvas, the right column. |
 | `$.canvas.web(title)` | `canvas`, `web` | The mod's web page as a section of the mod canvas. |
 | `$.bar.widget(id, render)` | `bar` | One line in the bottom bar. |
+| `$.bar.top(id, render)` | `bar` | One line in the bar at the top, beside this Mac's figures. |
 | `$.ui.refresh()` | none | Draws the mod again soon. |
 | `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Badge`, `Divider` | none | Build elements. |
 | `$.fs.read(path)` | `fs:read` | UTF-8 text, at most 2 MB. |
@@ -415,7 +416,7 @@ $.exec("gh", ["pr", "list", "--json", "number,title"])
 
 ### Drawing: surfaces and `render`
 
-- A surface is a tab, an inspector section, a sidebar section, a canvas section or a bottom-bar widget. Its
+- A surface is a tab, an inspector section, a sidebar section, a canvas section or a line in a bar. Its
   `render` is `() => Element[]`. It takes no arguments.
 - Where the inspector is depends on Settings > Layout. With the inspector on the left (the default), its sections
   stack in the left column under the project tree, and the right column is the mod canvas. With it on the right,
@@ -590,6 +591,11 @@ font or a size; colour is `tone?` or `color?`. A field that is not listed is an 
   cannot be cut (a meter, a button) is clipped at the slot's edge. linkC's own items come first: the focus
   badge, the counts and the inspector toggle never shrink, and an error or a toast takes its room before
   widgets do. The key hints take what is left and drop from the end.
+- A line in the top bar (`$.bar.top`) holds the same elements as a bottom-bar widget. A click on it, outside a button
+  of its own, opens the mod's tab, and that tab is in the tab strip only while it is open or in a split. In a narrow
+  window the line keeps its place before linkC's network figures do, and goes when the processor and the memory do not
+  fit beside it. Pad numbers to their widest, so that nothing moves when they change. Feature-detect `$.bar.top` when
+  supporting older linkC builds.
 - Limits: 1000 elements a render (each list row counts), nesting at most 12 deep. `Text` is at most 4000
   characters, `Markdown` 20,000. Other strings are one line of at most 200 characters, and longer ones are
   cut with `…`.

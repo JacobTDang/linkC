@@ -886,6 +886,18 @@ public final class ModHost {
         surfaces.filter { $0.kind == kind && $0.shows(in: project) }
     }
 
+    /// The tabs a tab strip lists. A mod with a line in the top bar is opened from there, so its tabs are listed only
+    /// while they are among `open`, the ids of the tabs that show.
+    public func listedTabs(project: String?, open: Set<String>) -> [ModSurface] {
+        let lined = Set(surfaces(.topBar, project: project).map(\.mod))
+        return surfaces(.tab, project: project).filter { !lined.contains($0.mod) || open.contains($0.id) }
+    }
+
+    /// The tab that a click on `line`, a mod's line in the top bar, opens: its mod's first.
+    public func tab(besideLine line: ModSurface, project: String?) -> ModSurface? {
+        surfaces(.tab, project: project).first { $0.mod == line.mod }
+    }
+
     /// Runs what a click on an element of `surface` asked for, as soon as the mod is done with what it is doing. A click
     /// on an element that has been drawn over since is noted in the log. A click that fails or runs too long turns the
     /// mod off.

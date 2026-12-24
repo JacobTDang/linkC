@@ -168,7 +168,7 @@ final class ModSurfaceTests: XCTestCase {
         let host = try harness.makeHost()
         await host.start(projects: [])
         XCTAssertEqual(status(host, "tall")?.lastError,
-                       #"mod tall: bar "x": [0]: a bottom-bar widget is one line: only Text, Meter, Button, Badge and Row of those"#)
+                       #"mod tall: bar "x": [0]: a bar widget is one line: only Text, Meter, Button, Badge and Row of those"#)
     }
 
     func testASlowRenderIsCutOffAndTurnsTheModOff() async throws {
