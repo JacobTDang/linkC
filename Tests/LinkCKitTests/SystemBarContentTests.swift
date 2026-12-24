@@ -205,4 +205,13 @@ final class SystemBarContentTests: XCTestCase {
         // 480 pt less the bar's padding holds 69 cells of the small font.
         XCTAssertEqual(kinds(content(figures()).fitting(columns: 69)), [.cpu, .memory, .network])
     }
+
+    func testTheLinkCItemsHelpSaysHowMuchIsLinkCItself() throws {
+        let figures = SystemFigures(coreLoads: nil, memoryUsed: nil, memoryTotal: nil, swapUsed: nil, pressure: nil,
+                                    bytesInPerSecond: nil, bytesOutPerSecond: nil, linkCCores: 3.9,
+                                    linkCMemory: 11 << 30, appCores: 0.12, appMemory: 1 << 29)
+        let content = SystemBarContent(figures: figures, api: .checking, coreCount: 8, memoryTotal: 1 << 34)
+        let help = try XCTUnwrap(content.fitting(columns: 500).trailing?.help)
+        XCTAssertTrue(help.contains("linkC itself: 0.1 cores, 0.5 GB"), help)
+    }
 }

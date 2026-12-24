@@ -30,7 +30,7 @@ public struct SystemReader: Sendable {
         return SystemSample(
             time: time, cores: cores(), memoryUsed: memoryUsed(),
             memoryTotal: value("hw.memsize", UInt64(0)), swapUsed: value("vm.swapusage", xsw_usage())?.xsu_used,
-            pressure: pressure(), interfaces: interfaces(), processes: processes())
+            pressure: pressure(), interfaces: interfaces(), processes: processes(), app: root)
     }
 
     private func refused(_ what: String, _ why: String) {

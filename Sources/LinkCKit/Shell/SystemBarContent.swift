@@ -108,12 +108,17 @@ public struct SystemBarContent: Equatable, Sendable {
                                       startingAt: 0), tone: reach == .unreachable ? .error : .value),
         ], help: "Time to open a connection to api.anthropic.com. Nothing is sent on it")
 
+        var share = "linkC and everything it started"
+        if let cores = figures?.appCores, let memory = figures?.appMemory {
+            share += ". linkC itself: \(Self.tenth(cores)) cores, \(Self.gigabytes(memory, decimals: 1)) GB. "
+                + "The rest is the agents, their tool servers and what they run"
+        }
         linkC = Item(kind: .linkC, spans: [
             Span(text: "linkC ", tone: .label),
             Span(text: pad(figures?.linkCCores.map(Self.tenth), coresWidth) + " cores "
                  + pad(figures?.linkCMemory.map { Self.gigabytes($0, decimals: 1) }, gigabytesWidth) + " GB",
                  tone: .value),
-        ], help: "linkC and everything it started")
+        ], help: share)
     }
 
     /// What a bar `columns` character cells wide shows: whole items only, the most important first, and the
