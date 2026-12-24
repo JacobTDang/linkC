@@ -313,6 +313,8 @@ struct ProjectGroupView: View {
     /// Opens the blackboard of a folder: the project's, or one of its worktrees'.
     let onInspect: (String) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ProjectHeaderRow(
@@ -322,7 +324,11 @@ struct ProjectGroupView: View {
                 rowCount: project.rowCount,
                 acceptsPermissions: model.sidebarState.acceptsPermissions(in: project.path),
                 help: (project.path as NSString).abbreviatingWithTildeInPath,
-                onToggle: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
+                onToggle: {
+                    withAnimation(Theme.fold(reduceMotion: reduceMotion)) {
+                        model.sidebarState.setExpanded(project.path, !project.isExpanded)
+                    }
+                }
             ) {
                 FolderActions(folder: project.path, name: project.name, model: model) { menu }
             }
@@ -341,6 +347,8 @@ struct ProjectGroupView: View {
                 }
             }
         }
+        // Rows that fold go under the project's edge, not through the name of the next one moving up.
+        .clipped()
     }
 
     /// What mods draw sits under the rows of the folder on screen.

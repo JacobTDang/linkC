@@ -10,14 +10,14 @@ final class ShellLayoutTests: XCTestCase {
     /// The old layout: the inspector on the right, the canvas off.
     private func columns(_ width: CGFloat, collapsed: Bool = false, on: Bool = true, overlay: Bool = false) -> ShellColumns {
         ShellLayout.columns(width: width, grid: grid, leftCollapsed: collapsed, overlayOpen: overlay,
-                            side: .right, inspectorOn: on, canvasOn: false, canvasWidth: 240)
+                            side: .right, inspectorOn: on, canvasOn: false, canvasWidth: 240, leftWidth: 240)
     }
 
     /// The new layout: the inspector in the left column, the canvas on the right.
     private func canvas(_ width: CGFloat, collapsed: Bool = false, on: Bool = true, overlay: Bool = false,
-                        canvasWidth: CGFloat = 240) -> ShellColumns {
+                        canvasWidth: CGFloat = 240, leftWidth: CGFloat = 240) -> ShellColumns {
         ShellLayout.columns(width: width, grid: grid, leftCollapsed: collapsed, overlayOpen: overlay,
-                            side: .left, inspectorOn: true, canvasOn: on, canvasWidth: canvasWidth)
+                            side: .left, inspectorOn: true, canvasOn: on, canvasWidth: canvasWidth, leftWidth: leftWidth)
     }
 
     func testAWidePanelShowsAllThreeColumns() {
@@ -86,7 +86,7 @@ final class ShellLayoutTests: XCTestCase {
         let noFont = TerminalGrid(fontCellWidth: 0, backingScale: 2, scrollerWidth: 0)
         XCTAssertFalse(ShellLayout.inspectorFitsBeside(centerWidth: 5000, grid: noFont))
         let wide = ShellLayout.columns(width: 5000, grid: noFont, leftCollapsed: false, overlayOpen: false,
-                                       side: .right, inspectorOn: true, canvasOn: false, canvasWidth: 240)
+                                       side: .right, inspectorOn: true, canvasOn: false, canvasWidth: 240, leftWidth: 240)
         XCTAssertFalse(wide.rightFits)
         XCTAssertEqual(wide.right, .hidden)
         XCTAssertEqual(wide.toggle, .flipOverlay)
@@ -116,25 +116,69 @@ final class ShellLayoutTests: XCTestCase {
         XCTAssertEqual(off.toggle, .flipPreference)
     }
 
-    func testAWiderCanvasFoldsSoonerToKeepEightyColumns() {
-        // 1200 - 241 = 959 center; a 300pt canvas leaves 959 - 301 - 24 = 634pt = 84 columns.
-        XCTAssertEqual(canvas(1200, canvasWidth: 300).right, .beside)
-        // 400pt leaves 534pt = 71 columns: it folds into the overlay.
-        let folded = canvas(1200, canvasWidth: 400)
+    func testAWideCanvasNarrowsToKeepEightyColumnsInsteadOfCoveringThem() {
+        // 1200 - 241 = 959 center; 600 for 80 columns, 24 of padding and the divider leave 334.
+        XCTAssertEqual(canvas(1200, canvasWidth: 300).rightWidth, 300)
+        let wide = canvas(1200, canvasWidth: 591)
+        XCTAssertEqual(wide.right, .beside)
+        XCTAssertEqual(wide.rightWidth, 334)
+        XCTAssertEqual(wide.rightRange, 160...334, "it is dragged no wider than it is drawn")
+        XCTAssertTrue(wide.rightFits)
+    }
+
+    func testTheCanvasFoldsOnlyWhereItsNarrowestDoesNotFit() {
+        // center needs 600 + 25 + 160 = 785; with the left column, width 1026.
+        XCTAssertEqual(canvas(1026, canvasWidth: 591).right, .beside)
+        XCTAssertEqual(canvas(1026, canvasWidth: 591).rightWidth, 160)
+        let folded = canvas(1025, canvasWidth: 591)
         XCTAssertEqual(folded.right, .hidden)
         XCTAssertFalse(folded.rightFits)
         XCTAssertEqual(folded.toggle, .flipOverlay)
-        XCTAssertEqual(canvas(1200, overlay: true, canvasWidth: 400).right, .overlay)
+    }
+
+    func testACanvasOverTheCenterCanStillBeResized() {
+        let over = canvas(1000, overlay: true, canvasWidth: 400)
+        XCTAssertEqual(over.right, .overlay)
+        XCTAssertEqual(over.rightWidth, 400)
+        XCTAssertEqual(over.rightRange, 160...500)
+    }
+
+    func testTheInspectorOnTheRightKeepsItsWidth() {
+        XCTAssertNil(columns(1200).rightRange)
+    }
+
+    // MARK: - The left column's width
+
+    func testTheLeftColumnTakesTheWidthTheUserGaveIt() {
+        XCTAssertEqual(canvas(1600, leftWidth: 320).leftWidth, 320)
+        XCTAssertEqual(canvas(1600, leftWidth: 20).leftWidth, ShellLayout.minimumLeftWidth)
+        XCTAssertEqual(canvas(3000, leftWidth: 2000).leftWidth, ShellLayout.maximumLeftWidth)
+    }
+
+    func testAWideLeftColumnLeavesTheTerminalEightyColumns() {
+        // 1100 - 1 - 624 = 475 with nothing on the right; the canvas's narrowest and its divider take 161 more.
+        XCTAssertEqual(canvas(1100, on: false, leftWidth: 480).leftWidth, 475)
+        let both = canvas(1100, leftWidth: 480)
+        XCTAssertEqual(both.leftWidth, 314)
+        XCTAssertEqual(both.right, .beside, "widening the left column never folds the canvas away")
+        XCTAssertEqual(both.leftRange, 180...314)
+    }
+
+    func testTheLeftColumnsOwnWidthIsAlwaysAllowed() {
+        // Too narrow for 80 columns beside it, as before the column could be dragged.
+        let tight = canvas(700)
+        XCTAssertEqual(tight.leftWidth, 240)
+        XCTAssertEqual(tight.leftRange, 180...240)
+    }
+
+    func testANarrowerLeftColumnGivesItsRoomToTheCenter() {
+        XCTAssertEqual(canvas(1000).right, .hidden)
+        XCTAssertEqual(canvas(1000, leftWidth: 180).right, .beside)
     }
 
     func testTheCanvasWidthIsKeptBetweenItsFloorAndHalfThePanel() {
         XCTAssertEqual(canvas(1600, canvasWidth: 100).rightWidth, ShellLayout.minimumCanvasWidth)
-        XCTAssertEqual(canvas(1600, canvasWidth: 1000).rightWidth, 800)
-        XCTAssertEqual(ShellLayout.canvasWidth(500, panelWidth: 1600), 500)
-        XCTAssertEqual(ShellLayout.canvasWidth(100, panelWidth: 1600), 160)
-        XCTAssertEqual(ShellLayout.canvasWidth(900, panelWidth: 1600), 800)
-        // A panel too narrow for both bounds keeps the floor.
-        XCTAssertEqual(ShellLayout.canvasWidth(240, panelWidth: 200), 160)
+        XCTAssertEqual(canvas(2400, canvasWidth: 2000).rightWidth, 1200)
         XCTAssertEqual(ShellLayout.defaultCanvasWidth, 240)
     }
 

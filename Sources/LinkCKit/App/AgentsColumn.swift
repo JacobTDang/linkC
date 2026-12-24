@@ -260,6 +260,11 @@ public struct TerminalGrid: Equatable, Sendable {
         guard cellWidth > 0 else { return 0 }
         return Int((max(0, width - scrollerWidth) / cellWidth).rounded(.down))
     }
+
+    /// The width of a terminal view with `columns` columns; no width is enough while there is no cell to measure by.
+    func width(ofColumns columns: Int) -> CGFloat {
+        cellWidth > 0 ? CGFloat(columns) * cellWidth + scrollerWidth : .greatestFiniteMagnitude
+    }
 }
 
 /// What a click on a card does, by where the cards are and where the card's terminal lives.

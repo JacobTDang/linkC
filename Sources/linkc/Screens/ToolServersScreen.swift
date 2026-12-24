@@ -33,11 +33,7 @@ struct ToolServersScreen: View {
                 ContainerDetailView(container: openContainer, service: service, model: model) {
                     self.openContainer = nil
                 }
-                .transition(reduceMotion
-                    ? .opacity
-                    : .asymmetric(
-                        insertion: .move(edge: .trailing).combined(with: .opacity),
-                        removal: .opacity))
+                .transition(.entrance(.forward, reduceMotion: reduceMotion))
             } else {
                 VStack(spacing: 0) {
                     if let service = model.toolServers {
@@ -46,10 +42,9 @@ struct ToolServersScreen: View {
                         Color.clear  // unreachable: services exist whenever setup succeeded
                     }
                 }
-                .transition(.opacity)
+                .transition(.entrance(.back, reduceMotion: reduceMotion))
             }
         }
-        .animation(Theme.viewSwap, value: openContainer?.id)
         .task { await model.toolServers?.refresh() }
     }
 

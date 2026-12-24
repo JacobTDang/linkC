@@ -24,7 +24,8 @@ work and which need you. The agents can hand tasks and messages to each other.
   answers, and what linkC and everything it started take.
   ![The top of the panel: processor use with a block per core, memory, network speed, the API's answer time, and linkC's own share](docs/images/system-bar.png)
 - **Layout.** Settings > Layout orders and hides the sections under the projects, moves them to the right,
-  or turns the system bar off.
+  or turns the system bar off. Drag the edge of the left column or the mod canvas to resize it, and
+  double-click it for its usual width. The gaps in a split drag the same way, and a double-click evens them out.
 
 ### Sessions
 

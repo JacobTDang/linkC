@@ -421,8 +421,8 @@ $.exec("gh", ["pr", "list", "--json", "number,title"])
   the inspector is the right column and the canvas is off.
 - The mod canvas stacks its sections top to bottom, each with an even share of the column's height. A section
   taller than its share scrolls on its own. With no canvas section, the column shows one dim line. The user can
-  drag the canvas's left edge to change its width, turn the canvas off in Settings > Layout, and it folds into an
-  overlay when it would leave the terminal under 80 columns.
+  drag the canvas's left edge to change its width or turn the canvas off in Settings > Layout. It is drawn narrower
+  than that where the terminal would have under 80 columns, and folds into an overlay when 160 points do not fit.
 - A user mod's surfaces show for every project. A repo mod's show only while its project is selected.
 - linkC draws when the mod loads, after `$.ui.refresh()` and after `$.store.set`. Event handlers, data handlers,
   watch callbacks, clicks and commands do not draw by themselves: call `$.ui.refresh()`.

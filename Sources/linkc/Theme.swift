@@ -145,9 +145,12 @@ enum Theme {
 
     static let previewHeight: CGFloat = 42
 
-    // Motion: views swap instantly; hover is a color step.
+    // Motion (`Motion` has the timings): hover is a color step.
     static let hoverEase = Animation.linear(duration: 0)
-    static let viewSwap = Animation.linear(duration: 0)
+    /// Rows that open or fold. None with Reduce Motion: they are there, or not.
+    static func fold(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: Motion.fold)
+    }
 
     // The board: a quiet dark canvas, a faint dot grid, and warm sticky notes.
     static let boardBackground = Color(red: 0.071, green: 0.071, blue: 0.078)
@@ -260,6 +263,26 @@ private struct PlaneCard: ViewModifier {
                 Rectangle()
                     .fill(Theme.cardSurface(needsYou: needsYou, hovering: hovering))
             )
+    }
+}
+
+private struct EntranceEffect: ViewModifier {
+    let entrance: Motion.Entrance
+
+    func body(content: Content) -> some View {
+        content.opacity(entrance.opacity).offset(x: entrance.offset)
+    }
+}
+
+extension AnyTransition {
+    /// How a view that takes another's place comes in; the one it replaces goes at once, and with it any claim on the
+    /// keyboard. It carries its own animation, so nothing beside it moves: a terminal must never be sized in steps.
+    static func entrance(_ move: NavigationMove? = nil, reduceMotion: Bool) -> AnyTransition {
+        .asymmetric(
+            insertion: .modifier(active: EntranceEffect(entrance: Motion.entrance(move, reduceMotion: reduceMotion)),
+                                 identity: EntranceEffect(entrance: .rest))
+                .animation(.easeOut(duration: Motion.enter)),
+            removal: .identity)
     }
 }
 

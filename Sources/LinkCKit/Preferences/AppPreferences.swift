@@ -65,6 +65,7 @@ public final class AppPreferences {
         static let inspectorSide = "inspectorSide"
         static let showsCanvas = "showsCanvas"
         static let canvasWidth = "canvasWidth"
+        static let leftWidth = "leftColumnWidth"
         static let showsSystemBar = "showsSystemBar"
         static let startsToolServersOnFirstUse = "startsToolServersOnFirstUse"
         static let switchedOffToolServers = "switchedOffToolServers"
@@ -185,10 +186,14 @@ public final class AppPreferences {
         didSet { defaults.set(switchedOffToolServers.sorted(), forKey: Keys.switchedOffToolServers) }
     }
 
-    /// The canvas's width as last dragged; the panel keeps it between `ShellLayout.minimumCanvasWidth` and half
-    /// its own width.
+    /// The canvas's width as last dragged; `ShellLayout.columns` draws it narrower where there is less room.
     public var canvasWidth: CGFloat {
         didSet { defaults.set(Double(canvasWidth), forKey: Keys.canvasWidth) }
+    }
+
+    /// The left column's width as last dragged; `ShellLayout.columns` draws it narrower where there is less room.
+    public var leftWidth: CGFloat {
+        didSet { defaults.set(Double(leftWidth), forKey: Keys.leftWidth) }
     }
 
     /// The left column's sections as `LeftSection.key`s, in the order the user set; empty is their own order.
@@ -281,6 +286,8 @@ public final class AppPreferences {
         self.showsCanvas = defaults.object(forKey: Keys.showsCanvas) as? Bool ?? true
         self.canvasWidth = (defaults.object(forKey: Keys.canvasWidth) as? Double).map { CGFloat($0) }
             ?? ShellLayout.defaultCanvasWidth
+        self.leftWidth = (defaults.object(forKey: Keys.leftWidth) as? Double).map { CGFloat($0) }
+            ?? ShellLayout.defaultLeftWidth
         self.showsSystemBar = defaults.object(forKey: Keys.showsSystemBar) as? Bool ?? true
         self.startsToolServersOnFirstUse = defaults.bool(forKey: Keys.startsToolServersOnFirstUse)
         self.switchedOffToolServers = Set(defaults.stringArray(forKey: Keys.switchedOffToolServers) ?? [])

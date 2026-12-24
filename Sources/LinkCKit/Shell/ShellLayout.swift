@@ -34,13 +34,19 @@ public struct ShellColumns: Equatable, Sendable {
     public let rightContent: RightContent
     public let rightWidth: CGFloat
     public let rightFits: Bool
+    public let leftWidth: CGFloat
+    /// The widths the user can drag each column to here. The inspector on the right has none: its width is fixed.
+    public let leftRange: ClosedRange<CGFloat>
+    public let rightRange: ClosedRange<CGFloat>?
 
     public var toggle: InspectorToggle { rightFits ? .flipPreference : .flipOverlay }
 }
 
 /// Which columns show at a panel width. The panel keeps its size; the columns adapt.
 public enum ShellLayout {
-    public static let leftWidth: CGFloat = 240
+    public static let defaultLeftWidth: CGFloat = 240
+    public static let minimumLeftWidth: CGFloat = 180
+    public static let maximumLeftWidth: CGFloat = 480
     public static let inspectorWidth: CGFloat = 240
     public static let defaultCanvasWidth: CGFloat = 240
     public static let minimumCanvasWidth: CGFloat = 160
@@ -61,26 +67,39 @@ public enum ShellLayout {
         rightFitsBeside(centerWidth: centerWidth, rightWidth: inspectorWidth, grid: grid)
     }
 
-    /// The canvas's width in a panel `panelWidth` points wide: the saved `width`, kept between
-    /// `minimumCanvasWidth` and half the panel. A panel too narrow for both keeps the floor.
-    public static func canvasWidth(_ width: CGFloat, panelWidth: CGFloat) -> CGFloat {
-        max(minimumCanvasWidth, min(width, panelWidth / 2))
+    /// The room a right column has beside a center `centerWidth` points wide whose terminal keeps
+    /// `minimumTerminalColumns` columns.
+    private static func roomForRight(centerWidth: CGFloat, grid: TerminalGrid) -> CGFloat {
+        (centerWidth - divider - centerPadding - grid.width(ofColumns: minimumTerminalColumns)).rounded(.down)
     }
 
-    /// `leftCollapsed`, `side`, `inspectorOn`, `canvasOn` and `canvasWidth` are the saved choices;
+    /// `leftCollapsed`, `side`, `inspectorOn`, `canvasOn`, `canvasWidth` and `leftWidth` are the saved choices;
     /// `overlayOpen` is the overlay's own state. With the inspector on the left the right column is the
     /// canvas, and `canvasOn` turns it on; on the right it is the inspector, and `inspectorOn` does. A narrow
     /// panel stacks as it always has, with the inspector as its overlay, whichever side is chosen.
+    ///
+    /// A column saved wider than there is room for is drawn narrower, so the terminal keeps its columns. The canvas
+    /// becomes an overlay only where its narrowest does not fit.
     public static func columns(width: CGFloat, grid: TerminalGrid, leftCollapsed: Bool, overlayOpen: Bool,
                                side: InspectorSide, inspectorOn: Bool, canvasOn: Bool,
-                               canvasWidth savedCanvasWidth: CGFloat) -> ShellColumns {
+                               canvasWidth: CGFloat, leftWidth: CGFloat) -> ShellColumns {
         let stacked = width < stackBreakpoint
         let showsLeft = !stacked && !leftCollapsed
         let holdsCanvas = side == .left && !stacked
-        let rightWidth = holdsCanvas ? canvasWidth(savedCanvasWidth, panelWidth: width) : inspectorWidth
+        let narrowest = holdsCanvas ? minimumCanvasWidth : inspectorWidth
         let on = holdsCanvas ? canvasOn : inspectorOn
-        let center = width - (showsLeft ? leftWidth + divider : 0)
-        let fits = !stacked && rightFitsBeside(centerWidth: center, rightWidth: rightWidth, grid: grid)
+
+        let besideLeft = width - divider - defaultLeftWidth
+        let reserved = on && rightFitsBeside(centerWidth: besideLeft, rightWidth: narrowest, grid: grid) ? narrowest : 0
+        let roomForLeft = defaultLeftWidth + roomForRight(centerWidth: besideLeft, grid: grid) - reserved
+            + (reserved == 0 ? divider : 0)
+        let leftRange = minimumLeftWidth...max(defaultLeftWidth, min(roomForLeft, maximumLeftWidth))
+        let left = leftWidth.clamped(to: leftRange)
+
+        let center = width - (showsLeft ? left + divider : 0)
+        let fits = !stacked && rightFitsBeside(centerWidth: center, rightWidth: narrowest, grid: grid)
+        let widest = fits ? min(width / 2, roomForRight(centerWidth: center, grid: grid)) : width / 2
+        let rightRange = holdsCanvas ? narrowest...max(narrowest, widest) : nil
         let right: ShellColumns.Placement
         if fits {
             right = on ? .beside : .hidden
@@ -88,7 +107,9 @@ public enum ShellLayout {
             right = overlayOpen ? .overlay : .hidden
         }
         return ShellColumns(stacked: stacked, showsLeft: showsLeft, leftHoldsInspector: holdsCanvas, right: right,
-                            rightContent: holdsCanvas ? .canvas : .inspector, rightWidth: rightWidth, rightFits: fits)
+                            rightContent: holdsCanvas ? .canvas : .inspector,
+                            rightWidth: rightRange.map { canvasWidth.clamped(to: $0) } ?? inspectorWidth, rightFits: fits,
+                            leftWidth: left, leftRange: leftRange, rightRange: rightRange)
     }
 
     /// `total` points shared evenly by `count` sections with a `divider` between each two, in whole points:
@@ -120,5 +141,12 @@ public enum ShellLayout {
         }
         for (index, share) in zip(open, evenShares(of: room, count: open.count, divider: 0)) { heights[index] = share }
         return heights
+    }
+}
+
+extension CGFloat {
+    /// The nearest value in `range`.
+    public func clamped(to range: ClosedRange<CGFloat>) -> CGFloat {
+        Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
 }

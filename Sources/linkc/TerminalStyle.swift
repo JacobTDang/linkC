@@ -9,7 +9,7 @@ enum TerminalStyle {
     /// background.
     @MainActor static func apply(to session: TerminalSession?) {
         guard let view = session?.terminalView else { return }
-        view.font = font
+        view.useFont(font)
         paintBackground(of: view)
     }
 
