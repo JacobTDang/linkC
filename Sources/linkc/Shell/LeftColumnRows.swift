@@ -1,18 +1,19 @@
 import LinkCKit
 import SwiftUI
 
-/// One row under a project: status glyph, title and its trailing content, indented so the glyph sits
-/// under the first letter of the project's name, or, with `underProject` false, of its section's title.
+/// One row under a project or a section: status glyph, title and its trailing content. The glyph sits under the
+/// first letter of the name above it, so the column has two left edges: names and glyphs, then titles.
 /// Only the glyph and text are the row's button; `trailing` sits beside it, so a hover control there
 /// never also runs the row's action.
 struct TreeRow<Trailing: View>: View {
     let status: TUIStatus
     let title: String
-    var titleTone: Color = Theme.textPrimary
-    /// A project's name sits after its `▾ `; a plain section's title, which has none, sits at the inset.
-    var underProject = true
     let isSelected: Bool
-    var help: String? = nil
+    let help: String
+    /// What VoiceOver says after the title.
+    let spoken: Text
+    /// Under a worktree's line, one step in from the project's own rows.
+    var isNested = false
     let action: () -> Void
     @ViewBuilder let trailing: (_ hovering: Bool) -> Trailing
 
@@ -23,27 +24,30 @@ struct TreeRow<Trailing: View>: View {
             Button(action: action) {
                 HStack(spacing: 0) {
                     TUIStatusMark(status: status)
-                    Text(title).foregroundStyle(titleTone).lineLimit(1).truncationMode(.tail)
+                    Text(title)
+                        .foregroundStyle(SidebarRowText.isBright(status, isSelected: isSelected) ? Theme.textPrimary : Theme.textSecondary)
+                        .lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 6)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(spoken)
             trailing(hovering).fixedSize()
         }
         .font(Theme.mono())
-        // The header's own inset, then a project's `▾ `: the glyph lands under the title's first letter.
-        .padding(.leading, TUISectionHeader.horizontalInset + (underProject ? 2 * Theme.cellWidth : 0))
-        .padding(.trailing, 6)
+        .padding(.leading, isNested ? WorktreeHeaderRow<EmptyView>.indent : 0)
+        .padding(.horizontal, TUISectionHeader.horizontalInset)
         .padding(.vertical, 2)
         .tuiRow(selected: isSelected, hovering: hovering)
         .onHover { hovering = $0 }
-        .help(help ?? title)
+        .help(help)
     }
 }
 
-/// A project's own line: `▾/▸`, its name, and on the right a coral `◉ n` while n of its sessions want you,
-/// else the number of rows it hides while it is collapsed. `actions` shows on hover.
+/// A project's own line: its name, the one bold text in the tree, and on the right, while it is collapsed, how many
+/// rows it hides (a coral `◉ n` while n of them want you) and a `▸`. `actions` and an open one's `▾` show on hover.
 struct ProjectHeaderRow<Actions: View>: View {
     let name: String
     let isExpanded: Bool
@@ -62,17 +66,17 @@ struct ProjectHeaderRow<Actions: View>: View {
         HStack(spacing: 0) {
             Button(action: onToggle) {
                 HStack(spacing: 0) {
-                    Text((isExpanded ? TUIGlyph.expanded : TUIGlyph.collapsed) + " ").foregroundStyle(Theme.textTertiary)
-                    Text(name).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
+                    Text(name).fontWeight(.semibold).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 6)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "expanded" : "collapsed")
             if hovering { actions() }
             if acceptsPermissions {
-                Text(" auto").foregroundStyle(Theme.working)
-                    .help("linkC says yes to the permission prompts of sessions it started here, except to delete something")
+                Text(" auto").font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textSecondary)
+                    .help("linkC says yes to the permission prompts of sessions it started here and in this repo's worktrees, except to delete something")
             }
             switch ProjectHeaderTrailing.of(wantsYou: wantsYou, rowCount: rowCount, isExpanded: isExpanded) {
             case .wantsYou(let count):
@@ -83,13 +87,57 @@ struct ProjectHeaderRow<Actions: View>: View {
             case .none:
                 EmptyView()
             }
+            if hovering || !isExpanded {
+                Button(action: onToggle) {
+                    Text(" " + (isExpanded ? TUIGlyph.expanded : TUIGlyph.collapsed)).foregroundStyle(Theme.textTertiary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHidden(true) // the name's button says and does the same
+            }
         }
         .font(Theme.mono())
-        .padding(.horizontal, 6)
+        .padding(.horizontal, TUISectionHeader.horizontalInset)
         .padding(.vertical, 2)
         .tuiRow(selected: false, hovering: hovering)
         .onHover { hovering = $0 }
         .help(help ?? name)
+    }
+}
+
+/// A git worktree's line in its repo's project: its name, dim, under the project's titles. It never folds: the project
+/// does. `actions` show on hover.
+struct WorktreeHeaderRow<Actions: View>: View {
+    /// A status glyph and its space: the step a worktree's line and rows are set in by.
+    static var indent: CGFloat { 2 * Theme.cellWidth }
+
+    let name: String
+    /// Marks a worktree whose prompts linkC accepts on its own setting; one its project covers says nothing.
+    let acceptsPermissions: Bool
+    let help: String
+    @ViewBuilder let actions: () -> Actions
+
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(name).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.middle)
+                .accessibilityLabel("worktree \(name)")
+            Spacer(minLength: 6)
+            if hovering { actions() }
+            if acceptsPermissions {
+                Text(" auto").font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textSecondary)
+                    .help("linkC says yes to the permission prompts of sessions it started in this worktree, except to delete something")
+            }
+        }
+        .font(Theme.mono())
+        .padding(.leading, Self.indent)
+        .padding(.horizontal, TUISectionHeader.horizontalInset)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .tuiRow(selected: false, hovering: hovering)
+        .onHover { hovering = $0 }
+        .help(help)
     }
 }
 
@@ -152,7 +200,8 @@ struct LeftFooter<New: View, Screens: View>: View {
             }
             screensMenu()
         }
-        .padding(.horizontal, 10)
+        // A menu draws its label a little inside its own edges: this puts both words on the column's.
+        .padding(.horizontal, 9)
         .padding(.vertical, 7)
     }
 }

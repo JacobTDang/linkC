@@ -100,4 +100,25 @@ public enum ShellLayout {
         let extra = Int(room - share * CGFloat(count))
         return (0..<count).map { share + ($0 < extra ? 1 : 0) }
     }
+
+    /// `total` points for sections stacked top to bottom, by the height each needs; nil takes whatever is left (the
+    /// project tree). A section gets what it needs up to an even share, and what a short one leaves is shared evenly
+    /// by the ones that want more.
+    public static func fittedHeights(of total: CGFloat, needs: [CGFloat?]) -> [CGFloat] {
+        var heights = [CGFloat](repeating: 0, count: needs.count)
+        var open = Array(needs.indices)
+        var room = total
+        while true {
+            let share = room / CGFloat(max(open.count, 1))
+            let fitting = open.filter { index in needs[index].map { $0.rounded(.up) <= share } ?? false }
+            if fitting.isEmpty { break }
+            for index in fitting {
+                heights[index] = needs[index]!.rounded(.up)
+                room -= heights[index]
+            }
+            open.removeAll(where: fitting.contains)
+        }
+        for (index, share) in zip(open, evenShares(of: room, count: open.count, divider: 0)) { heights[index] = share }
+        return heights
+    }
 }

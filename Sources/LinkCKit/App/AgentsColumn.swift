@@ -194,7 +194,7 @@ public struct AgentsColumn: Equatable, Sendable {
         switch roots[home.path] {
         case nil: return .pending
         case .failed(let why): return AgentsColumn(cards: [], problem: why, isPending: false)
-        case .repo(let found): root = found
+        case .repo(let found, _): root = found
         }
         let cards = projects.flatMap { project -> [AgentCard] in
             guard let worktree = place(of: project.path, inRepo: root, resolved: roots[project.path]) else { return [] }
@@ -211,7 +211,7 @@ public struct AgentsColumn: Equatable, Sendable {
     /// its last folder; nil for a folder of another repo.
     static func place(of path: String, inRepo root: String, resolved: RepoRoots.Root?) -> String? {
         let inside = path == root || path.hasPrefix(root + "/")
-        if case .repo(let own) = resolved {
+        if case .repo(let own, _) = resolved {
             guard own == root else { return nil }
         } else if !inside {
             return nil

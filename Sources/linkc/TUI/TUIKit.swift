@@ -2,12 +2,13 @@ import LinkCKit
 import SwiftUI
 
 /// A section header: a lowercase title in primary, an optional dim qualifier on the right. With
-/// `isOpen` set it shows `▾`/`▸` and the whole line toggles.
+/// `isOpen` set it shows `▾`/`▸` and the whole line toggles. A `weight` makes it a heading of its column.
 struct TUISectionHeader: View {
     /// The header's inset from the column's edge: a row that sits under its title starts here.
     static let horizontalInset: CGFloat = 6
 
     let title: String
+    var weight: Font.Weight = .regular
     var qualifier: String? = nil
     var qualifierTone: Color = Theme.textTertiary
     var isOpen: Bool? = nil
@@ -18,7 +19,7 @@ struct TUISectionHeader: View {
             if let isOpen {
                 Text((isOpen ? TUIGlyph.expanded : TUIGlyph.collapsed) + " ").foregroundStyle(Theme.textTertiary)
             }
-            Text(title).foregroundStyle(Theme.textPrimary)
+            Text(title).fontWeight(weight).foregroundStyle(Theme.textPrimary)
             Spacer(minLength: 8)
             if let qualifier {
                 Text(qualifier)

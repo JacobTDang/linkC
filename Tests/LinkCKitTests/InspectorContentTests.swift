@@ -282,7 +282,9 @@ final class InspectorContentTests: XCTestCase {
 
     private func line(_ window: String?, _ text: String, percent: Int? = nil, tone: TUITone? = nil,
                       isStale: Bool = false, help: String = "") -> UsageLine {
-        UsageLine(window: window, percent: percent, text: text, tone: tone, isStale: isStale, help: help)
+        let parts = text.components(separatedBy: " · ")
+        return UsageLine(window: window, percent: percent, figure: parts[0], wait: parts.count > 1 ? parts[1] : nil,
+                         tone: tone, isStale: isStale, help: help)
     }
 
     func testTheOverviewListsEveryAgentsUsageThenOpenTasks() {
@@ -314,10 +316,32 @@ final class InspectorContentTests: XCTestCase {
         ]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
         XCTAssertEqual(content.usage.map(\.percent), [12, 91])
-        XCTAssertEqual(content.usage.map(\.text), ["12% · 2h", "91% · 2d"])
+        XCTAssertEqual(content.usage.map(\.text), ["12% · 2h", "~91% · 2d"], "an old reading is marked as about right")
         XCTAssertEqual(content.usage.map(\.tone), [nil, .working])
-        XCTAssertEqual(content.usage.map(\.isStale), [false, true])
         XCTAssertEqual(content.usage.map(\.help), ["a", "b"])
+    }
+
+    /// The figures and the waits are columns as wide as the longest of each, so every row ends in the same places.
+    func testTheFiguresAndTheWaitsShareColumnWidths() {
+        let usage: [UsageRow] = [
+            UsageRow(agent: .codex, lines: [line("5h", "0% · reset", percent: 0),
+                                            line("wk", "49% · 2d", percent: 49, isStale: true)]),
+            UsageRow(agent: .cursor, lines: [line(nil, "× can't read usage", tone: .error)]),
+        ]
+        let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
+        XCTAssertEqual(content.usage.map(\.figure), ["0%", "~49%", "× can't read usage"])
+        XCTAssertEqual(content.usage.map(\.wait), ["reset", "2d", nil])
+        XCTAssertEqual(content.usage.map(\.columns), Array(repeating: .init(figure: 4, wait: 5), count: 3),
+                       "a line with no meter does not widen them: it has the row to itself")
+    }
+
+    /// Only an agent's first line shows its name; VoiceOver hears it on each.
+    func testEachLineIsNamedInFullForVoiceOver() {
+        let usage: [UsageRow] = [
+            UsageRow(agent: .codex, lines: [line("5h", "0% · reset", percent: 0), line("wk", "49% · 2d", percent: 49)]),
+            UsageRow(agent: .opencode, lines: [line(nil, "limit · 2h", percent: 100, tone: .error)]),
+        ]
+        XCTAssertEqual(overviewMeters(usage).map(\.name), ["codex 5h", "codex wk", "opencode"])
     }
 
     func testTheOverviewLabelsFormAlignedColumns() {

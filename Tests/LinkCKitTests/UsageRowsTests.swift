@@ -1,6 +1,11 @@
 import XCTest
 @testable import LinkCKit
 
+private extension UsageLine {
+    /// The figure and its wait as one phrase.
+    var text: String { [figure, wait].compactMap { $0 }.joined(separator: " · ") }
+}
+
 final class UsageRowsTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_000_000)
     private let hour: TimeInterval = 3600

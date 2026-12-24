@@ -276,8 +276,8 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
   such as `$.fs.watch`.
 - `send(id, text)` queues 1 to 4000 characters. linkC delivers them as `[Peer Note from mod <name>]` when the
   session can take input. It throws for an unknown, ended or (for a repo mod) other-project session.
-- `label(id, { text, tone?, color? })` shows a badge on the session's row in the project tree, between the
-  title and the age, beside the tag of its role (`orch`, `mgr` or `worker`). Its fields are a `Badge`'s: `text` is
+- `label(id, { text, tone?, color? })` shows a badge on the session's row in the project tree, after the
+  title, beside the tag of its role (`orch`, `mgr` or `worker`). Its fields are a `Badge`'s: `text` is
   one line of 1 to 24 characters, `tone` and `color` as below. Labelling a session again replaces the mod's
   earlier label on it, so a mod has at most one label per session. A row shows at most 2 labels, in the order
   of Settings > Mods, then `+n` for the rest (their names are in its help).

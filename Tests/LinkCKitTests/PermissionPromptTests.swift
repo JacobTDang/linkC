@@ -169,6 +169,47 @@ final class AutoAcceptTests: XCTestCase {
         }
     }
 
+    /// With real git, decided as the app decides it: the project "yes" is on, and each prompt comes from a session
+    /// elsewhere on disk.
+    func testARunningCoordinatorAnswersForTheProjectsWorktrees() async throws {
+        let yes = home.appendingPathComponent("yes")
+        try runGit(["init", "-q", "-b", "main"], in: yes)
+        try runGit(["commit", "-q", "--allow-empty", "-m", "start"], in: yes)
+        try runGit(["worktree", "add", "-q", "-b", "fix", ".worktrees/fix"], in: yes)
+        try runGit(["worktree", "add", "-q", "-b", "far", home.appendingPathComponent("far").path], in: yes)
+        let other = yes.appendingPathComponent(".worktrees/other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try runGit(["init", "-q"], in: other)
+        let folders = ["yes": yes, "fix": yes.appendingPathComponent(".worktrees/fix"), "far": home.appendingPathComponent("far"), "other": other]
+        for (name, folder) in folders { _ = coordinator.store.create(cwd: folder.path, title: name, id: name) }
+
+        let roots = RepoRoots()
+        coordinator.acceptsPermissions = { [unowned self] session in
+            AutoAccept.covers(session, listedIn: session.cwd, root: roots.roots[session.cwd]) { accepted.contains($0) }
+        }
+        try coordinator.start()
+        let port = coordinator.hookPort, token = coordinator.hookToken
+        func isAccepted(_ session: String, _ command: String = "ls") async throws -> Bool {
+            try await answer(port: port, session: session, command: command, token: token).contains(#""behavior":"allow""#)
+        }
+        for (session, expected) in [("yes", true), ("fix", false), ("far", false), ("other", false)] {
+            let got = try await isAccepted(session)
+            XCTAssertEqual(got, expected, "\(session), before git has answered")
+        }
+
+        await roots.resolve(coordinator.store.sessions.map(\.cwd))
+
+        for (session, expected) in [("yes", true), ("fix", true), ("far", true), ("other", false)] {
+            let got = try await isAccepted(session)
+            XCTAssertEqual(got, expected, session)
+        }
+        let deletes = try await isAccepted("fix", "rm -rf x")
+        XCTAssertFalse(deletes, "deleting stays yours in a worktree too")
+        accepted = []
+        let off = try await isAccepted("fix")
+        XCTAssertFalse(off)
+    }
+
     func testTheCLIIsToldYesOrNothing() async throws {
         let server = HookServer.forTesting()
         server.requiredToken = "tok"

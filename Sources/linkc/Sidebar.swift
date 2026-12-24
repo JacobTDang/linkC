@@ -145,10 +145,15 @@ struct Sidebar: View {
                 Text("linkC").font(Theme.mono(weight: .semibold)).foregroundStyle(Theme.textPrimary)
                     .allowsHitTesting(false)
                 Spacer()
+                Text("\(model.liveSessionCount) live")
+                    .font(Theme.mono(Theme.smallSize)).monospacedDigit().foregroundStyle(Theme.textTertiary)
+                    .allowsHitTesting(false)
                 if isSplit, model.leftColumnCanFold {
                     TUITextButton(label: "«", help: ProjectListShortcut.hideHelp) {
                         model.preferences.leftColumnCollapsed = true
                     }
+                    .padding(.leading, 6)
+                    .padding(.trailing, -3) // the button's own padding: its « ends on the column's right edge
                 }
             }
             .padding(.horizontal, 12)
@@ -301,102 +306,190 @@ private struct ScreensMenu: View {
     }
 }
 
-/// A project, then its sessions and filed terminals while it is open.
+/// A project, then, while it is open, its sessions and terminals and those of its worktrees.
 struct ProjectGroupView: View {
     let project: SidebarProject
     let model: AppModel
-    let onInspect: () -> Void
-
-    @State private var isTargeted = false
+    /// Opens the blackboard of a folder: the project's, or one of its worktrees'.
+    let onInspect: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ProjectHeaderRow(
                 name: project.name,
                 isExpanded: project.isExpanded,
-                wantsYou: project.sessions.filter { $0.status.tone == .attention }.count
-                    + project.terminals.filter { TUIGlyph.terminal($0) == .needsYou }.count,
+                wantsYou: project.wantsYou,
                 rowCount: project.rowCount,
                 acceptsPermissions: model.sidebarState.acceptsPermissions(in: project.path),
                 help: (project.path as NSString).abbreviatingWithTildeInPath,
                 onToggle: { model.sidebarState.setExpanded(project.path, !project.isExpanded) }
             ) {
-                Menu {
-                    ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
-                        Button("Add \(kind.displayName)") { model.spawnTeammate(in: project.path, agent: kind) }
-                    }
-                    Divider()
-                    Button("New terminal") { model.newTerminal(in: project.path) }
-                    AppsMenuSection(model: model, project: project.path)
-                } label: {
-                    Text(" + ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("Add an agent to \(project.name)")
-                Menu { menu } label: {
-                    Text(" … ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("More for \(project.name)")
+                FolderActions(folder: project.path, name: project.name, model: model) { menu }
             }
             .contextMenu { menu }
-            .overlay {
-                if isTargeted { Rectangle().stroke(Theme.ui, lineWidth: 1) }
-            }
-            .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
-                guard let id = droppedTerminalID(items, model: model) else { return false }
-                model.sidebarState.file(terminal: id, under: project.path)
-                return true
-            } isTargeted: { isTargeted = $0 }
+            .modifier(TerminalDrop(folder: project.path, model: model))
+            // The space that sets one project apart from the next.
+            .padding(.top, 8)
             if project.isExpanded {
                 ForEach(project.sessions) { SessionTreeRow(row: $0, model: model) }
                 ForEach(project.terminals) { TerminalTreeRow(row: $0, model: model) }
-                // What mods draw sits under the selected project's rows.
-                if model.currentProject.map(ProjectPath.canonical) == ProjectPath.canonical(project.path) {
-                    ModSidebarBlocks(model: model, project: project.path)
+                modBlocks(project.path)
+                ForEach(project.worktrees) { worktree in
+                    WorktreeGroupView(worktree: worktree, projectAccepts: model.sidebarState.acceptsPermissions(in: project.path),
+                                      model: model, onInspect: onInspect)
+                    modBlocks(worktree.path)
                 }
             }
         }
     }
+
+    /// What mods draw sits under the rows of the folder on screen.
+    @ViewBuilder private func modBlocks(_ folder: String) -> some View {
+        if model.currentProject.map(ProjectPath.canonical) == ProjectPath.canonical(folder) {
+            ModSidebarBlocks(model: model, project: folder)
+        }
+    }
+
     /// The project's menu, under `…` and on a right-click.
     @ViewBuilder private var menu: some View {
-        Button("Blackboard & handoff") { onInspect() }
+        Button("Blackboard & handoff") { onInspect(project.path) }
         Toggle("Auto-accept permission prompts", isOn: Binding(
             get: { model.sidebarState.acceptsPermissions(in: project.path) },
             set: { model.sidebarState.setAcceptsPermissions(in: project.path, $0) }))
         Divider()
         // A terminal the user started an agent in is theirs: closing it takes its shell too, so it is
         // closed from its own row or tab.
-        Button("Stop all sessions") {
-            for session in project.sessions where !session.adopted { model.stop(session.id) }
+        Button(project.worktrees.isEmpty ? "Stop all sessions" : "Stop all sessions, worktrees too") {
+            project.launchedSessions.forEach(model.stop)
         }
-        .disabled(!project.hasLaunchedSessions)
+        .disabled(project.launchedSessions.isEmpty)
     }
 }
 
-/// A live session in the tree: one line, its glyph spinning while it works.
+/// A worktree inside its project: its line, then its sessions and terminals one step in.
+private struct WorktreeGroupView: View {
+    let worktree: SidebarWorktree
+    /// Its project's auto-accept is on, and covers it.
+    let projectAccepts: Bool
+    let model: AppModel
+    let onInspect: (String) -> Void
+
+    private var acceptsByItself: Bool { model.sidebarState.acceptsPermissions(in: worktree.path) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            WorktreeHeaderRow(
+                name: worktree.name,
+                acceptsPermissions: acceptsByItself && !projectAccepts,
+                help: (worktree.path as NSString).abbreviatingWithTildeInPath
+            ) {
+                FolderActions(folder: worktree.path, name: worktree.name, model: model) { menu }
+            }
+            .contextMenu { menu }
+            .modifier(TerminalDrop(folder: worktree.path, model: model))
+            .padding(.top, 4)
+            ForEach(worktree.sessions) { SessionTreeRow(row: $0, isNested: true, model: model) }
+            ForEach(worktree.terminals) { TerminalTreeRow(row: $0, isNested: true, model: model) }
+        }
+    }
+
+    @ViewBuilder private var menu: some View {
+        Button("Blackboard & handoff") { onInspect(worktree.path) }
+        // Its project's switch covers it. One set here before that did still holds, so it can be taken off.
+        if acceptsByItself {
+            Button("Stop auto-accepting for this worktree alone") {
+                model.sidebarState.setAcceptsPermissions(in: worktree.path, false)
+            }
+        }
+        Divider()
+        Button("Stop this worktree's sessions") { worktree.launchedSessions.forEach(model.stop) }
+            .disabled(worktree.launchedSessions.isEmpty)
+    }
+}
+
+/// `+` and `…` on the line of a project or a worktree: what to start in its folder, and its menu.
+private struct FolderActions<Items: View>: View {
+    let folder: String
+    let name: String
+    let model: AppModel
+    @ViewBuilder let menu: () -> Items
+
+    var body: some View {
+        Menu {
+            ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
+                Button("Add \(kind.displayName)") { model.spawnTeammate(in: folder, agent: kind) }
+            }
+            Divider()
+            Button("New terminal") { model.newTerminal(in: folder) }
+            AppsMenuSection(model: model, project: folder)
+        } label: {
+            Text("+ ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Add an agent to \(name)")
+        Menu(content: menu) {
+            Text("… ").font(Theme.mono()).foregroundStyle(Theme.textSecondary)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("More for \(name)")
+    }
+}
+
+/// Files a terminal dropped on the line of a project or a worktree under its folder.
+private struct TerminalDrop: ViewModifier {
+    let folder: String
+    let model: AppModel
+
+    @State private var isTargeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if isTargeted { Rectangle().stroke(Theme.ui, lineWidth: 1) }
+            }
+            .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
+                guard let id = droppedTerminalID(items, model: model) else { return false }
+                model.sidebarState.file(terminal: id, under: folder)
+                return true
+            } isTargeted: { isTargeted = $0 }
+    }
+}
+
+/// A live session in the tree: one line, its glyph spinning while it works. At rest its right edge holds what mods
+/// label it and one word of its own (`SidebarRowText.note`); the pointer swaps that word for its age or its subagents.
 private struct SessionTreeRow: View {
     let row: SidebarSessionRow
+    var isNested = false
     let model: AppModel
+
+    /// The row's state, and since when: its age only shows under the pointer.
+    private var spoken: Text {
+        let words = SidebarRowText.spoken(row)
+        guard case .age(_, let since) = row.status.format else { return Text(words) }
+        return Text("\(words), since \(since, style: .time)")
+    }
 
     var body: some View {
         TreeRow(status: TUIGlyph.session(state: row.state, tone: row.status.tone, limited: row.status.isRateLimited),
                 title: row.title,
                 isSelected: model.treeRowIsSelected(row.id),
-                help: row.adopted
-                    ? "\(row.agentKind.displayName) — started in a terminal"
-                    : "\(row.agentKind.displayName) — \(row.title)",
+                help: SidebarRowText.help(row),
+                spoken: spoken,
+                isNested: isNested,
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
-                if let role = row.role {
-                    SessionRowTag(text: role.tag, color: role == .worker ? Theme.textSecondary : Theme.ui,
-                                  help: row.label != nil ? "Labelled \(role.rawValue)" : "A \(role.rawValue) linkC started for a task")
-                }
                 SessionLabelTags(labels: model.modHost?.labels(forSession: row.id) ?? [])
-                SessionStatusLabel(status: row.status)
                 if hovering {
+                    SessionStatusLabel(status: row.status)
                     TUITextButton(label: "×", help: row.adopted ? "Close this terminal" : "Stop this session") {
                         model.stop(row.id)
+                    }
+                    .padding(.trailing, -3)
+                } else {
+                    switch SidebarRowText.note(row) {
+                    case .none: EmptyView()
+                    case .role(let role): RowNote(text: role.tag, color: Theme.textTertiary)
+                    case .stopped(let why): RowNote(text: why, color: SessionStatusLabel.color(row.status))
                     }
                 }
             }
@@ -442,6 +535,16 @@ private struct SessionTreeRow: View {
     }
 }
 
+/// One dim word on a row's right edge.
+private struct RowNote: View {
+    let text: String
+    let color: Color
+
+    var body: some View {
+        Text(text).font(Theme.mono(Theme.smallSize)).foregroundStyle(color)
+    }
+}
+
 /// The session menu's restart: a plain item; a submenu naming what it cuts off while the agent is busy; or, when
 /// the agent might not come back to the same conversation, a disabled item that says why. No item for a terminal
 /// whose agent linkC did not start.
@@ -466,31 +569,26 @@ private struct SessionRestartItem: View {
     }
 }
 
-/// The state words on a session row's right: an age that ticks, or a fixed word, which for a session held
-/// at work by subagents is how many. A session whose own turn works says nothing: its spinner does.
+/// The state words on a session row's right under the pointer: an age that ticks, or a fixed word, which for a
+/// session held at work by subagents is how many. A session whose own turn works says nothing: its spinner does.
 private struct SessionStatusLabel: View {
     let status: SessionRowStatus
 
     var body: some View {
         switch status.format {
         case .fixed(let text):
-            label(text)
+            RowNote(text: text, color: Self.color(status))
         case .age(_, let since):
-            TimelineView(AgeTimelineSchedule(since: since)) { context in label(status.text(now: context.date)) }
+            TimelineView(AgeTimelineSchedule(since: since)) { context in
+                RowNote(text: status.text(now: context.date), color: Self.color(status)).monospacedDigit()
+            }
         case .elapsed:
             EmptyView()
         }
     }
 
-    private func label(_ text: String) -> some View {
-        Text(text)
-            .font(Theme.mono(Theme.smallSize))
-            .monospacedDigit()
-            .foregroundStyle(color)
-    }
-
     /// A usage limit reads amber like work held up; any other error reads red.
-    private var color: Color {
+    static func color(_ status: SessionRowStatus) -> Color {
         if status.isRateLimited { return Theme.working }
         return status.tone == .error ? Theme.error : Theme.textTertiary
     }
@@ -499,8 +597,7 @@ private struct SessionStatusLabel: View {
 /// A plain terminal in the tree, or among the unfiled ones.
 private struct TerminalTreeRow: View {
     let row: ShellRow
-    /// False for an unfiled terminal, which sits under the `terminals` header instead of a project's name.
-    var underProject = true
+    var isNested = false
     let model: AppModel
 
     /// An agent started in the terminal names itself and what it waits for; a plain one its folder.
@@ -513,12 +610,12 @@ private struct TerminalTreeRow: View {
 
     var body: some View {
         let isRunning = row.state == .running
-        let state = TUIGlyph.terminal(row.state)
-        TreeRow(status: TUIGlyph.terminal(row), title: row.displayTitle,
-                titleTone: isRunning ? Theme.textPrimary : Theme.textSecondary,
-                underProject: underProject,
+        let status = TUIGlyph.terminal(row)
+        TreeRow(status: status, title: row.displayTitle,
                 isSelected: model.treeRowIsSelected(row.id),
                 help: help,
+                spoken: Text(status.words),
+                isNested: isNested,
                 action: { model.focus(row.id) }) { hovering in
             HStack(spacing: 4) {
                 if hovering {
@@ -530,12 +627,8 @@ private struct TerminalTreeRow: View {
                     }
                 }
                 if !isRunning {
-                    // A running terminal shows no mark. A failed exit shows the red `×` then its note; a
-                    // clean one only the dim note.
-                    if state == .error { TUIStatusGlyph(status: state) }
-                    Text(TUIGlyph.terminalNote(row.state))
-                        .font(Theme.mono(Theme.smallSize))
-                        .foregroundStyle(Theme.tone(state.tone))
+                    // A running terminal has no note; a failed exit's is red, a clean one's dim.
+                    RowNote(text: TUIGlyph.terminalNote(row.state), color: Theme.tone(TUIGlyph.terminal(row.state).tone))
                 }
             }
         }
@@ -558,13 +651,13 @@ struct UnfiledTerminalsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            TUISectionHeader(title: "terminals")
+            TUISectionHeader(title: "terminals", weight: .semibold)
                 .dropDestination(for: LinkCTerminalDrag.self) { items, _ in
                     guard let id = droppedTerminalID(items, model: model) else { return false }
                     model.sidebarState.unfile(terminal: id)
                     return true
                 }
-            ForEach(unfiled) { TerminalTreeRow(row: $0, underProject: false, model: model) }
+            ForEach(unfiled) { TerminalTreeRow(row: $0, model: model) }
         }
     }
 }

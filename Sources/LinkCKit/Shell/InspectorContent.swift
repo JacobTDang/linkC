@@ -2,15 +2,33 @@ import Foundation
 
 /// One line of the inspector with an optional meter: a usage window or an agent's figure.
 public struct InspectorMeter: Equatable, Sendable, Identifiable {
+    /// The widths, in characters, that every line of the block gives its figure and its wait.
+    public struct Columns: Equatable, Sendable {
+        public let figure: Int
+        public let wait: Int
+
+        public init(figure: Int, wait: Int) {
+            self.figure = figure
+            self.wait = wait
+        }
+    }
+
     public var id: String { label }
     public let label: String
-    /// nil draws no meter, only the text.
+    /// The agent and window in full, for VoiceOver: `label` names an agent on its first line only.
+    public let name: String
+    /// nil draws no meter, only the figure, which then has the row to itself.
     public let percent: Int?
-    public let text: String
-    /// The text's tone when it is not plain secondary text.
+    /// "37%", or "~37%" for a reading that may no longer be true.
+    public let figure: String
+    public let wait: String?
+    public let columns: Columns
+    /// The figure's tone when it is not plain secondary text.
     public let tone: TUITone?
-    public let isStale: Bool
     public let help: String
+
+    /// The figure and its wait as one phrase: "37% · 2h".
+    public var text: String { wait.map { "\(figure) · \($0)" } ?? figure }
 }
 
 /// A delegated task in the inspector.
@@ -172,19 +190,29 @@ public struct InspectorContent: Equatable, Sendable {
     }
 
     /// Each usage line as a meter whose label sets the agent's name on its first line and the window beside
-    /// it, in columns as wide as the longest name and window shown.
+    /// it, in columns as wide as the longest name, window, figure and wait shown.
     private static func meters(of usage: [UsageRow]) -> [InspectorMeter] {
         let nameWidth = usage.map { $0.agent.rawValue.count }.max() ?? 0
         let windowWidth = max(2, usage.flatMap(\.lines).compactMap { $0.window?.count }.max() ?? 0)
+        let metered = usage.flatMap(\.lines).filter { $0.percent != nil }
+        let columns = InspectorMeter.Columns(figure: metered.map { Self.figure(of: $0).count }.max() ?? 0,
+                                             wait: metered.compactMap { $0.wait?.count }.max() ?? 0)
         return usage.flatMap { row in
             row.lines.enumerated().map { index, line in
                 let name = index == 0 ? row.agent.rawValue : ""
                 return InspectorMeter(
                     label: name.padding(toLength: nameWidth, withPad: " ", startingAt: 0) + " "
                         + (line.window ?? "").padding(toLength: windowWidth, withPad: " ", startingAt: 0),
-                    percent: line.percent, text: line.text, tone: line.tone, isStale: line.isStale, help: line.help)
+                    name: [row.agent.rawValue, line.window].compactMap { $0 }.joined(separator: " "),
+                    percent: line.percent, figure: Self.figure(of: line), wait: line.wait, columns: columns,
+                    tone: line.tone, help: line.help)
             }
         }
+    }
+
+    /// The line's figure, marked as about right when its reading is old.
+    private static func figure(of line: UsageLine) -> String {
+        (line.isStale ? "~" : "") + line.figure
     }
 
     /// How often the inspector re-reads. What a session is doing comes off a terminal screen nothing

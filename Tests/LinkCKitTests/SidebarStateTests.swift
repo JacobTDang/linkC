@@ -174,6 +174,42 @@ final class SidebarStateTests: XCTestCase {
         XCTAssertFalse(SidebarState(defaults: defaults).acceptsPermissions(in: "/a"))
     }
 
+    // MARK: - Worktrees
+
+    private let fix = WorktreePlace(repo: "/p/app", top: "/w/fix")
+
+    func testWorktreesAreRememberedAsGitNamedThem() {
+        let state = SidebarState(defaults: defaults)
+        state.noteWorktrees(["/w/fix": .repo("/p/app", worktree: "/w/fix"), "/p/app": .repo("/p/app"), "/w/odd": .failed("busy")])
+        XCTAssertEqual(state.worktrees, ["/w/fix": fix])
+        XCTAssertEqual(SidebarState(defaults: defaults).worktrees, ["/w/fix": fix], "and after a relaunch, before git answers")
+
+        state.noteWorktrees(["/w/fix": .failed("busy")])
+        XCTAssertEqual(state.worktrees, ["/w/fix": fix], "a failure takes nothing back")
+        state.noteWorktrees(["/w/fix": .repo("/w/fix")])
+        XCTAssertEqual(state.worktrees, [:])
+    }
+
+    /// The repo has no session of its own, but its group is what the worktree's rows show in.
+    func testAWorktreeInUseKeepsItsReposPlaceAndCollapse() {
+        let state = SidebarState(defaults: defaults)
+        state.noteProjects(["/p/app", "/gone", "/w/fix"])
+        state.setExpanded("/p/app", false)
+        state.noteWorktrees(["/w/fix": .repo("/p/app", worktree: "/w/fix"), "/w/old": .repo("/gone", worktree: "/w/old")])
+        state.prune(keeping: ["/w/fix"])
+        XCTAssertEqual(state.projectOrder, ["/p/app", "/w/fix"])
+        XCTAssertEqual(state.expandOverrides, ["/p/app": false])
+        XCTAssertEqual(state.worktrees, ["/w/fix": fix])
+    }
+
+    func testARepoFirstOpenedAfterItsWorktreeTakesTheWorktreesPlace() {
+        let state = SidebarState(defaults: defaults)
+        state.noteProjects(["/w/fix", "/p/zoo"])
+        state.noteWorktrees(["/w/fix": .repo("/p/app", worktree: "/w/fix")])
+        state.noteProjects(["/p/app"])
+        XCTAssertEqual(state.projectOrder, ["/p/app", "/w/fix", "/p/zoo"], "so its group stays where it was")
+    }
+
     func testLabelsOfGoneSessionsArePruned() {
         let state = SidebarState(defaults: defaults)
         state.setLabel(.orchestrator, of: "s1")

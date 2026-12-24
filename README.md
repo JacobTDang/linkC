@@ -13,10 +13,13 @@ work and which need you. The agents can hand tasks and messages to each other.
 
 - **Every agent in one place.** Click the menu-bar icon, or set a shortcut in Settings. Projects are on
   the left, the open tab is in the middle, and mods draw in a canvas on the right.
-- **Status at a glance.** Each session is one line under its project. A coral ◉ means it needs you, and
-  **attention** lists everything that does.
-- **Usage meters.** Each agent's 5-hour and weekly windows. A meter turns amber near the limit. An agent
-  at its limit shows a full red bar and when linkC retries it.
+- **Status at a glance.** Each session is one line under its project, and a session in a git worktree sits
+  under its repo. A coral ◉ means it needs you, and **attention** lists everything that does. Hover a session
+  for its age and subagents.
+
+  <img src="docs/images/left-column.png" width="240" alt="The left column: projects in bold, each with its sessions, two git worktrees one step in under their repo, and usage above the footer">
+- **Usage meters.** Each agent's 5-hour and weekly windows. A figure turns amber near the limit. An agent
+  at its limit shows a red `limit` and when linkC retries it.
 - **System bar.** A line along the top shows the Mac's processor, memory and network, whether Claude's API
   answers, and what linkC and everything it started take.
   ![The top of the panel: processor use with a block per core, memory, network speed, the API's answer time, and linkC's own share](docs/images/system-bar.png)
@@ -36,7 +39,8 @@ work and which need you. The agents can hand tasks and messages to each other.
   plugins or a CLI update reach it. Codex, Antigravity, Cursor, Grok and Freebuff reopen their newest
   conversation in the folder. Kilo and Crush can't restart.
 - **Auto-accept.** Right-click a project to have linkC say yes to the permission prompts of the Claude Code
-  sessions it started there. Deleting something, questions and plans are still yours to answer.
+  sessions it started there and in that repo's git worktrees. Deleting something, questions and plans are still
+  yours to answer.
 - **Hand off.** Right-click a session to continue its work on another agent.
 - **Restore.** Ended sessions and terminals are under **+ new** > **Restore earlier**.
 - **Dictation.** Press ⌥Q and speak into the session's prompt. Speech stays on this Mac.

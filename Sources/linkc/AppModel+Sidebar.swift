@@ -95,12 +95,31 @@ extension AppModel {
             order: sidebarState.projectOrder,
             expandOverrides: sidebarState.expandOverrides,
             selectedId: selectedId,
-            labels: sidebarState.labels
+            labels: sidebarState.labels,
+            worktrees: worktrees
         )
     }
 
+    /// The folders in git worktrees, whose rows the tree lists under their repo's project.
+    private var worktrees: [String: WorktreePlace] {
+        WorktreePlace.known(remembered: sidebarState.worktrees, roots: repoRoots.roots, sessions: sessions)
+    }
+
+    /// The project whose group in the tree holds `session`'s row: its repo's, for one in a worktree.
+    private func treeProject(of session: Session, _ worktrees: [String: WorktreePlace]) -> String {
+        let folder = projectPath(of: session)
+        return worktrees[folder]?.repo ?? folder
+    }
+
+    /// The same for a terminal; nil for one no project holds.
+    private func treeProject(of shell: ShellRow, _ worktrees: [String: WorktreePlace], projects: Set<String>) -> String? {
+        TerminalFiling.treeFolder(
+            forTerminal: shell.id, cwd: shell.cwd, filed: sidebarState.terminalProjects, projects: projects, worktrees: worktrees
+        ).map { worktrees[$0]?.repo ?? $0 }
+    }
+
     /// Every known project's folder, standardized: live sessions', plus any project that holds a
-    /// live filed terminal — exactly the paths `sidebarSections` would show as project rows.
+    /// live filed terminal. A worktree is one, though its rows show under its repo's project.
     /// Lets a terminal's project be resolved (`TerminalFiling.project`) without building the model.
     var knownProjectPaths: Set<String> {
         Set(sessions.map(projectPath(of:)))
@@ -149,12 +168,13 @@ extension AppModel {
         // Filed paths are canonical already: `SidebarState` canonicalizes them as it files them.
         let filedPaths = Set(sidebarState.terminalProjects.values).sorted()
         sidebarState.noteProjects(sessions.map(projectPath(of:)) + filedPaths)
+        let projects = knownProjectPaths
+        let worktrees = worktrees
         let selectedProject: String?
         if let session = sessions.first(where: { $0.id == selectedId }) {
-            selectedProject = projectPath(of: session)
+            selectedProject = treeProject(of: session, worktrees)
         } else if let shell = shellRows.first(where: { $0.id == selectedId }) {
-            selectedProject = TerminalFiling.project(
-                forTerminal: shell.id, cwd: shell.cwd, filed: sidebarState.terminalProjects, projects: knownProjectPaths)
+            selectedProject = treeProject(of: shell, worktrees, projects: projects)
         } else {
             selectedProject = nil
         }
@@ -166,11 +186,11 @@ extension AppModel {
             contextPercent: { [coordinator] in coordinator?.contextPercent(ofSession: $0.id) }))
         // A project is coral while any of its sessions, or an agent in a terminal filed under it, is: the same
         // test its row's dot uses.
-        let projects = knownProjectPaths
         let coralTerminals = visibleShellRows.filter { SidebarModel.dot(terminal: $0) == .attention }.compactMap {
-            TerminalFiling.project(forTerminal: $0.id, cwd: $0.cwd, filed: sidebarState.terminalProjects, projects: projects)
+            treeProject(of: $0, worktrees, projects: projects)
         }
-        sidebarState.noteCoral(Set(sessions.filter { rowStatus($0, now: now).isCoral }.map(projectPath(of:)) + coralTerminals))
+        let coralSessions = sessions.filter { rowStatus($0, now: now).isCoral }.map { treeProject(of: $0, worktrees) }
+        sidebarState.noteCoral(Set(coralSessions + coralTerminals))
     }
 
     /// A split holds its project's live terminals: a member that ended or was stopped drops out, so the
@@ -260,11 +280,10 @@ extension AppModel {
     func attentionItems(now: Date = Date()) -> [AttentionItem] {
         let titles = sessionTitles
         let projects = knownProjectPaths
+        let worktrees = worktrees
         let terminals = visibleShellRows.compactMap { row in
             // The project it is filed under, wherever its shell has `cd`'d to, as the tree files it.
-            let project = TerminalFiling.project(
-                forTerminal: row.id, cwd: row.cwd, filed: sidebarState.terminalProjects, projects: projects
-            ) ?? row.cwd
+            let project = treeProject(of: row, worktrees, projects: projects) ?? row.cwd
             return AttentionList.Input(terminal: row, project: URL(fileURLWithPath: project).lastPathComponent)
         }
         return AttentionList.build(terminals + sessions.map { session in
@@ -272,7 +291,7 @@ extension AppModel {
             return AttentionList.Input(
                 id: session.id,
                 title: titles[session.id] ?? session.agentKind.shortName,
-                project: URL(fileURLWithPath: projectPath(of: session)).lastPathComponent,
+                project: URL(fileURLWithPath: treeProject(of: session, worktrees)).lastPathComponent,
                 state: session.state,
                 tone: rowStatus(session, now: now).tone,
                 limitRetry: limit.map { "retry \(AgeFormat.compact(from: now, to: $0.cooldownExpiresAt))" },
@@ -290,7 +309,7 @@ extension AppModel {
         }
     }
 
-    /// Live sessions, for the `projects` header's qualifier.
+    /// Live sessions, counted at the top of the left column.
     var liveSessionCount: Int { sessions.count { $0.state != .ended } }
 
     /// The inspector's usage block: a row per agent with something to show — its windows, a cap linkC
