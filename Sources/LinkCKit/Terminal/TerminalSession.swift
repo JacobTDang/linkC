@@ -474,6 +474,45 @@ public final class TerminalSession {
         return rows
     }
 
+    /// Whether the program draws a screen of its own and scrolls it by the mouse, as Claude Code does in its
+    /// full-screen mode.
+    var isFullScreen: Bool {
+        guard let terminal = _terminalView?.getTerminal() else { return false }
+        return terminal.isCurrentBufferAlternate && terminal.mouseMode != .off
+    }
+
+    /// The user's messages on the screen. Without `whole` only the rows that start one, and those under them, are read,
+    /// which costs next to nothing: it is asked for as the agent draws.
+    func promptScreen(whole: Bool) -> (screen: PromptScreen, columns: Int) {
+        guard let terminal = _terminalView?.getTerminal() else { return (PromptScreen(rows: []), 0) }
+        var wasPrompt = false
+        let rows = (0..<terminal.rows).map { row -> String in
+            guard let line = terminal.getLine(row: row), line.count > 0 else { return "" }
+            let first = terminal.getCharacter(for: line[0])
+            defer { wasPrompt = first == "❯" }
+            guard whole || wasPrompt || first == "❯" || first == "─" else { return "" }
+            return line.translateToString(trimRight: true) { terminal.getCharacter(for: $0) }
+        }
+        return (PromptScreen(rows: rows), terminal.cols)
+    }
+
+    /// Scrolls the program's own screen, in the mouse reports it asked for.
+    func scroll(_ move: PromptJump.Move) {
+        guard let view = _terminalView else { return }
+        let bytes = switch move {
+        // Over the conversation: near the bottom a list of choices would take the wheel.
+        case .wheel(let events): String(repeating: "\u{1b}[<\(events < 0 ? 64 : 65);3;4M", count: abs(events))
+        // Not where the last click was: two in the same place are a double-click, which selects a word.
+        case .header: "\u{1b}[<0;\(headerClickColumn);1M\u{1b}[<0;\(headerClickColumn);1m"
+        case .start: "\u{1b}[1;5H"
+        case .end: "\u{1b}[1;5F"
+        }
+        if move == .header { headerClickColumn = headerClickColumn >= 24 ? 3 : headerClickColumn + 7 }
+        view.sendingOwnInput { view.send(txt: bytes) }
+    }
+
+    private var headerClickColumn = 3
+
     /// How many times the buffer has been turned into rows — what a test asserts a sweep keeps to
     /// one per session.
     private(set) var screenReadCount = 0
@@ -612,7 +651,11 @@ public final class LinkCTerminalView: LocalProcessTerminalView {
         super.send(source: source, data: data)
     }
 
+    /// Told of output, after it is in the terminal.
+    var onOutput: (() -> Void)?
+
     public override func dataReceived(slice: ArraySlice<UInt8>) {
+        defer { onOutput?() }
         guard !isDisplayAttached else {
             // Output that arrives before the visibility notice must still find what hidden output left behind.
             redrawDetachedUpdatesIfNeeded()

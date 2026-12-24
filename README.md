@@ -39,9 +39,11 @@ work and which need you. The agents can hand tasks and messages to each other.
 - **Restart.** Right-click a session to restart its agent on the same conversation, so new settings,
   plugins or a CLI update reach it. Codex, Antigravity, Cursor, Grok and Freebuff reopen their newest
   conversation in the folder. Kilo and Crush can't restart.
+- **Your messages.** The ticks at the left edge of a full-screen Claude Code session are the messages you sent.
+  Point at one to read it and its answer, click it to go there, or step with ▴ and ▾.
 - **Auto-accept.** Right-click a project to have linkC say yes to the permission prompts of the Claude Code
-  sessions it started there and in that repo's git worktrees. Deleting something, questions and plans are still
-  yours to answer.
+  sessions it started there and in that repo's git worktrees, and to `/cd` into a new folder. Deleting something,
+  questions, plans, and a folder whose settings run commands are still yours to answer.
 - **Hand off.** Right-click a session to continue its work on another agent.
 - **Restore.** Ended sessions and terminals are under **+ new** > **Restore earlier**.
 - **Dictation.** Press ⌥Q and speak into the session's prompt. Speech stays on this Mac.

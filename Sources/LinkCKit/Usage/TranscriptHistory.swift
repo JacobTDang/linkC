@@ -1,11 +1,12 @@
 import Foundation
 
-/// What a transcript holds before the end that `UsageTracker` reads first: the usage of its messages and the last
-/// title. A long conversation's transcript runs past 400 MB, nearly all of it tool results, so only the lines that
-/// can hold one of the two are looked at, and never on the main thread.
+/// What a transcript holds before the end that `UsageTracker` reads first: the usage of its messages, the last title
+/// and the messages the user sent. A long conversation's transcript runs past 400 MB, nearly all of it tool results, so only the lines that
+/// can hold one of them are looked at, and never on the main thread.
 struct TranscriptHistory: Sendable {
     private(set) var usages: [MessageUsage] = []
     private(set) var title: String?
+    private(set) var prompts = PromptTimeline()
 
     /// Reads the first `end` bytes of the file at `path`. Throws when it cannot be read or the task is cancelled.
     nonisolated static func read(path: String, upTo end: UInt64, chunkSize: Int = 4 << 20) async throws -> TranscriptHistory {
@@ -41,6 +42,15 @@ struct TranscriptHistory: Sendable {
             }
             TranscriptBytes.forEachLine(holding: ClaudeTitle.marker, in: bytes) { line in
                 if let named = ClaudeTitle.parse(line) { title = named }
+            }
+            // Messages and answers in their order, so each line is looked at once.
+            TranscriptBytes.forEachLine(holding: #""type":""#, in: bytes) { line in
+                let isUsers = TranscriptBytes.contain(#""type":"user""#, in: line) && !TranscriptBytes.contain(#""tool_use_id""#, in: line)
+                    || TranscriptBytes.contain(#""queued_command""#, in: line)
+                let isAnswer = !isUsers && TranscriptBytes.contain(#""type":"assistant""#, in: line)
+                    && TranscriptBytes.contain(#""type":"text""#, in: line)
+                guard isUsers || isAnswer, let decoded = TranscriptLine.decode(String(decoding: line, as: UTF8.self)) else { return }
+                prompts.add(decoded)
             }
         }
     }

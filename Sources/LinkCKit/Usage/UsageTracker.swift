@@ -26,6 +26,8 @@ public final class UsageTracker {
     private var agentAssemblers: [String: AgentAssembler] = [:]
     private var activities: [String: CurrentActivity] = [:]
     private var titles: [String: String] = [:]
+    /// The messages the user sent in each session, for the rail beside its terminal.
+    private var prompts: [String: PromptTimeline] = [:]
     /// Each session's running subagents' own transcripts, by the spawning tool_use id.
     private var subagentFiles: [String: [String: String]] = [:]
     /// When each running subagent's own transcript was last written, as of the last refresh, by the
@@ -61,7 +63,10 @@ public final class UsageTracker {
     // MARK: - Per session
 
     public func bind(sessionId: String, transcriptPath: String) {
-        if sessionPaths[sessionId] != transcriptPath { sessionStamps[sessionId] = nil }
+        if sessionPaths[sessionId] != transcriptPath {
+            sessionStamps[sessionId] = nil
+            prompts[sessionId] = nil // another conversation
+        }
         sessionPaths[sessionId] = transcriptPath
     }
 
@@ -70,6 +75,8 @@ public final class UsageTracker {
         var acc = accumulators[sessionId] ?? Accumulator()
         var agents = agentAssemblers[sessionId] ?? AgentAssembler()
         var activity = activities[sessionId]
+        var timeline = prompts[sessionId] ?? PromptTimeline()
+        var hasNewPrompts = false
         var title: String?
         var parentStamp = sessionStamps[sessionId]
         let reader = sessionReaders[sessionId] ?? TranscriptTailReader()
@@ -90,8 +97,10 @@ public final class UsageTracker {
                 let events = AgentEvents.events(from: decoded)
                 if !events.isEmpty { agents.feed(events) }
                 activity = ActivityEvents.apply(decoded, to: activity)
+                if timeline.add(decoded) { hasNewPrompts = true }
             }
         }
+        if hasNewPrompts { prompts[sessionId] = timeline }
         if accumulators[sessionId] != acc { accumulators[sessionId] = acc }
         refreshSubagents(sessionId, transcriptPath: path, agents: &agents)
         if agentAssemblers[sessionId] != agents { agentAssemblers[sessionId] = agents }
@@ -119,6 +128,9 @@ public final class UsageTracker {
                 var acc = accumulators[sessionId] ?? Accumulator()
                 for usage in earlier.usages where isUncounted(usage, in: sessionId) { acc.add(usage) }
                 accumulators[sessionId] = acc
+                if sessionPaths[sessionId] == path, !earlier.prompts.marks.isEmpty {
+                    prompts[sessionId, default: PromptTimeline()].prepend(earlier.prompts)
+                }
                 // Unless it was named while this was read.
                 if forTitle, let title = earlier.title, titles[sessionId] == titleBefore { titles[sessionId] = title }
             } catch is CancellationError {
@@ -381,6 +393,7 @@ public final class UsageTracker {
         agentAssemblers[sessionId] = nil
         activities[sessionId] = nil
         titles[sessionId] = nil
+        prompts[sessionId] = nil
         subagentFiles[sessionId] = nil
         subagentActivities[sessionId] = nil
         subagentGrowth[sessionId] = nil
@@ -390,6 +403,11 @@ public final class UsageTracker {
         subagentFolders[sessionId] = nil
         unreadableMeta[sessionId] = nil
         unreadableTranscripts[sessionId] = nil
+    }
+
+    /// The messages the user sent in the session's conversation, oldest first.
+    public func sessionPrompts(_ sessionId: String) -> [PromptMark] {
+        prompts[sessionId]?.marks ?? []
     }
 
     public func sessionUsage(_ sessionId: String) -> SessionUsage? {
