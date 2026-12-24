@@ -27,7 +27,8 @@ struct PanelView: View {
                         leftCollapsed: preferences.leftColumnCollapsed && model.leftColumnCanFold,
                         overlayOpen: model.inspectorOverlayOpen,
                         side: preferences.inspectorSide, inspectorOn: preferences.showsInspector,
-                        canvasOn: preferences.showsCanvas, canvasWidth: preferences.canvasWidth)
+                        canvasOn: preferences.showsCanvas, canvasWidth: preferences.canvasWidth,
+                        leftWidth: preferences.leftWidth)
                     VStack(spacing: 0) {
                         if preferences.showsSystemBar {
                             // In front of the columns: their drag handles and the tab strip reach up into the
@@ -46,18 +47,17 @@ struct PanelView: View {
                             } else {
                                 if columns.showsLeft {
                                     Sidebar(model: model, isSplit: true, holdsInspector: columns.leftHoldsInspector)
-                                        .frame(width: ShellLayout.leftWidth)
-                                    Hairline(axis: .vertical)
+                                        .frame(width: columns.leftWidth)
+                                    ColumnDivider(edge: .trailing, width: columns.leftWidth, range: columns.leftRange,
+                                                  usual: ShellLayout.defaultLeftWidth,
+                                                  help: "Drag to resize the left column; double-click for its usual width") {
+                                        preferences.leftWidth = $0
+                                    }
                                 }
                                 RightPane(model: model, showsBack: false, showsExpandLeft: !columns.showsLeft)
                             }
                             if columns.right == .beside {
-                                if columns.rightContent == .canvas {
-                                    CanvasResizeHandle(preferences: preferences, panelWidth: geo.size.width,
-                                                       width: columns.rightWidth)
-                                } else {
-                                    Hairline(axis: .vertical)
-                                }
+                                RightDivider(preferences: preferences, columns: columns)
                                 RightColumn(model: model, columns: columns)
                             }
                         }
@@ -68,7 +68,7 @@ struct PanelView: View {
                                     Color.clear.contentShape(Rectangle())
                                         .onTapGesture { model.inspectorOverlayOpen = false }
                                     HStack(spacing: 0) {
-                                        Hairline(axis: .vertical)
+                                        RightDivider(preferences: preferences, columns: columns)
                                         RightColumn(model: model, columns: columns)
                                             .background(Theme.surface)
                                     }
@@ -100,6 +100,24 @@ struct PanelView: View {
         // otherwise — the panel's controls take the UI periwinkle.
         .tint(Theme.ui)
         .environment(\.panelVisible, model.panelVisible)
+    }
+}
+
+/// The right column's left edge, beside the center or over it: it resizes the mod canvas, and is a plain line on the
+/// inspector.
+private struct RightDivider: View {
+    let preferences: AppPreferences
+    let columns: ShellColumns
+
+    var body: some View {
+        if let range = columns.rightRange {
+            ColumnDivider(edge: .leading, width: columns.rightWidth, range: range, usual: ShellLayout.defaultCanvasWidth,
+                          help: "Drag to resize the mod canvas; double-click for its usual width") {
+                preferences.canvasWidth = $0
+            }
+        } else {
+            Hairline(axis: .vertical)
+        }
     }
 }
 

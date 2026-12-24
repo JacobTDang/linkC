@@ -225,6 +225,7 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertEqual(prefs.inspectorSide, .left)
         XCTAssertTrue(prefs.showsCanvas)
         XCTAssertEqual(prefs.canvasWidth, ShellLayout.defaultCanvasWidth)
+        XCTAssertEqual(prefs.leftWidth, ShellLayout.defaultLeftWidth)
         XCTAssertEqual(prefs.leftSectionOrder, [])
     }
 
@@ -247,12 +248,14 @@ final class AppPreferencesTests: XCTestCase {
         prefs.inspectorSide = .right
         prefs.showsCanvas = false
         prefs.canvasWidth = 312
+        prefs.leftWidth = 300
         prefs.leftSectionOrder = ["repo", "tree"]
         prefs.hiddenLeftSections = ["usage"]
         let reloaded = AppPreferences(defaults: defaults)
         XCTAssertEqual(reloaded.inspectorSide, .right)
         XCTAssertFalse(reloaded.showsCanvas)
         XCTAssertEqual(reloaded.canvasWidth, 312)
+        XCTAssertEqual(reloaded.leftWidth, 300)
         XCTAssertEqual(reloaded.leftSectionOrder, ["repo", "tree"])
         XCTAssertEqual(reloaded.hiddenLeftSections, ["usage"])
     }

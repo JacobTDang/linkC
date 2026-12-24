@@ -1,4 +1,3 @@
-import AppKit
 import LinkCKit
 import SwiftUI
 
@@ -108,7 +107,7 @@ private struct SplitNode: View {
                 stack {
                     ForEach(Array(children.enumerated()), id: \.element.firstLeaf) { index, child in
                         if index > 0 {
-                            ResizeHandle(axis: axis, space: SplitPane.space,
+                            ResizeHandle(axis: axis, thickness: SplitPane.gap, space: .named(SplitPane.space),
                                          onDrag: { distance in
                                              context.dragStep {
                                                  $0.resizing(at: path, divider: index - 1, by: distance, length: length,
@@ -357,74 +356,5 @@ private struct ModSplitCell: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onHover { hovering = $0 }
-    }
-}
-
-/// A gap between panes that resizes them. Dragged, it reports its translation along `axis` in the
-/// split's coordinate space `space`; double-clicked, it asks for the even sizes back. The pointer shows the
-/// resize cursor over it and for the whole drag, even once the pointer has run ahead of a boundary that
-/// stopped at a minimum.
-private struct ResizeHandle: View {
-    /// `.horizontal` sits between two children of a row and moves left and right; `.vertical` sits
-    /// between two children of a column and moves up and down.
-    let axis: SplitAxis
-    let space: String
-    let onDrag: (Double) -> Void
-    let onEnd: () -> Void
-    let onDoubleClick: () -> Void
-    @State private var hovering = false
-    @State private var dragging = false
-    /// True while the drag gesture runs. SwiftUI resets it when the gesture ends or is cancelled, and a
-    /// cancelled gesture never reaches `onEnded`.
-    @GestureState private var inDrag = false
-    /// Whether this handle has pushed the resize cursor, so it never pops one it didn't push.
-    @State private var pushedCursor = false
-
-    var body: some View {
-        Color.clear
-            .frame(width: axis == .horizontal ? SplitPane.gap : nil, height: axis == .vertical ? SplitPane.gap : nil)
-            .contentShape(Rectangle())
-            .onHover { hovering = $0 }
-            .gesture(
-                // Past a click's jitter, so a double-click evens the panes rather than resizing them first.
-                DragGesture(minimumDistance: 3, coordinateSpace: .named(space))
-                    .updating($inDrag) { _, running, _ in running = true }
-                    .onChanged { value in
-                        dragging = true
-                        onDrag(Double(axis == .horizontal ? value.translation.width : value.translation.height))
-                    }
-                    .onEnded { _ in
-                        dragging = false
-                        onEnd()
-                    })
-            .onTapGesture(count: 2, perform: onDoubleClick)
-            .onChange(of: hovering || dragging) { _, wanted in showCursor(wanted) }
-            .onChange(of: inDrag) { _, running in
-                // A cancelled gesture ends its drag here. After a normal end `onEnded` has cleared
-                // `dragging` (or will, and then finds nothing left to store), so the split is written once.
-                if !running, dragging {
-                    dragging = false
-                    onEnd()
-                }
-            }
-            .onDisappear {
-                // SwiftUI doesn't end a gesture whose view goes away (its pane ended): end the drag here,
-                // or its sizes would linger.
-                if dragging {
-                    dragging = false
-                    onEnd()
-                }
-                showCursor(false)
-            }
-    }
-
-    private func showCursor(_ show: Bool) {
-        guard show != pushedCursor else { return }
-        if show {
-            (axis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).push()
-        } else {
-            NSCursor.pop()
-        }
-        pushedCursor = show
     }
 }
