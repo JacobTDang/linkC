@@ -69,6 +69,9 @@ private func readLines(from handle: FileHandle, _ line: (Data) -> Void) {
 
 /// `linkc-mcp --on-demand <name> --config <file>`: the stdio loop around `OnDemandServer`.
 public enum OnDemandServerRun {
+    /// Tells a stand-in to stop its server and stay.
+    static let closeSignal = SIGUSR1
+
     /// Only touched on the proxy's queue.
     private final class Current: @unchecked Sendable {
         var child: LiveOnDemandChild?
@@ -149,7 +152,11 @@ public enum OnDemandServerRun {
             source.resume()
             return source
         }
-        defer { signals.forEach { $0.cancel() } }
+        signal(closeSignal, SIG_IGN)
+        let closes = DispatchSource.makeSignalSource(signal: closeSignal, queue: queue)
+        closes.setEventHandler { proxy.close() }
+        closes.resume()
+        defer { (signals + [closes]).forEach { $0.cancel() } }
 
         readLines(from: .standardInput) { line in queue.async { proxy.receive(line) } }
         queue.sync {

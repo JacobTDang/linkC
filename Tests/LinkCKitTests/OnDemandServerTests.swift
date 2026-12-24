@@ -104,6 +104,53 @@ final class OnDemandServerTests: XCTestCase {
         XCTAssertEqual(capabilities, ["tools": ["listChanged": true]], "the proxy may have to say the tools changed")
     }
 
+    // MARK: - Closed from Settings
+
+    func testAClosedServerStartsAgainAtTheNextCall() throws {
+        let proxy = makeProxy(card: card())
+        try greet(proxy)
+        try ask(proxy, "tools/call", id: 5, ["name": "add"])
+        try servers[0].answer("initialize", hello)
+        try ask(proxy, "tools/call", id: 6, ["name": "add"])
+
+        proxy.close()
+        XCTAssertTrue(servers[0].stopped)
+        XCTAssertTrue(finished.isEmpty, "the session keeps its connection")
+        for id in [5, 6] {
+            let error = try XCTUnwrap(answer(to: id)["error"] as? [String: Any])
+            XCTAssertEqual(error["message"] as? String, "the server was closed from linkC; its next call starts it again")
+        }
+        servers[0].onExit(0)
+        XCTAssertTrue(finished.isEmpty)
+
+        try ask(proxy, "tools/list", id: 7)
+        XCTAssertEqual(servers.count, 1, "the card answers again")
+        try ask(proxy, "tools/call", id: 8, ["name": "add"])
+        XCTAssertEqual(servers.count, 2)
+        try servers[1].answer("initialize", hello)
+        try servers[1].answer("tools/call", ["content": []])
+        XCTAssertNotNil(try result(of: 8)["content"])
+    }
+
+    func testAServerClosedWhileItStartsAnswersTheCallThatWaited() throws {
+        let proxy = makeProxy(card: card())
+        try greet(proxy)
+        try ask(proxy, "tools/call", id: 5, ["name": "add"])
+        proxy.close()
+        XCTAssertNotNil(try answer(to: 5)["error"])
+        timers.forEach { $0.work() }
+        XCTAssertTrue(finished.isEmpty, "the wait for its greeting is over too")
+    }
+
+    func testClosingAServerThatDoesNotRunChangesNothing() throws {
+        let proxy = makeProxy(card: card())
+        try greet(proxy)
+        let said = out.count
+        proxy.close()
+        XCTAssertEqual(out.count, said)
+        XCTAssertTrue(finished.isEmpty)
+    }
+
     /// Claude asks this before it greets a server, and greets the ones that do not know it.
     func testTheNewerProtocolIsDeclinedWithoutStartingTheServer() throws {
         for proxy in [makeProxy(card: card()), makeProxy()] {
@@ -334,9 +381,10 @@ final class OnDemandConfigTests: XCTestCase {
         return url
     }
 
-    private func wrapped(_ config: [String: Any], cwd: String? = nil) throws -> [String: [String: Any]] {
+    private func wrapped(_ config: [String: Any], cwd: String? = nil, without off: Set<String> = []) throws -> [String: [String: Any]] {
         let file = try write(config, to: "claude.json")
-        guard let text = try OnDemandConfig.launchConfig(configFile: file, cwd: cwd ?? folder.path, binary: "/bin/linkc-mcp")
+        guard let text = try OnDemandConfig.launchConfig(configFile: file, cwd: cwd ?? folder.path, binary: "/bin/linkc-mcp",
+                                                         without: off)
         else { return [:] }
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         return try XCTUnwrap(object["mcpServers"] as? [String: [String: Any]])
@@ -361,6 +409,12 @@ final class OnDemandConfigTests: XCTestCase {
             MCPRegistrar.serverName: ["command": "/x/linkc-mcp"],
             MCPRegistrar.browserServerName: ["command": "/x/linkc-mcp", "args": ["--browser"]],
         ]]).isEmpty)
+    }
+
+    /// Claude warns about an entry given at launch for a server its settings deny.
+    func testAServerThatIsSwitchedOffGetsNoStandIn() throws {
+        let servers = try wrapped(["mcpServers": ["sums": ["command": "sums"], "maps": ["command": "maps"]]], without: ["sums"])
+        XCTAssertEqual(Array(servers.keys), ["maps"])
     }
 
     /// Claude fills in `${NAME}` itself, and may know settings linkC does not.
@@ -389,7 +443,7 @@ final class OnDemandConfigTests: XCTestCase {
     func testAnUnreadableConfigIsAnError() throws {
         let file = folder.appendingPathComponent("claude.json")
         try Data("{".utf8).write(to: file)
-        XCTAssertThrowsError(try OnDemandConfig.launchConfig(configFile: file, cwd: folder.path, binary: "b"))
+        XCTAssertThrowsError(try OnDemandConfig.launchConfig(configFile: file, cwd: folder.path, binary: "b", without: []))
     }
 
     func testTheServerIsReadBackWithItsEnvironment() throws {

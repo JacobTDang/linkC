@@ -136,6 +136,17 @@ final class OnDemandServer: @unchecked Sendable {
         state = .away
     }
 
+    /// The user closed the server in linkC's Settings. The agent keeps its connection, and the next call starts the
+    /// server again.
+    func close() {
+        guard let child = state.child else { return }
+        generation += 1
+        state = .away
+        used = false
+        child.stop()
+        refuseOpenRequests("the server was closed from linkC; its next call starts it again")
+    }
+
     private func answerAlone(_ method: String, _ message: [String: Any]) {
         // The server is greeted when it starts, and nothing the agent said before that concerns it.
         guard let id = message["id"] else { return }
@@ -272,13 +283,17 @@ final class OnDemandServer: @unchecked Sendable {
     /// Answers every request still open with `reason` and ends the proxy.
     private func fail(_ reason: String, status: Int32) {
         log(reason)
+        refuseOpenRequests(reason)
+        finish(status)
+    }
+
+    private func refuseOpenRequests(_ reason: String) {
         let open = waiting.compactMap { $0["id"] } + unanswered.values.map(\.id)
         waiting = []
         unanswered = [:]
         for id in open {
             write(["jsonrpc": "2.0", "id": id, "error": ["code": -32000, "message": reason] as [String: Any]])
         }
-        finish(status)
     }
 
     // MARK: - Messages

@@ -50,11 +50,13 @@ public enum SettingsComposer {
     /// line the user sees is theirs. A status line with a blank command is the user's choice of
     /// none, so linkC's silent one is added, as when no layer sets one. Throws when the status
     /// line that wins has no command at all, and names the settings file it is in when `files` says
-    /// where each layer was read from.
+    /// where each layer was read from. The session starts without the servers in `deniedToolServers`, on top of those
+    /// the settings deny themselves.
     public static func compose(
         userSettings: Data?, projectSettings: Data?, projectLocalSettings: Data? = nil,
         port: UInt16, token: String, statusLineFile: URL,
-        files: (user: URL, project: URL, projectLocal: URL)? = nil
+        files: (user: URL, project: URL, projectLocal: URL)? = nil,
+        deniedToolServers: [String] = []
     ) throws -> Data {
         let user = try decodeLayer("user", userSettings, file: files?.user)
         let project = try decodeLayer("project", projectSettings, file: files?.project)
@@ -79,6 +81,10 @@ public enum SettingsComposer {
             merged["statusLine"] = passedThrough
         } else {
             merged["statusLine"] = statusLine(reportingTo: statusLineFile)
+        }
+
+        if !deniedToolServers.isEmpty {
+            merged["deniedMcpServers"] = (merged["deniedMcpServers"] as? [Any] ?? []) + deniedToolServers.map { ["serverName": $0] }
         }
 
         guard JSONSerialization.isValidJSONObject(merged) else {

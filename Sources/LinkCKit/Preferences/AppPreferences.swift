@@ -67,6 +67,7 @@ public final class AppPreferences {
         static let canvasWidth = "canvasWidth"
         static let showsSystemBar = "showsSystemBar"
         static let startsToolServersOnFirstUse = "startsToolServersOnFirstUse"
+        static let switchedOffToolServers = "switchedOffToolServers"
         static let leftSectionOrder = "leftSectionOrder"
         static let hiddenLeftSections = "hiddenLeftSections"
         static let boardProjects = "boardProjects"
@@ -179,6 +180,11 @@ public final class AppPreferences {
         didSet { defaults.set(startsToolServersOnFirstUse, forKey: Keys.startsToolServersOnFirstUse) }
     }
 
+    /// The user's tool servers that new and restarted sessions start without, by name.
+    public var switchedOffToolServers: Set<String> {
+        didSet { defaults.set(switchedOffToolServers.sorted(), forKey: Keys.switchedOffToolServers) }
+    }
+
     /// The canvas's width as last dragged; the panel keeps it between `ShellLayout.minimumCanvasWidth` and half
     /// its own width.
     public var canvasWidth: CGFloat {
@@ -277,6 +283,7 @@ public final class AppPreferences {
             ?? ShellLayout.defaultCanvasWidth
         self.showsSystemBar = defaults.object(forKey: Keys.showsSystemBar) as? Bool ?? true
         self.startsToolServersOnFirstUse = defaults.bool(forKey: Keys.startsToolServersOnFirstUse)
+        self.switchedOffToolServers = Set(defaults.stringArray(forKey: Keys.switchedOffToolServers) ?? [])
         self.leftSectionOrder = defaults.stringArray(forKey: Keys.leftSectionOrder) ?? []
         self.hiddenLeftSections = defaults.stringArray(forKey: Keys.hiddenLeftSections)
             ?? LeftSection.hiddenByDefault.map(\.key)

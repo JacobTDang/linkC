@@ -23,11 +23,11 @@ enum OnDemandConfig {
     /// servers, for one launch in `cwd`; nil when there is none to replace. Claude lets an entry given at launch
     /// win over every other of its name, so a name the project defines itself is left out. So is a server whose
     /// entry has something linkC would not start as Claude does: a `${NAME}`, which Claude fills in, or a
-    /// setting linkC does not know.
-    static func launchConfig(configFile: URL, cwd: String, binary: String) throws -> String? {
+    /// setting linkC does not know, and one in `off`, which the session does not get at all.
+    static func launchConfig(configFile: URL, cwd: String, binary: String, without off: Set<String>) throws -> String? {
         let top = try object(in: configFile)
         let taken = try projectNames(top, cwd: cwd)
-            .union([MCPRegistrar.serverName, MCPRegistrar.browserServerName])
+            .union(UserToolServers.own).union(off)
         var servers: [String: Any] = [:]
         for (name, value) in top["mcpServers"] as? [String: Any] ?? [:] where !taken.contains(name) {
             guard let entry = value as? [String: Any], known.isSuperset(of: entry.keys), let server = server(entry),
@@ -53,11 +53,20 @@ enum OnDemandConfig {
         return server
     }
 
+    /// The user's own servers by name; nil for one that is not a program on this Mac.
+    static func servers(configFile: URL) throws -> [String: Server?] {
+        (try object(in: configFile)["mcpServers"] as? [String: Any] ?? [:]).mapValues { ($0 as? [String: Any]).flatMap(server) }
+    }
+
     private static func server(_ entry: [String: Any]) -> Server? {
         guard (entry["type"] as? String ?? "stdio") == "stdio", let command = entry["command"] as? String,
               let args = (entry["args"] ?? [String]()) as? [String],
               let env = (entry["env"] ?? [String: String]()) as? [String: String] else { return nil }
         return Server(command: command, args: args, env: env)
+    }
+
+    static func projectNames(configFile: URL, cwd: String) throws -> Set<String> {
+        try projectNames(object(in: configFile), cwd: cwd)
     }
 
     /// The servers `cwd`'s project defines itself: in the user's file under the project's folder, and in each

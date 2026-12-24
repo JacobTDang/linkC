@@ -77,12 +77,12 @@ public final class AppCoordinator {
     let claudePath: String
     private let settingsDir: URL
     private let userSettingsURL: URL
-    private let claudeJsonURL: URL?
+    let claudeJsonURL: URL?
     /// The home whose real config files linkC may write: every agent's folder trust, and linkC's MCP
     /// server registration. nil writes none of them. Only the production initializer passes the real
     /// home — the test suite used to add each of its temp folders to the developer's own config, over
     /// ten thousand entries, and rewrite every agent's MCP config on each run.
-    private let userHome: URL?
+    let userHome: URL?
     /// What each launched Claude says of itself; nil without a home folder to read it from.
     private let claudeActivity: ClaudeActivityReader?
     /// The repositories' browsers, which the Browser tab starts and stops.
@@ -304,6 +304,8 @@ public final class AppCoordinator {
     /// Settings > General: a Claude session's tool servers wait for their first call. Set before `start()`, which
     /// brings back the sessions of the last run.
     public var startsToolServersOnFirstUse: @MainActor () -> Bool = { false }
+    /// The names of the user's tool servers that Settings switched off: new and restarted sessions start without them.
+    public var switchedOffToolServers: @MainActor () -> Set<String> = { [] }
     /// The current tier → model mapping. A closure, not a value, so a settings edit is seen on
     /// the next spawn without anyone re-injecting anything.
     private let modelSettings: @MainActor @Sendable () -> AgentModelSettings
@@ -1867,6 +1869,7 @@ public final class AppCoordinator {
                 + (plan.argvEffort.map { AgentModelCatalog.effortLaunchArguments(effort: $0, for: agent) } ?? [])
                 + (plan.openCode.map { OpenCodeConversations.launchArguments(conversationId: $0.id) } ?? [])
                 + Self.dshResumeArguments(agent: agent, conversationId: plan.conversationId)
+                + (agent == .codex ? try codexToolServerArguments() : [])
             arguments = AgentDescriptor.arguments(for: agent, mode: plan.mode, sessionId: session.id, options: extra)
         }
         return LaunchCommand(executable: executable, arguments: arguments, environment: env, launchId: launchId)
@@ -2061,19 +2064,6 @@ public final class AppCoordinator {
         // `--mcp-config` takes every word up to the next flag, so the settings go after it.
         return launchArgs(mode: mode, resumeId: resumeId) + yolo + (toolServers.map { ["--mcp-config", $0] } ?? [])
             + ["--settings", settingsPath]
-    }
-
-    /// The launch's stand-ins for the user's tool servers, while Settings has them start on first use. Without
-    /// them Claude starts every server itself, so a config linkC cannot read costs memory and not the session.
-    private func onDemandToolServers(cwd: String) -> String? {
-        guard startsToolServersOnFirstUse(),
-              let config = claudeJsonURL ?? userHome?.appendingPathComponent(".claude.json") else { return nil }
-        do {
-            return try OnDemandConfig.launchConfig(configFile: config, cwd: cwd, binary: MCPRegistrar.defaultBinaryPath())
-        } catch {
-            NSLog("[linkC] launch: the tool servers start with the session in %@ — %@", cwd, String(describing: error))
-            return nil
-        }
     }
 
     /// Recompute the restorable set: every manifest entry that is not currently a live session.
@@ -2489,7 +2479,8 @@ public final class AppCoordinator {
         let data = try SettingsComposer.compose(
             userSettings: user, projectSettings: project, projectLocalSettings: projectLocal,
             port: hookServer.port, token: hookToken, statusLineFile: statusLines.fileURL(sessionId: session.id),
-            files: (user: userSettingsURL, project: projectURL, projectLocal: projectLocalURL))
+            files: (user: userSettingsURL, project: projectURL, projectLocal: projectLocalURL),
+            deniedToolServers: deniedToolServers(cwd: session.cwd))
         // The status file must exist and be watched before Claude starts: linkC's status line
         // writes it, whether or not the user has one of their own behind it.
         try statusLines.watch(sessionId: session.id)

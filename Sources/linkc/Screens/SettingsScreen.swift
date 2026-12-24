@@ -61,6 +61,7 @@ struct SettingsScreen: View {
                                  modSections: (model.modHost?.surfaces ?? []).filter { $0.kind == .inspector })
         case .providers: providersPage
         case .models: modelsPage
+        case .servers: ServersPage(model: model)
         case .mods: ModsPage(model: model)
         case .apps: appsPage
         case .discord: discordPage
@@ -101,15 +102,6 @@ struct SettingsScreen: View {
         }
         if let problem = model.preferences.codeGraphProblem {
             SettingsNote(problem, tone: Theme.contextWarn)
-        }
-        SettingRow(title: "tool servers on first use",
-                   detail: "A Claude session starts each of your MCP servers when it first calls it, not when it "
-                       + "opens. Saves memory. Applies to sessions opened or restarted from now on.") {
-            Toggle("", isOn: Binding(
-                get: { model.preferences.startsToolServersOnFirstUse },
-                set: { model.preferences.startsToolServersOnFirstUse = $0 }
-            ))
-            .settingsSwitch()
         }
         modelsSaveRefusalNote
     }
@@ -741,7 +733,7 @@ private struct LayoutPage: View {
 }
 
 /// One settings row: the title, a dim detail under it when there is one, and the control on the right.
-private struct SettingRow<Control: View>: View {
+struct SettingRow<Control: View>: View {
     let title: String
     var detail = ""
     @ViewBuilder let control: () -> Control

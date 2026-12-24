@@ -23,7 +23,7 @@ final class AppCoordinatorEffortLaunchTests: XCTestCase {
         func deliver(id: String, title: String, body: String) {}
     }
 
-    private func makeCoordinator(models: AgentModelSettings) throws -> AppCoordinator {
+    private func makeCoordinator(models: AgentModelSettings, userHome: URL? = nil) throws -> AppCoordinator {
         let stub = tempDir.appendingPathComponent("stub-agent.sh")
         let script = "#!/bin/sh\n"
             + "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/argv-$LINKC_SESSION\"\n"
@@ -42,6 +42,7 @@ final class AppCoordinatorEffortLaunchTests: XCTestCase {
             manifestDir: settingsDir,
             agentPathResolver: { _ in agent },
             claudeJsonURL: tempDir.appendingPathComponent("claude.json"),
+            userHome: userHome,
             modelSettings: { models },
             modelLists: TestModelLists.none,
             deliverySettle: 0,
@@ -128,5 +129,61 @@ final class AppCoordinatorEffortLaunchTests: XCTestCase {
         let at = try XCTUnwrap(argv.firstIndex(of: "--mcp-config"), "\(argv)")
         XCTAssertTrue(argv[at + 1].contains(#""--on-demand","sums""#), "\(argv)")
         XCTAssertEqual(argv[at + 2], "--settings")
+    }
+
+    // MARK: - Tool servers switched off
+
+    /// The names Claude is told to leave out, from the settings file the launch names.
+    private func denied(off: Set<String>, projectServers: String? = nil) throws -> (names: [String], argv: [String]) {
+        try Data(#"{"mcpServers":{"sums":{"command":"sums"},"maps":{"command":"maps"}}}"#.utf8)
+            .write(to: tempDir.appendingPathComponent("claude.json"))
+        if let projectServers {
+            try Data(projectServers.utf8).write(to: tempDir.appendingPathComponent(".mcp.json"))
+        }
+        let coordinator = try makeCoordinator(models: .seeded)
+        defer { coordinator.shutdown() }
+        coordinator.startsToolServersOnFirstUse = { true }
+        coordinator.switchedOffToolServers = { off }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .claude, mode: .new)
+        let argv = launchedArguments(of: session) { $0.contains("--settings") }
+        let at = try XCTUnwrap(argv.firstIndex(of: "--settings"), "\(argv)")
+        let settings = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: argv[at + 1]))) as? [String: Any]
+        return ((settings?["deniedMcpServers"] as? [[String: String]] ?? []).compactMap { $0["serverName"] }, argv)
+    }
+
+    func testASwitchedOffServerIsDeniedAndGetsNoStandIn() throws {
+        let (names, argv) = try denied(off: ["sums"])
+        XCTAssertEqual(names, ["sums"])
+        XCTAssertFalse(argv.contains { $0.contains(#""sums""#) }, "\(argv)")
+        XCTAssertTrue(argv.contains { $0.contains(#""maps""#) }, "\(argv)")
+        XCTAssertTrue(try denied(off: []).names.isEmpty)
+    }
+
+    func testLinkCsOwnServersCannotBeSwitchedOff() throws {
+        XCTAssertTrue(try denied(off: [MCPRegistrar.serverName, MCPRegistrar.browserServerName]).names.isEmpty)
+    }
+
+    func testAServerTheProjectDefinesItselfIsLeftToTheProject() throws {
+        XCTAssertEqual(try denied(off: ["sums", "maps"], projectServers: #"{"mcpServers":{"maps":{"command":"theirs"}}}"#).names, ["sums"])
+    }
+
+    /// Off stays off when linkC cannot tell what the project defines.
+    func testAProjectsUnreadableListDoesNotTurnAServerOn() throws {
+        XCTAssertEqual(try denied(off: ["sums"], projectServers: "{").names, ["sums"])
+    }
+
+    /// Codex refuses to start when told about a server its config does not have.
+    func testCodexIsToldOnlyAboutTheServersItHas() throws {
+        let codex = tempDir.appendingPathComponent(".codex")
+        try FileManager.default.createDirectory(at: codex, withIntermediateDirectories: true)
+        try Data("[mcp_servers.sums]\ncommand = \"sums\"\n".utf8).write(to: codex.appendingPathComponent("config.toml"))
+        let coordinator = try makeCoordinator(models: .seeded, userHome: tempDir)
+        defer { coordinator.shutdown() }
+        coordinator.switchedOffToolServers = { ["sums", "maps"] }
+        let session = try coordinator.newSession(cwd: tempDir.path, agent: .codex, mode: .new)
+        let argv = launchedArguments(of: session) { $0.contains("mcp_servers.sums.enabled=false") }
+        let at = try XCTUnwrap(argv.firstIndex(of: "mcp_servers.sums.enabled=false"), "\(argv)")
+        XCTAssertEqual(argv[at - 1], "-c")
+        XCTAssertFalse(argv.contains { $0.contains("maps") }, "\(argv)")
     }
 }
