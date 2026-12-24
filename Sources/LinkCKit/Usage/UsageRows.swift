@@ -7,21 +7,24 @@ public struct UsageLine: Equatable, Sendable {
     public let window: String?
     /// The window's figure as a whole percent; 0 for a window that has reset. nil draws no meter.
     public let percent: Int?
-    /// What the line says on the right: "37% · 2h", "0% · reset", "limit · 15m".
-    public let text: String
-    /// The text's tone when it is not plain secondary text.
+    /// What the line says: "37%", "limit", or why there is nothing to say.
+    public let figure: String
+    /// The wait beside the figure: "2h" to the window's reset, or "reset" once it has. nil when none is known.
+    public let wait: String?
+    /// The figure's tone when it is not plain secondary text.
     public let tone: TUITone?
-    /// The reading may no longer be true: the line dims and can never be amber.
+    /// The reading may no longer be true: the figure reads as about right (`~49%`) and can never be amber.
     public let isStale: Bool
     /// The hover text. A window says its plan and how old the reading is, or when it reset. A cap
     /// gives its reason, when it was seen, and notes that the retry is linkC's own wait, not the
     /// provider's reset. A failed read gives the reason it failed.
     public let help: String
 
-    public init(window: String?, percent: Int?, text: String, tone: TUITone?, isStale: Bool, help: String) {
+    public init(window: String?, percent: Int?, figure: String, wait: String?, tone: TUITone?, isStale: Bool, help: String) {
         self.window = window
         self.percent = percent
-        self.text = text
+        self.figure = figure
+        self.wait = wait
         self.tone = tone
         self.isStale = isStale
         self.help = help
@@ -112,7 +115,7 @@ public enum UsageRows {
         // A window that has rolled over no longer holds what was read: it reads empty, whatever the reading's age.
         if let resetsAt, resetsAt <= now {
             return UsageLine(
-                window: window, percent: 0, text: "0% · reset", tone: nil, isStale: false,
+                window: window, percent: 0, figure: "0%", wait: "reset", tone: nil, isStale: false,
                 help: "window reset \(span(now.timeIntervalSince(resetsAt))) ago; nothing read since")
         }
 
@@ -125,7 +128,7 @@ public enum UsageRows {
         if let readAge { help.append("read \(span(readAge)) ago") }
         return UsageLine(
             window: window, percent: whole,
-            text: "\(whole)%" + (resetsAt.map { " · \(span($0.timeIntervalSince(now)))" } ?? ""),
+            figure: "\(whole)%", wait: resetsAt.map { span($0.timeIntervalSince(now)) },
             tone: !isStale && whole >= Int(AgentUsage.warnThreshold) ? .working : nil,
             isStale: isStale, help: help.joined(separator: " · "))
     }
@@ -160,23 +163,18 @@ public enum UsageRows {
         seconds < 86_400 ? AgeFormat.compact(seconds) : AgeFormat.longSpan(seconds)
     }
 
-    /// What a cap line says beside its full red meter: "limit · 15m", short enough to fit the row.
-    static func capText(retryAt: Date, now: Date) -> String {
-        "limit · \(span(retryAt.timeIntervalSince(now)))"
-    }
-
     private static func failedReadLine(_ usage: AgentUsage) -> UsageLine {
-        UsageLine(window: nil, percent: nil, text: "× can't read usage", tone: .error, isStale: false,
+        UsageLine(window: nil, percent: nil, figure: "× can't read usage", wait: nil, tone: .error, isStale: false,
                   help: usage.unavailableReason ?? "no reason given")
     }
 
-    /// A cap reads as a full meter in red, with its wait beside it.
+    /// A cap reads as a full meter and a red "limit", with its wait beside it.
     static func capLine(_ limit: AgentLimitStatus, now: Date) -> UsageLine {
         // agy limits one quota pool at a time: the hover says which.
         let pool = limit.pool.map { ModelPool.displayName($0) }
         return UsageLine(
             window: nil, percent: 100,
-            text: capText(retryAt: limit.cooldownExpiresAt, now: now),
+            figure: "limit", wait: span(limit.cooldownExpiresAt.timeIntervalSince(now)),
             tone: .error, isStale: false,
             help: (pool.map { "\($0) pool: " } ?? "")
                 + "\(limit.reason) · seen \(span(now.timeIntervalSince(limit.limitedAt))) ago · retry is linkC's own wait, not the provider's reset")

@@ -20,24 +20,47 @@ struct EvenSections<Section: View>: View {
     }
 }
 
-/// One stacked section: its header stays, its rows scroll on their own under it with a visible scroll bar when
-/// they are taller than the section.
+/// The left column's sections, stacked top to bottom with a hairline between each two: each as tall as its rows, up
+/// to an even share, and the one at `rest` in what is left (`ShellLayout.fittedHeights`).
+private struct FittedSections: Layout {
+    let rest: Int?
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let needs = subviews.indices.map { index in
+            index == rest ? nil : subviews[index].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
+        }
+        var y = bounds.minY
+        for (subview, height) in zip(subviews, ShellLayout.fittedHeights(of: bounds.height, needs: needs)) {
+            subview.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
+            y += height
+        }
+    }
+}
+
+/// One stacked section: its header, when it has a title, stays, and its rows scroll on their own under it with a
+/// visible scroll bar when they are taller than the section.
 struct StackedSection<Rows: View>: View {
-    let title: String
+    var title: String? = nil
     var qualifier: String? = nil
     @ViewBuilder let rows: () -> Rows
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            TUISectionHeader(title: title, qualifier: qualifier)
-                .padding(.horizontal, 6)
+            if let title {
+                TUISectionHeader(title: title, weight: .semibold, qualifier: qualifier)
+                    .padding(.horizontal, 6)
+            }
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     rows()
                 }
                 .font(Theme.mono())
                 .padding(.horizontal, 6)
-                .padding(.bottom, 6)
+                .padding(.bottom, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollIndicators(.visible)
@@ -50,7 +73,7 @@ struct StackedSection<Rows: View>: View {
 // MARK: - Left column
 
 /// The left column under its title: the project tree, then (with the inspector on the left) the inspector's
-/// sections, in the order and with the hiding Settings > Layout saved, each with an even share of the height.
+/// sections, in the order and with the hiding Settings > Layout saved. The tree takes the height the others leave.
 /// It re-reads on the inspector's clock, as `InspectorHost` does; the tree is its own view, so a tick does not
 /// draw it again.
 struct LeftColumnStack: View {
@@ -67,7 +90,7 @@ struct LeftColumnStack: View {
                 stack(content: model.inspectorContent(for: sessionId, now: context.date), sessionId: sessionId)
             }
         } else {
-            EvenSections(count: 1) { _ in ProjectTreeSection(model: model) }
+            ProjectTreeSection(model: model)
         }
     }
 
@@ -79,25 +102,30 @@ struct LeftColumnStack: View {
                                            order: model.preferences.leftSectionOrder,
                                            hidden: model.preferences.hiddenLeftSections)
         let open: (String) -> Void = { model.openInspectorRow($0, beside: sessionId, inWindow: false) }
-        return EvenSections(count: shown.count) { index in
-            switch shown[index] {
-            case .tree:
-                ProjectTreeSection(model: model)
-            case .session:
-                StackedSection(title: "session") { InspectorSessionRows(content: content) }
-            case .usage:
-                StackedSection(title: content.usageTitle) { InspectorUsageRows(content: content) }
-            case .tasks:
-                StackedSection(title: content.tasksTitle) { InspectorTaskRows(content: content, onOpen: open) }
-            case .repo:
-                StackedSection(title: "in this repo", qualifier: InspectorRepoRows.qualifier(content)) {
-                    InspectorRepoRows(content: content, onOpen: open)
-                }
-            case .mod(let id):
-                if let surface = mods.first(where: { $0.id == id }) {
-                    StackedSection(title: surface.title, qualifier: surface.mod.name) {
-                        ModElementView(elements: surface.elements) { model.modHost?.perform($0, in: surface) }
-                            .padding(.horizontal, TUISectionHeader.horizontalInset)
+        return FittedSections(rest: shown.firstIndex(of: .tree)) {
+            ForEach(shown) { section in
+                VStack(spacing: 0) {
+                    if section != shown.first { Hairline(axis: .horizontal) }
+                    switch section {
+                    case .tree:
+                        ProjectTreeSection(model: model)
+                    case .session:
+                        StackedSection(title: "session") { InspectorSessionRows(content: content) }
+                    case .usage:
+                        StackedSection(title: content.usageTitle) { InspectorUsageRows(content: content) }
+                    case .tasks:
+                        StackedSection(title: content.tasksTitle) { InspectorTaskRows(content: content, onOpen: open) }
+                    case .repo:
+                        StackedSection(title: "in this repo", qualifier: InspectorRepoRows.qualifier(content)) {
+                            InspectorRepoRows(content: content, onOpen: open)
+                        }
+                    case .mod(let id):
+                        if let surface = mods.first(where: { $0.id == id }) {
+                            StackedSection(title: surface.title, qualifier: surface.mod.name) {
+                                ModElementView(elements: surface.elements) { model.modHost?.perform($0, in: surface) }
+                                    .padding(.horizontal, TUISectionHeader.horizontalInset)
+                            }
+                        }
                     }
                 }
             }
@@ -106,8 +134,8 @@ struct LeftColumnStack: View {
 }
 
 /// The project tree: one line per session, unfiled terminals, and with no project open the mods' sidebar
-/// blocks. Its header stays while its rows scroll. Only `model` goes in, so the inspector's clock above it
-/// does not draw it again.
+/// blocks. The projects' names are its headings, so it has none of its own. Only `model` goes in, so the
+/// inspector's clock above it does not draw it again.
 struct ProjectTreeSection: View {
     let model: AppModel
 
@@ -118,7 +146,7 @@ struct ProjectTreeSection: View {
         // the rate-limit clock).
         let _ = model.sidebarSignal.signal
         let sections = model.sidebarSections()
-        StackedSection(title: "projects", qualifier: "\(model.liveSessionCount) live") {
+        StackedSection {
             ForEach(sections.projects) { project in
                 ProjectGroupView(project: project, model: model) { inspectingWorkspace = project.path }
             }

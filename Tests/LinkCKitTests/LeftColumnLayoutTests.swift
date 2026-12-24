@@ -2,7 +2,7 @@ import XCTest
 @testable import LinkCKit
 
 /// The left column's sections: the project tree and the inspector's sections, in the order Settings > Layout
-/// set, less the hidden ones, each with an even share of the column's height.
+/// set, less the hidden ones, each as tall as its rows up to an even share, and the tree in what is left.
 final class LeftColumnLayoutTests: XCTestCase {
     private let all: [LeftSection] = [.tree, .session, .usage, .tasks, .repo, .mod("user/progress#inspector#run")]
 
@@ -87,6 +87,39 @@ final class LeftColumnLayoutTests: XCTestCase {
         XCTAssertEqual(ShellLayout.evenShares(of: 1, count: 3, divider: 1), [0, 0, 0])
     }
 
+    // MARK: - The left column's heights
+
+    func testASectionTakesItsOwnHeightAndTheTreeTheRest() {
+        XCTAssertEqual(ShellLayout.fittedHeights(of: 800, needs: [nil, 130]), [670, 130])
+        XCTAssertEqual(ShellLayout.fittedHeights(of: 800, needs: [130, nil, 40]), [130, 630, 40])
+        XCTAssertEqual(ShellLayout.fittedHeights(of: 800, needs: [nil]), [800])
+        XCTAssertEqual(ShellLayout.fittedHeights(of: 800, needs: []), [])
+    }
+
+    func testASectionTallerThanItsEvenShareStopsThere() {
+        XCTAssertEqual(ShellLayout.fittedHeights(of: 400, needs: [nil, 900]), [200, 200])
+        XCTAssertEqual(ShellLayout.fittedHeights(of: 300, needs: [nil, 900, 900]), [100, 100, 100])
+    }
+
+    /// What a short section leaves goes to the ones that want more, evenly.
+    func testWhatAShortSectionLeavesIsSharedByTheRest() {
+        XCTAssertEqual(ShellLayout.fittedHeights(of: 300, needs: [nil, 40, 900]), [130, 40, 130])
+    }
+
+    func testAPartOfAPointIsRoundedUpSoNothingScrollsForIt() {
+        XCTAssertEqual(ShellLayout.fittedHeights(of: 800, needs: [nil, 129.2]), [670, 130])
+    }
+
+    func testTheHeightsNeverPassTheColumn() {
+        for total in stride(from: CGFloat(0), through: 500, by: 7) {
+            for needs: [CGFloat?] in [[nil, 130], [130, nil, 90], [nil, 1000, 20, 400]] {
+                let heights = ShellLayout.fittedHeights(of: total, needs: needs)
+                XCTAssertEqual(heights.reduce(0, +), total, "\(total) for \(needs)")
+                XCTAssertTrue(heights.allSatisfy { $0 >= 0 })
+            }
+        }
+    }
+
     // MARK: - Which sections there are
 
     private let now = Date(timeIntervalSince1970: 1_790_000_000)
@@ -105,7 +138,7 @@ final class LeftColumnLayoutTests: XCTestCase {
     }
 
     func testWithNoSessionTheColumnHasWhatTheOverviewShows() {
-        let usage = [UsageRow(agent: .claude, lines: [UsageLine(window: "5h", percent: 40, text: "40%", tone: nil, isStale: false, help: "")])]
+        let usage = [UsageRow(agent: .claude, lines: [UsageLine(window: "5h", percent: 40, figure: "40%", wait: nil, tone: nil, isStale: false, help: "")])]
         let content = InspectorContent.overview(usage: usage, tasks: [], now: now)
         XCTAssertEqual(LeftColumnLayout.available(content, mods: []), [.tree, .usage])
         XCTAssertEqual(LeftColumnLayout.available(.overview(usage: [], tasks: [], now: now), mods: []), [.tree])

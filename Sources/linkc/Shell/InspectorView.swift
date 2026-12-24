@@ -128,41 +128,78 @@ private struct HeaderBlock: View {
     }
 }
 
-/// A usage line: its label, its meter and its words. A stale reading dims. The meter is short, to keep every
-/// line on one row of the inspector, and the text ends in one right-hand column, so a line with no meter lines
-/// up with the rest.
+/// A usage line in four columns every line shares: its label, a thin bar, its figure and the wait to its reset. The
+/// bar takes the room the words leave, and goes when they leave none. Only the figure is colored.
 private struct MeterLine: View {
     let meter: InspectorMeter
 
     var body: some View {
-        HStack(spacing: 0) {
-            // A label column with a cell to spare; a longer label keeps one. It never wraps: the text on
-            // the right gives way first.
-            Text(meter.label.padding(toLength: max(8, meter.label.count + 1), withPad: " ", startingAt: 0))
-                .foregroundStyle(Theme.textSecondary)
-                .fixedSize()
+        Group {
             if let percent = meter.percent {
-                TUIMeter(percent: percent, cells: 5, fill: fill)
+                // Every label is as wide as the longest, so all the lines keep their bars or none does.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        label.fixedSize()
+                        UsageBar(percent: percent)
+                            .frame(minWidth: Self.shortestBar, idealWidth: Self.shortestBar, maxWidth: .infinity)
+                            .padding(.horizontal, Theme.cellWidth)
+                        figures(gap: Theme.cellWidth)
+                    }
+                    HStack(spacing: 0) {
+                        label
+                        Spacer(minLength: Self.tightGap)
+                        figures(gap: Self.tightGap)
+                    }
+                }
+            } else {
+                HStack(spacing: 0) {
+                    label
+                    Spacer(minLength: Theme.cellWidth)
+                    figure
+                }
             }
-            Spacer(minLength: 1)
-            Text(meter.text)
-                .foregroundStyle(meter.tone.map(Theme.tone) ?? Theme.textSecondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 1)
-        .opacity(meter.isStale ? 0.5 : 1)
         .help(meter.help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(meter.name)
+        .accessibilityValue(meter.text)
     }
 
-    /// A cap fills red, a window near its limit amber, any other the accent.
-    private var fill: Color {
-        switch meter.tone {
-        case .error: Theme.error
-        case .working: Theme.working
-        default: Theme.ui
+    private static let shortestBar = 3 * Theme.cellWidth
+    /// Between the columns of a line with no room for a bar.
+    private static let tightGap: CGFloat = 4
+
+    private var label: some View {
+        Text(meter.label).foregroundStyle(Theme.textSecondary).lineLimit(1)
+    }
+
+    private var figure: some View {
+        Text(meter.figure).foregroundStyle(meter.tone.map(Theme.tone) ?? Theme.textSecondary).lineLimit(1)
+    }
+
+    /// The figure and the wait, each ending in its own column.
+    private func figures(gap: CGFloat) -> some View {
+        HStack(spacing: gap) {
+            figure.frame(width: CGFloat(meter.columns.figure) * Theme.cellWidth, alignment: .trailing)
+            Text(meter.wait ?? "").foregroundStyle(Theme.textTertiary).fixedSize()
+                .frame(width: CGFloat(meter.columns.wait) * Theme.cellWidth, alignment: .trailing)
         }
+    }
+}
+
+/// How much of a window is used: a thin line, bright over the used part.
+private struct UsageBar: View {
+    let percent: Int
+
+    var body: some View {
+        Rectangle().fill(Theme.hairline)
+            .overlay {
+                Rectangle().fill(Theme.textSecondary)
+                    .scaleEffect(x: CGFloat(min(max(percent, 0), 100)) / 100, anchor: .leading)
+            }
+            .frame(height: 3)
     }
 }
 

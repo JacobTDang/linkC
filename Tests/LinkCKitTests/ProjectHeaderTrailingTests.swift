@@ -17,10 +17,13 @@ final class ProjectHeaderTrailingTests: XCTestCase {
         XCTAssertEqual(ProjectHeaderTrailing.of(wantsYou: 0, rowCount: 1, isExpanded: false), .hidden(1))
     }
 
-    func testSessionsThatWantYouWinWhetherOpenOrCollapsed() {
-        XCTAssertEqual(ProjectHeaderTrailing.of(wantsYou: 2, rowCount: 5, isExpanded: true), .wantsYou(2))
+    func testACollapsedProjectCountsTheRowsThatWantYouBeforeTheRowsItHides() {
         XCTAssertEqual(ProjectHeaderTrailing.of(wantsYou: 2, rowCount: 5, isExpanded: false), .wantsYou(2),
                        "the coral count hides the count of hidden rows")
+    }
+
+    func testAnOpenProjectLeavesTheMarkToTheRowsThatWantYou() {
+        XCTAssertEqual(ProjectHeaderTrailing.of(wantsYou: 2, rowCount: 5, isExpanded: true), .none)
     }
 
     func testTheCoralCountStandsEvenWithNoRowsToCount() {

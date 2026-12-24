@@ -290,7 +290,7 @@ extension AppModel {
         }
     }
 
-    /// Live sessions, for the `projects` header's qualifier.
+    /// Live sessions, counted at the top of the left column.
     var liveSessionCount: Int { sessions.count { $0.state != .ended } }
 
     /// The inspector's usage block: a row per agent with something to show — its windows, a cap linkC

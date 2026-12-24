@@ -35,6 +35,21 @@ public struct TUIStatus: Equatable, Sendable {
     public static let running = TUIStatus("●", .ok)
     /// A plain terminal's own mark in the tree and the tabs.
     public static let shell = TUIStatus("$", .secondary)
+
+    /// What VoiceOver says for the glyph.
+    public var words: String {
+        switch self {
+        case .needsYou: return "needs you"
+        case .working: return "working"
+        case .idle: return "idle"
+        case .starting: return "starting"
+        case .limited: return "rate limited"
+        case .error: return "error"
+        case .running: return "running"
+        case .shell: return "terminal"
+        default: return glyph
+        }
+    }
 }
 
 /// Which glyph each state of a session, terminal, card or task draws as.
