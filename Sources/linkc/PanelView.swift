@@ -11,6 +11,7 @@ struct PanelView: View {
     let model: AppModel
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var projectListKey = ProjectListKey()
 
     var body: some View {
@@ -46,8 +47,11 @@ struct PanelView: View {
                                 }
                             } else {
                                 if columns.showsLeft {
+                                    // Only the column comes in: the center has its new width at once, so the
+                                    // terminal is sized one time.
                                     Sidebar(model: model, isSplit: true, holdsInspector: columns.leftHoldsInspector)
                                         .frame(width: columns.leftWidth)
+                                        .transition(.entrance(.back, reduceMotion: reduceMotion))
                                     ColumnDivider(edge: .trailing, width: columns.leftWidth, range: columns.leftRange,
                                                   usual: ShellLayout.defaultLeftWidth,
                                                   help: "Drag to resize the left column; double-click for its usual width") {
@@ -145,7 +149,11 @@ private struct RightPane: View {
     /// The left column is collapsed: the tab row offers `»` to bring it back.
     let showsExpandLeft: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
+        // Terminals bring their own (`TerminalContainer`): one view shows them all, and swaps what it holds.
+        let entrance = AnyTransition.entrance(model.navigationHistory.lastMove, reduceMotion: reduceMotion)
         ZStack {
             if let screen = model.activeScreen {
                 VStack(spacing: 0) {
@@ -162,6 +170,8 @@ private struct RightPane: View {
                 .background(alignment: .top) {
                     WindowDragHandle().ignoresSafeArea(edges: .top).frame(height: 36)
                 }
+                .id(screen)
+                .transition(entrance)
             } else if model.currentProject != nil {
                 VStack(spacing: 0) {
                     ProjectTabStrip(model: model, onBack: showsBack ? { model.goBack() } : nil,
@@ -182,6 +192,7 @@ private struct RightPane: View {
                         } else if let board = model.boardProject {
                             BoardPane(model: model, path: board)
                                 .id(board)
+                                .transition(entrance)
                         } else if let app = model.appTab {
                             Group {
                                 if let host = model.host(of: app.id) {
@@ -191,12 +202,15 @@ private struct RightPane: View {
                                 }
                             }
                                 .id(app.id)
+                                .transition(entrance)
                         } else if let tab = model.modTab {
                             ModTabPane(model: model, tab: tab)
                                 .id(tab.id)
+                                .transition(entrance)
                         } else if let project = model.browserProject {
                             BrowserTabPane(model: model, project: project)
                                 .id(project)
+                                .transition(entrance)
                         } else {
                             TerminalPane(model: model)
                         }
@@ -210,6 +224,7 @@ private struct RightPane: View {
                 }
             } else {
                 EmptyStateView(model: model)
+                    .transition(entrance)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -220,10 +235,13 @@ private struct RightPane: View {
 private struct TerminalPane: View {
     let model: AppModel
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         ZStack {
             if let reading = model.readingAgent {
                 AgentReaderView(agent: currentAgent(reading)) { model.readingAgent = nil }
+                    .transition(.entrance(reduceMotion: reduceMotion))
             } else {
                 terminal
             }
@@ -250,7 +268,7 @@ private struct TerminalPane: View {
         let host = model.selectedId.flatMap { model.host(of: $0) }
         let session = host == nil ? model.selectedTerminal : nil
         ZStack {
-            TerminalContainer(session: session)
+            TerminalContainer(session: session, entrance: Motion.entrance(model.navigationHistory.lastMove, reduceMotion: reduceMotion))
             if let host {
                 WindowedNote(model: model, item: host)
             } else if session == nil {

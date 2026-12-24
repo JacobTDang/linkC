@@ -1,5 +1,10 @@
 import AppKit
 
+/// Which way through the history a move went.
+public enum NavigationMove: Equatable, Sendable {
+    case back, forward
+}
+
 /// Browser-style in-memory history. Moving through it never creates a visit; a later explicit visit
 /// replaces everything ahead of the current entry.
 public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
@@ -8,6 +13,8 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
     private let limit: Int
     private var entries: [Entry] = []
     private var currentIndex: Int?
+    /// How the current entry was reached: by a move through the history, or nil for a visit.
+    public private(set) var lastMove: NavigationMove?
 
     public init(limit: Int = Self.defaultLimit) {
         precondition(limit > 0, "navigation history limit must be positive")
@@ -24,6 +31,7 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
             entries.removeFirst(entries.count - limit)
         }
         currentIndex = entries.endIndex - 1
+        lastMove = nil
     }
 
     public mutating func back(where isAlive: (Entry) -> Bool) -> Entry? {
@@ -33,6 +41,7 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
             let entry = entries[candidate]
             if isAlive(entry) {
                 self.currentIndex = candidate
+                lastMove = .back
                 return entry
             }
             candidate -= 1
@@ -47,6 +56,7 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
             let entry = entries[candidate]
             if isAlive(entry) {
                 self.currentIndex = candidate
+                lastMove = .forward
                 return entry
             }
             candidate += 1
