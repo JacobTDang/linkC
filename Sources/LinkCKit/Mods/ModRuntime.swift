@@ -69,6 +69,8 @@ struct ModRegistrations {
     var commands: [Command] = []
     var watches: [Watch] = []
     var surfaces: [Surface] = []
+    /// The title given to `$.canvas.web`.
+    var canvasPage: String?
     var themes: [ModTheme] = []
     /// The functions given to `$.data.on`.
     var dataHandlers: [JSValue] = []
@@ -226,7 +228,8 @@ final class ModRuntime {
             registrationsChanged = false
             result.registered = ModRegistered(
                 events: Set(registrations.listeners.map(\.event)), commands: commandInfos, themes: registrations.themes,
-                labels: registrations.labels, hasSurfaces: !registrations.surfaces.isEmpty)
+                labels: registrations.labels, hasSurfaces: !registrations.surfaces.isEmpty,
+                canvasPage: registrations.canvasPage)
         }
         return result
     }
@@ -1275,6 +1278,13 @@ final class ModRuntime {
 
     func add(command: ModRegistrations.Command) {
         registrations.commands.append(command)
+        registrationsChanged = true
+    }
+
+    /// The mod has one page, so the canvas shows it once.
+    func showPageInCanvas(title: String) throws {
+        guard registrations.canvasPage == nil else { throw ModAPIError(message: "$.canvas.web: the canvas already shows this mod's page") }
+        registrations.canvasPage = title
         registrationsChanged = true
     }
 

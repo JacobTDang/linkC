@@ -170,8 +170,8 @@ struct ProjectTreeSection: View {
 
 // MARK: - Mod canvas
 
-/// The right column with the inspector on the left: the mods' `$.canvas.section`s, stacked with even shares,
-/// each scrolling; with none, one dim line.
+/// The right column with the inspector on the left: the mods' `$.canvas.section`s and `$.canvas.web` pages, stacked
+/// with even shares, each scrolling; with none, one dim line.
 struct ModCanvasView: View {
     let model: AppModel
 
@@ -189,9 +189,16 @@ struct ModCanvasView: View {
         } else {
             EvenSections(count: sections.count) { index in
                 let section = sections[index]
-                StackedSection(title: section.title, qualifier: section.mod.name) {
-                    ModElementView(elements: section.elements) { model.modHost?.perform($0, in: section) }
-                        .padding(.horizontal, TUISectionHeader.horizontalInset)
+                if let web = section.web {
+                    VStack(spacing: 0) {
+                        TUISectionHeader(title: section.title, qualifier: section.mod.name).padding(.horizontal, 6)
+                        ModWebView(content: web).id(web.generation)
+                    }
+                } else {
+                    StackedSection(title: section.title, qualifier: section.mod.name) {
+                        ModElementView(elements: section.elements) { model.modHost?.perform($0, in: section) }
+                            .padding(.horizontal, TUISectionHeader.horizontalInset)
+                    }
                 }
             }
         }
