@@ -49,6 +49,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Menu-bar utility: no Dock icon, no main window.
         NSApp.setActivationPolicy(.accessory)
+        // A web page asks for the spell checker as it takes the cursor, and the first ask waits for macOS to list its
+        // services, a third of a second at times: wait for it here, before there is a window to freeze.
+        _ = NSSpellChecker.shared
         panelController = StatusPanelController(model: model)
         model.onShowPanel = { [weak self] in self?.panelController?.present(activating: true) }
         hotKey = GlobalHotKey { [weak self] in self?.panelController?.togglePanel() }
@@ -1649,7 +1652,8 @@ final class AppModel {
             }
         }
         didSet {
-            if oldValue != activeScreen { recordNavigationVisit() }
+            // Leaving a screen goes back to what it covered.
+            if oldValue != activeScreen { recordNavigationVisit(activeScreen == nil ? .back : nil) }
         }
     }
 
@@ -1690,7 +1694,7 @@ final class AppModel {
         } else {
             coordinator?.terminals.deselect()
         }
-        recordNavigationVisit()
+        recordNavigationVisit(.back)
     }
 
     /// Focusing a session always wins over an open screen. Select first, then close the screen:

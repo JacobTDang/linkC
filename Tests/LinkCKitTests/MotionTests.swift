@@ -13,7 +13,7 @@ final class MotionTests: XCTestCase {
     func testBackComesFromTheLeftAndForwardFromTheRight() {
         XCTAssertLessThan(Motion.entrance(.back, reduceMotion: false).offset, 0)
         XCTAssertGreaterThan(Motion.entrance(.forward, reduceMotion: false).offset, 0)
-        XCTAssertEqual(Motion.entrance(nil, reduceMotion: false).offset, 0, "a pick from a list has no direction")
+        XCTAssertEqual(Motion.entrance(nil, reduceMotion: false).offset, 0, "nothing was open before it")
     }
 
     func testReduceMotionKeepsTheFadeAndDropsTheSlide() {
@@ -38,17 +38,27 @@ final class MotionTests: XCTestCase {
         var history = NavigationHistory<String>()
         history.visit("one")
         history.visit("two")
-        XCTAssertNil(history.lastMove)
+        XCTAssertEqual(history.lastMove, .forward, "a new place is ahead of the last one")
         _ = history.back { _ in true }
         XCTAssertEqual(history.lastMove, .back)
         history.visit("one")
         XCTAssertEqual(history.lastMove, .back, "the place moved to, said again, is no new visit")
         _ = history.forward { _ in true }
         XCTAssertEqual(history.lastMove, .forward)
-        history.visit("three")
-        XCTAssertNil(history.lastMove)
+        history.visit("three", move: .back)
+        XCTAssertEqual(history.lastMove, .back)
         _ = history.forward { _ in true }
-        XCTAssertNil(history.lastMove, "there was nowhere to go")
+        XCTAssertEqual(history.lastMove, .back, "there was nowhere to go")
+        XCTAssertEqual(history.current, "three")
+    }
+
+    /// A click slides as the keys do: from the side the clicked tab or row is on.
+    func testAPickEntersFromTheSideItIsOn() {
+        let order = ["one", "two", "three"]
+        XCTAssertEqual(NavigationMove.pick("three", after: "one", in: order), .forward)
+        XCTAssertEqual(NavigationMove.pick("one", after: "two", in: order), .back)
+        XCTAssertEqual(NavigationMove.pick("one", after: nil, in: order), .forward)
+        XCTAssertEqual(NavigationMove.pick("settings", after: "three", in: order), .forward, "not in the list: something new")
     }
 }
 

@@ -100,7 +100,8 @@ final class ModHostHarness {
 
     /// `onToast` runs after a toast is recorded, with the host: for a test where showing a toast makes the
     /// app do something to the host.
-    func makeHost(timeLimit: TimeInterval = 0.25, onToast: (@MainActor (ModHost, ModToast) -> Void)? = nil) throws -> ModHost {
+    func makeHost(timeLimit: TimeInterval = 0.25, onToast: (@MainActor (ModHost, ModToast) -> Void)? = nil,
+                  configure: (inout ModHost.Configuration) -> Void = { _ in }) throws -> ModHost {
         /// The host does not exist yet when its configuration is made.
         final class Box { var host: ModHost? }
         let box = Box()
@@ -141,6 +142,7 @@ final class ModHostHarness {
                 return try await loginPath()
             },
             limits: connectorLimits)
+        configure(&configuration)
         let made = try ModHost(configuration: configuration)
         box.host = made
         return made

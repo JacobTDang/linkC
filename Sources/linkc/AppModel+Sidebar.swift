@@ -100,6 +100,12 @@ extension AppModel {
         )
     }
 
+    /// The ids of the tree's rows, top to bottom, those of collapsed projects too.
+    var treeRowIDs: [String] {
+        let tree = sidebarSections()
+        return tree.projects.flatMap(\.rowIDs) + tree.unfiled.map(\.id)
+    }
+
     /// The folders in git worktrees, whose rows the tree lists under their repo's project.
     private var worktrees: [String: WorktreePlace] {
         WorktreePlace.known(remembered: sidebarState.worktrees, roots: repoRoots.roots, sessions: sessions)
