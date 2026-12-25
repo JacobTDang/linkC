@@ -47,13 +47,29 @@ extension AppModel {
     }
 
     func rowStatus(_ session: Session, now: Date = Date()) -> SessionRowStatus {
-        attention.status(
+        let limited = session.state == .error && agentLimit(for: session) != nil
+        return attention.status(
             for: session,
             onScreen: session.id == onScreenSessionId,
-            rateLimited: session.state == .error && agentLimit(for: session) != nil,
+            rateLimited: limited,
+            limitedWork: limited ? limitedWork(of: session) : nil,
             subagents: usage.runningSubagents(session.id, now: now),
             now: now
         )
+    }
+
+    /// What the open session's header says of the usage limit that stopped it. Opening it cleared its row's error.
+    func limitNote(_ session: Session) -> String? {
+        guard session.state == .error || coordinator?.wasStoppedAtLimit(session.id) == true, agentLimit(for: session) != nil else { return nil }
+        return LimitedWork.label(limitedWork(of: session))
+    }
+
+    private func limitedWork(of session: Session) -> String? {
+        inbox(for: session.cwd).flatMap { inbox in
+            LimitedWork.words(for: session.id, agent: session.agentKind, in: inbox) { id in
+                sessions.first { $0.id == id }.flatMap { coordinator?.role(of: $0) }
+            }
+        }
     }
 
     /// The session's current action ("$ swift test", "Thinking…", etc.) while it's working,

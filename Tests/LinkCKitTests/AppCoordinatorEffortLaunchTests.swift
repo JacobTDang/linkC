@@ -26,7 +26,9 @@ final class AppCoordinatorEffortLaunchTests: XCTestCase {
     private func makeCoordinator(models: AgentModelSettings, userHome: URL? = nil) throws -> AppCoordinator {
         let stub = tempDir.appendingPathComponent("stub-agent.sh")
         let script = "#!/bin/sh\n"
-            + "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/argv-$LINKC_SESSION\"\n"
+            // In place only once it is whole: a test may be reading it already.
+            + "argv=\"$(dirname \"$0\")/argv-$LINKC_SESSION\"\n"
+            + "printf '%s\\n' \"$@\" > \"$argv.part\" && mv \"$argv.part\" \"$argv\"\n"
             + "stty -echo 2>/dev/null\nprintf '\\033[?2004h'\nexec /bin/cat\n"
         try script.write(to: stub, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)

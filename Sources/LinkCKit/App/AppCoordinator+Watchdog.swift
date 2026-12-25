@@ -19,11 +19,12 @@ extension AppCoordinator {
         case waitingOnUser = "its worker has been waiting on a prompt for 5m"
         case goneQuiet = "its worker's screen has not changed for 15m"
         case workerErrored = "its worker stopped on an error or a usage limit"
+        case workerLimited = "its worker reached its usage limit"
     }
 
     /// The reason `task` looks stuck at `date`, or nil while it is still moving. A long quiet test
     /// run is indistinguishable from a hang from outside, so those two wait out a threshold. A
-    /// worker in `.error` stopped on an API error or on a usage limit no peer could take over;
+    /// worker in `.error` stopped on an API error or on a usage limit that kept its task with it;
     /// the task makes no progress until someone steps in or the limit clears, so that one is
     /// reported the very next tick.
     func stuckReason(for task: TaskRecord, at date: Date) -> StuckReason? {
@@ -33,7 +34,7 @@ extension AppCoordinator {
         }
         guard let sessionId = task.assigneeSessionId, let session = store.session(id: sessionId) else { return nil }
         if session.state == .error {
-            return .workerErrored
+            return limitedWorkers.contains(sessionId) ? .workerLimited : .workerErrored
         }
         if session.state == .waitingPermission,
            date.timeIntervalSince(session.stateChangedAt) > Self.waitingOnUserThreshold {
@@ -71,13 +72,16 @@ extension AppCoordinator {
                     }
                     continue
                 }
-                guard task.stuckNotifiedAt == nil else { continue }
-                var body = "Task \(task.shortId) looks stuck: \(reason.rawValue). "
+                let worker = task.assigneeSessionId.flatMap(store.session(id:))
+                // A limit that came after another stall was told is news.
+                if let told = task.stuckNotifiedAt {
+                    guard reason == .workerLimited, let worker, told < worker.stateChangedAt else { continue }
+                }
+                var body = try "Task \(task.shortId) looks stuck: \(words(for: reason, task: task, worker: worker, inboxStore: inboxStore)). "
                     + "linkc_get_task(\"\(task.id)\") or linkc_cancel_task(\"\(task.id)\")."
                 // Handing the work to another agent without cancelling this task would leave its worker
                 // open at the limit: a cancelled task is what lets linkC close it.
-                if reason == .workerErrored, let worker = task.assigneeSessionId, limitedWorkers.contains(worker),
-                   store.session(id: worker)?.isWorker == true {
+                if reason == .workerLimited, worker?.isWorker == true {
                     body += " Cancel it before giving the work to another agent: linkC then closes its worker."
                 }
                 try inboxStore.notifyStuck(taskId: task.id, body: body, at: date, timeout: Self.relayLockTimeout)
@@ -98,6 +102,16 @@ extension AppCoordinator {
             )
         }
         return false
+    }
+
+    /// `reason` as the delegator of `task` reads it: for a usage limit, whose it is, when it ends and what becomes of
+    /// the task then.
+    private func words(for reason: StuckReason, task: TaskRecord, worker: Session?, inboxStore: InboxStore) throws -> String {
+        guard reason == .workerLimited, let worker else { return reason.rawValue }
+        let limit = try inboxStore.isAgentLimited(agent: worker.agentKind, model: worker.model, timeout: Self.relayLockTimeout)
+        return "\(worker.agentKind.displayName) reached its usage limit"
+            + (limit.map { " until \(MCPServer.limitEndText($0.cooldownExpiresAt))" } ?? "")
+            + (limitHeldTasks[worker.id] == task.id ? "; it carries on by itself then" : ", and linkC could not move the task to another agent")
     }
 
     /// Tells the user once that a message cannot reach its agent — blocked on a prompt, busy past
