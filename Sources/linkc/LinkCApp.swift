@@ -49,6 +49,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Menu-bar utility: no Dock icon, no main window.
         NSApp.setActivationPolicy(.accessory)
+        // A web page asks for the spell checker as it takes the cursor, and the first ask waits for macOS to list its
+        // services, a third of a second at times: wait for it here, before there is a window to freeze.
+        _ = NSSpellChecker.shared
         panelController = StatusPanelController(model: model)
         model.onShowPanel = { [weak self] in self?.panelController?.present(activating: true) }
         hotKey = GlobalHotKey { [weak self] in self?.panelController?.togglePanel() }
@@ -311,7 +314,10 @@ final class AppModel {
     func closePromptBar(returnFocus: Bool = false) {
         promptBarOpen = false
         promptBarFocused = false
-        guard returnFocus else { return }
+        if returnFocus { giveSelectedTerminalTheKeyboard() }
+    }
+
+    private func giveSelectedTerminalTheKeyboard() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let id = self.selectedId, self.host(of: id) == nil,
                   let view = self.terminalSession(id)?.terminalView else { return }
@@ -420,6 +426,8 @@ final class AppModel {
             // a session, drop whatever was covering it.
             coordinator.onSessionFocused = { [weak self] id in
                 self?.showSelection(opening: id)
+                // One that shows already is not attached again, which is when a terminal takes the keyboard by itself.
+                self?.giveSelectedTerminalTheKeyboard()
             }
             // A session the `linkc` command opened gets its own window; opening it brings linkC forward.
             coordinator.onCommandSessionOpened = { [weak self] id in
@@ -1649,7 +1657,8 @@ final class AppModel {
             }
         }
         didSet {
-            if oldValue != activeScreen { recordNavigationVisit() }
+            // Leaving a screen goes back to what it covered.
+            if oldValue != activeScreen { recordNavigationVisit(activeScreen == nil ? .back : nil) }
         }
     }
 
@@ -1690,7 +1699,7 @@ final class AppModel {
         } else {
             coordinator?.terminals.deselect()
         }
-        recordNavigationVisit()
+        recordNavigationVisit(.back)
     }
 
     /// Focusing a session always wins over an open screen. Select first, then close the screen:

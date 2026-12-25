@@ -13,9 +13,29 @@ extension AppModel {
         return selectedId.map(NavigationDestination.session)
     }
 
-    func recordNavigationVisit() {
-        guard !isNavigatingHistory, let destination = navigationDestination else { return }
-        navigationHistory.visit(destination)
+    /// `move`: the way the new place is reached, when it is not a pick from the tabs or the tree.
+    func recordNavigationVisit(_ move: NavigationMove? = nil) {
+        guard !isNavigatingHistory, let destination = navigationDestination, destination != navigationHistory.current else { return }
+        navigationHistory.visit(destination, move: move ?? pickMove(to: destination))
+    }
+
+    /// Toward a tab or row before the last one is back, toward one after it forward.
+    private func pickMove(to destination: NavigationDestination) -> NavigationMove {
+        guard let last = navigationHistory.current.flatMap(tabID), let id = tabID(of: destination) else { return .forward }
+        let tabs = projectTabs.map(\.id)
+        let order = tabs.contains(last) && tabs.contains(id) ? tabs : treeRowIDs
+        return .pick(id, after: last, in: order)
+    }
+
+    private func tabID(of destination: NavigationDestination) -> String? {
+        switch destination {
+        case .session(let id), .app(let id, _, _, _): id
+        case .screen: nil
+        case .board(let project): ProjectTabs.boardID(project)
+        case .modTab(let surfaceID, _): ProjectTabs.modTabID(surfaceID: surfaceID)
+        case .split(let project): ProjectTabs.splitID(canonical: project)
+        case .browser(let project): ProjectTabs.browserID(canonical: project)
+        }
     }
 
     func navigateBack() {

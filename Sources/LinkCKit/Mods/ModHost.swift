@@ -168,7 +168,7 @@ public final class ModHost {
         public var connectors: ModConnectors = .live(workspace: UnavailableModWorkspace())
         /// Finds the mod folders: every mod of the user's folder and of each project. Only `ModCheck` changes
         /// it, to load the one folder it was asked about.
-        var discover: (_ userMods: URL, _ projects: [String]) -> [ModCandidate] = { ModLoader.discover(userMods: $0, projects: $1) }
+        var discover: @Sendable (_ userMods: URL, _ projects: [String]) -> [ModCandidate] = { ModLoader.discover(userMods: $0, projects: $1) }
         /// Where a mod's failure goes in the system log. `ModCheck` prints each failure itself, and changes it so
         /// that it is not also said in the log's own format.
         var logFailure: (String) -> Void = { NSLog("[linkC] %@", $0) }
@@ -271,6 +271,8 @@ public final class ModHost {
     @ObservationIgnored private var toastLimiter = ModToastLimiter()
     /// Sounds are held to the same rate as messages, in an allowance of their own.
     @ObservationIgnored private var soundLimiter = ModToastLimiter()
+    /// linkC is quitting: a pass that was reading the folders loads nothing.
+    @ObservationIgnored private var hasStopped = false
     @ObservationIgnored private var syncing = false
     @ObservationIgnored private var syncRequested = false
     /// The login shell's `PATH`, once it has been read: it is read once.
@@ -322,7 +324,11 @@ public final class ModHost {
         defer { syncing = false }
         repeat {
             syncRequested = false
-            let found = configuration.discover(configuration.userModsDirectory, projects)
+            // Off the main thread: it reads every mod's folder, at each change in any of them.
+            let found = await Task.detached(priority: .userInitiated) { [discover = configuration.discover, folder = configuration.userModsDirectory, projects] in
+                discover(folder, projects)
+            }.value
+            guard !hasStopped else { return }
             let foundIDs = Set(found.map(\.id))
             if let problem = configuration.trust.unreadable {
                 holdAll(found, because: problem)
@@ -1044,6 +1050,7 @@ public final class ModHost {
     /// Ends every mod, calling `unregister`, and stops watching. linkC is quitting, so this waits, up to `stopLimit`,
     /// until each mod has ended: the one time the main thread waits for a mod.
     public func stop() {
+        hasStopped = true
         pendingSync?.cancel()
         pendingSync = nil
         for watcher in watchers.values { watcher.stop() }

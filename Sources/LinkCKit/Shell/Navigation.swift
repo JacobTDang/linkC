@@ -3,6 +3,13 @@ import AppKit
 /// Which way through the history a move went.
 public enum NavigationMove: Equatable, Sendable {
     case back, forward
+
+    /// The way from `last` to a place the user picked, by where the two are in `order`: back to one that comes
+    /// before it, forward to any other.
+    public static func pick(_ id: String?, after last: String?, in order: [String]) -> NavigationMove {
+        guard let id, let last, let to = order.firstIndex(of: id), let from = order.firstIndex(of: last) else { return .forward }
+        return to < from ? .back : .forward
+    }
 }
 
 /// Browser-style in-memory history. Moving through it never creates a visit; a later explicit visit
@@ -13,15 +20,16 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
     private let limit: Int
     private var entries: [Entry] = []
     private var currentIndex: Int?
-    /// How the current entry was reached: by a move through the history, or nil for a visit.
+    /// The way the current entry was reached; nil before the first.
     public private(set) var lastMove: NavigationMove?
+    public var current: Entry? { currentIndex.map { entries[$0] } }
 
     public init(limit: Int = Self.defaultLimit) {
         precondition(limit > 0, "navigation history limit must be positive")
         self.limit = limit
     }
 
-    public mutating func visit(_ entry: Entry) {
+    public mutating func visit(_ entry: Entry, move: NavigationMove = .forward) {
         if let currentIndex, entries[currentIndex] == entry { return }
         if let currentIndex, currentIndex + 1 < entries.count {
             entries.removeSubrange((currentIndex + 1)...)
@@ -31,7 +39,7 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
             entries.removeFirst(entries.count - limit)
         }
         currentIndex = entries.endIndex - 1
-        lastMove = nil
+        lastMove = move
     }
 
     public mutating func back(where isAlive: (Entry) -> Bool) -> Entry? {

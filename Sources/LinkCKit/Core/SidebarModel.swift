@@ -80,6 +80,11 @@ public struct SidebarProject: Identifiable, Equatable, Sendable {
         sessions.filter { !$0.adopted }.map(\.id) + worktrees.flatMap(\.launchedSessions)
     }
 
+    /// Its rows from top to bottom: its own sessions and terminals, then each worktree's.
+    public var rowIDs: [String] {
+        sessions.map(\.id) + terminals.map(\.id) + worktrees.flatMap { $0.sessions.map(\.id) + $0.terminals.map(\.id) }
+    }
+
     private var allSessions: [SidebarSessionRow] { sessions + worktrees.flatMap(\.sessions) }
     private var allTerminals: [ShellRow] { terminals + worktrees.flatMap(\.terminals) }
 }

@@ -163,6 +163,32 @@ final class ModHostTests: XCTestCase {
         XCTAssertEqual(host.tab(besideLine: top, project: nil)?.id, lined.id)
     }
 
+    /// Reading every mod's folder is disk work, done again at each change in one: no window waits for it.
+    func testTheFoldersAreReadOffTheMainThread() async throws {
+        try harness.writeMod("one", index: "export function register($) {}")
+        let threads = Threads()
+        let host = try harness.makeHost(configure: { configuration in
+            configuration.discover = { threads.note(); return ModLoader.discover(userMods: $0, projects: $1) }
+        })
+        await host.start(projects: [])
+        XCTAssertEqual(host.mods.map(\.id.name), ["one"])
+        XCTAssertEqual(threads.onMain, [false])
+    }
+
+    func testAHostStoppedWhileItReadsTheFoldersLoadsNothing() async throws {
+        try harness.writeMod("one", index: "export function register($) {}")
+        let reading = expectation(description: "the folders are being read"), goOn = DispatchSemaphore(value: 0)
+        let host = try harness.makeHost(configure: { configuration in
+            configuration.discover = { reading.fulfill(); goOn.wait(); return ModLoader.discover(userMods: $0, projects: $1) }
+        })
+        let start = Task { await host.start(projects: []) }
+        await fulfillment(of: [reading], timeout: 5)
+        host.stop()
+        goOn.signal()
+        await start.value
+        XCTAssertEqual(host.mods.count, 0)
+    }
+
     func testAnInspectorSectionWithNothingInItTakesNoRoom() async throws {
         let source = """
         export function register($) {
@@ -201,6 +227,13 @@ final class ModHostTests: XCTestCase {
         withObservationTracking { _ = page.json } onChange: { own.add() }
         await host.deliver(event(.sessionStarted, project: nil))
         XCTAssertEqual(own.count, 1, "the same value again is not a change")
+    }
+
+    private final class Threads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [Bool] = []
+        var onMain: [Bool] { lock.withLock { seen } }
+        func note() { let main = Thread.isMainThread; lock.withLock { seen.append(main) } }
     }
 
     private final class Changes: @unchecked Sendable {
