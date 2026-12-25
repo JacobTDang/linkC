@@ -56,6 +56,7 @@ public final class TerminalHostView: NSView {
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        clipsToBounds = true   // an entrance moves the terminal, never onto what is beside it
         autoresizingMask = [.width, .height]
     }
 
@@ -111,16 +112,29 @@ public final class TerminalHostView: NSView {
         waitingEntrance = nil
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = entrance.opacity
-        let slide = CABasicAnimation(keyPath: "transform.translation.x")
-        slide.fromValue = entrance.offset
+        fade.duration = Motion.enter
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        let move = CABasicAnimation(keyPath: "sublayerTransform")
+        move.fromValue = NSValue(caTransform3D: start(of: entrance, in: layer))
+        move.duration = Motion.arrive
+        move.timingFunction = CAMediaTimingFunction(entrance.curve)
         let both = CAAnimationGroup()
-        both.animations = [fade, slide]
-        both.duration = Motion.enter
-        both.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        both.animations = [fade, move]
+        both.duration = Motion.arrive
         // A layer new to the window is shown once before its animation begins: that frame is the entrance's first,
         // not a flash of the view fully drawn.
         both.fillMode = .backwards
         layer.add(both, forKey: Self.entranceKey)
+    }
+
+    /// Where `entrance` has what `layer` holds begin. That turns about the layer's anchor, which AppKit puts at a
+    /// corner of its view, so the scaling is moved to the entrance's own pivot. This view is not flipped: down is less.
+    private func start(of entrance: Motion.Entrance, in layer: CALayer) -> CATransform3D {
+        let x = (entrance.pivot - layer.anchorPoint.x) * layer.bounds.width
+        let y = (0.5 - layer.anchorPoint.y) * layer.bounds.height
+        let scaled = CATransform3DTranslate(
+            CATransform3DScale(CATransform3DMakeTranslation(x, y, 0), entrance.scaleX, entrance.scaleY, 1), -x, -y, 0)
+        return CATransform3DConcat(scaled, CATransform3DMakeTranslation(entrance.x, -entrance.y, 0))
     }
 
     private func giveFocus() {
@@ -151,5 +165,11 @@ public final class TerminalHostView: NSView {
     public override func layout() {
         super.layout()
         if let shown, shown.superview === self { fit(shown) }
+    }
+}
+
+private extension CAMediaTimingFunction {
+    convenience init(_ curve: Motion.Curve) {
+        self.init(controlPoints: Float(curve.x1), Float(curve.y1), Float(curve.x2), Float(curve.y2))
     }
 }

@@ -22,11 +22,23 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
     private var currentIndex: Int?
     /// The way the current entry was reached; nil before the first.
     public private(set) var lastMove: NavigationMove?
+    /// How the current entry comes in: another style than the entry before it, picked once for each move.
+    public private(set) var lastStyle = Motion.Style.slide
+    private let pickStyle: @Sendable ([Motion.Style]) -> Motion.Style
     public var current: Entry? { currentIndex.map { entries[$0] } }
 
-    public init(limit: Int = Self.defaultLimit) {
+    /// `pickStyle` chooses one of the styles it is given, which are never none.
+    public init(limit: Int = Self.defaultLimit,
+                pickStyle: @escaping @Sendable ([Motion.Style]) -> Motion.Style = { $0.randomElement()! }) {
         precondition(limit > 0, "navigation history limit must be positive")
         self.limit = limit
+        self.pickStyle = pickStyle
+    }
+
+    private mutating func moved(_ move: NavigationMove) {
+        let last = lastMove == nil ? nil : lastStyle
+        lastMove = move
+        lastStyle = pickStyle(Motion.Style.allCases.filter { $0 != last })
     }
 
     public mutating func visit(_ entry: Entry, move: NavigationMove = .forward) {
@@ -39,7 +51,7 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
             entries.removeFirst(entries.count - limit)
         }
         currentIndex = entries.endIndex - 1
-        lastMove = move
+        moved(move)
     }
 
     public mutating func back(where isAlive: (Entry) -> Bool) -> Entry? {
@@ -49,7 +61,7 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
             let entry = entries[candidate]
             if isAlive(entry) {
                 self.currentIndex = candidate
-                lastMove = .back
+                moved(.back)
                 return entry
             }
             candidate -= 1
@@ -64,7 +76,7 @@ public struct NavigationHistory<Entry: Equatable & Sendable>: Sendable {
             let entry = entries[candidate]
             if isAlive(entry) {
                 self.currentIndex = candidate
-                lastMove = .forward
+                moved(.forward)
                 return entry
             }
             candidate += 1
