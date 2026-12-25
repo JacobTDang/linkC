@@ -46,4 +46,29 @@ public enum AutoAccept {
         guard !session.adoptedTerminal, let repo = root?.place?.repo else { return false }
         return isOn(repo)
     }
+
+    /// Whether `folder` is in a project that `isOn`, or in a worktree of one. A repo inside a project is its own. It is
+    /// read from the disk, for a folder no session has been in yet.
+    public static func covers(folder: String, isOn: (String) -> Bool) -> Bool {
+        var place = URL(fileURLWithPath: ProjectPath.canonical(folder))
+        while place.path != "/" {
+            if isOn(place.path) { return true }
+            let git = place.appendingPathComponent(".git")
+            if FileManager.default.fileExists(atPath: git.path) { return mainCheckout(ofWorktreeWith: git).map(isOn) ?? false }
+            place.deleteLastPathComponent()
+        }
+        return false
+    }
+
+    /// The repo of the linked worktree whose `.git` file this is. The repo has to name the worktree as well: the file
+    /// alone could be anyone's claim.
+    private static func mainCheckout(ofWorktreeWith git: URL) -> String? {
+        func line(_ file: URL) -> String? { (try? String(contentsOf: file, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let own = line(git), own.hasPrefix("gitdir: /") else { return nil }
+        let entry = URL(fileURLWithPath: String(own.dropFirst("gitdir: ".count)))
+        let worktrees = entry.deletingLastPathComponent(), common = worktrees.deletingLastPathComponent()
+        guard worktrees.lastPathComponent == "worktrees", common.lastPathComponent == ".git",
+              let named = line(entry.appendingPathComponent("gitdir")), ProjectPath.canonical(named) == ProjectPath.canonical(git.path) else { return nil }
+        return ProjectPath.canonical(common.deletingLastPathComponent().path)
+    }
 }

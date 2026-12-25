@@ -130,6 +130,29 @@ final class AppCoordinatorDirectSendTests: XCTestCase {
         XCTAssertEqual(typed(session.id), "")
     }
 
+    /// The folder's settings come with it, so it must be one whose prompts are accepted too.
+    func testAMoveThatGivesMoreAwayNeedsACoveredFolder() async throws {
+        let coordinator = try makeCoordinator()
+        coordinator.acceptsPermissions = { _ in true }
+        let session = try await session(coordinator)
+        func ask(onYes: Bool = false) throws {
+            let folder = ["/usr/lib", "This directory pre-approves Bash(*)"]
+            try show(DirectoryMovePromptTests.rows(folder, yes: "Yes, trust this repository", onYes: onYes), in: session, coordinator)
+        }
+        try ask()
+        coordinator.sampleAgentStates()
+        coordinator.acceptsMoves = { $0 == "/usr" }
+        coordinator.sampleAgentStates()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(typed(session.id), "")
+
+        coordinator.acceptsMoves = { $0 == "/usr/lib" }
+        coordinator.sampleAgentStates()
+        try await poll("it never moved the highlight") { !self.typed(session.id).isEmpty }
+        try ask(onYes: true)
+        try await expectTyped("\u{1b}[B\r", into: session.id)
+    }
+
     // MARK: - Typed
 
     /// The text alone, then Return: no peer-note frame, and nothing queued in the project's inbox.

@@ -120,26 +120,47 @@ final class AutoAcceptTests: XCTestCase {
         try? FileManager.default.removeItem(at: home)
     }
 
-    private func event(_ session: String?, _ command: String = "ls", launch: String? = nil) -> HookEvent {
-        HookEvent(kind: .permissionRequest, linkcSessionId: session, claudeSessionId: "c1", cwd: nil,
-                  permission: PermissionPrompt(toolName: "Bash", command: command, mode: "bypassPermissions"), launchId: launch)
+    private func event(_ session: String?, _ command: String = "ls", tool: String = "Bash", mode: String = "bypassPermissions",
+                       cwd: String? = nil, launch: String? = nil) -> HookEvent {
+        HookEvent(kind: .permissionRequest, linkcSessionId: session, claudeSessionId: "c1", cwd: cwd,
+                  permission: PermissionPrompt(toolName: tool, command: command, mode: mode), launchId: launch)
     }
 
-    func testOnlyTheProjectsSessionsAreAnswered() throws {
+    private func expect(_ accepted: Bool, _ event: HookEvent, _ message: String = "", line: UInt = #line) async {
+        let got = await coordinator.acceptsPermission(event)
+        XCTAssertEqual(got, accepted, message, line: line)
+    }
+
+    func testOnlyTheProjectsSessionsAreAnswered() async throws {
         let yes = try coordinator.newSession(cwd: home.appendingPathComponent("yes").path, select: false).id
         let no = try coordinator.newSession(cwd: home.appendingPathComponent("no").path, select: false).id
-        XCTAssertTrue(coordinator.acceptsPermission(event(yes)))
-        XCTAssertFalse(coordinator.acceptsPermission(event(yes, "rm -rf x")))
-        XCTAssertFalse(coordinator.acceptsPermission(event(no)))
-        XCTAssertFalse(coordinator.acceptsPermission(event(nil)))
-        XCTAssertFalse(coordinator.acceptsPermission(event("gone")))
-        XCTAssertFalse(coordinator.acceptsPermission(event(yes, launch: "a process that was replaced")))
-        XCTAssertFalse(coordinator.acceptsPermission(HookEvent(kind: .permissionRequest, linkcSessionId: yes, claudeSessionId: "c1", cwd: nil)),
-                       "an event linkC could not read is not answered")
+        await expect(true, event(yes))
+        await expect(false, event(yes, "rm -rf x"))
+        await expect(false, event(no))
+        await expect(false, event(nil))
+        await expect(false, event("gone"))
+        await expect(false, event(yes, launch: "a process that was replaced"))
+        await expect(false, HookEvent(kind: .permissionRequest, linkcSessionId: yes, claudeSessionId: "c1", cwd: nil),
+                     "an event linkC could not read is not answered")
 
         // It is asked each time, so turning it off holds from the next prompt on.
         accepted = []
-        XCTAssertFalse(coordinator.acceptsPermission(event(yes)))
+        await expect(false, event(yes))
+    }
+
+    /// The project sits in a temporary folder here, so what is outside both is somewhere else on the disk.
+    func testADeleteIsAnsweredWhenEveryPathIsSureAndTheProjects() async throws {
+        let folder = home.appendingPathComponent("yes").path
+        let yes = try coordinator.newSession(cwd: folder, select: false).id
+        let no = try coordinator.newSession(cwd: home.appendingPathComponent("no").path, select: false).id
+        await expect(true, event(yes, "rm -rf x", cwd: folder))
+        await expect(true, event(yes, "F=\(folder)/x; rm -rf $F/a $F/*.sh"))
+        await expect(false, event(no, "rm -rf x", cwd: folder), "its project is off")
+        await expect(false, event(yes, "rm -rf $F/a", cwd: folder))
+        await expect(false, event(yes, "rm -rf /opt/x", cwd: folder))
+        await expect(false, event(yes, "rm -rf x", cwd: "/opt"))
+        await expect(false, event(yes, "rm -rf x", tool: "PowerShell", cwd: folder))
+        await expect(false, event(yes, "rm -rf x", mode: "plan", cwd: folder))
     }
 
     private func answer(port: UInt16, session: String, command: String, token: String) async throws -> String {
@@ -208,6 +229,30 @@ final class AutoAcceptTests: XCTestCase {
         accepted = []
         let off = try await isAccepted("fix")
         XCTAssertFalse(off)
+    }
+
+    /// Where a session may move without being asked: a folder of a project that is on, or a worktree git made of one.
+    func testTheFoldersAProjectCovers() throws {
+        let yes = home.appendingPathComponent("yes"), far = home.appendingPathComponent("far")
+        try runGit(["init", "-q", "-b", "main"], in: yes)
+        try runGit(["commit", "-q", "--allow-empty", "-m", "start"], in: yes)
+        try runGit(["worktree", "add", "-q", "-b", "far", far.path], in: yes)
+        let nested = yes.appendingPathComponent("vendor/other"), claims = home.appendingPathComponent("no")
+        for folder in [nested, yes.appendingPathComponent("src/deep"), far.appendingPathComponent("src")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try runGit(["init", "-q"], in: nested)
+        // It says it is a worktree of the project, and git never made it.
+        try FileManager.default.copyItem(at: far.appendingPathComponent(".git"), to: claims.appendingPathComponent(".git"))
+        try FileManager.default.createSymbolicLink(at: yes.appendingPathComponent("away"), withDestinationURL: claims)
+
+        func isCovered(_ path: String) -> Bool {
+            AutoAccept.covers(folder: home.appendingPathComponent(path).path) { accepted.contains(ProjectPath.canonical($0)) }
+        }
+        for path in ["yes", "yes/src/deep", "far", "far/src"] { XCTAssertTrue(isCovered(path), path) }
+        for path in ["", "no", "yes/vendor/other", "yes/away", "yes-too"] { XCTAssertFalse(isCovered(path), path) }
+        accepted = []
+        for path in ["yes", "far"] { XCTAssertFalse(isCovered(path), path) }
     }
 
     func testTheCLIIsToldYesOrNothing() async throws {

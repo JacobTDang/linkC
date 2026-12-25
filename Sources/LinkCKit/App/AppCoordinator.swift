@@ -376,6 +376,8 @@ public final class AppCoordinator {
     /// Whether the user has permission prompts accepted for them for `session` (`AutoAccept.covers`). Asked at
     /// each prompt, so a change holds from the next one on.
     public var acceptsPermissions: ((Session) -> Bool)?
+    /// Whether a session may be moved into a folder whose settings come with it (`AutoAccept.covers(folder:)`).
+    public var acceptsMoves: ((String) -> Bool)?
     /// The sessions whose question about moving to a new folder linkC has answered, or tried to, while it is still up.
     private var answeredMoves: Set<String> = []
     /// The roles the user gave sessions, by session id: the app's own state.
@@ -1158,13 +1160,18 @@ public final class AppCoordinator {
     }
 
     /// Whether linkC says yes for the user to the permission prompt `event` announces.
-    func acceptsPermission(_ event: HookEvent) -> Bool {
+    func acceptsPermission(_ event: HookEvent) async -> Bool {
         if let unreadable = event.unreadable {
             LogOnce.shared.say("a permission prompt was left to you: \(unreadable)")
         }
         guard let prompt = event.permission, !launches.isStale(event),
               let session = event.linkcSessionId.flatMap({ store.session(id: $0) }),
-              acceptsPermissions?(session) == true, prompt.keepsForUser == nil else { return false }
+              acceptsPermissions?(session) == true else { return false }
+        if prompt.keepsForUser != nil {
+            // It looks at every path on the disk, which may be slow.
+            let isSafe = await Task.detached(priority: .userInitiated) { prompt.deletesOnlyInside([session.cwd], from: event.cwd) }.value
+            guard isSafe else { return false }
+        }
         NSLog("[linkC] said yes to a %@ permission prompt in %@", prompt.toolName, session.cwd)
         return true
     }
@@ -1177,13 +1184,14 @@ public final class AppCoordinator {
             return
         }
         // With the highlight on yes already, the user is answering it.
-        guard !asked.isOnYes, acceptsPermissions?(session) == true, answeredMoves.insert(session.id).inserted else { return }
+        guard !asked.isOnYes, acceptsPermissions?(session) == true, asked.isPlain || acceptsMoves?(asked.folder) == true,
+              answeredMoves.insert(session.id).inserted else { return }
         Task {
             terminal.sendKeys(["\u{1b}[B"])
             // Return only once the highlight is seen on yes, for the same folder: never blind.
             for _ in 0..<40 {
                 try? await Task.sleep(for: .milliseconds(50))
-                guard let now = DirectoryMovePrompt(rows: terminal.screenSnapshot().rows), now.folder == asked.folder else { break }
+                guard let now = DirectoryMovePrompt(rows: terminal.screenSnapshot().rows), now.folder == asked.folder, now.isPlain == asked.isPlain else { break }
                 guard now.isOnYes else { continue }
                 terminal.sendKeys(["\r"])
                 NSLog("[linkC] said yes to moving a session from %@ to %@", session.cwd, asked.folder)
