@@ -1,31 +1,80 @@
 import AppKit
+import os
 import XCTest
 @testable import LinkCKit
 
 final class MotionTests: XCTestCase {
     func testEveryMoveIsShort() {
-        for duration in [Motion.enter, Motion.fold] {
+        for duration in [Motion.enter, Motion.fold, Motion.arrive] {
             XCTAssertGreaterThanOrEqual(duration, 0.1)
-            XCTAssertLessThanOrEqual(duration, 0.18)
+            XCTAssertLessThanOrEqual(duration, 0.25)
         }
+        XCTAssertFalse(Motion.plays(at: Motion.arrive, last: 0), "one entrance is over before the next can play")
+    }
+
+    private func entrance(_ move: NavigationMove?, _ style: Motion.Style, reduceMotion: Bool = false) -> Motion.Entrance {
+        Motion.entrance(move, style: style, reduceMotion: reduceMotion)
     }
 
     func testBackComesFromTheLeftAndForwardFromTheRight() {
-        XCTAssertLessThan(Motion.entrance(.back, reduceMotion: false).offset, 0)
-        XCTAssertGreaterThan(Motion.entrance(.forward, reduceMotion: false).offset, 0)
-        XCTAssertEqual(Motion.entrance(nil, reduceMotion: false).offset, 0, "nothing was open before it")
+        XCTAssertLessThan(entrance(.back, .slide).x, 0)
+        XCTAssertGreaterThan(entrance(.forward, .slide).x, 0)
+        XCTAssertEqual(entrance(.back, .unfold).pivot, 0, "it opens from the side it comes from")
+        XCTAssertEqual(entrance(.forward, .unfold).pivot, 1)
     }
 
-    func testReduceMotionKeepsTheFadeAndDropsTheSlide() {
-        for move in [NavigationMove.back, .forward, nil] {
-            let entrance = Motion.entrance(move, reduceMotion: true)
-            XCTAssertEqual(entrance.offset, 0)
-            XCTAssertEqual(entrance.opacity, Motion.entrance(move, reduceMotion: false).opacity)
+    func testEveryStyleLooksDifferent() {
+        for move in [NavigationMove.back, .forward] {
+            let all = Motion.Style.allCases.map { entrance(move, $0) }
+            for (index, one) in all.enumerated() {
+                XCTAssertFalse(all[..<index].contains(one), "\(Motion.Style.allCases[index])")
+                XCTAssertNotEqual(one, .rest)
+            }
+        }
+    }
+
+    /// Anything drawn larger than its place would cover the pane beside it.
+    func testNothingComesInLargerThanItsPlace() {
+        for style in Motion.Style.allCases {
+            XCTAssertLessThanOrEqual(entrance(.forward, style).scaleX, 1)
+            XCTAssertLessThanOrEqual(entrance(.forward, style).scaleY, 1)
+        }
+    }
+
+    func testTheFirstThingOpenedAndReduceMotionOnlyFade() {
+        let fade = Motion.Entrance(opacity: entrance(.back, .slide).opacity)
+        for style in Motion.Style.allCases {
+            XCTAssertEqual(entrance(nil, style), fade, "nothing was open before it")
+            for move in [NavigationMove.back, .forward, nil] { XCTAssertEqual(entrance(move, style, reduceMotion: true), fade) }
         }
     }
 
     func testWhatComesInCanBeReadFromItsFirstFrame() {
-        XCTAssertGreaterThan(Motion.entrance(.back, reduceMotion: false).opacity, 0)
+        for style in Motion.Style.allCases { XCTAssertGreaterThan(entrance(.back, style).opacity, 0) }
+    }
+
+    func testEachMoveComesInByAnotherStyleThanTheLast() {
+        let offers = OSAllocatedUnfairLock(initialState: [[Motion.Style]]())
+        var history = NavigationHistory<Int>(pickStyle: { styles in offers.withLock { $0.append(styles) }; return styles[0] })
+        var styles: [Motion.Style] = []
+        for place in 0..<8 { history.visit(place); styles.append(history.lastStyle) }
+        _ = history.back { _ in true }; styles.append(history.lastStyle)
+        _ = history.forward { _ in true }; styles.append(history.lastStyle)
+        for (one, next) in zip(styles, styles.dropFirst()) { XCTAssertNotEqual(one, next) }
+        let offered = offers.withLock { $0 }
+        XCTAssertEqual(offered.count, 10, "picked once for each move")
+        XCTAssertTrue(offered.dropFirst().allSatisfy { $0.count == Motion.Style.allCases.count - 1 })
+
+        history.visit(7)
+        _ = history.forward { _ in true }
+        XCTAssertEqual(offers.withLock { $0.count }, 10, "no move, no pick")
+    }
+
+    func testEveryStyleTurnsUp() {
+        var history = NavigationHistory<Int>()
+        var seen: Set<Motion.Style> = []
+        for place in 0..<500 { history.visit(place); seen.insert(history.lastStyle) }
+        XCTAssertEqual(seen, Set(Motion.Style.allCases))
     }
 
     func testOnlyASwitchWellAfterTheLastOnePlays() {
@@ -81,11 +130,45 @@ final class TerminalEntranceTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = host
         let view = KeyView()
-        host.show(view, entrance: Motion.entrance(.back, reduceMotion: false))
+        host.show(view, entrance: Motion.entrance(.back, style: .slide, reduceMotion: false))
         XCTAssertTrue(isEntering(host))
         XCTAssertEqual(view.frame, host.bounds)
         XCTAssertTrue(window.firstResponder === view)
         XCTAssertEqual(host.layer?.opacity, 1, "it rests fully drawn, whatever becomes of the entrance")
+    }
+
+    /// Where `point` of a terminal is drawn, in its host, in the first frame of an entrance.
+    private func start(_ style: Motion.Style, _ point: CGPoint) throws -> CGPoint {
+        let host = host()
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        host.show(KeyView(), entrance: Motion.entrance(.forward, style: style, reduceMotion: false))
+        let layer = try XCTUnwrap(host.layer)
+        let group = try XCTUnwrap(layer.animation(forKey: TerminalHostView.entranceKey) as? CAAnimationGroup)
+        let move = try XCTUnwrap(group.animations?.compactMap { $0 as? CABasicAnimation }.first { $0.keyPath == "sublayerTransform" })
+        let from = CATransform3DGetAffineTransform(try XCTUnwrap(move.fromValue as? NSValue).caTransform3DValue)
+        // Core Animation turns what a layer holds about the layer's anchor.
+        let anchor = CGPoint(x: layer.anchorPoint.x * layer.bounds.width, y: layer.anchorPoint.y * layer.bounds.height)
+        let moved = CGPoint(x: point.x - anchor.x, y: point.y - anchor.y).applying(from)
+        return CGPoint(x: moved.x + anchor.x, y: moved.y + anchor.y)
+    }
+
+    func testAnEntranceScalesAboutItsMiddleAndUnfoldsFromItsSide() throws {
+        for style in [Motion.Style.zoom, .pop] {
+            let middle = try start(style, CGPoint(x: 150, y: 100))
+            XCTAssertEqual(middle.x, 150, accuracy: 0.01)
+            XCTAssertEqual(middle.y, 100, accuracy: 0.01)
+            XCTAssertGreaterThan(try start(style, .zero).x, 1)
+        }
+        XCTAssertEqual(try start(.unfold, CGPoint(x: 300, y: 0)).x, 300, accuracy: 0.01)
+        XCTAssertGreaterThan(try start(.unfold, .zero).x, 1)
+    }
+
+    func testRiseComesFromBelowAndDropFromAbove() throws {
+        XCTAssertLessThan(try start(.rise, .zero).y, -1, "up is more in a view that is not flipped")
+        XCTAssertGreaterThan(try start(.drop, .zero).y, 1)
+        XCTAssertGreaterThan(try start(.slide, .zero).x, 1)
+        XCTAssertTrue(host().layer?.masksToBounds == true, "nothing beside it is drawn over")
     }
 
     func testTheSameTerminalAgainDoesNotEnter() {
@@ -94,7 +177,7 @@ final class TerminalEntranceTests: XCTestCase {
         window.contentView = host
         let view = KeyView()
         host.show(view)
-        host.show(view, entrance: Motion.entrance(nil, reduceMotion: false))
+        host.show(view, entrance: Motion.entrance(nil, style: .slide, reduceMotion: false))
         XCTAssertFalse(isEntering(host))
     }
 
@@ -102,18 +185,18 @@ final class TerminalEntranceTests: XCTestCase {
         let host = host()
         window.isReleasedWhenClosed = false
         window.contentView = host
-        host.show(KeyView(), entrance: Motion.entrance(nil, reduceMotion: false))
+        host.show(KeyView(), entrance: Motion.entrance(nil, style: .slide, reduceMotion: false))
         now += 0.05
-        host.show(KeyView(), entrance: Motion.entrance(nil, reduceMotion: false))
+        host.show(KeyView(), entrance: Motion.entrance(nil, style: .slide, reduceMotion: false))
         XCTAssertFalse(isEntering(host))
         now += 1
-        host.show(KeyView(), entrance: Motion.entrance(nil, reduceMotion: false))
+        host.show(KeyView(), entrance: Motion.entrance(nil, style: .slide, reduceMotion: false))
         XCTAssertTrue(isEntering(host))
     }
 
     func testAHostWithNoWindowYetEntersWhenItHasOne() {
         let host = host()
-        host.show(KeyView(), entrance: Motion.entrance(nil, reduceMotion: false))
+        host.show(KeyView(), entrance: Motion.entrance(nil, style: .slide, reduceMotion: false))
         XCTAssertFalse(isEntering(host))
         window.isReleasedWhenClosed = false
         window.contentView = host

@@ -266,24 +266,34 @@ private struct PlaneCard: ViewModifier {
     }
 }
 
-private struct EntranceEffect: ViewModifier {
+/// The part of an entrance that moves, and the part that brightens: they run at their own pace.
+private struct EntranceMove: ViewModifier {
     let entrance: Motion.Entrance
 
     func body(content: Content) -> some View {
-        content.opacity(entrance.opacity).offset(x: entrance.offset)
+        content
+            .scaleEffect(x: entrance.scaleX, y: entrance.scaleY, anchor: UnitPoint(x: entrance.pivot, y: 0.5))
+            .offset(x: entrance.x, y: entrance.y)
     }
 }
 
 extension AnyTransition {
     /// How a view that takes another's place comes in; the one it replaces goes at once, and with it any claim on the
     /// keyboard. It carries its own animation, so nothing beside it moves: a terminal must never be sized in steps.
-    static func entrance(_ move: NavigationMove? = nil, reduceMotion: Bool) -> AnyTransition {
-        .asymmetric(
-            insertion: .modifier(active: EntranceEffect(entrance: Motion.entrance(move, reduceMotion: reduceMotion)),
-                                 identity: EntranceEffect(entrance: .rest))
-                .animation(.easeOut(duration: Motion.enter)),
-            removal: .identity)
+    static func entrance(_ move: NavigationMove? = nil, style: Motion.Style = .slide, reduceMotion: Bool) -> AnyTransition {
+        let entrance = Motion.entrance(move, style: style, reduceMotion: reduceMotion), curve = entrance.curve
+        let moves = AnyTransition.modifier(active: EntranceMove(entrance: entrance), identity: EntranceMove(entrance: .rest))
+            .animation(.timingCurve(curve.x1, curve.y1, curve.x2, curve.y2, duration: Motion.arrive))
+        let brightens = AnyTransition.modifier(active: EntranceOpacity(opacity: entrance.opacity), identity: EntranceOpacity(opacity: 1))
+            .animation(.easeOut(duration: Motion.enter))
+        return .asymmetric(insertion: moves.combined(with: brightens), removal: .identity)
     }
+}
+
+private struct EntranceOpacity: ViewModifier {
+    let opacity: Double
+
+    func body(content: Content) -> some View { content.opacity(opacity) }
 }
 
 extension View {

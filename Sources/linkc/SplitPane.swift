@@ -300,7 +300,7 @@ private struct TerminalSplitCell: View {
             // that takes the keyboard reports focus, one that took it by itself included, so that only
             // moves the selection; a click is the user's pick and opens the pane as a tab would.
             TerminalContainer(session: session, takesFocus: isFocused,
-                              entrance: Motion.entrance(model.navigationHistory.lastMove, reduceMotion: reduceMotion),
+                              entrance: Motion.entrance(model.navigationHistory.lastMove, style: model.navigationHistory.lastStyle, reduceMotion: reduceMotion),
                               onFocus: { [weak model] in Task { @MainActor in model?.focusInSplit(id, in: project) } },
                               onClick: { [weak model] in Task { @MainActor in model?.pickSplitPane(id, in: project) } })
                 .overlay {

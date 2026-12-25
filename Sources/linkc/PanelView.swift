@@ -153,7 +153,8 @@ private struct RightPane: View {
 
     var body: some View {
         // Terminals bring their own (`TerminalContainer`): one view shows them all, and swaps what it holds.
-        let entrance = AnyTransition.entrance(model.navigationHistory.lastMove, reduceMotion: reduceMotion)
+        let entrance = AnyTransition.entrance(model.navigationHistory.lastMove, style: model.navigationHistory.lastStyle,
+                                              reduceMotion: reduceMotion)
         ZStack {
             if let screen = model.activeScreen {
                 VStack(spacing: 0) {
@@ -215,6 +216,7 @@ private struct RightPane: View {
                             TerminalPane(model: model)
                         }
                     }
+                    .clipped()   // what comes in moves, but never onto the tab row or the left column
                     if model.promptBarOpen, let bar = model.promptBar {
                         PromptBarView(bar: bar, project: model.currentProject, focusRequest: model.promptBarFocusRequests,
                                       onFocusChange: { model.promptBarFocused = $0 },
@@ -273,7 +275,8 @@ private struct TerminalPane: View {
         let host = model.selectedId.flatMap { model.host(of: $0) }
         let session = host == nil ? model.selectedTerminal : nil
         ZStack {
-            TerminalContainer(session: session, entrance: Motion.entrance(model.navigationHistory.lastMove, reduceMotion: reduceMotion))
+            TerminalContainer(session: session, entrance: Motion.entrance(model.navigationHistory.lastMove, style: model.navigationHistory.lastStyle,
+                                                                                   reduceMotion: reduceMotion))
             if let host {
                 WindowedNote(model: model, item: host)
             } else if session == nil {
