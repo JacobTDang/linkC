@@ -270,11 +270,11 @@ final class AppPreferencesTests: XCTestCase {
         XCTAssertTrue(AppPreferences(defaults: defaults).showsSystemBar)
     }
 
-    func testToolServersStartWithTheSessionUntilTheUserSaysOtherwise() {
+    func testToolServersStartOnFirstUseUntilTheUserSaysOtherwise() {
         let prefs = AppPreferences(defaults: defaults)
-        XCTAssertFalse(prefs.startsToolServersOnFirstUse)
-        prefs.startsToolServersOnFirstUse = true
-        XCTAssertTrue(AppPreferences(defaults: defaults).startsToolServersOnFirstUse)
+        XCTAssertTrue(prefs.startsToolServersOnFirstUse, "a copy of every server in every session takes gigabytes")
+        prefs.startsToolServersOnFirstUse = false
+        XCTAssertFalse(AppPreferences(defaults: defaults).startsToolServersOnFirstUse)
     }
 
     func testEveryToolServerIsOnUntilItIsSwitchedOff() {

@@ -176,7 +176,8 @@ public final class AppPreferences {
         didSet { defaults.set(showsSystemBar, forKey: Keys.showsSystemBar) }
     }
 
-    /// A Claude session's own tool servers start at their first call instead of with the session.
+    /// A Claude session's own tool servers start at their first call instead of with the session. On from the start:
+    /// each session runs a copy of every server, and most are never called.
     public var startsToolServersOnFirstUse: Bool {
         didSet { defaults.set(startsToolServersOnFirstUse, forKey: Keys.startsToolServersOnFirstUse) }
     }
@@ -289,7 +290,7 @@ public final class AppPreferences {
         self.leftWidth = (defaults.object(forKey: Keys.leftWidth) as? Double).map { CGFloat($0) }
             ?? ShellLayout.defaultLeftWidth
         self.showsSystemBar = defaults.object(forKey: Keys.showsSystemBar) as? Bool ?? true
-        self.startsToolServersOnFirstUse = defaults.bool(forKey: Keys.startsToolServersOnFirstUse)
+        self.startsToolServersOnFirstUse = defaults.object(forKey: Keys.startsToolServersOnFirstUse) as? Bool ?? true
         self.switchedOffToolServers = Set(defaults.stringArray(forKey: Keys.switchedOffToolServers) ?? [])
         self.leftSectionOrder = defaults.stringArray(forKey: Keys.leftSectionOrder) ?? []
         self.hiddenLeftSections = defaults.stringArray(forKey: Keys.hiddenLeftSections)
