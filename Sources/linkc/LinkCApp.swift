@@ -461,6 +461,10 @@ final class AppModel {
                     self.sidebarState.acceptsPermissions(in: $0)
                 }
             }
+            coordinator.acceptsMoves = { [weak self] folder in
+                guard let self else { return false }
+                return AutoAccept.covers(folder: folder) { self.sidebarState.acceptsPermissions(in: $0) }
+            }
             coordinator.roleLabels = { [weak self] in self?.sidebarState.labels ?? [:] }
             coordinator.panelSweep = { [weak self] in
                 self?.browsers.sampleSessions()

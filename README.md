@@ -45,8 +45,9 @@ work and which need you. The agents can hand tasks and messages to each other.
 - **Your messages.** The ticks at the left edge of a full-screen Claude Code session are the messages you sent.
   Point at one to read it and its answer, click it to go there, or step with ▴ and ▾.
 - **Auto-accept.** Right-click a project to have linkC say yes to the permission prompts of the Claude Code
-  sessions it started there and in that repo's git worktrees, and to `/cd` into a new folder. Deleting something,
-  questions, plans, and a folder whose settings run commands are still yours to answer.
+  sessions it started there and in that repo's git worktrees, and to `/cd` into a new folder. A delete is accepted
+  when linkC can tell every path and all are in the project or a temporary folder; other deletes, questions and
+  plans are still yours, and so is a folder outside your auto-accept projects whose settings run commands.
 - **Hand off.** Right-click a session to continue its work on another agent.
 - **Restore.** Ended sessions and terminals are under **+ new** > **Restore earlier**.
 - **Dictation.** Press ⌥Q and speak into the session's prompt. Speech stays on this Mac.

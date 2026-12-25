@@ -46,9 +46,15 @@ public struct PermissionPrompt: Sendable, Equatable {
         return Self.deletes(command) || isPowerShell && Self.matches(Self.powerShellAlias, command) ? .deletes : nil
     }
 
+    /// Whether all it does that keeps it for you is delete things inside `folders` or a temporary folder, for certain.
+    func deletesOnlyInside(_ folders: [String], from cwd: String?) -> Bool {
+        guard keepsForUser == .deletes, toolName == "Bash", let command else { return false }
+        return SafeRemoval(cwd: cwd, roots: folders).allows(command)
+    }
+
     /// Whether `command` names something that deletes files. It is looked for in the text, not in what a shell would
     /// make of it: a mention inside a string counts too, and costs one question.
-    private static func deletes(_ command: String) -> Bool {
+    static func deletes(_ command: String) -> Bool {
         // `r''m` and `\rm` are `rm` to a shell, and the `\n` of a `printf` ends a line.
         let bare = command.filter { !"\\'\"".contains($0) }
         let lines = command.replacingOccurrences(of: #"\\[nrt]"#, with: "\n", options: .regularExpression)
