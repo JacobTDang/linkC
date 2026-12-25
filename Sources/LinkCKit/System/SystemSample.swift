@@ -42,11 +42,16 @@ public struct SystemSample: Equatable, Sendable {
         public var started: TimeInterval
         /// Memory it holds, as Activity Monitor counts it.
         public var memory: UInt64
+        /// The process that started it.
+        public var parent: pid_t
+        public var name: String
 
-        public init(cpuTime: TimeInterval, started: TimeInterval, memory: UInt64) {
+        public init(cpuTime: TimeInterval, started: TimeInterval, memory: UInt64, parent: pid_t = 0, name: String = "") {
             self.cpuTime = cpuTime
             self.started = started
             self.memory = memory
+            self.parent = parent
+            self.name = name
         }
     }
 

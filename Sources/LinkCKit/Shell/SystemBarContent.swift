@@ -55,7 +55,8 @@ public struct SystemBarContent: Equatable, Sendable {
     private let api: Item
     private let linkC: Item
 
-    public init(figures: SystemFigures?, api reach: APIReach, coreCount: Int, memoryTotal: UInt64) {
+    public init(figures: SystemFigures?, api reach: APIReach, coreCount: Int, memoryTotal: UInt64,
+                sessions: [(title: String, load: SessionLoad)] = []) {
         // Before the first pair of readings the values are still coming; after it, a missing one was refused.
         let missing = figures == nil ? "…" : "–"
         let total = Self.gigabytes(figures?.memoryTotal ?? memoryTotal, decimals: 0)
@@ -115,6 +116,8 @@ public struct SystemBarContent: Equatable, Sendable {
             share += ". linkC itself: \(Self.tenth(cores)) cores, \(Self.gigabytes(memory, decimals: 1)) GB. "
                 + "The rest is the agents, their tool servers and what they run"
         }
+        let heaviestFirst = sessions.sorted { ($0.load.memory, $1.title) > ($1.load.memory, $0.title) }
+        share += heaviestFirst.map { "\n\($0.title): \($0.load.figures)" }.joined()
         linkC = Item(kind: .linkC, spans: [
             Span(text: "app ", tone: .label),
             Span(text: pad(figures?.linkCCores.map(Self.tenth), coresWidth) + " cores "

@@ -63,53 +63,26 @@ struct TabChipFill: View {
     }
 }
 
-/// The selected session's line on the tab row's right: line one, and for a session a second row with the
-/// subagents slot and the session's tokens and spend. A shell has line one only.
-struct SessionLineView<Subagents: View>: View {
+/// The selected session's line on the tab row's right: line one, and under it what it takes of the Mac, the subagents
+/// slot, and for a session its tokens and spend.
+struct SessionLineView<Details: View>: View {
     let line: String
-    private let hasDetailRow: Bool
-    private let usage: String?
-    private let subagents: Subagents
-
-    /// A session's line: `line`, and under it `subagents` (a menu, or nothing) and `usage`.
-    init(line: String, usage: String? = nil, @ViewBuilder subagents: () -> Subagents) {
-        self.line = line
-        self.usage = usage
-        self.subagents = subagents()
-        self.hasDetailRow = true
-    }
+    var usage: String? = nil
+    @ViewBuilder let details: Details
 
     var body: some View {
-        if hasDetailRow {
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(line).foregroundStyle(Theme.textSecondary)
-                HStack(spacing: 10) {
-                    subagents
-                    if let usage {
-                        Text(usage).foregroundStyle(Theme.textTertiary).monospacedDigit()
-                    }
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(line).foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 10) {
+                details
+                if let usage {
+                    Text(usage).foregroundStyle(Theme.textTertiary).monospacedDigit()
                 }
             }
-            .font(Theme.mono(Theme.smallSize))
-            .lineLimit(1)
-            // Short and always worth reading whole: the tabs scroll instead.
-            .fixedSize(horizontal: true, vertical: false)
-        } else {
-            Text(line)
-                .font(Theme.mono(Theme.smallSize))
-                .foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
         }
-    }
-}
-
-extension SessionLineView where Subagents == EmptyView {
-    /// A shell's line: one line, nothing under it.
-    init(line: String) {
-        self.line = line
-        self.usage = nil
-        self.subagents = EmptyView()
-        self.hasDetailRow = false
+        .font(Theme.mono(Theme.smallSize))
+        .lineLimit(1)
+        // Short and always worth reading whole: the tabs scroll instead.
+        .fixedSize(horizontal: true, vertical: false)
     }
 }

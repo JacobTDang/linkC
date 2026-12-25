@@ -109,6 +109,22 @@ final class SystemMonitorTests: XCTestCase {
         monitor.setRunning(false)
     }
 
+    func testEachSessionsLoadShowsWhileItRunsAndGoesWhenItStops() async {
+        func at(_ seconds: TimeInterval, cpu: Double) -> SystemSample {
+            SystemSample(time: seconds, processes: [5: .init(cpuTime: cpu, started: 0, memory: 1 << 30, parent: 1, name: "claude")])
+        }
+        let monitor = monitor(Readings([at(1, cpu: 0), at(3, cpu: 2)]))
+        monitor.sessions = { ["one": (title: "one", process: 5)] }
+        monitor.setRunning(true)
+        await waitUntil { sleeping(.milliseconds(500)) }
+        XCTAssertTrue(monitor.loads.isEmpty)
+        clock.advance(by: .milliseconds(500))
+        await waitUntil { sleeping(.seconds(2)) }
+        XCTAssertEqual(monitor.loads["one"]?.words, "1.0 cores 1.0 GB")
+        monitor.setRunning(false)
+        XCTAssertTrue(monitor.loads.isEmpty)
+    }
+
     func testAskingItToRunAgainWhileItRunsChangesNothing() async {
         let readings = Readings([sample(0, busy: 0, idle: 0)])
         let monitor = monitor(readings)
