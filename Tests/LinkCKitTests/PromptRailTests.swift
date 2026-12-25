@@ -104,6 +104,28 @@ final class PromptRailTests: XCTestCase {
                        [.init(row: 0, text: "error: no such file")])
     }
 
+    /// Claude Code's side pane, a file tree say, stands on the same rows as the conversation.
+    func testTheConversationEndsAtASidePane() {
+        func width(_ rows: [String]) -> Int {
+            let cells = rows.map(Array.init)
+            return PromptScreen.conversationWidth(rows: rows.count, columns: 40) { cells[$0].indices.contains($1) ? cells[$0][$1] : " " }
+        }
+        let left = ["❯ where is it?", "⏺ | a table |", "", "  text", "────────", "❯ "]
+        XCTAssertEqual(width(left), 40)
+        let split = left.enumerated().map { $0 < 4 ? $1.padding(toLength: 28, withPad: " ", startingAt: 0) + "│ README" : $1 }
+        XCTAssertEqual(width(split), 28)
+        XCTAssertEqual(width(split.enumerated().map { $0 == 2 ? "" : $1 }), 40, "a line that stops is a table's")
+    }
+
+    @MainActor func testTheTerminalsScrollBarGoesWhileTheProgramScrollsItself() throws {
+        let view = LinkCTerminalView(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
+        let bar = try XCTUnwrap(view.scrollBar)
+        view.dataReceived(slice: Array("\u{1b}[?1049h".utf8)[...])
+        XCTAssertEqual(bar.alphaValue, 0)
+        view.dataReceived(slice: Array("\u{1b}[?1049l".utf8)[...])
+        XCTAssertEqual(bar.alphaValue, 1)
+    }
+
     func testAPromptIsKnownByItsFirstRowOrItsCutHeader() {
         let marks = marks(["add **a** cart\nwith   two rows", "yes", "yes, and make it blue", "a long message that goes on and on past the edge"])
         func found(_ text: String) -> [Int] { PromptScreen.candidates(for: text, in: marks, columns: 40) }
@@ -246,15 +268,18 @@ final class PromptRailTests: XCTestCase {
     // MARK: - The rail
 
     func testTheRailGroupsMarksThatWouldTouch() {
-        XCTAssertEqual(PromptRailLayout(count: 10, room: 400).height, 72)
-        let tight = PromptRailLayout(count: 500, room: 200)
-        XCTAssertEqual(tight.height, 200)
-        XCTAssertLessThanOrEqual(tight.ticks, 41)
-        XCTAssertEqual(tight.tick(of: 0), 0)
-        XCTAssertEqual(tight.tick(of: 499), tight.ticks - 1)
-        XCTAssertEqual(tight.item(at: -5), 0)
-        XCTAssertEqual(tight.item(at: 100), 250)
-        XCTAssertEqual(tight.item(at: 999), 499)
-        XCTAssertEqual(PromptRailLayout(count: 10, room: 400).item(at: 17), 2)
+        let few = PromptRailLayout(count: 10, room: 400)
+        XCTAssertEqual(few.height, 108)
+        XCTAssertEqual(few.ticks, 10)
+        XCTAssertEqual(few.item(at: 25), 2)
+        for (count, room) in [(70, 900.0), (500, 200.0)] {
+            let many = PromptRailLayout(count: count, room: room)
+            XCTAssertLessThanOrEqual(many.height, min(room, 320))
+            XCTAssertGreaterThanOrEqual(many.offset(ofTick: 1), PromptRailLayout.spacing, "never a wall of ticks")
+            XCTAssertEqual(many.tick(of: 0), 0)
+            XCTAssertEqual(many.tick(of: count - 1), many.ticks - 1)
+            XCTAssertEqual(many.item(at: -5), 0)
+            XCTAssertEqual(many.item(at: 999), count - 1)
+        }
     }
 }

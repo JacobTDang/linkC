@@ -5,6 +5,7 @@ import SwiftUI
 /// shows a message and the last words of its answer; a click, or letting go of a drag, takes the terminal there.
 struct PromptRailView: View {
     static let width: CGFloat = 14
+    private static let openWidth: CGFloat = 26
     private static let cardWidth: CGFloat = 340
     private static let stepHeight: CGFloat = 18
 
@@ -18,9 +19,16 @@ struct PromptRailView: View {
     var body: some View {
         GeometryReader { geometry in
             let height = geometry.size.height
-            let layout = PromptRailLayout(count: marks.count, room: height * 0.6)
+            let layout = PromptRailLayout(count: marks.count, room: height * 0.5)
             let top = ((height - layout.height) / 2).rounded()
             ZStack(alignment: .topLeading) {
+                // Under the ticks while they are long: they reach over the terminal's first letters.
+                if isOverRail {
+                    Theme.surface
+                        .frame(width: Self.openWidth, height: layout.height + 2 * (PromptRailLayout.spacing + Self.stepHeight))
+                        .offset(y: top - PromptRailLayout.spacing - Self.stepHeight)
+                        .allowsHitTesting(false)
+                }
                 ticks(layout)
                     .offset(y: top)
                     .allowsHitTesting(false)
@@ -41,7 +49,7 @@ struct PromptRailView: View {
                             let middle = top + layout.offset(ofTick: layout.tick(of: pointed))
                             return -min(max(0, middle - card.height / 2), max(0, height - card.height))
                         }
-                        .offset(x: Self.width + 10)
+                        .offset(x: Self.openWidth + 2)
                         .allowsHitTesting(false)
                 }
             }
@@ -63,9 +71,11 @@ struct PromptRailView: View {
         return Canvas { context, _ in
             for tick in 0..<layout.ticks {
                 let distance = under.map { abs($0 - tick) } ?? .max
-                let width: CGFloat = switch distance { case 0: 20; case 1: 14; case 2: 10; default: tick == here ? 10 : 6 }
-                let color = tick == here ? Theme.textPrimary : distance == 0 ? Theme.textSecondary : Theme.textTertiary
-                context.fill(Path(CGRect(x: 2, y: layout.offset(ofTick: tick) + 4, width: width, height: 2)), with: .color(color))
+                let rest: CGFloat = tick == here ? 7 : 4
+                let width: CGFloat = switch distance { case 0: 18; case 1: 13; case 2: 9; default: rest }
+                let color = tick == here ? Theme.ui : distance == 0 ? Theme.textPrimary : Theme.textTertiary.opacity(isOverRail ? 1 : 0.6)
+                context.fill(Path(roundedRect: CGRect(x: 3, y: layout.offset(ofTick: tick) + 4, width: width, height: 2), cornerRadius: 1),
+                             with: .color(color))
             }
         }
         .frame(width: 24, height: layout.height + 10)

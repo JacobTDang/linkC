@@ -163,6 +163,20 @@ final class ModHostTests: XCTestCase {
         XCTAssertEqual(host.tab(besideLine: top, project: nil)?.id, lined.id)
     }
 
+    func testAnInspectorSectionWithNothingInItTakesNoRoom() async throws {
+        let source = """
+        export function register($) {
+          $.inspector.section("empty", "Test box", () => [])
+          $.inspector.section("full", "Jobs", () => [$.ui.Text({ text: "one" })])
+        }
+        """
+        try harness.writeMod("test-box", permissions: ["inspector"], index: source)
+        let host = try harness.makeHost()
+        await host.start(projects: [])
+        XCTAssertEqual(host.surfaces(.inspector, project: nil).map(\.qualifier), [nil, "test-box"], "a title that is the mod's name says it once")
+        XCTAssertEqual(host.inspectorSections(project: nil).map(\.title), ["Jobs"])
+    }
+
     /// A publish reaches the mod's own page and nothing else: whatever draws the list of surfaces (the tab strip,
     /// the inspector, the canvas) is not told to draw again.
     func testAPublishChangesOnlyItsPage() async throws {

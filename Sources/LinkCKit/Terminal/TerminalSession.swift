@@ -485,15 +485,19 @@ public final class TerminalSession {
     /// which costs next to nothing: it is asked for as the agent draws.
     func promptScreen(whole: Bool) -> (screen: PromptScreen, columns: Int) {
         guard let terminal = _terminalView?.getTerminal() else { return (PromptScreen(rows: []), 0) }
+        let width = PromptScreen.conversationWidth(rows: terminal.rows, columns: terminal.cols) { row, column in
+            guard let line = terminal.getLine(row: row), column < line.count else { return " " }
+            return terminal.getCharacter(for: line[column])
+        }
         var wasPrompt = false
         let rows = (0..<terminal.rows).map { row -> String in
             guard let line = terminal.getLine(row: row), line.count > 0 else { return "" }
             let first = terminal.getCharacter(for: line[0])
             defer { wasPrompt = first == "❯" }
             guard whole || wasPrompt || first == "❯" || first == "─" else { return "" }
-            return line.translateToString(trimRight: true) { terminal.getCharacter(for: $0) }
+            return line.translateToString(trimRight: true, startCol: 0, endCol: min(width, line.count)) { terminal.getCharacter(for: $0) }
         }
-        return (PromptScreen(rows: rows), terminal.cols)
+        return (PromptScreen(rows: rows), width)
     }
 
     /// Scrolls the program's own screen, in the mouse reports it asked for.
@@ -651,11 +655,23 @@ public final class LinkCTerminalView: LocalProcessTerminalView {
         super.send(source: source, data: data)
     }
 
+    /// A program with a screen of its own leaves the terminal nothing to scroll: its bar would be an empty strip. Faded,
+    /// not hidden: a hidden one would give its columns to the program, which would lay its screen out again.
+    private func showScrollBarOnlyWithHistory() {
+        let alpha: CGFloat = getTerminal().isCurrentBufferAlternate ? 0 : 1
+        if let bar = scrollBar, bar.alphaValue != alpha { bar.alphaValue = alpha }
+    }
+
+    private(set) lazy var scrollBar = subviews.first { $0 is NSScroller }
+
     /// Told of output, after it is in the terminal.
     var onOutput: (() -> Void)?
 
     public override func dataReceived(slice: ArraySlice<UInt8>) {
-        defer { onOutput?() }
+        defer {
+            showScrollBarOnlyWithHistory()
+            onOutput?()
+        }
         guard !isDisplayAttached else {
             // Output that arrives before the visibility notice must still find what hidden output left behind.
             redrawDetachedUpdatesIfNeeded()

@@ -32,6 +32,16 @@ struct PromptScreen: Equatable {
         fingerprint = hasher.finalize()
     }
 
+    /// The columns the conversation has on a screen of `rows` and `columns`: those left of the line that a side pane, such
+    /// as a file tree, draws down every row above the input box.
+    static func conversationWidth(rows: Int, columns: Int, cell: (_ row: Int, _ column: Int) -> Character) -> Int {
+        let end = (0..<rows).first { cell($0, 0) == "─" } ?? rows
+        guard end > 1 else { return columns }
+        return (columns / 4..<columns).first { column in
+            (0..<end).allSatisfy { "│┃▏▎".contains(cell($0, column)) }
+        } ?? columns
+    }
+
     /// The marks `text` can be: the header holds a message on one row, cut with …, and a message in the conversation
     /// starts with its first row, wrapped at the edge.
     static func candidates(for text: String, in marks: [PromptMark], columns: Int) -> [Int] {
