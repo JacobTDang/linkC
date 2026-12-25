@@ -33,6 +33,8 @@ final class SystemReaderTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         let after = reader.sample()
         XCTAssertNotNil(after.processes?[child.processIdentifier], "the child is in the tree")
+        XCTAssertEqual(after.processes?[child.processIdentifier]?.parent, getpid())
+        XCTAssertEqual(after.processes?[child.processIdentifier]?.name, "bash", "what macOS runs as /bin/sh")
         let cores = try XCTUnwrap(SystemFigures(from: before, to: after).linkCCores)
         XCTAssertGreaterThan(cores, 0.3, "a spinning child takes most of a core, even on a busy Mac")
         XCTAssertLessThan(cores, Double(ProcessInfo.processInfo.processorCount) + 0.5, "the units are seconds")

@@ -155,10 +155,14 @@ public struct SystemReader: Sendable {
             return nil
         }
         var children: [pid_t: [pid_t]] = [:]
+        var commands: [pid_t: String] = [:]
+        var parents: [pid_t: pid_t] = [:]
         list.withUnsafeBytes { bytes in
             for offset in stride(from: 0, to: bytes.count - entrySize + 1, by: entrySize) {
                 let entry = bytes.loadUnaligned(fromByteOffset: offset, as: kinfo_proc.self)
                 children[entry.kp_eproc.e_ppid, default: []].append(entry.kp_proc.p_pid)
+                parents[entry.kp_proc.p_pid] = entry.kp_eproc.e_ppid
+                commands[entry.kp_proc.p_pid] = withUnsafeBytes(of: entry.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
             }
         }
         var tree = [root]
@@ -171,10 +175,14 @@ public struct SystemReader: Sendable {
         var processes: [pid_t: SystemSample.Process] = [:]
         for pid in tree {
             guard let usage = ProcessSnooper.usage(of: pid) else { continue }
+            let command = commands[pid] ?? ""
+            // Only for an interpreter: reading a process's arguments is a call to the kernel of its own.
+            let arguments = ProgramName.isInterpreter(command) ? ProcessSnooper.arguments(of: pid) ?? [] : []
             processes[pid] = SystemSample.Process(
                 cpuTime: Double(usage.ri_user_time + usage.ri_system_time) * secondsPerTick,
                 started: Double(usage.ri_proc_start_abstime) * secondsPerTick,
-                memory: usage.ri_phys_footprint)
+                memory: usage.ri_phys_footprint, parent: parents[pid] ?? 0,
+                name: ProgramName.of(command, arguments: arguments))
         }
         return processes
     }

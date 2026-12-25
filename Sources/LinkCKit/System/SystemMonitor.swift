@@ -7,6 +7,10 @@ import Observation
 @Observable
 public final class SystemMonitor {
     public private(set) var content: SystemBarContent
+    /// What each session takes, by its id; empty while nothing is read.
+    public private(set) var loads: [String: SessionLoad] = [:]
+    /// The sessions and terminals to tell apart: each one's title and the process it runs in.
+    @ObservationIgnored public var sessions: @MainActor () -> [String: (title: String, process: pid_t)] = { [:] }
 
     @ObservationIgnored private let read: @Sendable () -> SystemSample
     @ObservationIgnored private let check: @Sendable () async -> APIReach
@@ -84,7 +88,11 @@ public final class SystemMonitor {
     }
 
     private func publish() {
-        let new = SystemBarContent(figures: figures, api: reach, coreCount: coreCount, memoryTotal: memoryTotal)
+        let sessions = figures == nil ? [:] : sessions()
+        let loads = SessionLoad.all(roots: sessions.mapValues(\.process), in: figures?.programs ?? [:])
+        if loads != self.loads { self.loads = loads }
+        let shares = loads.map { (title: sessions[$0]?.title ?? "", load: $1) }
+        let new = SystemBarContent(figures: figures, api: reach, coreCount: coreCount, memoryTotal: memoryTotal, sessions: shares)
         if new != content { content = new }
     }
 }

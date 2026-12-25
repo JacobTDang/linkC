@@ -327,6 +327,7 @@ private struct TabRowHeader: View {
                                             model: session.model.map(AgentCard.modelLabel) ?? session.agentKind.rawValue) ?? "",
                     usage: model.selectedUsageLabel
                 ) {
+                    SessionLoadText(monitor: model.systemMonitor, id: id)
                     if !agents.isEmpty {
                         Menu {
                             ForEach(agents) { agent in
@@ -339,10 +340,23 @@ private struct TabRowHeader: View {
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     }
                 }
-            } else if let shell = model.shellRows.first(where: { $0.id == id }),
-                      let line = SessionLine.words(project: model.currentProject, folder: shell.cwd, model: nil) {
-                SessionLineView(line: line)
+            } else if let shell = model.shellRows.first(where: { $0.id == id }) {
+                SessionLineView(line: SessionLine.words(project: model.currentProject, folder: shell.cwd, model: nil) ?? "") {
+                    SessionLoadText(monitor: model.systemMonitor, id: id)
+                }
             }
+        }
+    }
+}
+
+/// The cores and memory the session takes. Its body alone reads them, so new figures redraw these words only.
+private struct SessionLoadText: View {
+    let monitor: SystemMonitor
+    let id: String
+
+    var body: some View {
+        if let load = monitor.loads[id] {
+            Text(load.words).foregroundStyle(Theme.textTertiary).monospacedDigit().help(load.help)
         }
     }
 }

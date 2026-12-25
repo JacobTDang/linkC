@@ -1563,8 +1563,20 @@ final class AppModel {
         }
     }
 
+    /// Every session and terminal with a process, by its project and its title.
+    private var sessionProcesses: [String: (title: String, process: pid_t)] {
+        let titles = sessionTitles
+        return (coordinator?.terminals.sessions ?? []).reduce(into: [:]) { found, terminal in
+            guard terminal.processId > 0 else { return }
+            let folder = sessions.first { $0.id == terminal.id }.map(projectPath) ?? shellRows.first { $0.id == terminal.id }?.cwd
+            let project = folder.map { URL(fileURLWithPath: $0).lastPathComponent + " · " } ?? ""
+            found[terminal.id] = (project + splitPaneTitle(terminal.id, titles: titles), terminal.processId)
+        }
+    }
+
     /// The system bar's readings run while the panel shows and its switch is on, and not otherwise.
     private func updateSystemMonitor() {
+        systemMonitor.sessions = { [weak self] in self?.sessionProcesses ?? [:] }
         systemMonitor.setRunning(panelVisible && preferences.showsSystemBar)
     }
 

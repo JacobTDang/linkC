@@ -5,6 +5,15 @@ public struct SystemFigures: Equatable, Sendable {
     /// The fastest an interface's counter can honestly grow: 10 Gbit/s. More than that is a counter that was reset.
     private static let fastestBytesPerSecond = 1.25e9
 
+    /// One process between the two samples.
+    public struct Program: Equatable, Sendable {
+        public var name: String
+        public var parent: pid_t
+        /// The cores it kept busy.
+        public var cores: Double
+        public var memory: UInt64
+    }
+
     /// Each core's busy share, 0 to 1.
     public var coreLoads: [Double]?
     public var memoryUsed: UInt64?
@@ -19,6 +28,8 @@ public struct SystemFigures: Equatable, Sendable {
     /// The part of both that is linkC itself and not what runs in it.
     public var appCores: Double?
     public var appMemory: UInt64?
+    /// linkC and every process under it. Nil until two samples have them.
+    public var programs: [pid_t: Program]?
 
     /// The cores' busy shares added up: two half-busy cores are one in use.
     public var coresInUse: Double? { coreLoads.map { $0.reduce(0, +) } }
@@ -46,14 +57,21 @@ public struct SystemFigures: Equatable, Sendable {
     public init(from previous: SystemSample, to current: SystemSample) {
         let seconds = current.time - previous.time
         let network = Self.rates(previous.interfaces, current.interfaces, over: seconds)
+        let cores = Self.cores(previous, current)
         self.init(
             coreLoads: Self.loads(previous.cores, current.cores),
             memoryUsed: current.memoryUsed, memoryTotal: current.memoryTotal, swapUsed: current.swapUsed,
             pressure: current.pressure, bytesInPerSecond: network?.in, bytesOutPerSecond: network?.out,
-            linkCCores: Self.cores(previous, current),
+            linkCCores: cores?.values.reduce(0, +),
             linkCMemory: current.processes.map { $0.values.reduce(0) { $0 + $1.memory } },
-            appCores: Self.cores(previous.appAlone, current.appAlone),
-            appMemory: current.appAlone.processes?.values.first?.memory)
+            appCores: current.app.flatMap { cores?[$0] },
+            appMemory: current.app.flatMap { current.processes?[$0]?.memory })
+        programs = cores.map { cores in
+            (current.processes ?? [:]).reduce(into: [:]) { programs, entry in
+                let (pid, process) = entry
+                programs[pid] = Program(name: process.name, parent: process.parent, cores: cores[pid] ?? 0, memory: process.memory)
+            }
+        }
     }
 
     private static func loads(_ previous: [SystemSample.Core]?, _ current: [SystemSample.Core]?) -> [Double]? {
@@ -85,28 +103,19 @@ public struct SystemFigures: Equatable, Sendable {
         return (bytesIn / seconds, bytesOut / seconds)
     }
 
-    /// The tree's CPU time between the samples over the time between them. A process not there before counts its
+    /// Each process's CPU time between the samples over the time between them. A process not there before counts its
     /// time only if it started since: an older one brought its past with it. One that has gone counts nothing.
-    private static func cores(_ previous: SystemSample, _ current: SystemSample) -> Double? {
+    private static func cores(_ previous: SystemSample, _ current: SystemSample) -> [pid_t: Double]? {
         let seconds = current.time - previous.time
         guard let before = previous.processes, let after = current.processes, seconds > 0 else { return nil }
-        let used = after.reduce(0.0) { total, entry in
+        return after.reduce(into: [:]) { cores, entry in
             let (pid, process) = entry
             // The same number with another start time is another process.
             if let old = before[pid], old.started == process.started {
-                return total + max(0, process.cpuTime - old.cpuTime)
+                cores[pid] = max(0, process.cpuTime - old.cpuTime) / seconds
+            } else {
+                cores[pid] = process.started > previous.time ? process.cpuTime / seconds : 0
             }
-            return total + (process.started > previous.time ? process.cpuTime : 0)
         }
-        return used / seconds
-    }
-}
-
-private extension SystemSample {
-    /// The sample with no process but linkC itself; none when it was not read.
-    var appAlone: SystemSample {
-        var alone = self
-        alone.processes = app.flatMap { app in processes?[app].map { [app: $0] } }
-        return alone
     }
 }
