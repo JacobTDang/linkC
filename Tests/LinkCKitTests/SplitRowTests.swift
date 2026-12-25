@@ -63,30 +63,49 @@ final class SplitRowTests: XCTestCase {
 
     // MARK: - Scrolling to a pane
 
-    func testAPaneInViewScrollsNothing() {
-        XCTAssertEqual(SplitRow.offset(showing: 486...966, from: 200, viewport: 1000, length: 1452), 200)
+    /// Four panes of 480 with gaps of 6, 1938 points in all. The window shows 1000 of them, and 12 more at each side.
+    private var four: SplitRowLayout {
+        SplitRowLayout(tree: row(.leaf("A"), .leaf("B"), .leaf("C"), .leaf("D")), gap: gap, viewport: 1000, margin: 12)
     }
 
-    func testAPaneCutOffScrollsJustFarEnoughToShowWhole() {
-        XCTAssertEqual(SplitRow.offset(showing: 972...1452, from: 0, viewport: 1000, length: 1452), 452)
-        XCTAssertEqual(SplitRow.offset(showing: 0...480, from: 300, viewport: 1000, length: 1452), 0)
-        XCTAssertEqual(SplitRow.offset(showing: 486...966, from: 0, viewport: 700, length: 1452), 266)
+    func testAPaneWhollyInViewScrollsNothing() {
+        XCTAssertEqual(four.offset(showing: "B", from: 200), 200)
+        XCTAssertEqual(four.offset(showing: "B", from: 495), 495, "at the window's very edge")
+        XCTAssertEqual(four.offset(showing: "C", from: 443), 443)
+    }
+
+    /// The line beside it stands at the window's edge, so nothing of the next pane shows there.
+    func testAPaneCutOffScrollsUntilItsDividerIsAtTheWindowsEdge() {
+        XCTAssertEqual(four.offset(showing: "C", from: 0), 443, "the window ends at 1455, between C and D")
+        XCTAssertEqual(four.offset(showing: "B", from: 700), 495, "the window starts at 483, between A and B")
+    }
+
+    func testThePanesAtTheEndsScrollToTheRowsEnds() {
+        XCTAssertEqual(four.offset(showing: "A", from: 300), 0)
+        XCTAssertEqual(four.offset(showing: "D", from: 0), 938)
     }
 
     func testAPaneWiderThanTheWindowShowsFromItsLeftEdge() {
-        XCTAssertEqual(SplitRow.offset(showing: 200...900, from: 0, viewport: 500, length: 1452), 200)
+        let layout = SplitRowLayout(tree: row(.leaf("A"), .leaf("B"), .leaf("C"), shares: [0.2, 0.6, 0.2]), gap: gap, viewport: 500, margin: 12)
+        XCTAssertEqual(layout.offset(showing: "B", from: 0), 303)
+        XCTAssertEqual(layout.offset(showing: "B", from: 1200), 303)
+    }
+
+    func testAPaneThatIsNotInTheRowScrollsNothing() {
+        XCTAssertNil(four.offset(showing: "Z", from: 200))
     }
 
     func testAnOffsetStaysInTheRow() {
-        XCTAssertEqual(SplitRow.clamped(-20, viewport: 1000, length: 1452), 0)
-        XCTAssertEqual(SplitRow.clamped(900, viewport: 1000, length: 1452), 452)
-        XCTAssertEqual(SplitRow.clamped(900, viewport: 1000, length: 1000), 0, "a row that fits never scrolls")
+        XCTAssertEqual(four.clamped(-20), 0)
+        XCTAssertEqual(four.clamped(1900), 938)
+        XCTAssertEqual(SplitRowLayout(tree: .leaf("A"), gap: gap, viewport: 1000, margin: 12).clamped(900), 0, "a row that fits never scrolls")
     }
 
     func testWhetherAPaneShowsWhole() {
-        XCTAssertTrue(SplitRow.shows(486...966, at: 0, viewport: 1000))
-        XCTAssertFalse(SplitRow.shows(486...1100, at: 0, viewport: 1000))
-        XCTAssertTrue(SplitRow.shows(452...1452, at: 452.3, viewport: 1000), "a fraction of a point is not a cut")
+        XCTAssertTrue(four.shows("B", at: 0))
+        XCTAssertFalse(four.shows("C", at: 0))
+        XCTAssertTrue(four.shows("B", at: 498.6), "a fraction of a point is not a cut")
+        XCTAssertFalse(four.shows("Z", at: 0))
     }
 
     // MARK: - Whose swipe it is

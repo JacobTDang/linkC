@@ -166,7 +166,8 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
     /// The split that opening `id` beside what is on screen leaves, with `id` at its right end and focused.
     /// `onScreen` is the project's tab on screen, nil when that is no pane (its split, the Board). With no split
     /// showing, one starts from `onScreen`; an `onScreen` outside the split there is joins it first, so what the
-    /// user looks at stays in sight. Only `splittable` members count, as in `dropping`.
+    /// user looks at stays in sight, unless the split has room for one pane only. Only `splittable` members count, as in
+    /// `dropping`.
     public static func opening(_ id: String, beside onScreen: String?, into existing: ProjectSplit?,
                                splittable: Set<String>) throws -> ProjectSplit {
         guard splittable.contains(id) else { throw Refusal.notSplittable }
@@ -176,7 +177,8 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         let beside = onScreen.flatMap { splittable.contains($0) && $0 != id ? $0 : nil }
         let base: SplitTree
         switch (showing, beside) {
-        case (let tree?, let pane?): base = tree.contains(pane) ? tree : tree.appending(pane)
+        case (let tree?, let pane?):
+            base = tree.contains(pane) || tree.leaves.count + 2 > SplitLayout.maxPanes ? tree : tree.appending(pane)
         case (let tree?, nil): base = tree
         case (nil, let pane?): base = .leaf(pane)
         case (nil, nil): throw Refusal.nothingBeside
@@ -217,12 +219,18 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
     }
 
     /// Only the members in `ids` — the project's live terminals and mod tabs — each pane left keeping its
-    /// size relative to its neighbours.
+    /// size relative to its neighbours. A focused pane that goes hands the focus to its neighbour.
     public func pruned(keeping ids: Set<String>) -> ProjectSplit {
-        let kept = layout?.pruned(to: ids)
-        let left = kept?.leaves ?? []
-        let focus = focused.flatMap { left.contains($0) ? $0 : nil } ?? left.first
-        return ProjectSplit(layout: kept, focused: focus)
+        ProjectSplit(layout: layout?.pruned(to: ids), focused: memberNearestFocus(where: ids.contains))
+    }
+
+    /// The focused member when it `fits`, else the nearest after it that does, else before it, as `removing(_:)`
+    /// hands the focus on: in a row that scrolls, the first pane can be far from where the user works. With no
+    /// focus, the first that fits.
+    private func memberNearestFocus(where fits: (String) -> Bool) -> String? {
+        let members = members
+        guard let focused, let index = members.firstIndex(of: focused) else { return members.first(where: fits) }
+        return members[index...].first(where: fits) ?? members[..<index].last(where: fits)
     }
 
     /// The layout the Split tab shows: the stored one pruned to the members in `liveIDs`, so a member that
@@ -243,18 +251,16 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         members.filter { liveIDs.contains($0) }
     }
 
-    /// The live member with the keyboard: the focused one if it is live, else the first live one.
+    /// The live member with the keyboard: the focused one if it is live, else the live one nearest it.
     public func focusedLive(in liveIDs: Set<String>) -> String? {
-        if let focused, liveIDs.contains(focused) { return focused }
-        return liveMembers(in: liveIDs).first
+        memberNearestFocus(where: liveIDs.contains)
     }
 
     /// The live member to select when the split shows: the focused one when it can be selected (a terminal,
-    /// as `selectable` says), else the first live one that can. nil when no live member can: a split of mod
+    /// as `selectable` says), else the nearest live one that can. nil when no live member can: a split of mod
     /// tabs alone.
     public func selectionTarget(in liveIDs: Set<String>, selectable: (String) -> Bool) -> String? {
-        if let focused, liveIDs.contains(focused), selectable(focused) { return focused }
-        return liveMembers(in: liveIDs).first(where: selectable)
+        memberNearestFocus { liveIDs.contains($0) && selectable($0) }
     }
 
     /// Whether there is a split to show: two or more live members.

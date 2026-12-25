@@ -66,8 +66,10 @@ final class ProjectSplitTests: XCTestCase {
         XCTAssertEqual(try ProjectSplit.opening("B", beside: "A", into: gone, splittable: project).members, ["A", "B"])
     }
 
-    func testOpeningBesideIsRefusedWhenThereIsNoRoomOrNothingToOpenBeside() {
+    func testOpeningBesideIsRefusedWhenThereIsNoRoomOrNothingToOpenBeside() throws {
         let members = (1...8).map { "T\($0)" }
+        let seven = try ProjectSplit.opening("T9", beside: "T8", into: ProjectSplit(members: Array(members.prefix(7))), splittable: Set(members + ["T9"]))
+        XCTAssertEqual(seven.members, Array(members.prefix(7)) + ["T9"], "room for one: the tab on screen stays out")
         XCTAssertThrowsError(try ProjectSplit.opening("T9", beside: nil, into: ProjectSplit(members: members),
                                                       splittable: Set(members + ["T9"]))) {
             XCTAssertEqual($0 as? ProjectSplit.Refusal, .full)
@@ -198,7 +200,17 @@ final class ProjectSplitTests: XCTestCase {
     func testPruningKeepsOnlyKnownIDsAndRepairsFocus() {
         let split = ProjectSplit(members: ["A", "B", "C"], focused: "B").pruned(keeping: ["A", "C"])
         XCTAssertEqual(split.members, ["A", "C"])
-        XCTAssertEqual(split.focused, "A")
+        XCTAssertEqual(split.focused, "C", "the one that takes its place, as when it is taken out")
+        XCTAssertEqual(ProjectSplit(members: ["A", "B", "C"], focused: "C").pruned(keeping: ["A", "B"]).focused, "B")
+    }
+
+    /// A row stays where the user works when the focused pane ends: the focus goes next door, not to the first pane.
+    func testAFocusedPaneThatIsNotLiveGivesWayToItsNeighbour() {
+        let split = ProjectSplit(members: ["A", "B", "C", "D", "E"], focused: "D")
+        XCTAssertEqual(split.focusedLive(in: ["A", "B", "C", "E"]), "E")
+        XCTAssertEqual(split.focusedLive(in: ["A", "B", "C"]), "C")
+        XCTAssertEqual(split.selectionTarget(in: ["A", "B", "C", "E"], selectable: { $0 != "E" }), "C")
+        XCTAssertEqual(ProjectSplit(members: ["A", "B"]).focusedLive(in: ["A", "B"]), "A", "no focus: the first")
     }
 
     func testOnlyLiveMembersCountTowardsAnActiveSplit() {
@@ -206,7 +218,7 @@ final class ProjectSplitTests: XCTestCase {
         XCTAssertEqual(split.liveMembers(in: ["A", "C"]), ["A", "C"])
         XCTAssertTrue(split.isActive(liveIDs: ["A", "C"]))
         XCTAssertFalse(split.isActive(liveIDs: ["A"]))
-        XCTAssertEqual(split.focusedLive(in: ["A"]), "A", "a focused member that isn't live gives way to the first live one")
+        XCTAssertEqual(split.focusedLive(in: ["A"]), "A", "a focused member that isn't live gives way to a live one")
         XCTAssertEqual(split.focusedLive(in: ["A", "C"]), "C")
     }
 

@@ -79,7 +79,7 @@ final class SplitModTabTests: XCTestCase {
                        "the mods have not loaded: the layout stays as built")
         let pruned = split.pruned(keeping: ["A", "B"], modTabsKnown: true)
         XCTAssertEqual(pruned.layout, .node(axis: .horizontal, children: [.leaf("A"), .leaf("B")], shares: [0.3, 0.7]))
-        XCTAssertEqual(pruned.focused, "A")
+        XCTAssertEqual(pruned.focused, "B", "the pane beside it")
     }
 
     // MARK: - The selection is a terminal
@@ -87,7 +87,7 @@ final class SplitModTabTests: XCTestCase {
     func testShowingASplitWhoseFocusIsTheModTabSelectsATerminalPane() {
         let split = ProjectSplit(members: ["A", roblox, "B"], focused: roblox)
         let live: Set<String> = ["A", "B", roblox]
-        XCTAssertEqual(split.selectionTarget(in: live, selectable: { !ProjectTabs.isModTab($0) }), "A")
+        XCTAssertEqual(split.selectionTarget(in: live, selectable: { !ProjectTabs.isModTab($0) }), "B", "the terminal beside it")
         XCTAssertEqual(ProjectSplit(members: [roblox, "B"], focused: "B").selectionTarget(in: live, selectable: { !ProjectTabs.isModTab($0) }), "B")
         XCTAssertNil(ProjectSplit(members: [roblox, roblox + "2"]).selectionTarget(in: [roblox, roblox + "2"], selectable: { !ProjectTabs.isModTab($0) }),
                      "a split of mod tabs alone has no terminal to select")
@@ -118,7 +118,7 @@ final class SplitModTabTests: XCTestCase {
         XCTAssertEqual(early.focused, roblox)
         let loaded = split.pruned(keeping: ["A", "B"], modTabsKnown: true)
         XCTAssertEqual(loaded.members, ["A", "B"], "its mod is gone, off or declined: the pane goes")
-        XCTAssertEqual(loaded.focused, "A")
+        XCTAssertEqual(loaded.focused, "B", "the pane beside it")
         XCTAssertEqual(ProjectSplit(members: ["A", "GONE"]).pruned(keeping: ["A"], modTabsKnown: false).members, ["A"],
                        "a terminal that ended is dropped whatever the mods are doing")
     }

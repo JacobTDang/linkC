@@ -7,6 +7,10 @@ public enum Motion {
     public static let enter: TimeInterval = 0.14
     /// Rows that open or fold, and the rows below that make room.
     public static let fold: TimeInterval = 0.16
+    /// A split's row on its way to a pane, which can be a window's width away.
+    public static let slide: TimeInterval = 0.2
+    /// How long what stands out while something moves stays so afterwards.
+    public static let linger: TimeInterval = 0.7
 
     /// How something is drawn as it starts to enter.
     public struct Entrance: Equatable, Sendable {

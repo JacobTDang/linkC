@@ -35,7 +35,9 @@ work and which need you. The agents can hand tasks and messages to each other.
   ![The ⌘K prompt bar under a session: a typed task, and the agent, model and reason linkC picked for it](docs/images/prompt-bar.png)
 - **Split.** Drag a terminal onto another to show up to eight together, or right-click a tab or a sidebar
   row and choose Open Beside. Terminals, mod tabs, apps and the browser can stand side by side. When they do not all
-  fit, the row scrolls: swipe sideways over any of them. Drag a tab out of the panel to give it its own window.
+  fit, the row scrolls: swipe sideways over any of them, or click or drag the bar under them. Drag a tab out of the
+  panel to give it its own window.
+  ![A split that scrolls sideways: a session and a mod tab in full, one more pane cut off at each side, and the bar under them](docs/images/split-scroll.png)
   ![A split of four terminals: Claude Code, Codex, Antigravity waiting on a question, and a dev server](docs/images/split.png)
 - **Restart.** Right-click a session to restart its agent on the same conversation, so new settings,
   plugins or a CLI update reach it. Codex, Antigravity, Cursor, Grok and Freebuff reopen their newest

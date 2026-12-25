@@ -8,30 +8,26 @@ struct SplitReveal: Equatable {
     let serial: Int
 }
 
-/// Scrolls a split's row, from behind it in its scroll view: to a pane the user goes to, and by a sideways swipe
-/// over any pane. It never scrolls by itself otherwise, so a row scrolled by hand stays where it was put.
+/// Scrolls a split's row, from behind it in its scroll view: to a pane the user goes to, by a sideways swipe over
+/// any pane, and as its bar asks. It never scrolls by itself otherwise, so a row scrolled by hand stays where it was put.
 struct SplitRowScroller: NSViewRepresentable {
-    let tree: SplitTree
-    let gap: Double
-    /// The points of the row that show at once.
-    let viewport: Double
-    let length: Double
+    let row: SplitRowLayout
+    let position: SplitRowPosition
     let focused: String?
     let reveal: SplitReveal?
     let reduceMotion: Bool
 
     func makeNSView(context: Context) -> SplitRowView { SplitRowView() }
     func updateNSView(_ view: SplitRowView, context: Context) { view.update(self) }
-
-    fileprivate var scrolls: Bool { length > viewport + 0.5 }
-
-    fileprivate func span(of pane: String) -> ClosedRange<Double>? { tree.span(of: pane, length: length, gap: gap) }
 }
 
 /// The scroll view's own handling would leave a swipe over a terminal or a web page to that pane, so a local
 /// monitor takes the sideways ones first (`SplitSwipe`), only while this row is in a window and does not fit it.
 final class SplitRowView: NSView {
-    private var row: SplitRowScroller?
+    private var asked: SplitRowScroller?
+    private var row: SplitRowLayout? { asked?.row }
+    /// The clip view whose scrolling is reported to `SplitRowPosition`.
+    private weak var followed: NSClipView?
     /// A pane to scroll to once the row has its new length and no mouse button is down: a row that moved under a
     /// pressed pointer would drag a text selection along.
     private var pending: (pane: String, animated: Bool)?
@@ -46,21 +42,23 @@ final class SplitRowView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     fileprivate func update(_ next: SplitRowScroller) {
-        let last = row
-        row = next
+        let last = asked
+        asked = next
+        next.position.scroller = self
         if let last {
             if next.reveal != last.reveal, let reveal = next.reveal {
                 pending = (reveal.pane, !next.reduceMotion)
             } else if next.focused != last.focused {
                 pending = next.focused.map { ($0, !next.reduceMotion) }
-            } else if next.viewport != last.viewport || next.length != last.length, pending == nil,
-                      let focused = last.focused, let span = last.span(of: focused),
-                      SplitRow.shows(span, at: offset, viewport: last.viewport) {
+            } else if next.row.viewport != last.row.viewport || next.row.length != last.row.length, pending == nil,
+                      let focused = last.focused, last.row.shows(focused, at: offset) {
                 // The window changed: the pane the user works in stays in sight, if it was.
                 pending = (focused, false)
             }
         } else {
-            pending = (next.reveal?.pane ?? next.focused).map { ($0, false) }
+            // The pane last asked for may have left the split since.
+            let asked = next.reveal.flatMap { next.row.span(of: $0.pane) == nil ? nil : $0.pane }
+            pending = (asked ?? next.focused).map { ($0, false) }
         }
         needsLayout = true
     }
@@ -72,7 +70,14 @@ final class SplitRowView: NSView {
 
     override func layout() {
         super.layout()
+        follow()
         settle()
+    }
+
+    /// The window's edge was dragged: that takes the release of the button, which `settle` waits for.
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        needsLayout = true
     }
 
     override func viewDidMoveToWindow() {
@@ -92,6 +97,31 @@ final class SplitRowView: NSView {
 
     // MARK: Scrolling
 
+    /// Scrolls to `pane` as when the user goes to it, without giving it the focus.
+    func slide(to pane: String) {
+        pending = (pane, asked?.reduceMotion == false)
+        settle()
+    }
+
+    func move(to offset: Double) {
+        guard let row, let clip else { return }
+        pending = nil
+        let target = row.clamped(offset)
+        if target != self.offset { scroll(clip, to: target, animated: false) }
+    }
+
+    /// Reports every scroll from here on, whatever makes it.
+    private func follow() {
+        guard let clip, clip !== followed else { return }
+        NotificationCenter.default.removeObserver(self)
+        followed = clip
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
+        scrolled()
+    }
+
+    @objc private func scrolled() { asked?.position.scrolled(to: offset) }
+
     private var clip: NSClipView? { enclosingScrollView?.contentView }
     private var offset: Double { clip.map { Double($0.bounds.minX) } ?? 0 }
 
@@ -99,23 +129,23 @@ final class SplitRowView: NSView {
     /// length its panes' places are reckoned in.
     private func settle() {
         guard let row, let clip, abs(bounds.width - row.length) < 1 else { return }
-        guard let pending, let span = row.span(of: pending.pane) else {
+        guard let pending, let target = row.offset(showing: pending.pane, from: offset) else {
             self.pending = nil
-            let kept = SplitRow.clamped(offset, viewport: row.viewport, length: row.length)
+            let kept = row.clamped(offset)
             if abs(kept - offset) > 0.5, NSEvent.pressedMouseButtons == 0 { scroll(clip, to: kept, animated: false) }
             return
         }
         guard NSEvent.pressedMouseButtons == 0 else { return }
         self.pending = nil
-        let target = SplitRow.offset(showing: span, from: offset, viewport: row.viewport, length: row.length)
         if abs(target - offset) > 0.5 { scroll(clip, to: target, animated: pending.animated) }
     }
 
     /// A move of no duration also ends one still under way.
     private func scroll(_ clip: NSClipView, to x: Double, animated: Bool) {
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated ? Motion.enter : 0
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            context.duration = animated ? Motion.slide : 0
+            // Off at once and to a gentle stop, never past it.
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.7, 0.2, 1)
             clip.animator().setBoundsOrigin(NSPoint(x: x, y: clip.bounds.minY))
         }
         enclosingScrollView?.reflectScrolledClipView(clip)
@@ -126,7 +156,7 @@ final class SplitRowView: NSView {
     /// The event for whoever is under the pointer; nil when the row took it, or keeps it until the swipe's
     /// direction is clear.
     private func take(_ event: NSEvent) -> NSEvent? {
-        guard let row, row.scrolls, let clip else { return event }
+        guard let row, row.scrolls else { return event }
         let phase = Self.phase(of: event)
         if phase == .began || phase == .wheel { isOverRow = isOver(event) }
         guard isOverRow else { return event }
@@ -142,17 +172,16 @@ final class SplitRowView: NSView {
         case .row:
             let distance = (held + [event]).map(Self.distance).reduce(0, +)
             held = []
-            pending = nil
-            let target = SplitRow.clamped(offset - distance, viewport: row.viewport, length: row.length)
-            if target != offset { scroll(clip, to: target, animated: false) }
+            move(to: offset - distance)
             return nil
         }
     }
 
-    /// Whether the pointer is on the row itself, not on something drawn over it.
+    /// Whether the pointer is on the row itself or its bar, not on something drawn over it.
     private func isOver(_ event: NSEvent) -> Bool {
         guard let scroll = enclosingScrollView, let content = window?.contentView, let frame = content.superview else { return false }
-        return content.hitTest(frame.convert(event.locationInWindow, from: nil))?.isDescendant(of: scroll) == true
+        let hit = content.hitTest(frame.convert(event.locationInWindow, from: nil))
+        return hit is SplitBarPointerView || hit?.isDescendant(of: scroll) == true
     }
 
     private static func phase(of event: NSEvent) -> SplitSwipe.Phase {

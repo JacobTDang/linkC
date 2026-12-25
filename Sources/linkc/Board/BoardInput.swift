@@ -53,6 +53,7 @@ final class BoardInput {
             guard event.type == .keyDown, let press = Self.press(from: event) else { return false }
             return onKey(press)
         case .scrollWheel, .magnify:
+            guard window === self.window else { return false }
             let point = Self.location(of: event, in: window)
             let frame = canvasFrame()
             guard frame.contains(point) else { return false }

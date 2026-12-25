@@ -1313,7 +1313,7 @@ final class AppModel {
     /// tab on screen when there is none (`ProjectSplit.opening`). A split in a window comes to the front.
     func openBeside(_ id: String, in project: String) {
         let key = ProjectTabs.standardized(project)
-        let onScreen = tabOnScreen(in: key)
+        let onScreen = tabToOpenBeside(in: key)
         place(id, in: key) { split, splittable in
             try ProjectSplit.opening(id, beside: onScreen, into: split, splittable: splittable)
         }
@@ -1323,13 +1323,15 @@ final class AppModel {
     /// Whether `id`'s menu in `project` offers `openBeside(_:in:)`.
     func offersOpenBeside(_ id: String, in project: String) -> Bool {
         let key = ProjectTabs.standardized(project)
-        return ProjectSplit.offersBeside(id, onScreen: tabOnScreen(in: key), in: sidebarState.split(for: key),
+        return ProjectSplit.offersBeside(id, onScreen: tabToOpenBeside(in: key), in: sidebarState.split(for: key),
                                          splittable: splittableIDs(in: key))
     }
 
-    /// The tab showing when it is one of `key`'s, a standardized project path.
-    private func tabOnScreen(in key: String) -> String? {
-        currentProject.map(ProjectTabs.standardized) == key ? selectedTabID : nil
+    /// The tab showing when it is one of `key`'s, a standardized project path. nil while `key`'s split is in a
+    /// window: joining it there would take that tab out of the panel, where the user sees it.
+    private func tabToOpenBeside(in key: String) -> String? {
+        guard !tornOff.contains(.split(key)) else { return nil }
+        return currentProject.map(ProjectTabs.standardized) == key ? selectedTabID : nil
     }
 
     /// Stores the split `make` gives for `key` now that `id` has a place in it, and shows it scrolled to `id`.

@@ -3,13 +3,14 @@ import SwiftUI
 
 /// A project's Split tab: its live split members laid out as the user built them (`SplitTree`), each a
 /// full live terminal or a tab a mod drew. A click inside a pane, or on its title row, gives it the keyboard
-/// and the focus outline; the title row's × takes it out of the split (its session keeps running).
+/// and the bright title; the title row's × takes it out of the split (its session keeps running).
 ///
 /// Panes that do not all fit side by side at a readable width make a row longer than the tab
 /// (`SplitTree.rowLength`), which scrolls sideways: a sideways swipe over any pane moves it, and the pane the
-/// user goes to scrolls into view (`SplitRowScroller`).
+/// user goes to scrolls into view (`SplitRowScroller`). Such a row says how many panes are out of sight at each end
+/// (`SplitRowCounts`), and has a bar under it (`SplitRowBarView`).
 ///
-/// The gaps between panes are dividers. Dragging one resizes the two panes or groups either side of
+/// The gaps between panes are dividers, a thin line down each. Dragging one resizes the two panes or groups either side of
 /// it; a double-click evens that row or column out. A member that is not live leaves no hole: the tab
 /// shows the stored layout pruned to the live members (`ProjectSplit.liveLayout`).
 ///
@@ -25,9 +26,13 @@ struct SplitPane: View {
     let host: TornOffItem?
     /// The divider drag in progress: shown live, and stored in the split once, when the drag ends.
     @State private var drag: SplitDrag?
+    @State private var position = SplitRowPosition()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let margins = EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12)
+    static let margins = EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12)
+    /// The space under a row that scrolls, above its bar.
+    private static let marginAboveBar: CGFloat = 4
+    static let titleHeight: CGFloat = 16
     /// The space between two panes. Each one is a divider.
     fileprivate static let gap: CGFloat = 6
     /// The split's coordinate space: drags are measured in it, so a divider moving under the pointer
@@ -51,21 +56,32 @@ struct SplitPane: View {
                 let tree = drag?.tree(over: shown) ?? shown
                 let reveal = model.splitReveal(in: project)
                 GeometryReader { proxy in
-                    let viewport = max(0, proxy.size.width - Self.margins.leading - Self.margins.trailing)
-                    let length = tree.rowLength(viewport: viewport, gap: Self.gap)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        SplitNode(tree: tree, path: [], context: SplitContext(
-                            model: model, project: project, host: host, panes: panes, focused: state.focused,
-                            dragStep: { resize in drag = SplitDrag.step(drag, over: shown, resize) },
-                            endDrag: endDrag,
-                            even: { path in model.resizeSplit(shown.evening(at: path), in: project) }))
-                            .coordinateSpace(.named(Self.space))
-                            .frame(width: length, height: max(0, proxy.size.height - Self.margins.top - Self.margins.bottom))
-                            .background(SplitRowScroller(tree: tree, gap: Self.gap, viewport: viewport, length: length,
-                                                         focused: state.focused, reveal: reveal, reduceMotion: reduceMotion))
-                            .padding(Self.margins)
+                    let row = SplitRowLayout(tree: tree, gap: Self.gap,
+                                             viewport: max(0, proxy.size.width - Self.margins.leading - Self.margins.trailing),
+                                             margin: Self.margins.leading)
+                    let margins = EdgeInsets(top: Self.margins.top, leading: Self.margins.leading,
+                                             bottom: row.scrolls ? Self.marginAboveBar : Self.margins.bottom, trailing: Self.margins.trailing)
+                    let height = proxy.size.height - (row.scrolls ? SplitRowBarView.height : 0)
+                    VStack(spacing: 0) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            SplitNode(tree: tree, path: [], outer: margins, isTop: true, context: SplitContext(
+                                model: model, project: project, host: host, panes: panes, focused: state.focused,
+                                row: row, position: position,
+                                dragStep: { resize in drag = SplitDrag.step(drag, over: shown, resize) },
+                                endDrag: endDrag,
+                                even: { path in model.resizeSplit(shown.evening(at: path), in: project) }))
+                                .coordinateSpace(.named(Self.space))
+                                .frame(width: row.length, height: max(0, height - margins.top - margins.bottom))
+                                .background(SplitRowScroller(row: row, position: position, focused: state.focused,
+                                                             reveal: reveal, reduceMotion: reduceMotion))
+                                .padding(margins)
+                        }
+                        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .overlay(alignment: .top) {
+                            if row.scrolls { SplitRowCounts(row: row, position: position).padding(.top, margins.top) }
+                        }
+                        if row.scrolls { SplitRowBarView(row: row, room: row.viewport, position: position) }
                     }
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 }
             } else {
                 Text("Select a session")
@@ -92,6 +108,8 @@ private struct SplitContext {
     let host: TornOffItem?
     let panes: [String: SplitPaneItem]
     let focused: String?
+    let row: SplitRowLayout
+    let position: SplitRowPosition
     /// One step of a divider drag: the resize applied to the layout the drag started from (`SplitDrag.step`).
     let dragStep: ((SplitTree) -> SplitTree) -> Void
     let endDrag: () -> Void
@@ -105,6 +123,10 @@ private struct SplitContext {
 private struct SplitNode: View {
     let tree: SplitTree
     let path: [Int]
+    /// How far the lines between this node's children reach past it, to meet the lines and edges around it.
+    let outer: EdgeInsets
+    /// Whether its panes' titles are on the split's top line, where the counts of hidden panes are.
+    let isTop: Bool
     let context: SplitContext
 
     var body: some View {
@@ -112,7 +134,7 @@ private struct SplitNode: View {
         case .leaf(let id):
             if let pane = context.panes[id] {
                 SplitCell(model: context.model, project: context.project, grid: context.host, pane: pane,
-                          isFocused: id == context.focused)
+                          isFocused: id == context.focused, row: isTop ? context.row : nil, position: context.position)
             }
         case .node(let axis, let children, let shares):
             GeometryReader { proxy in
@@ -131,14 +153,36 @@ private struct SplitNode: View {
                                          },
                                          onEnd: context.endDrag,
                                          onDoubleClick: { context.even(path) })
+                                .background {
+                                    Hairline(axis: axis == .horizontal ? .vertical : .horizontal)
+                                        .padding(axis == .horizontal ? EdgeInsets(top: -outer.top, leading: 0, bottom: -outer.bottom, trailing: 0)
+                                                                     : EdgeInsets(top: 0, leading: -outer.leading, bottom: 0, trailing: -outer.trailing))
+                                }
                         }
                         let extent = CGFloat(shares[index] * space)
-                        SplitNode(tree: child, path: path + [index], context: context)
+                        SplitNode(tree: child, path: path + [index], outer: reach(ofChild: index, of: children.count, axis: axis),
+                                  isTop: isTop && (axis == .horizontal || index == 0), context: context)
                             .frame(width: axis == .horizontal ? extent : nil, height: axis == .vertical ? extent : nil)
                     }
                 }
             }
         }
+    }
+}
+
+extension SplitNode {
+    /// A child's lines reach this node's own edge where the child stands at it, and the middle of the gap elsewhere.
+    private func reach(ofChild index: Int, of count: Int, axis: SplitAxis) -> EdgeInsets {
+        let gap = SplitPane.gap / 2
+        var reach = outer
+        if axis == .horizontal {
+            if index > 0 { reach.leading = gap }
+            if index < count - 1 { reach.trailing = gap }
+        } else {
+            if index > 0 { reach.top = gap }
+            if index < count - 1 { reach.bottom = gap }
+        }
+        return reach
     }
 }
 
@@ -161,17 +205,32 @@ private struct SplitCell: View {
     let grid: TornOffItem?
     let pane: SplitPaneItem
     let isFocused: Bool
+    /// The row whose top line this pane's title is on, nil for a pane under another.
+    let row: SplitRowLayout?
+    let position: SplitRowPosition
 
     var body: some View {
+        let title = SplitCellTitle(row: row, position: position)
         if let surfaceID = ProjectTabs.modSurfaceID(fromTab: pane.id) {
-            ModSplitCell(model: model, project: project, grid: grid, pane: pane, surfaceID: surfaceID, isFocused: isFocused)
+            ModSplitCell(model: model, project: project, grid: grid, pane: pane, surfaceID: surfaceID, isFocused: isFocused, title: title)
         } else if ProjectTabs.isAppTab(pane.id), let app = model.openAppRef(forTab: pane.id, in: project) {
-            AppSplitCell(model: model, project: project, grid: grid, pane: pane, app: app, isFocused: isFocused)
+            AppSplitCell(model: model, project: project, grid: grid, pane: pane, app: app, isFocused: isFocused, title: title)
         } else if ProjectTabs.isBrowserTab(pane.id) {
-            BrowserSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused)
+            BrowserSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, title: title)
         } else {
-            TerminalSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused)
+            TerminalSplitCell(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, title: title)
         }
+    }
+}
+
+/// Where a pane's title stands, for the room it leaves the counts of hidden panes.
+private struct SplitCellTitle {
+    let row: SplitRowLayout?
+    let position: SplitRowPosition
+
+    @MainActor func insets(of pane: String) -> (leading: Double, trailing: Double) {
+        guard let row, row.scrolls else { return (0, 0) }
+        return row.titleInsets(of: pane, at: position.offset, reach: SplitRowCounts.width)
     }
 }
 
@@ -184,12 +243,14 @@ private struct SplitCellTitleRow: View {
     let pane: SplitPaneItem
     let isFocused: Bool
     let hovering: Bool
+    let title: SplitCellTitle
 
     var body: some View {
         let id = pane.id
+        let insets = title.insets(of: id)
         HStack(spacing: 6) {
             Text(pane.title)
-                .font(.system(size: 11))
+                .font(Theme.mono(Theme.smallSize))
                 .foregroundStyle(isFocused ? Theme.textPrimary : Theme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -206,22 +267,12 @@ private struct SplitCellTitleRow: View {
                 .animation(Theme.hoverEase, value: hovering)
                 .help(ProjectTabs.isModTab(id) ? "Take out of the split (the tab stays)" : "Take out of the split (keeps it running)")
         }
-        .padding(.horizontal, 4)
+        .frame(height: SplitPane.titleHeight)
+        .padding(.leading, 4 + insets.leading)
+        .padding(.trailing, 4 + insets.trailing)
         .contentShape(Rectangle())
         .onTapGesture { model.clickSplitPane(id, in: project, grid: grid) }
         .draggable(LinkCTerminalDrag(id: id, fromPane: true))
-    }
-}
-
-/// The focus outline every pane draws, in the accent colour while it has the split's focus.
-private struct SplitFocusOutline: View {
-    let isFocused: Bool
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous)
-            .stroke(Theme.accent.opacity(isFocused ? 0.55 : 0), lineWidth: 1)
-            .animation(Theme.hoverEase, value: isFocused)
-            .allowsHitTesting(false)
     }
 }
 
@@ -232,6 +283,7 @@ private struct TerminalSplitCell: View {
     let grid: TornOffItem?
     let pane: SplitPaneItem
     let isFocused: Bool
+    let title: SplitCellTitle
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
@@ -241,7 +293,7 @@ private struct TerminalSplitCell: View {
         let hostedHere = pane.hostedIn == grid
         let session = hostedHere ? model.terminalSession(id) : nil
         VStack(spacing: 4) {
-            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
+            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering, title: title)
             // Focus reports from inside AppKit's first-responder change, which can run during a
             // view update: hand it to the main actor instead of writing state from there. The weak
             // model breaks the cycle model -> terminals -> session -> view -> these closures. Any pane
@@ -258,7 +310,6 @@ private struct TerminalSplitCell: View {
                         WindowedNote(model: model, item: elsewhere, compact: true)
                     }
                 }
-                .overlay { SplitFocusOutline(isFocused: isFocused) }
                 // The target stays on a note cell on purpose: a drop only rearranges the grid.
                 .terminalDropTarget(model: model, target: id, project: project)
         }
@@ -279,11 +330,12 @@ private struct BrowserSplitCell: View {
     let grid: TornOffItem?
     let pane: SplitPaneItem
     let isFocused: Bool
+    let title: SplitCellTitle
     @State private var hovering = false
 
     var body: some View {
         VStack(spacing: 4) {
-            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
+            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering, title: title)
             // Only the grid that is the Browser's host shows it; any other shows where it lives.
             Group {
                 if pane.hostedIn == grid {
@@ -297,7 +349,6 @@ private struct BrowserSplitCell: View {
                 .background(Theme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
                 .simultaneousGesture(TapGesture().onEnded { model.pickSplitPane(pane.id, in: project) })
-                .overlay { SplitFocusOutline(isFocused: isFocused) }
                 .terminalDropTarget(model: model, target: pane.id, project: project)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -313,11 +364,12 @@ private struct AppSplitCell: View {
     let pane: SplitPaneItem
     let app: AppModel.AppTabRef
     let isFocused: Bool
+    let title: SplitCellTitle
     @State private var hovering = false
 
     var body: some View {
         VStack(spacing: 4) {
-            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
+            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering, title: title)
             Group {
                 if pane.hostedIn == grid {
                     AppTabPane(model: model, app: app)
@@ -330,7 +382,6 @@ private struct AppSplitCell: View {
                 .background(Theme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
                 .simultaneousGesture(TapGesture().onEnded { model.pickSplitPane(pane.id, in: project) })
-                .overlay { SplitFocusOutline(isFocused: isFocused) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onHover { hovering = $0 }
@@ -348,11 +399,12 @@ private struct ModSplitCell: View {
     let pane: SplitPaneItem
     let surfaceID: String
     let isFocused: Bool
+    let title: SplitCellTitle
     @State private var hovering = false
 
     var body: some View {
         VStack(spacing: 4) {
-            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering)
+            SplitCellTitleRow(model: model, project: project, grid: grid, pane: pane, isFocused: isFocused, hovering: hovering, title: title)
             Group {
                 // Read here, so the cell redraws each time the mod draws. A tab its mod no longer draws (it
                 // reloads, is turned off or declined) leaves the split at the next prune; until then it says so.
@@ -368,7 +420,6 @@ private struct ModSplitCell: View {
             .background(Theme.surface)
             .clipShape(RoundedRectangle(cornerRadius: Theme.terminalRadius, style: .continuous))
             .simultaneousGesture(TapGesture().onEnded { model.pickSplitPane(pane.id, in: project) })
-            .overlay { SplitFocusOutline(isFocused: isFocused) }
             .terminalDropTarget(model: model, target: pane.id, project: project)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
