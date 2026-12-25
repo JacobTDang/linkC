@@ -34,7 +34,8 @@ final class FocusPolicyTests: XCTestCase {
         XCTAssertFalse(FocusPolicy.shouldNotify(
             session: session(),
             enteredNotifiable: false,
-            isWatchingThisSession: false
+            isWatchingThisSession: false,
+            isWorker: false
         ))
     }
 
@@ -42,7 +43,8 @@ final class FocusPolicyTests: XCTestCase {
         XCTAssertTrue(FocusPolicy.shouldNotify(
             session: session(),
             enteredNotifiable: true,
-            isWatchingThisSession: false
+            isWatchingThisSession: false,
+            isWorker: false
         ))
     }
 
@@ -50,7 +52,8 @@ final class FocusPolicyTests: XCTestCase {
         XCTAssertFalse(FocusPolicy.shouldNotify(
             session: session(),
             enteredNotifiable: true,
-            isWatchingThisSession: true
+            isWatchingThisSession: true,
+            isWorker: false
         ))
     }
 
@@ -59,8 +62,22 @@ final class FocusPolicyTests: XCTestCase {
         XCTAssertFalse(FocusPolicy.shouldNotify(
             session: session(),
             enteredNotifiable: false,
-            isWatchingThisSession: true
+            isWatchingThisSession: true,
+            isWorker: false
         ))
+    }
+
+    /// Whoever gave a worker its task is told when it is done; the user need not be, turn after turn.
+    func testAWorkerThatFinishedIsQuietAndOneThatIsStuckIsNot() {
+        func notifies(_ state: SessionState, isWorker: Bool) -> Bool {
+            FocusPolicy.shouldNotify(session: session(state: state), enteredNotifiable: true, isWatchingThisSession: false, isWorker: isWorker)
+        }
+        for state in [SessionState.finished, .waitingIdle] {
+            XCTAssertFalse(notifies(state, isWorker: true), "\(state)")
+            XCTAssertTrue(notifies(state, isWorker: false), "\(state)")
+        }
+        XCTAssertTrue(notifies(.waitingPermission, isWorker: true), "only the user can answer it")
+        XCTAssertTrue(notifies(.error, isWorker: true))
     }
 }
 

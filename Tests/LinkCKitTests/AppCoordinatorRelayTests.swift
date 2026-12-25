@@ -1925,6 +1925,172 @@ final class AppCoordinatorRelayTests: XCTestCase {
         XCTAssertFalse(try inbox.load().messages.contains { $0.kind == .completion && $0.taskId == finished.id })
     }
 
+    /// A manager and its worker whose task has ended, with the manager's follow-up to it delivered or not.
+    @MainActor
+    private func limitedOnAFollowUp(_ coordinator: AppCoordinator, inbox: InboxStore, followUp: Bool) async throws
+        -> (lead: Session, worker: Session, task: TaskRecord) {
+        let ws = tempDir.path
+        let lead = try coordinator.newSession(cwd: ws, agent: .claude)
+        coordinator.store.updateState(id: lead.id, to: Self.turnOver)
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true)
+        coordinator.store.updateState(id: worker.id, to: Self.turnOver)
+        let task = try inbox.createTask(from: .claude, to: .codex, fromSessionId: lead.id, prompt: "Draw the herbalist", files: [])
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+        try inbox.markTaskStarted(taskId: task.id)
+        try inbox.cancelTask(taskId: task.id, reason: "good enough")
+        if followUp {
+            let note = try inbox.enqueue(from: .claude, to: .codex, kind: .peerNote, toSessionId: worker.id, body: "Make the hat taller")
+            try inbox.markMessageDelivered(id: note.id)
+        }
+        coordinator.terminals.sendInput(sessionId: worker.id, text: "You've hit your usage limit. Try again later.\n")
+        let shown = try await printed("hit your usage limit", by: worker.id, in: coordinator)
+        XCTAssertTrue(shown)
+        return (lead, worker, task)
+    }
+
+    /// A worker is often sent more to do after its task has ended. No task is open then, so nothing else would
+    /// say that the limit stopped it, and the manager would wait for an answer that never comes.
+    @MainActor
+    func testALimitOnAFollowUpIsTypedIntoTheTerminalOfTheSessionThatSentIt() async throws {
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let (lead, worker, task) = try await limitedOnAFollowUp(coordinator, inbox: inbox, followUp: true)
+
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: worker.id))
+
+        let line = try XCTUnwrap(inbox.load().messages.first { $0.kind == .completion && $0.taskId == task.id && $0.toAgent == .claude })
+        XCTAssertTrue(line.prompt.contains("Codex reached its usage limit"), line.prompt)
+        for agent in AgentKind.allCases {
+            XCTAssertNil(LimitDetector.detectLimit(inOutput: line.prompt, agent: agent), "\(agent) must not read it as its own limit")
+        }
+        coordinator.dispatchMessages(workspacePath: tempDir.path, inboxStore: inbox)
+        let typed = try await printed("Codex reached its usage limit", by: lead.id, in: coordinator)
+        XCTAssertTrue(typed)
+        XCTAssertTrue(try inbox.openTasks().isEmpty, "no task may be invented")
+    }
+
+    /// Opening a stopped session clears its error, and with it the row's words: its header still says that a limit
+    /// stopped it, until it works again.
+    @MainActor
+    func testASessionALimitStoppedIsStillKnownAsSuchOnceOpenedUntilItWorksAgain() async throws {
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let (lead, worker, _) = try await limitedOnAFollowUp(coordinator, inbox: inbox, followUp: true)
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: worker.id))
+
+        coordinator.focusSession(worker.id)
+        XCTAssertNotEqual(coordinator.store.session(id: worker.id)?.state, .error)
+        coordinator.sampleAgentStates()
+        XCTAssertTrue(coordinator.wasStoppedAtLimit(worker.id))
+        XCTAssertFalse(coordinator.wasStoppedAtLimit(lead.id))
+
+        coordinator.store.updateState(id: worker.id, to: .working)
+        XCTAssertFalse(coordinator.wasStoppedAtLimit(worker.id))
+        coordinator.sampleAgentStates()
+        coordinator.store.updateState(id: worker.id, to: .finished)
+        XCTAssertFalse(coordinator.wasStoppedAtLimit(worker.id), "it has worked since")
+    }
+
+    @MainActor
+    func testALimitAfterATaskEndedWithNothingSentSinceTellsNobody() async throws {
+        let inbox = InboxStore(workspaceRoot: tempDir.path)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let (_, worker, _) = try await limitedOnAFollowUp(coordinator, inbox: inbox, followUp: false)
+
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: worker.id))
+
+        XCTAssertFalse(try inbox.load().messages.contains { $0.kind == .completion }, "nobody waits on it")
+    }
+
+    /// The line about a limited follow-up is the only word of it: one the inbox cannot take goes out on the next tick.
+    @MainActor
+    func testALimitedFollowUpsLineIsWrittenOnTheNextTickWhenTheInboxCouldNotTakeIt() async throws {
+        let ws = ProjectPath.canonical(tempDir.path)
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let (_, worker, task) = try await limitedOnAFollowUp(coordinator, inbox: inbox, followUp: true)
+        func lines() throws -> Int { try inbox.load().messages.filter { $0.kind == .completion && $0.taskId == task.id }.count }
+
+        let folder = URL(fileURLWithPath: ws).appendingPathComponent(".linkc").path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: worker.id))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+        XCTAssertEqual(try lines(), 0)
+
+        coordinator.sendPendingDelegatorNotices(workspacePath: ws, inboxStore: inbox)
+        XCTAssertEqual(try lines(), 1)
+        coordinator.sendPendingDelegatorNotices(workspacePath: ws, inboxStore: inbox)
+        XCTAssertEqual(try lines(), 1, "once")
+    }
+
+    /// A task that stays with a limited worker: its delegator reads which agent stopped, until when, and what to do.
+    /// A stall reported earlier does not swallow it.
+    @MainActor
+    func testTheLineAboutATaskHeldByALimitSaysSoAndUntilWhenEvenAfterAnEarlierStall() async throws {
+        let ws = tempDir.path
+        let inbox = InboxStore(workspaceRoot: ws)
+        let coordinator = makeCoordinator()
+        defer { coordinator.shutdown() }
+        let worker = try coordinator.newSession(cwd: ws, agent: .codex, asWorker: true)
+        coordinator.store.updateState(id: worker.id, to: Self.turnOver)
+        let task = try inbox.createTask(from: .cursor, to: .codex, prompt: "Third try", files: [], hop: 2)
+        try inbox.markTaskDelivered(taskId: task.id, sessionId: worker.id)
+        try inbox.markTaskStarted(taskId: task.id)
+        try inbox.setStuckNotified(taskId: task.id, at: Date().addingTimeInterval(-600))
+        coordinator.terminals.sendInput(sessionId: worker.id, text: "You've hit your usage limit. Try again later.\n")
+        let shown = try await printed("hit your usage limit", by: worker.id, in: coordinator)
+        XCTAssertTrue(shown)
+        XCTAssertTrue(coordinator.checkLimitsAndReroute(for: worker.id))
+
+        coordinator.watchStuckTasks(workspacePath: ws, inboxStore: inbox)
+        coordinator.watchStuckTasks(workspacePath: ws, inboxStore: inbox)
+
+        let lines = try inbox.load().messages.filter { $0.kind == .completion && $0.taskId == task.id }
+        XCTAssertEqual(lines.count, 1, "\(lines.map(\.prompt))")
+        let line = try XCTUnwrap(lines.first).prompt
+        let end = try XCTUnwrap(inbox.isAgentLimited(agent: .codex)).cooldownExpiresAt
+        XCTAssertTrue(line.contains("Codex reached its usage limit"), line)
+        XCTAssertTrue(line.contains(MCPServer.limitEndText(end)), line)
+        XCTAssertTrue(line.contains("linkc_cancel_task(\"\(task.id)\")"), line)
+        XCTAssertNil(LimitDetector.detectLimit(inOutput: line, agent: .cursor))
+    }
+
+    /// The session that gave a worker its task hears that it is done. The user does not, and one key typed into the
+    /// worker, which makes it theirs to close, changes nothing; a manager and a session of their own still tell them.
+    @MainActor
+    func testAWorkersFinishedTurnsDoNotNotifyTheUserEvenAfterTheyTypedIntoIt() throws {
+        let sink = RecordingSink()
+        let coordinator = makeCoordinator(sink: sink)
+        defer { coordinator.shutdown() }
+        func finished(_ role: SessionRole?) throws -> Session {
+            let origin = role.map { SessionOrigin(role: $0, taskId: "T", parentSessionId: "lead", homeProject: nil) }
+            var session = try coordinator.newSession(cwd: tempDir.path, agent: .codex, asWorker: role != nil, origin: origin)
+            session.state = .finished
+            return session
+        }
+        func told(_ session: Session) -> Int { sink.deliveries.filter { $0.id == session.id }.count }
+
+        var worker = try finished(.worker)
+        coordinator.notifyUnlessWatched(worker)
+        worker.isWorker = false   // what typing into it does
+        coordinator.notifyUnlessWatched(worker)
+        XCTAssertEqual(told(worker), 0)
+        worker.state = .waitingPermission
+        coordinator.notifyUnlessWatched(worker)
+        XCTAssertEqual(told(worker), 1, "only the user can answer it")
+
+        for role in [nil, SessionRole.manager] {
+            let session = try finished(role)
+            coordinator.notifyUnlessWatched(session)
+            XCTAssertEqual(told(session), 1)
+        }
+    }
+
     /// The worker a limit stopped has nothing left to do once its task has moved to another agent, and it
     /// would otherwise sit at its banner, open, until the limit ends. It goes after the completion grace.
     @MainActor

@@ -622,6 +622,15 @@ public struct PendingMessage: Codable, Sendable, Identifiable, Equatable {
         self.chainDepth = chainDepth
     }
 
+    /// Whether `task`'s delegator sent it to the session that did the task, after that had ended. A mod's note is
+    /// from nobody who waits on it.
+    func isFollowUp(to task: TaskRecord) -> Bool {
+        guard let worker = task.assigneeSessionId, let ended = task.finishedAt, let deliveredAt else { return false }
+        return kind == .peerNote && toSessionId == worker && fromAgent == task.fromAgent && deliveredAt >= ended
+            && (fromSessionId == nil || fromSessionId == task.fromSessionId)
+            && !prompt.hasPrefix("\(LinkCFrame.peerNotePrefix) mod ")
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, fromAgent, toAgent, prompt, claimedFiles, status, rerouteCount, createdAt, deliveredAt, kind, taskId, contentHash, toSessionId, fromProject, fromSessionId, chainDepth
     }

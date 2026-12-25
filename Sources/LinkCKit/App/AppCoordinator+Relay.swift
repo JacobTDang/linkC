@@ -1715,11 +1715,13 @@ extension AppCoordinator {
             }
         }
         if notified > 0 {
-            notifications.post(
-                title: "linkC: \(session.agentKind.displayName) turn ended",
-                body: "\(notified) task(s) still open without a report; \(open.first?.fromAgent.displayName ?? "the delegator") was told.",
-                project: norm
-            )
+            if !worksForAnother(session) {
+                notifications.post(
+                    title: "linkC: \(session.agentKind.displayName) turn ended",
+                    body: "\(notified) task(s) still open without a report; \(open.first?.fromAgent.displayName ?? "the delegator") was told.",
+                    project: norm
+                )
+            }
             processPendingMessages(workspacePath: norm)
         }
         return nudged + notified
@@ -1957,6 +1959,8 @@ extension AppCoordinator {
             stopAtLimit(session)
             return true
         }
+
+        if currentTask == nil { tellOfLimitedFollowUp(session, inboxStore: inboxStore) }
 
         // Tell the delegator (notice: shown in inbox/dashboard, never injected). Sent when the
         // breaker trips or once the current task has actually been cancelled — never for a task
@@ -2291,6 +2295,7 @@ extension AppCoordinator {
     /// reaper closes such a worker once it holds no open task, as `.error` is otherwise never idle.
     fileprivate func stopAtLimit(_ session: Session) {
         limitedWorkers.insert(session.id)
+        stoppedAtLimit.insert(session.id)
         store.updateState(id: session.id, to: .error)
     }
 
@@ -2312,10 +2317,37 @@ extension AppCoordinator {
             body = "stopped: \(worker) reached its usage limit. linkC could not move the work to another agent, so nothing is running it: delegate it again."
         }
         if session.isWorker { body += " The \(worker) worker closes by itself." }
+        typeToDelegator(of: task, filedUnder: copyId ?? task.id, body, inboxStore: inboxStore)
+    }
+
+    /// Tells whoever sent `session` more to do after its last task had ended that the limit stopped it. No task is
+    /// open for it, so nothing else would, and the sender would wait for an answer.
+    private func tellOfLimitedFollowUp(_ session: Session, inboxStore: InboxStore) {
         do {
-            try inboxStore.tellDelegator(taskId: copyId ?? task.id, body: body, timeout: Self.relayLockTimeout)
+            let inbox = try inboxStore.load(timeout: Self.relayLockTimeout)
+            guard let task = inbox.tasks.last(where: { $0.assigneeSessionId == session.id }),
+                  inbox.messages.contains(where: { $0.isFollowUp(to: task) }) else { return }
+            let worker = session.agentKind.displayName
+            let end = inbox.liveLimit(for: session.agentKind).map { " until \(MCPServer.limitEndText($0.cooldownExpiresAt))" } ?? ""
+            typeToDelegator(
+                of: task, filedUnder: task.id,
+                "stopped: \(worker) reached its usage limit\(end), on what you sent it after this task ended. No other agent has that work: do it yourself or delegate it again.",
+                inboxStore: inboxStore)
         } catch {
-            NSLog("[linkC relay] checkLimitsAndReroute: task %@ line to its delegator — %@", task.shortId, String(describing: error))
+            NSLog("[linkC relay] checkLimitsAndReroute: session %@, whether a follow-up was under way — %@", session.id, String(describing: error))
+        }
+    }
+
+    /// Queues `body` as a line linkC types to the delegator of `task`; one the inbox cannot take now goes out with
+    /// `sendPendingDelegatorNotices`.
+    private func typeToDelegator(of task: TaskRecord, filedUnder taskId: String, _ body: String, inboxStore: InboxStore) {
+        do {
+            try inboxStore.tellDelegator(taskId: taskId, body: body, timeout: Self.relayLockTimeout)
+        } catch {
+            NSLog("[linkC relay] checkLimitsAndReroute: task %@ line to its delegator, to be tried again — %@", task.shortId, String(describing: error))
+            pendingDelegatorNotices.append(PendingDelegatorNotice(
+                workspace: ProjectPath.canonical(inboxStore.workspaceRoot), sender: task.toAgent, delegator: task.fromAgent,
+                taskId: taskId, body: body, isTyped: true))
         }
     }
 
@@ -2405,9 +2437,13 @@ extension AppCoordinator {
         guard workspaceExists(norm) else { return false }
         for notice in pendingDelegatorNotices where notice.workspace == norm {
             do {
-                _ = try inboxStore.enqueue(
-                    from: notice.sender, to: notice.delegator, kind: .notice, taskId: notice.taskId, body: notice.body,
-                    timeout: Self.relayLockTimeout)
+                if notice.isTyped, let taskId = notice.taskId {
+                    try inboxStore.tellDelegator(taskId: taskId, body: notice.body, timeout: Self.relayLockTimeout)
+                } else {
+                    _ = try inboxStore.enqueue(
+                        from: notice.sender, to: notice.delegator, kind: .notice, taskId: notice.taskId, body: notice.body,
+                        timeout: Self.relayLockTimeout)
+                }
             } catch {
                 if isRelayLockTimeout(error) { return true }
                 NSLog("[linkC relay] notice to the delegator, tried again — %@", String(describing: error))

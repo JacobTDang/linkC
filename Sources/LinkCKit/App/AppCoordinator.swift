@@ -205,6 +205,8 @@ public final class AppCoordinator {
         let delegator: AgentKind
         let taskId: String?
         let body: String
+        /// It goes out as a line typed into the delegator's terminal, filed under `taskId`, and not as a notice.
+        var isTyped = false
     }
 
     /// A teammate spawn the relay could not complete.
@@ -253,6 +255,14 @@ public final class AppCoordinator {
     /// these that holds no open task, which an `.error` session otherwise never is. An entry is dropped when
     /// the session leaves `.error`, or with the session.
     var limitedWorkers: Set<String> = []
+    /// Sessions a usage limit stopped that have not worked since. Opening one takes it out of `limitedWorkers`, as it
+    /// clears the error, and not out of this.
+    var stoppedAtLimit: Set<String> = []
+
+    /// Whether a usage limit stopped this session and it has not worked since.
+    public func wasStoppedAtLimit(_ id: String) -> Bool {
+        stoppedAtLimit.contains(id) && store.session(id: id)?.state.bucket != .active
+    }
     /// Recent-output signature captured the moment a limit was last recorded for a session, keyed
     /// by session id. A later detection whose recent output hashes the same is the identical old
     /// banner still sitting in the scrollback after a cooldown expired and `sampleAgentStates`
@@ -1238,13 +1248,21 @@ public final class AppCoordinator {
         }
 
         guard outcome.shouldConsiderNotifying else { return }
-        if FocusPolicy.shouldNotify(
-            session: session,
-            enteredNotifiable: true,
-            isWatchingThisSession: isWatching(session.id)
-        ) {
-            notifications.post(session: session)
-        }
+        notifyUnlessWatched(session)
+    }
+
+    /// Whether what `session` does is told to the session that gave it its task: the user's label says it is a worker
+    /// or, without one, linkC started it as one. Typing into it makes it the user's to close, and changes nothing here.
+    func worksForAnother(_ session: Session) -> Bool {
+        (roleLabels?()[session.id] ?? session.origin?.role ?? role(of: session)) == .worker
+    }
+
+    /// Tells the user of `session`'s new state, unless they have it in front of them or need not hear it (`FocusPolicy`).
+    func notifyUnlessWatched(_ session: Session) {
+        guard FocusPolicy.shouldNotify(
+            session: session, enteredNotifiable: true, isWatchingThisSession: isWatching(session.id),
+            isWorker: worksForAnother(session)) else { return }
+        notifications.post(session: session)
     }
 
     /// What a launched Claude says it is doing. Nil for any other session, and for a Claude that says nothing.
@@ -1262,9 +1280,7 @@ public final class AppCoordinator {
         if activity.asksUser {
             guard session.state != .waitingPermission, session.state != .error, session.state != .ended else { return }
             store.updateState(id: id, to: .waitingPermission)
-            guard let asking = store.session(id: id), FocusPolicy.shouldNotify(
-                session: asking, enteredNotifiable: true, isWatchingThisSession: isWatching(id)) else { return }
-            notifications.post(session: asking)
+            if let asking = store.session(id: id) { notifyUnlessWatched(asking) }
         } else if activity.state != .waiting, activity.since > session.stateChangedAt {
             store.questionAnswered(id: id, idle: activity.state == .idle)
         }
@@ -1388,6 +1404,7 @@ public final class AppCoordinator {
         limitScans.removeValue(forKey: sessionId)
         limitHolds.removeValue(forKey: sessionId)
         limitedWorkers.remove(sessionId)
+        stoppedAtLimit.remove(sessionId)
         redrawn.remove(sessionId)
     }
 
@@ -2184,6 +2201,7 @@ public final class AppCoordinator {
             } else {
                 limitedWorkers.remove(session.id)
             }
+            if store.session(id: session.id)?.state.bucket == .active { stoppedAtLimit.remove(session.id) }
             resumeTaskAfterLimit(of: session.id)
 
             // Detect dynamic agent kind changes in child process tree. Only for sessions that
@@ -2212,14 +2230,7 @@ public final class AppCoordinator {
                 || TerminalPreview.isPermissionPrompt(screen.rows, agent: currentSession.agentKind) {
                 if currentSession.state != .waitingPermission {
                     store.updateState(id: session.id, to: .waitingPermission)
-                    let updated = store.session(id: session.id) ?? currentSession
-                    if FocusPolicy.shouldNotify(
-                        session: updated,
-                        enteredNotifiable: true,
-                        isWatchingThisSession: isWatching(session.id)
-                    ) {
-                        notifications.post(session: updated)
-                    }
+                    notifyUnlessWatched(store.session(id: session.id) ?? currentSession)
                 }
                 continue
             }
@@ -2255,14 +2266,7 @@ public final class AppCoordinator {
             }
             if turnEndDebounce.poll(sessionId: session.id, isWorking: isWorking, now: now()) {
                 store.updateState(id: session.id, to: .finished)
-                let updated = store.session(id: session.id) ?? currentSession
-                if FocusPolicy.shouldNotify(
-                    session: updated,
-                    enteredNotifiable: true,
-                    isWatchingThisSession: isWatching(session.id)
-                ) {
-                    notifications.post(session: updated)
-                }
+                notifyUnlessWatched(store.session(id: session.id) ?? currentSession)
                 if relayTurnEnd(sessionId: session.id, workspacePath: session.cwd) > 0 {
                     // A turn read as ended while a task is open is either the agent stopping short or
                     // the screen read being wrong; the rows it was read from tell which.

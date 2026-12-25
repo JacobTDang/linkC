@@ -271,11 +271,7 @@ extension AppCoordinator {
                 relayTurnEnd(sessionId: session.id, workspacePath: session.cwd)
             }
             guard next == .finished || next == .waitingPermission else { continue }
-            if FocusPolicy.shouldNotify(
-                session: updated, enteredNotifiable: true, isWatchingThisSession: isWatching(session.id)
-            ) {
-                notifications.post(session: updated)
-            }
+            notifyUnlessWatched(updated)
         }
     }
 }

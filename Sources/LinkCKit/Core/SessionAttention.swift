@@ -107,20 +107,21 @@ public final class SessionAttention {
     }
 
     public func status(
-        for session: Session, onScreen: Bool, rateLimited: Bool, subagents: Int, now: Date = Date()
+        for session: Session, onScreen: Bool, rateLimited: Bool, limitedWork: String? = nil, subagents: Int, now: Date = Date()
     ) -> SessionRowStatus {
         Self.status(
             state: session.state, stateChangedAt: session.stateChangedAt, turnStartedAt: session.turnStartedAt,
-            lastSeen: lastSeen[session.id], onScreen: onScreen, rateLimited: rateLimited, subagents: subagents, now: now)
+            lastSeen: lastSeen[session.id], onScreen: onScreen, rateLimited: rateLimited,
+            limitedWork: limitedWork, subagents: subagents, now: now)
     }
 
     /// The spec's state table. `lastSeen` is when the session was last on screen; `onScreen` is
     /// whether it is on screen right now; `subagents` is how many the session runs now. A session
     /// whose own turn ended while they run reads as working (`SessionWork`), with their count where
-    /// its age would be.
+    /// its age would be. `limitedWork` is what became of a rate limited session's work (`LimitedWork`).
     public nonisolated static func status(
         state: SessionState, stateChangedAt: Date, turnStartedAt: Date, lastSeen: Date?, onScreen: Bool,
-        rateLimited: Bool, subagents: Int, now: Date = Date()
+        rateLimited: Bool, limitedWork: String? = nil, subagents: Int, now: Date = Date()
     ) -> SessionRowStatus {
         if case .subagents(let running) = SessionWork.of(state: state, subagents: subagents) {
             return SessionRowStatus(format: .fixed(SessionWork.words(running)), tone: .working, marker: .none, now: now)
@@ -141,7 +142,7 @@ public final class SessionAttention {
                 : SessionRowStatus(format: .age(prefix: "", since: stateChangedAt), tone: .attention, marker: .dot, now: now)
         case .error:
             return SessionRowStatus(
-                format: .fixed(rateLimited ? "rate limited" : "error"), tone: .error, marker: .none, now: now,
+                format: .fixed(rateLimited ? LimitedWork.label(limitedWork) : "error"), tone: .error, marker: .none, now: now,
                 isRateLimited: rateLimited)
         case .ended:
             return SessionRowStatus(format: .fixed("ended"), tone: .quiet, marker: .none, now: now)

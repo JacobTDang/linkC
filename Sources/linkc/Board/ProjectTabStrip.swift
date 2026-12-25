@@ -344,6 +344,7 @@ private struct TabRowHeader: View {
                                             model: session.model.map(AgentCard.modelLabel) ?? session.agentKind.rawValue) ?? "",
                     usage: model.selectedUsageLabel
                 ) {
+                    if let note = model.limitNote(session) { Text(note).foregroundStyle(Theme.working) }
                     SessionLoadText(monitor: model.systemMonitor, id: id)
                     if !agents.isEmpty {
                         Menu {
