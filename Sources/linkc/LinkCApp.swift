@@ -314,7 +314,10 @@ final class AppModel {
     func closePromptBar(returnFocus: Bool = false) {
         promptBarOpen = false
         promptBarFocused = false
-        guard returnFocus else { return }
+        if returnFocus { giveSelectedTerminalTheKeyboard() }
+    }
+
+    private func giveSelectedTerminalTheKeyboard() {
         DispatchQueue.main.async { [weak self] in
             guard let self, let id = self.selectedId, self.host(of: id) == nil,
                   let view = self.terminalSession(id)?.terminalView else { return }
@@ -423,6 +426,8 @@ final class AppModel {
             // a session, drop whatever was covering it.
             coordinator.onSessionFocused = { [weak self] id in
                 self?.showSelection(opening: id)
+                // One that shows already is not attached again, which is when a terminal takes the keyboard by itself.
+                self?.giveSelectedTerminalTheKeyboard()
             }
             // A session the `linkc` command opened gets its own window; opening it brings linkC forward.
             coordinator.onCommandSessionOpened = { [weak self] id in
