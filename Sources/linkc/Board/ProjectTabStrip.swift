@@ -32,6 +32,7 @@ struct ProjectTabStrip: View {
                         TabChip(tab: tab, status: model.tabStatus(tab.id),
                                 showsShellMark: tab.kind == .terminal && !model.terminalRunsAgent(tab.id),
                                 isSelected: tab.id == selected,
+                                beside: model.currentProject.map { OpenBesideItem(id: tab.id, project: $0, model: model) },
                                 windowActions: windowActions(for: tab),
                                 onSelect: { model.select(tab) },
                                 onClose: tab.kind == .mod ? nil : { requestClose(tab) })
@@ -151,6 +152,20 @@ struct ProjectTabStrip: View {
     }
 }
 
+/// `Open Beside` in the menu of a tab or a sidebar row: puts it at the right end of its project's split. No item
+/// where that would do nothing (`ProjectSplit.offersBeside`).
+struct OpenBesideItem: View {
+    let id: String
+    let project: String
+    let model: AppModel
+
+    var body: some View {
+        if model.offersOpenBeside(id, in: project) {
+            Button("Open Beside") { model.openBeside(id, in: project) }
+        }
+    }
+}
+
 /// The Apps section shared by the strip's + menu and the sidebar's project + menu: one item per
 /// app the project can open, each starting it; a manifest that doesn't validate shows its reason
 /// disabled, rather than hiding the app. Nothing shows when the project has no apps.
@@ -195,6 +210,7 @@ private struct TabChip: View {
     /// A plain terminal's `$`: not for one an agent runs in, which reads as that agent.
     let showsShellMark: Bool
     let isSelected: Bool
+    let beside: OpenBesideItem?
     var windowActions: WindowActions?
     let onSelect: () -> Void
     let onClose: (() -> Void)?
@@ -221,6 +237,7 @@ private struct TabChip: View {
                 }
                 .background(fill.allowsHitTesting(false))
                 .contextMenu {
+                    beside
                     Button(windowActions.toggleTitle, action: windowActions.toggle)
                 }
                 // The press is an AppKit view VoiceOver can't act on, so the chip says what it does.
@@ -237,7 +254,7 @@ private struct TabChip: View {
                 .help(tab.title)
             if tab.kind == .mod || tab.kind == .app {
                 // A mod tab drops on a terminal's edge to split with it, as a terminal's chip does.
-                chip.draggable(LinkCTerminalDrag(id: tab.id))
+                chip.draggable(LinkCTerminalDrag(id: tab.id)).contextMenu { beside }
             } else {
                 chip
             }

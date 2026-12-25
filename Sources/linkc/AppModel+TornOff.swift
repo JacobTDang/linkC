@@ -110,7 +110,10 @@ extension AppModel {
     func raise(_ item: TornOffItem, focusing id: String?) {
         let item = standardized(item)
         guard tornOff.contains(item) else { return }
-        if case .split(let project) = item, let id { focusInSplit(id, in: project) }
+        if case .split(let project) = item, let id {
+            focusInSplit(id, in: project)
+            revealInSplit(id, in: project)
+        }
         onRaiseWindow?(item)
     }
 

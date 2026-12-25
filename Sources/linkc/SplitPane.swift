@@ -5,6 +5,10 @@ import SwiftUI
 /// full live terminal or a tab a mod drew. A click inside a pane, or on its title row, gives it the keyboard
 /// and the focus outline; the title row's × takes it out of the split (its session keeps running).
 ///
+/// Panes that do not all fit side by side at a readable width make a row longer than the tab
+/// (`SplitTree.rowLength`), which scrolls sideways: a sideways swipe over any pane moves it, and the pane the
+/// user goes to scrolls into view (`SplitRowScroller`).
+///
 /// The gaps between panes are dividers. Dragging one resizes the two panes or groups either side of
 /// it; a double-click evens that row or column out. A member that is not live leaves no hole: the tab
 /// shows the stored layout pruned to the live members (`ProjectSplit.liveLayout`).
@@ -21,7 +25,9 @@ struct SplitPane: View {
     let host: TornOffItem?
     /// The divider drag in progress: shown live, and stored in the split once, when the drag ends.
     @State private var drag: SplitDrag?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private static let margins = EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12)
     /// The space between two panes. Each one is a divider.
     fileprivate static let gap: CGFloat = 6
     /// The split's coordinate space: drags are measured in it, so a divider moving under the pointer
@@ -43,12 +49,24 @@ struct SplitPane: View {
             if let shown = state.layout {
                 // A drag that outlived its layout (a pane ended mid-drag) fits nothing on screen and is not shown.
                 let tree = drag?.tree(over: shown) ?? shown
-                SplitNode(tree: tree, path: [], context: SplitContext(
-                    model: model, project: project, host: host, panes: panes, focused: state.focused,
-                    dragStep: { resize in drag = SplitDrag.step(drag, over: shown, resize) },
-                    endDrag: endDrag,
-                    even: { path in model.resizeSplit(shown.evening(at: path), in: project) }))
-                    .coordinateSpace(.named(Self.space))
+                let reveal = model.splitReveal(in: project)
+                GeometryReader { proxy in
+                    let viewport = max(0, proxy.size.width - Self.margins.leading - Self.margins.trailing)
+                    let length = tree.rowLength(viewport: viewport, gap: Self.gap)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        SplitNode(tree: tree, path: [], context: SplitContext(
+                            model: model, project: project, host: host, panes: panes, focused: state.focused,
+                            dragStep: { resize in drag = SplitDrag.step(drag, over: shown, resize) },
+                            endDrag: endDrag,
+                            even: { path in model.resizeSplit(shown.evening(at: path), in: project) }))
+                            .coordinateSpace(.named(Self.space))
+                            .frame(width: length, height: max(0, proxy.size.height - Self.margins.top - Self.margins.bottom))
+                            .background(SplitRowScroller(tree: tree, gap: Self.gap, viewport: viewport, length: length,
+                                                         focused: state.focused, reveal: reveal, reduceMotion: reduceMotion))
+                            .padding(Self.margins)
+                    }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                }
             } else {
                 Text("Select a session")
                     .font(.system(size: 12))
@@ -56,9 +74,6 @@ struct SplitPane: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
     }
 
     /// The drag ended, or its divider went away mid-drag: the split keeps the layout it made, written once

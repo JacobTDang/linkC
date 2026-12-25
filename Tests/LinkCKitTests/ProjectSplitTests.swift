@@ -37,6 +37,63 @@ final class ProjectSplitTests: XCTestCase {
         }
     }
 
+    // MARK: - Opening beside
+
+    func testOpeningBesideStartsASplitWithWhatIsOnScreen() throws {
+        let split = try ProjectSplit.opening("B", beside: "A", into: nil, splittable: project)
+        XCTAssertEqual(split.layout, .node(axis: .horizontal, children: [.leaf("A"), .leaf("B")], shares: [0.5, 0.5]))
+        XCTAssertEqual(split.focused, "B")
+    }
+
+    func testOpeningBesideJoinsTheRightEndOfTheSplit() throws {
+        let existing = ProjectSplit(members: ["A", "B"], focused: "A")
+        let split = try ProjectSplit.opening("C", beside: nil, into: existing, splittable: project)
+        XCTAssertEqual(split.members, ["A", "B", "C"])
+        XCTAssertEqual(split.focused, "C")
+    }
+
+    /// The tab on screen is not in the project's split: it joins too, so nothing the user looks at goes away.
+    func testOpeningBesideATabOutsideTheSplitTakesThatTabAlong() throws {
+        let existing = ProjectSplit(members: ["A", "B"], focused: "A")
+        let split = try ProjectSplit.opening("D", beside: "C", into: existing, splittable: project)
+        XCTAssertEqual(split.members, ["A", "B", "C", "D"])
+        XCTAssertEqual(split.focused, "D")
+    }
+
+    /// A split with one live member left is not showing: it does not come back for this.
+    func testOpeningBesideForgetsASplitThatIsNotShowing() throws {
+        let gone = ProjectSplit(members: ["D", "Z"], focused: "D")
+        XCTAssertEqual(try ProjectSplit.opening("B", beside: "A", into: gone, splittable: project).members, ["A", "B"])
+    }
+
+    func testOpeningBesideIsRefusedWhenThereIsNoRoomOrNothingToOpenBeside() {
+        let members = (1...8).map { "T\($0)" }
+        XCTAssertThrowsError(try ProjectSplit.opening("T9", beside: nil, into: ProjectSplit(members: members),
+                                                      splittable: Set(members + ["T9"]))) {
+            XCTAssertEqual($0 as? ProjectSplit.Refusal, .full)
+        }
+        for onScreen in [nil, "A", "X"] {
+            XCTAssertThrowsError(try ProjectSplit.opening("A", beside: onScreen, into: nil, splittable: project)) {
+                XCTAssertEqual($0 as? ProjectSplit.Refusal, .nothingBeside)
+            }
+        }
+        XCTAssertThrowsError(try ProjectSplit.opening("X", beside: "A", into: nil, splittable: project)) {
+            XCTAssertEqual($0 as? ProjectSplit.Refusal, .notSplittable)
+        }
+    }
+
+    /// The menu offers it only where it would do something; a full split still offers it, and says why not.
+    func testWhereOpeningBesideIsOffered() {
+        let existing = ProjectSplit(members: ["A", "B"], focused: "A")
+        XCTAssertTrue(ProjectSplit.offersBeside("B", onScreen: "A", in: nil, splittable: project))
+        XCTAssertTrue(ProjectSplit.offersBeside("C", onScreen: nil, in: existing, splittable: project))
+        XCTAssertFalse(ProjectSplit.offersBeside("A", onScreen: "C", in: existing, splittable: project), "it is in the split")
+        XCTAssertFalse(ProjectSplit.offersBeside("C", onScreen: "C", in: existing, splittable: project), "it is on screen")
+        XCTAssertFalse(ProjectSplit.offersBeside("A", onScreen: "A", in: nil, splittable: project))
+        XCTAssertFalse(ProjectSplit.offersBeside("A", onScreen: nil, in: nil, splittable: project))
+        XCTAssertFalse(ProjectSplit.offersBeside("X", onScreen: "A", in: nil, splittable: project))
+    }
+
     // MARK: - The drop rule
 
     private let project: Set<String> = ["A", "B", "C", "D"]
