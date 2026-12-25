@@ -80,10 +80,11 @@ public indirect enum SplitTree: Equatable, Sendable {
 
     // MARK: - Changing the panes
 
-    /// `id` dropped on `edge` of the pane `target`. A parent that already splits that way takes `id` as a
-    /// sibling beside `target`; otherwise `target`'s place becomes a node of the two. Either way `id`
-    /// sits on the side it was dropped on and takes half of `target`'s share; every other pane keeps
-    /// its size.
+    /// `id` dropped on `edge` of the pane `target`, on the side it was dropped on. Where nothing splits that way
+    /// yet, `target`'s place becomes a node of the two, half each. A column gives `id` half of `target`'s share,
+    /// and its other panes keep theirs. A row gives it the share of one column more, and the panes there keep
+    /// their proportions: a row that scrolls grows by that column (`rowLength`), so none of them gets narrower. So
+    /// does a row around the node that takes it: its child there widens by the column.
     public func inserting(_ id: String, onto target: String, edge: SplitEdge) -> SplitTree {
         precondition(contains(target) && !contains(id), "can't drop \(id) on \(target) in \(leaves)")
         let axis = SplitAxis(splitting: edge)
@@ -94,22 +95,46 @@ public indirect enum SplitTree: Equatable, Sendable {
         case .node(let nodeAxis, var children, var shares):
             let index = children.firstIndex { $0.contains(target) }!
             if nodeAxis == axis, children[index] == .leaf(target) {
+                let at = before ? index : index + 1
+                if axis == .horizontal { return addingColumn(id, at: at) }
                 let half = shares[index] / 2
                 shares[index] = half
-                let at = before ? index : index + 1
                 children.insert(.leaf(id), at: at)
                 shares.insert(half, at: at)
             } else {
-                children[index] = children[index].inserting(id, onto: target, edge: edge)
+                let was = children[index]
+                children[index] = was.inserting(id, onto: target, edge: edge)
+                if nodeAxis == .horizontal {
+                    shares[index] *= Double(children[index].columns) / Double(was.columns)
+                    let total = shares.reduce(0, +)
+                    shares = shares.map { $0 / total }
+                }
             }
             return .node(axis: nodeAxis, children: children, shares: shares)
         }
     }
 
+    /// `id` at the right end of the whole split, as one more column of it.
+    public func appending(_ id: String) -> SplitTree {
+        precondition(!contains(id), "\(id) is already in \(leaves)")
+        if case .node(.horizontal, let children, _) = self { return addingColumn(id, at: children.count) }
+        return SplitTree.node(axis: .horizontal, children: [self], shares: [1]).addingColumn(id, at: 1)
+    }
+
+    /// This row with `id` as its child `index`, one column wide; the others share the rest as they did.
+    private func addingColumn(_ id: String, at index: Int) -> SplitTree {
+        guard case .node(.horizontal, var children, var shares) = self else { preconditionFailure("\(self) is no row") }
+        let count = Double(columns)
+        shares = shares.map { $0 * count / (count + 1) }
+        children.insert(.leaf(id), at: index)
+        shares.insert(1 / (count + 1), at: index)
+        return .node(axis: .horizontal, children: children, shares: shares)
+    }
+
     /// Only the panes in `ids`. A node left with one child gives its place to that child, and a child
     /// that splits the way its parent does joins it. The siblings of a pane taken out share its room in
-    /// the proportions they had, so every pane left keeps its size relative to its neighbours. nil when
-    /// no pane is left.
+    /// the proportions they had, so every pane left keeps its size relative to its neighbours. In a row, a child
+    /// left with fewer columns gets narrower by them, as it got wider when they came. nil when no pane is left.
     public func pruned(to ids: Set<String>) -> SplitTree? {
         filtered { ids.contains($0) }
     }
@@ -120,7 +145,9 @@ public indirect enum SplitTree: Equatable, Sendable {
         case .leaf(let id):
             return keep(id) ? self : nil
         case .node(let axis, let children, let shares):
-            let kept = zip(children, shares).compactMap { child, share in child.filtered(keep).map { ($0, share) } }
+            let kept = zip(children, shares).compactMap { child, share in
+                child.filtered(keep).map { ($0, share * child.columnsLeft(in: $0, along: axis)) }
+            }
             guard kept.count > 1 else { return kept.first?.0 }
             // Nothing under this node changed: its shares stand exactly as they are.
             if kept.map(\.0) == children { return self }
@@ -138,6 +165,12 @@ public indirect enum SplitTree: Equatable, Sendable {
             }
             return .node(axis: axis, children: outChildren, shares: outShares)
         }
+    }
+
+    /// How much of its width in a row this child of it keeps, now pruned to `left`: a column's part for each column
+    /// left. All of its height in a column.
+    private func columnsLeft(in left: SplitTree, along axis: SplitAxis) -> Double {
+        axis == .horizontal ? Double(left.columns) / Double(columns) : 1
     }
 
     /// This tree with the shares of `shown`, a resized copy of `pruned(to: ids)`. The panes not in `ids`
@@ -159,6 +192,7 @@ public indirect enum SplitTree: Equatable, Sendable {
         }
         let survivorsTotal = survivors.map { shares[$0] }.reduce(0, +)
         var cursor = 0
+        var shownTotal = 0.0
         for index in survivors {
             // A child that splits the way this node does was flattened into it: it takes a run of `shown`'s children.
             let count: Int
@@ -168,9 +202,12 @@ public indirect enum SplitTree: Equatable, Sendable {
             let sub = count == 1 ? shownChildren[cursor]
                 : .node(axis: axis, children: Array(shownChildren[run]), shares: shownShares[run].map { $0 / runTotal })
             nextChildren[index] = children[index].grafting(sub, keeping: ids)
-            nextShares[index] = runTotal * survivorsTotal
+            // Pruning narrowed a child that lost columns: here it has them.
+            nextShares[index] = runTotal / children[index].columnsLeft(in: pruned[index]!, along: axis)
+            shownTotal += nextShares[index]
             cursor += count
         }
+        for index in survivors { nextShares[index] *= survivorsTotal / shownTotal }
         return .node(axis: axis, children: nextChildren, shares: nextShares)
     }
 
@@ -200,10 +237,13 @@ public indirect enum SplitTree: Equatable, Sendable {
         return .node(axis: axis, children: children, shares: shares)
     }
 
-    /// The node at `path` with its children back to the same size.
+    /// The node at `path` with its children back to the same size, or in a row with nested ones, its columns.
     public func evening(at path: [Int]) -> SplitTree {
         guard case .node(let axis, var children, let shares) = self else { preconditionFailure("no node at \(path) in \(self)") }
-        guard let first = path.first else { return .node(axis: axis, children: children, shares: Self.evenShares(children.count)) }
+        guard let first = path.first else {
+            let widths = children.map { axis == .horizontal ? Double($0.columns) : 1 }, total = widths.reduce(0, +)
+            return .node(axis: axis, children: children, shares: widths.map { $0 / total })
+        }
         precondition(children.indices.contains(first), "no child \(first) in a node of \(children.count)")
         children[first] = children[first].evening(at: Array(path.dropFirst()))
         return .node(axis: axis, children: children, shares: shares)

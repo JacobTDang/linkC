@@ -432,7 +432,9 @@ $.exec("gh", ["pr", "list", "--json", "number,title"])
   `$.session.unlabel`, `$.open`, `$.http.fetch` and `$.exec` throw inside it.
 - Ids are unique per kind, and a mod may add at most 16 surfaces of one kind.
 - A tab can share the screen with terminals in the project's split. Drag its tab onto the edge of a terminal (or
-  a terminal's tab onto the edge of the mod tab), as you split two terminals. The pane draws the same elements as
+  a terminal's tab onto the edge of the mod tab), as you split two terminals, or right-click it and choose Open
+  Beside. A pane can be as narrow as 440 points, or less in a small window. When the panes do not all fit, their row
+  scrolls sideways, and a sideways swipe over the tab moves the row, not the page in it. The pane draws the same elements as
   the tab and redraws with it. A click in it gives it the split's focus, but the selected session stays the
   terminal you had. The pane's `×` (or dragging its title onto the tab strip) takes it out of the split, and the
   tab stays. When the mod reloads, is turned off or declined, or no longer shows for the project, its pane

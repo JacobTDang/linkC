@@ -62,16 +62,81 @@ final class SplitTreeTests: XCTestCase {
         ], shares: [0.5, 0.5]))
     }
 
-    /// A parent that already splits the same way takes the new pane as a sibling. Its share comes out of
-    /// the target's; the other siblings keep theirs.
-    func testAParentSplittingTheSameWayTakesTheNewPaneAsASibling() {
+    /// A pane added to a row takes an even share, and the others give it in proportion: the row grows by one
+    /// column when it scrolls, so each of them keeps its width.
+    func testAPaneAddedToARowTakesAnEvenShareAndTheOthersKeepTheirProportions() {
         let tree = row("A", "B", shares: [0.7, 0.3])
-        let right = tree.inserting("C", onto: "A", edge: .right)
-        XCTAssertEqual(right.leaves, ["A", "C", "B"])
-        XCTAssertEqual(shares(right), [0.35, 0.35, 0.3])
-        let left = tree.inserting("C", onto: "B", edge: .left)
-        XCTAssertEqual(left.leaves, ["A", "C", "B"])
-        XCTAssertEqual(shares(left), [0.7, 0.15, 0.15])
+        for (edge, target, order) in [(SplitEdge.right, "A", ["A", "C", "B"]), (.left, "B", ["A", "C", "B"]), (.right, "B", ["A", "B", "C"])] {
+            let made = tree.inserting("C", onto: target, edge: edge)
+            XCTAssertEqual(made.leaves, order)
+            let widths = Dictionary(uniqueKeysWithValues: zip(made.leaves, shares(made)))
+            XCTAssertEqual(widths["C"]!, 1 / 3, accuracy: accuracy)
+            XCTAssertEqual(widths["A"]!, 0.7 * 2 / 3, accuracy: accuracy)
+            XCTAssertEqual(widths["B"]!, 0.3 * 2 / 3, accuracy: accuracy)
+        }
+    }
+
+    /// Even is by columns: beside a pane and a column two panes wide, the new one is the fourth column.
+    func testAnEvenShareCountsTheColumnsOfNestedRows() {
+        let tree = SplitTree.node(axis: .horizontal, children: [
+            .leaf("A"), .node(axis: .vertical, children: [.leaf("B"), row("C", "D")], shares: [0.5, 0.5]),
+        ], shares: [0.5, 0.5])
+        XCTAssertEqual(shares(tree.inserting("E", onto: "A", edge: .left)), [0.25, 0.375, 0.375])
+    }
+
+    /// The row grows by a column for a pane added deep in it, and the room goes to the child that got the column.
+    func testAPaneAddedToANestedRowWidensItsColumnOnly() {
+        let column = SplitTree.node(axis: .vertical, children: [.leaf("A"), .leaf("B")], shares: [0.5, 0.5])
+        let tree = SplitTree.node(axis: .horizontal, children: [.leaf("X"), column], shares: [0.5, 0.5])
+        let wider = tree.inserting("C", onto: "A", edge: .right)
+        XCTAssertEqual(shares(wider)[0], 1.0 / 3, accuracy: accuracy)
+        XCTAssertEqual(shares(wider)[1], 2.0 / 3, accuracy: accuracy)
+        XCTAssertEqual(shares(tree.inserting("C", onto: "A", edge: .bottom)), [0.5, 0.5], "stacked, it adds no column")
+    }
+
+    func testAPaneTakenOutOfANestedRowNarrowsItsColumnOnly() throws {
+        let column = SplitTree.node(axis: .vertical, children: [row("A", "B"), .leaf("C")], shares: [0.5, 0.5])
+        let tree = SplitTree.node(axis: .horizontal, children: [column, .leaf("D")], shares: [2.0 / 3, 1.0 / 3])
+        let left = shares(try XCTUnwrap(tree.pruned(to: ["B", "C", "D"])))
+        XCTAssertEqual(left[0], 0.5, accuracy: accuracy)
+        XCTAssertEqual(left[1], 0.5, accuracy: accuracy)
+    }
+
+    /// Sizes made while a pane of a nested row is not live show the same once carried back and pruned again.
+    func testGraftingCarriesSharesBackPastANarrowedColumn() throws {
+        let column = SplitTree.node(axis: .vertical, children: [row("GONE", "B"), .leaf("C")], shares: [0.5, 0.5])
+        let stored = SplitTree.node(axis: .horizontal, children: [column, .leaf("D")], shares: [2.0 / 3, 1.0 / 3])
+        let live: Set<String> = ["B", "C", "D"]
+        let shown = try XCTUnwrap(stored.pruned(to: live)).resizing(at: [], divider: 0, by: 60, length: 966, gap: 6)
+        let grafted = stored.grafting(shown, keeping: live)
+        XCTAssertEqual(shares(grafted).reduce(0, +), 1, accuracy: accuracy)
+        XCTAssertEqual(try XCTUnwrap(grafted.pruned(to: live)).shareList(accuracy), shown.shareList(accuracy))
+    }
+
+    func testEveningARowCountsTheColumnsOfNestedRows() {
+        let column = SplitTree.node(axis: .vertical, children: [row("B", "C"), .leaf("D")], shares: [0.5, 0.5])
+        let tree = SplitTree.node(axis: .horizontal, children: [.leaf("A"), column], shares: [0.8, 0.2])
+        XCTAssertEqual(shares(tree.evening(at: []))[0], 1.0 / 3, accuracy: accuracy)
+        XCTAssertEqual(shares(tree.evening(at: [1])), [0.8, 0.2])
+    }
+
+    func testAPaneAddedToAColumnTakesHalfOfTheOneItWasDroppedOn() {
+        let column = SplitTree.node(axis: .vertical, children: [.leaf("A"), .leaf("B")], shares: [0.7, 0.3])
+        XCTAssertEqual(column.inserting("C", onto: "A", edge: .bottom),
+                       .node(axis: .vertical, children: [.leaf("A"), .leaf("C"), .leaf("B")], shares: [0.35, 0.35, 0.3]))
+    }
+
+    func testAppendingPutsAPaneAtTheRightEndOfTheWholeRow() {
+        XCTAssertEqual(SplitTree.leaf("A").appending("B"), row("A", "B"))
+        let three = row("A", "B").appending("C")
+        XCTAssertEqual(three.leaves, ["A", "B", "C"])
+        for share in shares(three) { XCTAssertEqual(share, 1 / 3, accuracy: accuracy) }
+        let stacked = SplitTree.node(axis: .vertical, children: [.leaf("A"), row("B", "C")], shares: [0.5, 0.5])
+        let beside = stacked.appending("D")
+        guard case .node(.horizontal, let children, let sizes) = beside else { return XCTFail("\(beside)") }
+        XCTAssertEqual(children, [stacked, .leaf("D")])
+        XCTAssertEqual(sizes[0], 2 / 3, accuracy: accuracy, "a column two panes wide keeps two thirds")
+        XCTAssertEqual(sizes[1], 1 / 3, accuracy: accuracy)
     }
 
     func testAParentSplittingTheOtherWayGetsANewNodeInTheTargetsPlace() {

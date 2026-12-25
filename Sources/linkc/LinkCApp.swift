@@ -835,6 +835,9 @@ final class AppModel {
     /// `showBoard`, `showApp`, `select(_:)`, `removeFromSplit`, `dissolveSplit`, `repairSplitSelection`
     /// and `goBack` — never by a view.
     private(set) var splitProject: String?
+    /// The pane the user last went to in a split, which its row scrolls to. Asked for anew each time, since the
+    /// pane can have the focus already and be scrolled out of sight.
+    private var splitReveal: (project: String, reveal: SplitReveal)?
     /// The terminal whose own tab chip is being opened: it shows full-size, not in its split. Set
     /// only for the length of `select(_:)`'s focus.
     @ObservationIgnored private var fullSizeRequest: String?
@@ -926,7 +929,11 @@ final class AppModel {
         if let appTab { return appTab.project }
         if let ref = modTabRef, modTab != nil { return ref.project }
         if let browserProject { return browserProject }
-        guard let id = selectedId else { return nil }
+        return selectedId.flatMap(project(ofTerminal:))
+    }
+
+    /// The project whose tab strip terminal `id`, a session or a shell, is in; nil when it is neither.
+    func project(ofTerminal id: String) -> String? {
         if let session = sessions.first(where: { $0.id == id }) { return projectPath(of: session) }
         if let shell = shellRows.first(where: { $0.id == id }) {
             return TerminalFiling.project(
@@ -1078,6 +1085,7 @@ final class AppModel {
             // The split's focus follows whatever was selected.
             if split.focusing(id) != split { markOnScreenSeen() }
             sidebarState.setSplit(split.focusing(id), for: showing)
+            if opened == id { revealInSplit(id, in: showing) }
         }
         if splitProject != showing { splitProject = showing }
         boardProject = nil
@@ -1174,12 +1182,23 @@ final class AppModel {
         markOnScreenSeen()   // what was on screen, a non-member perhaps, is about to leave it
         splitProject = key   // before the focus below, so the selection callback keeps it
         if let target = splitSelectionTarget(in: key) { focus(target) }
+        if let pane = splitPaneState(in: key).focused { revealInSplit(pane, in: key) }
         boardProject = nil
         appTab = nil
         modTabRef = nil
         browserProject = nil
         activeScreen = nil
         recordNavigationVisit()
+    }
+
+    /// Has the row of `project`'s split scroll to pane `id`, if it is out of sight.
+    func revealInSplit(_ id: String, in project: String) {
+        splitReveal = (ProjectTabs.standardized(project), SplitReveal(pane: id, serial: (splitReveal?.reveal.serial ?? 0) + 1))
+    }
+
+    /// The pane `project`'s split was last asked to show; nil when another project's was asked since.
+    func splitReveal(in project: String) -> SplitReveal? {
+        splitReveal.flatMap { $0.project == ProjectTabs.standardized(project) ? $0.reveal : nil }
     }
 
     /// Whether `key` (a standardized project path) is the grid the panel itself shows. A split in a torn-off
@@ -1214,6 +1233,7 @@ final class AppModel {
     func pickSplitPane(_ id: String, in project: String) {
         let key = ProjectTabs.standardized(project)
         guard sidebarState.split(for: key)?.members.contains(id) == true else { return }
+        revealInSplit(id, in: key)
         if isPanelGrid(key), Self.selectableInSplit(id) {
             focus(id)
         } else {
@@ -1284,22 +1304,60 @@ final class AppModel {
     /// A terminal dropped on itself does nothing. A split in a torn-off window is stored but not
     /// shown: the window already shows it, and the panel's selection stays.
     func dropTerminal(_ id: String, onto target: String, edge: SplitEdge, in project: String) {
+        place(id, in: ProjectTabs.standardized(project)) { split, splittable in
+            try ProjectSplit.dropping(id, onto: target, edge: edge, into: split, splittable: splittable)
+        }
+    }
+
+    /// Opens `id`, a tab or sidebar row of `project`, at the right end of the project's split, or beside the
+    /// tab on screen when there is none (`ProjectSplit.opening`). A split in a window comes to the front.
+    func openBeside(_ id: String, in project: String) {
         let key = ProjectTabs.standardized(project)
+        let onScreen = tabToOpenBeside(in: key)
+        place(id, in: key) { split, splittable in
+            try ProjectSplit.opening(id, beside: onScreen, into: split, splittable: splittable)
+        }
+        if sidebarState.split(for: key)?.members.contains(id) == true { raise(.split(key), focusing: id) }
+    }
+
+    /// Whether `id`'s menu in `project` offers `openBeside(_:in:)`.
+    func offersOpenBeside(_ id: String, in project: String) -> Bool {
+        let key = ProjectTabs.standardized(project)
+        return ProjectSplit.offersBeside(id, onScreen: tabToOpenBeside(in: key), in: sidebarState.split(for: key),
+                                         splittable: splittableIDs(in: key))
+    }
+
+    /// The tab showing when it is one of `key`'s, a standardized project path. nil while `key`'s split is in a
+    /// window: joining it there would take that tab out of the panel, where the user sees it.
+    private func tabToOpenBeside(in key: String) -> String? {
+        guard !tornOff.contains(.split(key)) else { return nil }
+        return currentProject.map(ProjectTabs.standardized) == key ? selectedTabID : nil
+    }
+
+    /// Stores the split `make` gives for `key` now that `id` has a place in it, and shows it scrolled to `id`.
+    /// The hint bar says why when `make` refuses.
+    private func place(_ id: String, in key: String,
+                       _ make: (ProjectSplit?, Set<String>) throws -> ProjectSplit) {
         do {
-            let next = try ProjectSplit.dropping(
-                id, onto: target, edge: edge, into: sidebarState.split(for: key), splittable: splittableIDs(in: key))
+            var next = try make(sidebarState.split(for: key), splittableIDs(in: key))
             lastError = nil
             // The drop can move the dropped terminal into a window and change the pane a key window
             // shows: whatever is on screen now was seen until this store.
             markOnScreenSeen()
+            let inWindow = tornOff.contains(.split(key))
+            // Only a terminal takes the keyboard: beside a pane of another kind, the one that has it keeps it.
+            if !inWindow, !Self.selectableInSplit(id), let selectedId { next = next.focusing(selectedId) }
             sidebarState.setSplit(next, for: key)
-            if !tornOff.contains(.split(key)) { showSplit(key) }
+            if !inWindow { showSplit(key) }
+            revealInSplit(id, in: key)
         } catch ProjectSplit.Refusal.onItself {
             return
         } catch ProjectSplit.Refusal.notSplittable {
             lastError = "That isn't one of this project's running terminals or mod tabs, so it can't join this split."
         } catch ProjectSplit.Refusal.splitAlreadyShowing {
             lastError = "This project already has a split — drop onto one of its panes, or close the Split tab first."
+        } catch ProjectSplit.Refusal.nothingBeside {
+            lastError = "Open one of this project's tabs first, then open another beside it."
         } catch ProjectSplit.Refusal.full {
             lastError = "The split is full — it holds at most \(SplitLayout.maxPanes) panes."
         } catch {

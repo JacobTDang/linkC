@@ -502,6 +502,9 @@ private struct SessionTreeRow: View {
         }
         .draggable(LinkCTerminalDrag(id: row.id))
         .contextMenu {
+            if let project = model.project(ofTerminal: row.id) {
+                OpenBesideItem(id: row.id, project: project, model: model)
+            }
             Menu("Label as") {
                 ForEach(SessionRole.allCases, id: \.self) { role in
                     Toggle(role.rawValue.capitalized, isOn: Binding(
@@ -640,6 +643,9 @@ private struct TerminalTreeRow: View {
         }
         .draggable(LinkCTerminalDrag(id: row.id))
         .contextMenu {
+            if let project = model.project(ofTerminal: row.id) {
+                OpenBesideItem(id: row.id, project: project, model: model)
+            }
             // Unfiling only does something when the folder rule wouldn't refile it right back.
             if let filed = model.sidebarState.terminalProjects[row.id], filed != ProjectPath.canonical(row.cwd) {
                 Button("Move out of \(URL(fileURLWithPath: filed).lastPathComponent)") {
