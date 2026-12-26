@@ -1304,7 +1304,13 @@ public final class AppCoordinator {
         }
     }
 
-    /// A macOS notification linkC never forwards to Discord.
+    /// Shows an alert in the panel's corner, and says whether it did; macOS shows the others.
+    public var showsAlertInPanel: ((LinkCAlert) -> Bool)? {
+        get { notifications.showsInPanel }
+        set { notifications.showsInPanel = newValue }
+    }
+
+    /// An alert linkC never forwards to Discord.
     public func postLocalNotification(title: String, body: String) {
         notifications.postLocal(title: title, body: body)
     }

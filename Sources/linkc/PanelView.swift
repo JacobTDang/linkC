@@ -83,6 +83,10 @@ struct PanelView: View {
                         HintBarHost(model: model, columns: columns)
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .overlay(alignment: .topTrailing) {
+                        CornerAlertsView(alerts: model.cornerAlerts, sessionTitle: { model.sessionTitles[$0] }) { model.open($0) }
+                            .padding(.top, preferences.showsSystemBar ? SystemBarView.height + 1 : 0)
+                    }
                     // Room beside the center again: the inspector shows there, so a stale overlay flag
                     // must not reopen it over the center later.
                     .onChange(of: columns.rightFits) { _, fits in
