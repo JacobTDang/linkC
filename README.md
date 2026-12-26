@@ -18,6 +18,10 @@ work and which need you. The agents can hand tasks and messages to each other.
   for its age and subagents.
 
   <img src="docs/images/left-column.png" width="240" alt="The left column: projects in bold, each with its sessions, two git worktrees one step in under their repo, and usage above the footer">
+- **Alerts.** An agent that finishes or needs you slides in as a card at the top right; click it to open the
+  session. With the panel hidden it is a macOS notification. Neither makes a sound.
+
+  <img src="docs/images/corner-alerts.png" width="330" alt="Two cards under the system bar: Claude finished, and Codex is rate limited until 5:00 PM">
 - **Usage meters.** Each agent's 5-hour and weekly windows. A figure turns amber near the limit. An agent
   at its limit shows a red `limit` and when linkC retries it.
 - **System bar.** A line along the top shows the Mac's processor, memory and network, whether Claude's API
