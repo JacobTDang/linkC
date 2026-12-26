@@ -16,6 +16,10 @@ public protocol NotificationSink: Sendable {
 public final class UNNotificationSink: NSObject, NotificationSink, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private static let sessionIdUserInfoKey = "linkcSessionId"
 
+    /// linkC's notifications make no sound.
+    static let authorization: UNAuthorizationOptions = [.alert]
+    static let presentation: UNNotificationPresentationOptions = [.banner]
+
     private let center: UNUserNotificationCenter
 
     /// Invoked off the main actor — `UNUserNotificationCenterDelegate` callbacks aren't
@@ -45,10 +49,10 @@ public final class UNNotificationSink: NSObject, NotificationSink, UNUserNotific
         }
     }
 
-    /// Requests `.alert`/`.sound` authorization from the user.
+    /// Asks the user to allow linkC's notifications.
     func requestAuthorization() async {
         do {
-            _ = try await center.requestAuthorization(options: [.alert, .sound])
+            _ = try await center.requestAuthorization(options: Self.authorization)
         } catch {
             NSLog("linkC: notification authorization request failed: %@", String(describing: error))
         }
@@ -65,7 +69,7 @@ public final class UNNotificationSink: NSObject, NotificationSink, UNUserNotific
         completionHandler()
     }
 
-    /// Without this, macOS suppresses the banner/sound while linkC — a backgrounded
+    /// Without this, macOS suppresses the banner while linkC — a backgrounded
     /// menu-bar utility that is always "foreground" in the sense UN cares about — is
     /// running, which is the only time it would ever post one.
     public func userNotificationCenter(
@@ -73,7 +77,7 @@ public final class UNNotificationSink: NSObject, NotificationSink, UNUserNotific
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .sound])
+        completionHandler(Self.presentation)
     }
 }
 
@@ -89,6 +93,9 @@ public final class NotificationManager {
 
     /// Invoked with a session id when the user clicks a notification.
     public var onActivate: ((String) -> Void)?
+
+    /// Shows an alert in the panel, and says whether it did: one it does not show is a macOS notification.
+    public var showsInPanel: ((LinkCAlert) -> Bool)?
 
     /// Told every event linkC posts, for Discord (spec 2026-11-05 §2). The app wires it to its
     /// `DiscordNotifier`.
@@ -111,7 +118,7 @@ public final class NotificationManager {
         }
     }
 
-    /// Requests `.alert`/`.sound` authorization. A no-op unless wired to the real
+    /// Asks the user to allow notifications. A no-op unless wired to the real
     /// `UNNotificationSink` — with a test sink this never touches
     /// `UNUserNotificationCenter`.
     public func requestAuthorization() async {
@@ -120,21 +127,33 @@ public final class NotificationManager {
 
     /// Human-readable copy for a session's current state (pure; testable).
     public nonisolated static func message(for session: Session) -> String? {
-        switch session.state {
-        case .finished: return "\(session.title) · finished"
-        case .waitingPermission: return "\(session.title) · needs permission"
-        case .waitingIdle: return "\(session.title) · waiting for input"
-        case .error: return "\(session.title) · ended with an error"
+        words(for: session.state).map { "\(session.title) · \($0)" }
+    }
+
+    private nonisolated static func words(for state: SessionState) -> String? {
+        switch state {
+        case .finished: return "finished"
+        case .waitingPermission: return "needs permission"
+        case .waitingIdle: return "waiting for input"
+        case .error: return "ended with an error"
         default: return nil
         }
     }
+
+    /// Hands an alert to the panel, or to macOS in `title` and `body` when the panel does not show it.
+    private func deliver(_ alert: LinkCAlert, title: String, body: String) {
+        if showsInPanel?(alert) == true { return }
+        sink.deliver(id: alert.id, title: title, body: body)
+    }
+
+    private nonisolated static func folderName(_ path: String) -> String { (ProjectPath.canonical(path) as NSString).lastPathComponent }
 
     /// Post a notification describing the session's new state. Does nothing if the
     /// state has no associated copy. Dedupes: if the same session id was already posted
     /// in the same state within `coalesceInterval`, this call is skipped; otherwise it's
     /// recorded and handed to the sink.
     public func post(session: Session) {
-        guard let body = Self.message(for: session) else { return }
+        guard let words = Self.words(for: session.state), let body = Self.message(for: session) else { return }
         let timestamp = now()
         if let last = lastDelivery[session.id],
            last.state == session.state,
@@ -142,7 +161,9 @@ public final class NotificationManager {
             return
         }
         lastDelivery[session.id] = (state: session.state, at: timestamp)
-        sink.deliver(id: session.id, title: "linkC", body: body)
+        deliver(LinkCAlert(id: session.id, sessionId: session.id, tone: Self.tone(for: session.state), title: session.title, body: words,
+                           context: "\(session.agentKind.shortName) · \(Self.folderName(session.cwd))"),
+                title: "linkC", body: body)
         onEvent?(LinkCEvent(
             kind: .sessionState, tone: Self.tone(for: session.state),
             title: "\(session.agentKind.shortName) · \(body)", body: "",
@@ -152,7 +173,9 @@ public final class NotificationManager {
     /// Post a generic alert notification with an auto-generated identifier. `project` is the folder it
     /// concerns, which routes its Discord post; nil when it concerns none.
     public func post(title: String, body: String, project: String?, tone: LinkCEvent.Tone = .needsYou) {
-        sink.deliver(id: "\(AppCoordinator.alertIdPrefix)\(UUID().uuidString)", title: title, body: body)
+        deliver(LinkCAlert(id: Self.newAlertId(), sessionId: nil, tone: tone, title: Self.eventTitle(title), body: body,
+                           context: project.map(Self.folderName)),
+                title: title, body: body)
         onEvent?(LinkCEvent(kind: .alert, tone: tone, title: Self.eventTitle(title), body: body,
                             project: project.map(ProjectPath.canonical), at: now()))
     }
@@ -163,11 +186,14 @@ public final class NotificationManager {
         onEvent?(event)
     }
 
-    /// A macOS notification that is never forwarded to Discord: linkC's own word about itself, such as
+    /// An alert that is never forwarded to Discord: linkC's own word about itself, such as
     /// a webhook that stopped or an update notice.
     public func postLocal(title: String, body: String) {
-        sink.deliver(id: "\(AppCoordinator.alertIdPrefix)\(UUID().uuidString)", title: title, body: body)
+        deliver(LinkCAlert(id: Self.newAlertId(), sessionId: nil, tone: .info, title: Self.eventTitle(title), body: body, context: nil),
+                title: title, body: body)
     }
+
+    private static func newAlertId() -> String { "\(AppCoordinator.alertIdPrefix)\(UUID().uuidString)" }
 
     nonisolated static func tone(for state: SessionState) -> LinkCEvent.Tone {
         switch state {

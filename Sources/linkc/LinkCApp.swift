@@ -243,6 +243,22 @@ final class AppModel {
     /// The sessions whose folder `trackRepoFolders` has asked about.
     @ObservationIgnored var repoAskedSessions: Set<String> = []
 
+    /// linkC's alerts while the panel shows, as cards in its corner.
+    let cornerAlerts = CornerAlerts()
+
+    /// Shows `alert` in the panel's corner. False while the panel is not on screen: macOS shows it then.
+    func showInCorner(_ alert: LinkCAlert) -> Bool {
+        guard panelVisible else { return false }
+        cornerAlerts.show(alert)
+        return true
+    }
+
+    /// A click on a card: its session opens; an alert about none is only put away.
+    func open(_ alert: LinkCAlert) {
+        cornerAlerts.dismiss(alert.id)
+        if let id = alert.sessionId { focus(id) }
+    }
+
     /// Surface a one-off failure in the panel's hint bar (fail loud, stay standing).
     func surface(error message: String) { lastError = message }
     /// The prompt block's model: routes a typed task to an agent. Nil until start-up has a coordinator.
@@ -421,10 +437,12 @@ final class AppModel {
                     return inPanel || self.keyWindowSessionId == id
                 }
             )
+            coordinator.showsAlertInPanel = { [weak self] in self?.showInCorner($0) ?? false }
             // A notification click reaches `focusSession` directly — never through `focus(_:)`
             // below — so this is the one place both paths funnel through: whichever one focused
             // a session, drop whatever was covering it.
             coordinator.onSessionFocused = { [weak self] id in
+                self?.cornerAlerts.dismiss(id)
                 self?.showSelection(opening: id)
                 // One that shows already is not attached again, which is when a terminal takes the keyboard by itself.
                 self?.giveSelectedTerminalTheKeyboard()
