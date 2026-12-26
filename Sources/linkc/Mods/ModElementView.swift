@@ -11,12 +11,29 @@ struct ModElementView: View {
     let onClick: (ModActionID) -> Void
 
     var body: some View {
-        let nodes = ForEach(Array(elements.enumerated()), id: \.offset) { ModNode(element: $0.element, onClick: onClick) }
+        let nodes = ForEach(Array(elements.enumerated()), id: \.offset) { item in
+            ModNode(element: item.element, onClick: onClick)
+                .padding(.top, !inline && item.element.endsItsLines ? 5 : 0)
+                .padding(.bottom, !inline && item.element.endsItsLines ? 9 : 0)
+        }
         if inline {
-            HStack(spacing: Theme.cellWidth) { nodes }.lineLimit(1)
+            HStack(alignment: elements.contains(where: \.isGraph) ? .top : .center, spacing: Theme.cellWidth) { nodes }.lineLimit(1)
         } else {
             VStack(alignment: .leading, spacing: 2) { nodes }
         }
+    }
+}
+
+private extension ModElement {
+    /// A meter with no label belongs to the lines above it: it has a little room there, and a wider gap to what follows.
+    var endsItsLines: Bool {
+        if case .meter(let label, _, _, _, _) = self { return label.isEmpty }
+        return false
+    }
+
+    var isGraph: Bool {
+        if case .graph = self { return true }
+        return false
     }
 }
 
@@ -86,6 +103,9 @@ private struct ModNode: View {
         case .meter(let label, let value, let detail, let tone, let color):
             ModMeterLine(label: label, value: value, detail: detail, fill: ModTone.color(tone, color, fallback: Theme.ui),
                          detailColor: ModTone.color(tone, color, fallback: Theme.textSecondary))
+        case .graph(let label, let detail, let points, let tone, let color):
+            ModGraph(label: label, detail: detail, points: points, line: ModTone.color(tone, color, fallback: Theme.ui),
+                     detailColor: ModTone.color(tone, color, fallback: Theme.textPrimary))
         case .list(let items):
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(items.enumerated()), id: \.offset) { ModListRow(item: $0.element, onClick: onClick) }
@@ -112,7 +132,8 @@ private struct ModNode: View {
     }
 }
 
-/// `label  ████░░░░ detail`, the inspector's meter line. A tone or colour fills the bar and writes the detail.
+/// `label  ████░░░░ detail`, the inspector's meter line. A tone or colour fills the bar and writes the detail. With no
+/// label the bar starts at the edge.
 private struct ModMeterLine: View {
     let label: String
     let value: Double
@@ -125,8 +146,10 @@ private struct ModMeterLine: View {
     var body: some View {
         let percent = Int((value * 100).rounded())
         HStack(spacing: 0) {
-            Text(label.padding(toLength: max(8, label.count + 1), withPad: " ", startingAt: 0)).foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
+            if !label.isEmpty {
+                Text(label.padding(toLength: max(8, label.count + 1), withPad: " ", startingAt: 0)).foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
             if fillsTheLine {
                 UsageBar(percent: percent, fill: fill).frame(minWidth: 24, maxWidth: .infinity)
             } else {
@@ -140,6 +163,53 @@ private struct ModMeterLine: View {
     }
 }
 
+/// A figure over time: its label, dim, the figure now, and a line over its faint area that ends in a dot. It takes the
+/// width it is given, so graphs in one row share it evenly.
+private struct ModGraph: View {
+    private static let height: CGFloat = 26
+    private static let lineWidth: CGFloat = 1.5
+    private static let dot: CGFloat = 4
+
+    let label: String
+    let detail: String?
+    let points: [Double]
+    let line: Color
+    let detailColor: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(label).foregroundStyle(Theme.textTertiary)
+            if let detail { Text(detail).fontWeight(.semibold).foregroundStyle(detailColor) }
+            Canvas { context, size in draw(in: &context, size: size) }
+                .frame(height: Self.height)
+                .padding(.top, 3)
+        }
+        .font(Theme.mono())
+        .lineLimit(1)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func draw(in context: inout GraphicsContext, size: CGSize) {
+        // Room for the dot at the end and for half the line at the top and bottom.
+        let inset = Self.dot / 2
+        let room = CGSize(width: size.width - inset, height: size.height - 2 * inset)
+        let along = ModGraphLine.points(points, in: room).map { CGPoint(x: $0.x, y: $0.y + inset) }
+        context.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(Theme.hairline))
+        guard let first = along.first, let last = along.last else { return }
+        var area = Path()
+        area.addLines([CGPoint(x: first.x, y: size.height)] + along + [CGPoint(x: last.x, y: size.height)])
+        area.closeSubpath()
+        context.fill(area, with: .linearGradient(Gradient(colors: [line.opacity(0.32), line.opacity(0.04)]),
+                                                 startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
+        var stroke = Path()
+        stroke.addLines(along)
+        context.stroke(stroke, with: .color(line), style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round, lineJoin: .round))
+        context.fill(Path(ellipseIn: CGRect(x: last.x - inset, y: last.y - inset, width: Self.dot, height: Self.dot)), with: .color(line))
+    }
+}
+
 /// A list row: glyph, title, dim detail. A row with an action is a button.
 private struct ModListRow: View {
     let item: ModListItem
@@ -149,7 +219,12 @@ private struct ModListRow: View {
 
     var body: some View {
         let row = HStack(spacing: 0) {
-            Text((item.glyph ?? " ") + " ").foregroundStyle(Theme.textSecondary).fixedSize()
+            if item.running {
+                TUIRunningMark()
+                Text(" ").fixedSize()
+            } else {
+                Text((item.glyph ?? " ") + " ").foregroundStyle(Theme.textSecondary).fixedSize()
+            }
             Text(item.title).foregroundStyle(ModTone.color(item.tone, item.color, fallback: Theme.textPrimary)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             Spacer(minLength: 6)
             if let detail = item.detail {

@@ -204,7 +204,7 @@ Every call can throw: bad arguments, a missing file, a missing permission. An un
 | `$.bar.widget(id, render)` | `bar` | One line in the bottom bar. |
 | `$.bar.top(id, render)` | `bar` | One line in the bar at the top, beside this Mac's figures. |
 | `$.ui.refresh()` | none | Draws the mod again soon. |
-| `$.ui.Text`, `Meter`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Badge`, `Divider` | none | Build elements. |
+| `$.ui.Text`, `Meter`, `Graph`, `List`, `Image`, `Video`, `Audio`, `Markdown`, `Row`, `Column`, `Button`, `Badge`, `Divider` | none | Build elements. |
 | `$.fs.read(path)` | `fs:read` | UTF-8 text, at most 2 MB. |
 | `$.fs.list(path)` | `fs:read` | `[{ name, isDirectory, size }]`, sorted by name, at most 5000. |
 | `$.fs.watch(path, fn)` | `fs:read` | Calls `fn()` after changes in a folder. At most 8 per mod. |
@@ -547,7 +547,8 @@ font or a size; colour is `tone?` or `color?`. A field that is not listed is an 
 |---|---|
 | `Text` | `text`, `tone?`, `bold?`, `color?` |
 | `Meter` | `label`, `value` (0 to 1, else an error), `detail?`, `tone?`, `color?` |
-| `List` | `items`: `{ glyph?, title, detail?, tone?, color?, onClick? }`. A glyph is at most 4 characters. |
+| `Graph` | `label`, `points` (oldest first, each 0 to 1, at most 240, else an error), `detail?`, `tone?`, `color?` |
+| `List` | `items`: `{ glyph?, running?, title, detail?, tone?, color?, onClick? }`. A glyph is at most 4 characters. `running: true` shows a moving green mark in its place. |
 | `Image` | `path`, `maxHeight?` (whole rows, 1 to 100) |
 | `Video` | `path`, `maxHeight?` (whole rows, 1 to 100) |
 | `Audio` | `path`, `title?` (one line, shown in place of the file's name) |
@@ -558,10 +559,10 @@ font or a size; colour is `tone?` or `color?`. A field that is not listed is an 
 | `Divider` | none |
 
 - `tone` is one of `primary`, `secondary`, `tertiary`, `attention`, `error`, `success` and `working`. On a
-  `Text` it colours the text, on a `List` item its title, on a `Meter` its bar and detail, on a `Button` its
-  label. Any other value throws `<Element> tone must be one of ...`.
+  `Text` it colours the text, on a `List` item its title, on a `Meter` its bar and detail, on a `Graph` its
+  line and detail, on a `Button` its label. Any other value throws `<Element> tone must be one of ...`.
 - A `tone` on a `Row` or `Column` applies to its children, and theirs, unless a child sets its own: a
-  `Column` with `tone: "error"` makes every `Text`, `Meter`, `Button`, `Badge` and `List` item in it red.
+  `Column` with `tone: "error"` makes every `Text`, `Meter`, `Graph`, `Button`, `Badge` and `List` item in it red.
 - `color` is `"#RRGGBB"` (either case) and nothing else: `red`, `#fff` or `#2a9d8f00` throw
   `<Element> color must be "#RRGGBB", six hex digits, not "<x>"`. It wins over `tone`, the inherited one
   included, and is drawn as given, whatever the theme. It is never passed down: `Row` and `Column` have no
@@ -569,6 +570,12 @@ font or a size; colour is `tone?` or `color?`. A field that is not listed is an 
 - `Badge` is one short label in a pill: the colour (its `color`, else its `tone`, else `secondary`) fills it,
   faint, and writes the text. A text over 24 characters throws `Badge text is <n> characters, over the 24
   limit`; it is never cut. An empty one throws `Badge text must not be empty`.
+- `Graph` shows how a figure went: its label, dim, then `detail`, the figure now, over a small line graph. It fills
+  the width it gets, and graphs in one `Row` share it evenly. The newest point is the last one, marked with a dot.
+
+  <img src="images/mod-graph.png" width="240" alt="Two graphs in a row, cores and memory, over a running job with its bar">
+
+- A `Meter` whose `label` is `""` starts its bar at the left edge.
 
 - `Image` reads a file inside what `$.fs` reaches. A mod with `data` may also show the `image` of a post it
   received. The file is read at each render, so call `$.ui.refresh()` after it changes. The picture is decoded

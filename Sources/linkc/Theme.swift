@@ -38,6 +38,7 @@ enum Theme {
     static var workingNS: NSColor { palette.working.nsColor }
     /// Green (~#5EB59C): a live terminal.
     static var ok: Color { palette.success.color }
+    static var okNS: NSColor { palette.success.nsColor }
     /// Red (~#D9534F): errors.
     static var error: Color { palette.error.color }
 

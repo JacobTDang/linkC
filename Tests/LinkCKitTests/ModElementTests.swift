@@ -72,7 +72,21 @@ final class ModElementTests: XCTestCase {
                        #"[0]: Text has no field "font" (it has the fields text, tone, bold, color)"#)
         XCTAssertEqual(refusal(#"[{"type":"Divider","width":4}]"#), #"[0]: Divider has no field "width" (it has no fields)"#)
         XCTAssertEqual(refusal(#"[{"type":"List","items":[{"title":"a","size":3}]}]"#),
-                       #"[0].items[0]: a list item has no field "size" (it has glyph, title, detail, tone, color, onClick)"#)
+                       #"[0].items[0]: a list item has no field "size" (it has glyph, running, title, detail, tone, color, onClick)"#)
+    }
+
+    func testAListItemMayBeRunning() throws {
+        XCTAssertEqual(try decode(#"[{"type":"List","items":[{"title":"a","running":true},{"title":"b","running":false},{"title":"c"}]}]"#),
+                       [.list([ModListItem(title: "a", running: true), ModListItem(title: "b"), ModListItem(title: "c")])])
+        XCTAssertEqual(refusal(#"[{"type":"List","items":[{"title":"a","running":"yes"}]}]"#), "[0].items[0]: List running must be true or false")
+    }
+
+    func testTheRunningMarkIsNotTheSessionsSpinner() {
+        XCTAssertTrue(Set(TUIGlyph.runningFrames).isDisjoint(with: TUIGlyph.spinnerFrames))
+        for frame in TUIGlyph.runningFrames {
+            XCTAssertEqual(frame.unicodeScalars.count, 1)
+            XCTAssertTrue(("\u{2801}"..."\u{28FF}").contains(frame.unicodeScalars.first!), "\(frame) is a braille cell with a dot in it: a blank one would blink")
+        }
     }
 
     func testMetersNeedAValueFromZeroToOne() {
@@ -81,6 +95,31 @@ final class ModElementTests: XCTestCase {
         XCTAssertEqual(refusal(#"[{"type":"Meter","label":"a","value":"half"}]"#), "[0]: Meter needs value, a number from 0 to 1")
         XCTAssertEqual(refusal(#"[{"type":"Meter","value":0.5}]"#), "[0]: Meter needs label, a string")
         XCTAssertNoThrow(try decode(#"[{"type":"Meter","label":"a","value":0},{"type":"Meter","label":"b","value":1}]"#))
+    }
+
+    func testAGraphDecodesWithItsPoints() throws {
+        XCTAssertEqual(try decode(#"[{"type":"Graph","label":"cores","detail":"8/12","points":[0,0.5,1],"tone":"attention"}]"#),
+                       [.graph(label: "cores", detail: "8/12", points: [0, 0.5, 1], tone: .attention)])
+        XCTAssertEqual(try decode(#"[{"type":"Row","tone":"error","children":[{"type":"Graph","label":"a","points":[]}]}]"#),
+                       [.row([.graph(label: "a", detail: nil, points: [], tone: .error)])], "a row's tone reaches it, and it may have nothing to draw yet")
+    }
+
+    func testAGraphSaysWhatIsWrongWithItsPoints() {
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a"}]"#), "[0]: Graph needs points, an array of numbers from 0 to 1")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a","points":[0.1,"x"]}]"#), "[0]: Graph needs points[1], a number from 0 to 1")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a","points":[0.1,1.5]}]"#), "[0]: Graph points[1] is 1.5, but it must be from 0 to 1")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","points":[0.1]}]"#), "[0]: Graph needs label, a string")
+        let many = Array(repeating: "0", count: ModElement.graphPointLimit + 1).joined(separator: ",")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a","points":[\#(many)]}]"#), "[0]: Graph may have at most 240 points, not 241")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a","points":[]}]"#, inline: true),
+                       "[0]: a bar widget is one line: only Text, Meter, Button, Badge and Row of those")
+    }
+
+    func testAGraphsLineRunsFromEdgeToEdge() {
+        let size = CGSize(width: 100, height: 20)
+        XCTAssertEqual(ModGraphLine.points([0, 0.5, 1], in: size), [CGPoint(x: 0, y: 20), CGPoint(x: 50, y: 10), CGPoint(x: 100, y: 0)])
+        XCTAssertEqual(ModGraphLine.points([0.5], in: size), [CGPoint(x: 0, y: 10), CGPoint(x: 100, y: 10)], "one reading is a level line")
+        XCTAssertEqual(ModGraphLine.points([], in: size), [])
     }
 
     func testActionsMustBeFunctions() {
