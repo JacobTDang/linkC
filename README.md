@@ -3,7 +3,7 @@
 linkC is a macOS menu-bar app that runs your AI coding agents side by side. It shows which agents
 work and which need you. The agents can hand tasks and messages to each other.
 
-![The linkC panel with the inspector on the right: projects and their sessions, one needing attention, on the left; a Claude Code session at work in the middle; usage meters, tasks and the repo's other sessions on the right](docs/images/panel.png)
+![The linkC panel with the inspector on the right: projects and their sessions, one needing attention, on the left; a Claude Code session at work in the middle; usage meters and tasks on the right](docs/images/panel.png)
 
 *Shown with the inspector on the right. By default it sits under the projects.*
 
@@ -39,8 +39,8 @@ work and which need you. The agents can hand tasks and messages to each other.
   Drag the line at a pane's right side to size that pane; the others keep their width. Double-click it to even them out.
   When they do not all fit, the row scrolls: swipe sideways over any of them, or click or drag the bar under them.
   Drag a tab out of the panel to give it its own window.
-  ![A split that scrolls sideways: a session and a mod tab in full, one more pane cut off at each side, and the bar under them](docs/images/split-scroll.png)
-  ![A split of four terminals: Claude Code, Codex, Antigravity waiting on a question, and a dev server](docs/images/split.png)
+  ![A group that scrolls sideways: its tabs in one box, a session and a mod tab in full, one more pane cut off at each side, and the bar under them](docs/images/split-scroll.png)
+  ![A group of four terminals, their tabs in one box: Claude Code, Codex, a second Claude Code waiting on a question, and a dev server](docs/images/split.png)
 - **Restart.** Right-click a session to restart its agent on the same conversation, so new settings,
   plugins or a CLI update reach it. Codex, Antigravity, Cursor, Grok and Freebuff reopen their newest
   conversation in the folder. Kilo and Crush can't restart.
@@ -90,7 +90,7 @@ work and which need you. The agents can hand tasks and messages to each other.
 | ⌘K | Open the prompt bar |
 | ⌘1–⌘9 | Go to a tab |
 | ⌥S | Go to the next session that needs you |
-| ⌥A / ⌥D | Go back / forward |
+| ⌥A / ⌥D | Go back / forward, from pane to pane in a group too |
 | ⌥Q | Start or stop dictation |
 
 ## Supported agents
