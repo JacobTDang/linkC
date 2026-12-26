@@ -20,7 +20,7 @@ struct TUISpinner: View {
             } else {
                 // The hidden glyph gives the spinner a text's size and baseline.
                 Text(TUIGlyph.spinnerFrames[0]).hidden()
-                    .overlay { SpinnerLayer(color: Theme.workingNS) }
+                    .overlay { SpinnerLayer(frames: TUIGlyph.spinnerFrames, color: Theme.workingNS) }
             }
         }
         .font(Theme.mono())
@@ -30,19 +30,43 @@ struct TUISpinner: View {
     }
 }
 
+/// The mark of what a mod says is running: its own green animation, still under Reduce Motion.
+struct TUIRunningMark: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.panelVisible) private var panelVisible
+
+    var body: some View {
+        Group {
+            if reduceMotion || !panelVisible {
+                Text("●")
+            } else {
+                Text(TUIGlyph.runningFrames[0]).hidden()
+                    .overlay { SpinnerLayer(frames: TUIGlyph.runningFrames, color: Theme.okNS) }
+            }
+        }
+        .font(Theme.mono())
+        .foregroundStyle(Theme.ok)
+        .frame(width: Theme.cellWidth)
+        .accessibilityLabel("running")
+    }
+}
+
 private struct SpinnerLayer: NSViewRepresentable {
+    let frames: [String]
     let color: NSColor
 
-    func makeNSView(context: Context) -> SpinnerView { SpinnerView(color: color) }
+    func makeNSView(context: Context) -> SpinnerView { SpinnerView(glyphs: frames, color: color) }
     func updateNSView(_ view: SpinnerView, context: Context) { view.color = color }
 }
 
 private final class SpinnerView: NSView {
+    private let glyphs: [String]
     var color: NSColor {
         didSet { if color != oldValue { spin() } }
     }
 
-    init(color: NSColor) {
+    init(glyphs: [String], color: NSColor) {
+        self.glyphs = glyphs
         self.color = color
         super.init(frame: .zero)
         wantsLayer = true
@@ -67,7 +91,7 @@ private final class SpinnerView: NSView {
 
     private func spin() {
         guard let layer, let scale = window?.backingScaleFactor else { return }
-        let frames = SpinnerImages.frames(color: color, scale: scale)
+        let frames = SpinnerImages.frames(of: glyphs, color: color, scale: scale)
         let turn = CAKeyframeAnimation(keyPath: "contents")
         turn.values = frames
         turn.calculationMode = .discrete
@@ -82,16 +106,16 @@ private final class SpinnerView: NSView {
     }
 }
 
-/// The spinner's frames as images, kept for the last color and scale: every spinner on a screen shares them.
+/// Each spinner's frames as images, kept for its last color and scale: every one of a kind on a screen shares them.
 @MainActor
 private enum SpinnerImages {
-    private static var kept: (color: NSColor, scale: CGFloat, frames: [CGImage])?
+    private static var kept: [[String]: (color: NSColor, scale: CGFloat, frames: [CGImage])] = [:]
 
-    static func frames(color: NSColor, scale: CGFloat) -> [CGImage] {
-        if let kept, kept.color == color, kept.scale == scale { return kept.frames }
+    static func frames(of glyphs: [String], color: NSColor, scale: CGFloat) -> [CGImage] {
+        if let kept = kept[glyphs], kept.color == color, kept.scale == scale { return kept.frames }
         let font = NSFont.monospacedSystemFont(ofSize: Theme.bodySize, weight: .regular)
-        let frames = TUIGlyph.spinnerFrames.compactMap { image(of: $0, font: font, color: color, scale: scale) }
-        kept = (color, scale, frames)
+        let frames = glyphs.compactMap { image(of: $0, font: font, color: color, scale: scale) }
+        kept[glyphs] = (color, scale, frames)
         return frames
     }
 

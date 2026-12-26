@@ -548,7 +548,7 @@ font or a size; colour is `tone?` or `color?`. A field that is not listed is an 
 | `Text` | `text`, `tone?`, `bold?`, `color?` |
 | `Meter` | `label`, `value` (0 to 1, else an error), `detail?`, `tone?`, `color?` |
 | `Graph` | `label`, `points` (oldest first, each 0 to 1, at most 240, else an error), `detail?`, `tone?`, `color?` |
-| `List` | `items`: `{ glyph?, title, detail?, tone?, color?, onClick? }`. A glyph is at most 4 characters. |
+| `List` | `items`: `{ glyph?, running?, title, detail?, tone?, color?, onClick? }`. A glyph is at most 4 characters. `running: true` shows a moving green mark in its place. |
 | `Image` | `path`, `maxHeight?` (whole rows, 1 to 100) |
 | `Video` | `path`, `maxHeight?` (whole rows, 1 to 100) |
 | `Audio` | `path`, `title?` (one line, shown in place of the file's name) |

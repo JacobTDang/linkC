@@ -24,6 +24,8 @@ public enum ModImageSource: Equatable, Sendable {
 /// `color` wins over it.
 public struct ModListItem: Equatable, Sendable {
     public let glyph: String?
+    /// The moving green mark in the glyph's place: something works on it now.
+    public let running: Bool
     public let title: String
     public let detail: String?
     public let action: ModActionID?
@@ -31,9 +33,10 @@ public struct ModListItem: Equatable, Sendable {
     public let color: ModColor?
 
     public init(
-        glyph: String? = nil, title: String, detail: String? = nil, action: ModActionID? = nil, tone: ModTone? = nil, color: ModColor? = nil
+        glyph: String? = nil, title: String, running: Bool = false, detail: String? = nil, action: ModActionID? = nil, tone: ModTone? = nil, color: ModColor? = nil
     ) {
         self.glyph = glyph
+        self.running = running
         self.title = title
         self.detail = detail
         self.action = action
@@ -225,12 +228,12 @@ public indirect enum ModElement: Equatable, Sendable {
             }
         }
 
-        private static let listItemFields = ["glyph", "title", "detail", "tone", "color", "onClick"]
+        private static let listItemFields = ["glyph", "running", "title", "detail", "tone", "color", "onClick"]
 
         private func listItem(_ json: JSONValue, at path: Path, inherited: ModTone?) throws -> ModListItem {
             guard case .object(let object) = json else {
                 throw ModElementError(
-                    path: path, message: "a list item is an object { glyph?, title, detail?, tone?, color?, onClick? }, not \(ModElement.describe(json))")
+                    path: path, message: "a list item is an object { glyph?, running?, title, detail?, tone?, color?, onClick? }, not \(ModElement.describe(json))")
             }
             if let extra = object.keys.sorted().first(where: { !Self.listItemFields.contains($0) }) {
                 let has = Self.listItemFields.joined(separator: ", ")
@@ -239,7 +242,7 @@ public indirect enum ModElement: Equatable, Sendable {
             let fields = Fields(object: object, kind: .list, path: path, decoder: self)
             return ModListItem(
                 glyph: try fields.optionalLine("glyph", limit: ModElement.glyphLimit), title: try fields.line("title"),
-                detail: try fields.optionalLine("detail"), action: try fields.action("onClick"),
+                running: try fields.bool("running") ?? false, detail: try fields.optionalLine("detail"), action: try fields.action("onClick"),
                 tone: try fields.tone() ?? inherited, color: try fields.color())
         }
     }

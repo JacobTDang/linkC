@@ -135,7 +135,7 @@ final class ModStyleTests: XCTestCase {
         XCTAssertEqual(refusal(##"[{"type":"Row","children":[],"color":"#2a9d8f"}]"##),
                        #"[0]: Row has no field "color" (it has the fields children, tone)"#)
         XCTAssertEqual(refusal(#"[{"type":"List","items":[{"title":"a","size":3}]}]"#),
-                       #"[0].items[0]: a list item has no field "size" (it has glyph, title, detail, tone, color, onClick)"#)
+                       #"[0].items[0]: a list item has no field "size" (it has glyph, running, title, detail, tone, color, onClick)"#)
     }
 
     // MARK: - Badge

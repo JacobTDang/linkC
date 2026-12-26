@@ -121,6 +121,9 @@ public enum TUIGlyph {
 
     /// Solid braille, one dot missing as it turns: the thin `⠋⠙⠹` set reads as a smudge at panel size.
     public static let spinnerFrames = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
+    /// What a mod says is running, such as a job on another machine: dots that rise through the cell, so it does not
+    /// read as a session at work.
+    public static let runningFrames = ["⣿", "⠿", "⠛", "⠉", "⣀", "⣤", "⣶"]
     /// How long each spinner frame shows.
     public static let spinnerInterval: TimeInterval = 0.12
 }

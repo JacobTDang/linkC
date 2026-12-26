@@ -96,6 +96,11 @@ interface LinkCGraphFields {
 interface LinkCListItem {
   /** At most 4 characters. */
   glyph?: string
+  /**
+   * Shows linkC's moving green mark in the glyph's place: something works on this now. It came with `Graph`: an older
+   * linkC refuses the field.
+   */
+  running?: boolean
   title: string
   detail?: string
   /** Writes the title. */

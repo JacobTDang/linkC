@@ -72,7 +72,21 @@ final class ModElementTests: XCTestCase {
                        #"[0]: Text has no field "font" (it has the fields text, tone, bold, color)"#)
         XCTAssertEqual(refusal(#"[{"type":"Divider","width":4}]"#), #"[0]: Divider has no field "width" (it has no fields)"#)
         XCTAssertEqual(refusal(#"[{"type":"List","items":[{"title":"a","size":3}]}]"#),
-                       #"[0].items[0]: a list item has no field "size" (it has glyph, title, detail, tone, color, onClick)"#)
+                       #"[0].items[0]: a list item has no field "size" (it has glyph, running, title, detail, tone, color, onClick)"#)
+    }
+
+    func testAListItemMayBeRunning() throws {
+        XCTAssertEqual(try decode(#"[{"type":"List","items":[{"title":"a","running":true},{"title":"b","running":false},{"title":"c"}]}]"#),
+                       [.list([ModListItem(title: "a", running: true), ModListItem(title: "b"), ModListItem(title: "c")])])
+        XCTAssertEqual(refusal(#"[{"type":"List","items":[{"title":"a","running":"yes"}]}]"#), "[0].items[0]: List running must be true or false")
+    }
+
+    func testTheRunningMarkIsNotTheSessionsSpinner() {
+        XCTAssertTrue(Set(TUIGlyph.runningFrames).isDisjoint(with: TUIGlyph.spinnerFrames))
+        for frame in TUIGlyph.runningFrames {
+            XCTAssertEqual(frame.unicodeScalars.count, 1)
+            XCTAssertTrue(("\u{2801}"..."\u{28FF}").contains(frame.unicodeScalars.first!), "\(frame) is a braille cell with a dot in it: a blank one would blink")
+        }
     }
 
     func testMetersNeedAValueFromZeroToOne() {

@@ -13,7 +13,8 @@ struct ModElementView: View {
     var body: some View {
         let nodes = ForEach(Array(elements.enumerated()), id: \.offset) { item in
             ModNode(element: item.element, onClick: onClick)
-                .padding(.bottom, !inline && item.element.endsItsLines ? 6 : 0)
+                .padding(.top, !inline && item.element.endsItsLines ? 5 : 0)
+                .padding(.bottom, !inline && item.element.endsItsLines ? 9 : 0)
         }
         if inline {
             HStack(alignment: elements.contains(where: \.isGraph) ? .top : .center, spacing: Theme.cellWidth) { nodes }.lineLimit(1)
@@ -24,7 +25,7 @@ struct ModElementView: View {
 }
 
 private extension ModElement {
-    /// A meter with no label belongs to the lines above it: a gap sets it off from what follows.
+    /// A meter with no label belongs to the lines above it: it has a little room there, and a wider gap to what follows.
     var endsItsLines: Bool {
         if case .meter(let label, _, _, _, _) = self { return label.isEmpty }
         return false
@@ -218,7 +219,12 @@ private struct ModListRow: View {
 
     var body: some View {
         let row = HStack(spacing: 0) {
-            Text((item.glyph ?? " ") + " ").foregroundStyle(Theme.textSecondary).fixedSize()
+            if item.running {
+                TUIRunningMark()
+                Text(" ").fixedSize()
+            } else {
+                Text((item.glyph ?? " ") + " ").foregroundStyle(Theme.textSecondary).fixedSize()
+            }
             Text(item.title).foregroundStyle(ModTone.color(item.tone, item.color, fallback: Theme.textPrimary)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
             Spacer(minLength: 6)
             if let detail = item.detail {

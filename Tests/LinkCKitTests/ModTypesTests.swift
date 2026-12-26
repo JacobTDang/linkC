@@ -159,7 +159,7 @@ final class ModTypesTests: XCTestCase {
             if kind == .divider { continue }
             XCTAssertEqual(try fields(of: "LinkC\(kind.rawValue)Fields"), Set(kind.fields), "\(kind.rawValue) fields")
         }
-        XCTAssertEqual(try fields(of: "LinkCListItem"), ["glyph", "title", "detail", "tone", "color", "onClick"])
+        XCTAssertEqual(try fields(of: "LinkCListItem"), ["glyph", "running", "title", "detail", "tone", "color", "onClick"])
     }
 
     func testEveryElementBuilderIsTypedWithItsKindsName() throws {
