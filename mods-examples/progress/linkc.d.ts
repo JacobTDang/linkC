@@ -68,11 +68,27 @@ interface LinkCTextFields {
 }
 
 interface LinkCMeterFields {
+  /** With `""` the bar starts at the left edge (a linkC from before December 27, 2026 leaves 8 cells). */
   label: string
   /** From 0 to 1; any other number is an error. */
   value: number
   detail?: string
   /** Fills the bar and writes the detail. */
+  tone?: LinkCTone
+  color?: LinkCColor
+}
+
+/**
+ * How a figure went over time. Graphs in one Row share its width evenly. A linkC from before December 27, 2026 has
+ * no Graph: test `typeof $.ui.Graph === "function"`.
+ */
+interface LinkCGraphFields {
+  label: string
+  /** The figure now, under the label. */
+  detail?: string
+  /** Oldest first, each from 0 to 1, at most 240. Any other number is an error. */
+  points: number[]
+  /** Colours the line and the area under it, and writes the detail. */
   tone?: LinkCTone
   color?: LinkCColor
 }
@@ -162,6 +178,10 @@ interface LinkCMeter extends LinkCMeterFields {
   readonly type: "Meter"
 }
 
+interface LinkCGraph extends LinkCGraphFields {
+  readonly type: "Graph"
+}
+
 interface LinkCList extends LinkCListFields {
   readonly type: "List"
 }
@@ -205,6 +225,7 @@ interface LinkCDivider {
 type LinkCElement =
   | LinkCText
   | LinkCMeter
+  | LinkCGraph
   | LinkCList
   | LinkCImage
   | LinkCVideo
@@ -517,6 +538,7 @@ interface LinkC {
     refresh(): void
     Text(fields: LinkCTextFields): LinkCText
     Meter(fields: LinkCMeterFields): LinkCMeter
+    Graph(fields: LinkCGraphFields): LinkCGraph
     List(fields: LinkCListFields): LinkCList
     Image(fields: LinkCImageFields): LinkCImage
     Video(fields: LinkCVideoFields): LinkCVideo

@@ -83,6 +83,31 @@ final class ModElementTests: XCTestCase {
         XCTAssertNoThrow(try decode(#"[{"type":"Meter","label":"a","value":0},{"type":"Meter","label":"b","value":1}]"#))
     }
 
+    func testAGraphDecodesWithItsPoints() throws {
+        XCTAssertEqual(try decode(#"[{"type":"Graph","label":"cores","detail":"8/12","points":[0,0.5,1],"tone":"attention"}]"#),
+                       [.graph(label: "cores", detail: "8/12", points: [0, 0.5, 1], tone: .attention)])
+        XCTAssertEqual(try decode(#"[{"type":"Row","tone":"error","children":[{"type":"Graph","label":"a","points":[]}]}]"#),
+                       [.row([.graph(label: "a", detail: nil, points: [], tone: .error)])], "a row's tone reaches it, and it may have nothing to draw yet")
+    }
+
+    func testAGraphSaysWhatIsWrongWithItsPoints() {
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a"}]"#), "[0]: Graph needs points, an array of numbers from 0 to 1")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a","points":[0.1,"x"]}]"#), "[0]: Graph needs points[1], a number from 0 to 1")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a","points":[0.1,1.5]}]"#), "[0]: Graph points[1] is 1.5, but it must be from 0 to 1")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","points":[0.1]}]"#), "[0]: Graph needs label, a string")
+        let many = Array(repeating: "0", count: ModElement.graphPointLimit + 1).joined(separator: ",")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a","points":[\#(many)]}]"#), "[0]: Graph may have at most 240 points, not 241")
+        XCTAssertEqual(refusal(#"[{"type":"Graph","label":"a","points":[]}]"#, inline: true),
+                       "[0]: a bar widget is one line: only Text, Meter, Button, Badge and Row of those")
+    }
+
+    func testAGraphsLineRunsFromEdgeToEdge() {
+        let size = CGSize(width: 100, height: 20)
+        XCTAssertEqual(ModGraphLine.points([0, 0.5, 1], in: size), [CGPoint(x: 0, y: 20), CGPoint(x: 50, y: 10), CGPoint(x: 100, y: 0)])
+        XCTAssertEqual(ModGraphLine.points([0.5], in: size), [CGPoint(x: 0, y: 10), CGPoint(x: 100, y: 10)], "one reading is a level line")
+        XCTAssertEqual(ModGraphLine.points([], in: size), [])
+    }
+
     func testActionsMustBeFunctions() {
         XCTAssertEqual(refusal(#"[{"type":"Button","title":"go"}]"#), "[0]: Button needs an onClick function")
         XCTAssertEqual(refusal(#"[{"type":"Button","title":"go","onClick":"run"}]"#), "[0]: Button onClick must be a function")

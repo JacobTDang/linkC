@@ -52,6 +52,8 @@ public indirect enum ModElement: Equatable, Sendable {
     case text(String, tone: ModTone, bold: Bool, color: ModColor? = nil)
     /// `value` is 0...1. With no tone, the label is secondary and the bar the UI accent.
     case meter(label: String, value: Double, detail: String?, tone: ModTone? = nil, color: ModColor? = nil)
+    /// How a figure went, oldest first, each point 0...1: a line over its area, under the label and the detail.
+    case graph(label: String, detail: String?, points: [Double], tone: ModTone? = nil, color: ModColor? = nil)
     case list([ModListItem])
     /// `path` is where the file is: the host has already checked it is inside what the mod may show.
     case image(path: String, maxHeight: Int?, source: ModImageSource)
@@ -68,7 +70,7 @@ public indirect enum ModElement: Equatable, Sendable {
 
     /// The names the spec gives the elements: the `type` of the plain object, and the name of `$.ui.<name>`.
     public enum Kind: String, CaseIterable, Sendable {
-        case text = "Text", meter = "Meter", list = "List", image = "Image", video = "Video", audio = "Audio", markdown = "Markdown"
+        case text = "Text", meter = "Meter", graph = "Graph", list = "List", image = "Image", video = "Video", audio = "Audio", markdown = "Markdown"
         case row = "Row", column = "Column", button = "Button", badge = "Badge", divider = "Divider"
 
         /// The fields the element may have: any other is refused, so a misspelled `tone` is an error and
@@ -77,6 +79,7 @@ public indirect enum ModElement: Equatable, Sendable {
             switch self {
             case .text: return ["text", "tone", "bold", "color"]
             case .meter: return ["label", "value", "detail", "tone", "color"]
+            case .graph: return ["label", "detail", "points", "tone", "color"]
             case .list: return ["items"]
             case .image, .video: return ["path", "maxHeight"]
             case .audio: return ["path", "title"]
@@ -100,13 +103,15 @@ public indirect enum ModElement: Equatable, Sendable {
     public static let lineLimit = 200
     public static let glyphLimit = 4
     public static let maxImageRows = 100
+    /// The most points in one graph: more than one a point of the widest column says nothing.
+    public static let graphPointLimit = 240
 
     /// Whether the element fits on one line: what the bottom bar takes.
     public var isInline: Bool {
         switch self {
         case .text, .meter, .button, .badge: return true
         case .row(let children): return children.allSatisfy(\.isInline)
-        case .list, .image, .video, .audio, .markdown, .column, .divider: return false
+        case .graph, .list, .image, .video, .audio, .markdown, .column, .divider: return false
         }
     }
 
@@ -179,6 +184,10 @@ public indirect enum ModElement: Equatable, Sendable {
             case .meter:
                 return .meter(
                     label: try fields.line("label"), value: try fields.fraction("value"), detail: try fields.optionalLine("detail"),
+                    tone: tone, color: try fields.color())
+            case .graph:
+                return .graph(
+                    label: try fields.line("label"), detail: try fields.optionalLine("detail"), points: try fields.points("points"),
                     tone: tone, color: try fields.color())
             case .list:
                 guard case .array(let items)? = object["items"] else { throw fail("List needs items, an array") }
@@ -289,8 +298,20 @@ public indirect enum ModElement: Equatable, Sendable {
         }
 
         func fraction(_ key: String) throws -> Double {
+            try fraction(object[key], named: key)
+        }
+
+        func points(_ key: String) throws -> [Double] {
+            guard case .array(let values)? = object[key] else { throw fail("\(kind.rawValue) needs \(key), an array of numbers from 0 to 1") }
+            guard values.count <= ModElement.graphPointLimit else {
+                throw fail("\(kind.rawValue) may have at most \(ModElement.graphPointLimit) \(key), not \(values.count)")
+            }
+            return try values.enumerated().map { try fraction($0.element, named: "\(key)[\($0.offset)]") }
+        }
+
+        private func fraction(_ json: JSONValue?, named key: String) throws -> Double {
             let number: Double
-            switch object[key] {
+            switch json {
             case .int(let value)?: number = Double(value)
             case .double(let value)?: number = value
             default: throw fail("\(kind.rawValue) needs \(key), a number from 0 to 1")
@@ -316,6 +337,17 @@ public indirect enum ModElement: Equatable, Sendable {
             }
             return ModActionID(raw: decoder.firstAction + index)
         }
+    }
+}
+
+/// Where a graph's line goes in the room it has.
+public enum ModGraphLine {
+    /// The points evenly from edge to edge, 1 at the top. One reading is a level line; none is nothing.
+    public static func points(_ values: [Double], in size: CGSize) -> [CGPoint] {
+        guard let first = values.first else { return [] }
+        let values = values.count == 1 ? [first, first] : values
+        let step = size.width / CGFloat(values.count - 1)
+        return values.enumerated().map { CGPoint(x: CGFloat($0.offset) * step, y: size.height * (1 - $0.element)) }
     }
 }
 
