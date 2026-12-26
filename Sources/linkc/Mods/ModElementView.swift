@@ -11,12 +11,28 @@ struct ModElementView: View {
     let onClick: (ModActionID) -> Void
 
     var body: some View {
-        let nodes = ForEach(Array(elements.enumerated()), id: \.offset) { ModNode(element: $0.element, onClick: onClick) }
+        let nodes = ForEach(Array(elements.enumerated()), id: \.offset) { item in
+            ModNode(element: item.element, onClick: onClick)
+                .padding(.bottom, !inline && item.element.endsItsLines ? 6 : 0)
+        }
         if inline {
-            HStack(spacing: Theme.cellWidth) { nodes }.lineLimit(1)
+            HStack(alignment: elements.contains(where: \.isGraph) ? .top : .center, spacing: Theme.cellWidth) { nodes }.lineLimit(1)
         } else {
             VStack(alignment: .leading, spacing: 2) { nodes }
         }
+    }
+}
+
+private extension ModElement {
+    /// A meter with no label belongs to the lines above it: a gap sets it off from what follows.
+    var endsItsLines: Bool {
+        if case .meter(let label, _, _, _, _) = self { return label.isEmpty }
+        return false
+    }
+
+    var isGraph: Bool {
+        if case .graph = self { return true }
+        return false
     }
 }
 
@@ -116,7 +132,7 @@ private struct ModNode: View {
 }
 
 /// `label  ████░░░░ detail`, the inspector's meter line. A tone or colour fills the bar and writes the detail. With no
-/// label it belongs to the lines above it: the bar starts at the edge, and a gap sets it off from what follows.
+/// label the bar starts at the edge.
 private struct ModMeterLine: View {
     let label: String
     let value: Double
@@ -142,7 +158,6 @@ private struct ModMeterLine: View {
             if !fillsTheLine { Spacer(minLength: 0) }
         }
         .font(Theme.mono())
-        .padding(.bottom, label.isEmpty ? 6 : 0)
         .accessibilityElement(children: .combine)
     }
 }
