@@ -63,10 +63,12 @@ final class CornerAlertsTests: XCTestCase {
     }
 
     private let clock = Clock()
+    /// How long the Mac has had no key pressed and no pointer moved.
+    private var idle: Duration = .zero
 
     private func alerts() -> CornerAlerts {
         let clock = clock
-        return CornerAlerts(sleep: { await clock.sleep($0) })
+        return CornerAlerts(idleTime: { [unowned self] in idle }, sleep: { await clock.sleep($0) })
     }
 
     private func alert(_ id: String, tone: LinkCEvent.Tone = .done, session: Bool = true) -> LinkCAlert {
@@ -140,5 +142,41 @@ final class CornerAlertsTests: XCTestCase {
         XCTAssertEqual(alerts.visible.map(\.id), ["a"])
         alerts.isHeld = false
         XCTAssertEqual(alerts.visible, [], "its time was up")
+    }
+
+    func testACardOutOfViewKeepsItsWholeTimeForWhenItShows() async {
+        let alerts = alerts()
+        alerts.show(alert("a"))
+        await settle { self.clock.asked.count == 1 }
+        for id in ["b", "c", "d"] { alerts.show(alert(id, tone: .needsYou)) }
+        await settle { self.clock.asked.count == 4 }
+        clock.end(CornerAlerts.brief)
+        await settle()
+        XCTAssertEqual(alerts.hiddenCount, 1, "nobody could see it when its first clock ran out")
+        alerts.dismiss("d")
+        XCTAssertEqual(alerts.visible.map(\.id), ["c", "b", "a"])
+        await settle { self.clock.asked.contains(CornerAlerts.brief) }
+        clock.end(CornerAlerts.brief)
+        await settle { alerts.visible.count == 2 }
+        XCTAssertEqual(alerts.visible.map(\.id), ["c", "b"])
+    }
+
+    func testACardThatCameWhileYouWereAwayWaitsForYouAndThenShowsItsWholeTime() async {
+        let alerts = alerts()
+        idle = .seconds(600)
+        alerts.show(alert("a"))
+        for _ in 0..<3 {
+            await settle { self.clock.asked.count == 1 }
+            clock.end(CornerAlerts.brief)
+            await settle { self.clock.asked.count == 1 }
+            XCTAssertEqual(alerts.visible.map(\.id), ["a"])
+        }
+        idle = .zero
+        clock.end(CornerAlerts.brief)
+        await settle { self.clock.asked.count == 1 }
+        XCTAssertEqual(alerts.visible.map(\.id), ["a"], "back only now: it has not been seen for long")
+        clock.end(CornerAlerts.brief)
+        await settle { alerts.visible.isEmpty }
+        XCTAssertEqual(alerts.visible, [])
     }
 }

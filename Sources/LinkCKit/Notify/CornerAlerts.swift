@@ -23,9 +23,10 @@ public struct LinkCAlert: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The cards in the panel's top right corner, newest first. Each goes by itself after a while, but not while the
-/// pointer is on them. One that asks something of the user and is about no session stays until it is dismissed: a
-/// session that needs you is also in the attention list, and that alert is nowhere else.
+/// The cards in the panel's top right corner, newest first. Each goes by itself once it could be seen for a while: its
+/// time runs only while it is in view, and not while the pointer is on the cards or the user is away from the Mac. One
+/// that asks something of the user and is about no session stays until it is dismissed: a session that needs you is
+/// also in the attention list, and that alert is nowhere else.
 @MainActor
 @Observable
 public final class CornerAlerts {
@@ -41,43 +42,76 @@ public final class CornerAlerts {
     /// The pointer is on the cards.
     @ObservationIgnored public var isHeld = false {
         didSet {
-            guard !isHeld, !overdue.isEmpty else { return }
+            guard !isHeld else { return }
             overdue.forEach(dismiss)
         }
     }
     /// The cards whose time ran out under the pointer.
     @ObservationIgnored private var overdue: Set<String> = []
-    /// Which showing of a card a clock was started for: an older one's clock leaves a newer card alone.
-    @ObservationIgnored private var showings: [String: Int] = [:]
-    @ObservationIgnored private var lastShowing = 0
+    /// The clock of each card in view. A card that leaves the view, or is replaced, leaves its clock behind.
+    @ObservationIgnored private var clocks: [String: Int] = [:]
+    @ObservationIgnored private var lastClock = 0
+    @ObservationIgnored private let idleTime: @MainActor () -> Duration
     @ObservationIgnored private let sleep: @Sendable (Duration) async -> Void
 
-    public init(sleep: @escaping @Sendable (Duration) async -> Void = { duration in
-        // A cancelled sleep only ends the wait early; the showing still decides.
-        try? await Task.sleep(for: duration)
-    }) {
+    /// `idleTime` is how long the Mac has had no input.
+    public init(
+        idleTime: @escaping @MainActor () -> Duration,
+        sleep: @escaping @Sendable (Duration) async -> Void = { duration in
+            // Nothing cancels these sleeps; one that ends early only shortens a card's stay.
+            try? await Task.sleep(for: duration)
+        }
+    ) {
+        self.idleTime = idleTime
         self.sleep = sleep
     }
 
     public func show(_ alert: LinkCAlert) {
-        dismiss(alert.id)
+        forget(alert.id)
         alerts.insert(alert, at: 0)
-        lastShowing += 1
-        let showing = lastShowing
-        showings[alert.id] = showing
-        guard let life = Self.life(of: alert) else { return }
-        let sleep = self.sleep
-        Task { @MainActor [weak self] in
-            await sleep(life)
-            guard let self, self.showings[alert.id] == showing else { return }
-            if self.isHeld { self.overdue.insert(alert.id) } else { self.dismiss(alert.id) }
-        }
+        followView()
     }
 
     public func dismiss(_ id: String) {
-        overdue.remove(id)
-        guard showings.removeValue(forKey: id) != nil else { return }
+        forget(id)
+        followView()
+    }
+
+    private func forget(_ id: String) {
+        stopClock(of: id)
         alerts.removeAll { $0.id == id }
+    }
+
+    private func stopClock(of id: String) {
+        clocks[id] = nil
+        overdue.remove(id)
+    }
+
+    /// Starts the clock of each card that came into view, and stops those of the cards pushed out of it.
+    private func followView() {
+        for alert in alerts.dropFirst(Self.maxVisible) { stopClock(of: alert.id) }
+        for alert in visible where clocks[alert.id] == nil { startClock(of: alert) }
+    }
+
+    private func startClock(of alert: LinkCAlert) {
+        guard let life = Self.life(of: alert) else { return }
+        lastClock += 1
+        let clock = lastClock
+        clocks[alert.id] = clock
+        let sleep = self.sleep
+        Task { @MainActor [weak self] in
+            var wasAway = false
+            while true {
+                await sleep(life)
+                guard let self, self.clocks[alert.id] == clock else { return }
+                // No input since the card came: nobody may have seen it. Once there is, it gets its time again.
+                let isAway = self.idleTime() >= life
+                if !isAway, !wasAway { break }
+                wasAway = isAway
+            }
+            guard let self else { return }
+            if self.isHeld { self.overdue.insert(alert.id) } else { self.dismiss(alert.id) }
+        }
     }
 
     /// How long a card shows; nil for one that stays.

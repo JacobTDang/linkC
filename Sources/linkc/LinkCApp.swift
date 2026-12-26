@@ -195,6 +195,8 @@ final class AppModel {
             if !panelVisible {
                 // The inspector laid over the center closes with the panel, so it does not reopen with it.
                 inspectorOverlayOpen = false
+                // A window that goes from under the pointer does not say the pointer left it.
+                cornerAlerts.isHeld = false
                 flushStateToDisk()
             } else if !oldValue {
                 if let notice = pendingStartNotice {
@@ -244,11 +246,11 @@ final class AppModel {
     @ObservationIgnored var repoAskedSessions: Set<String> = []
 
     /// linkC's alerts while the panel shows, as cards in its corner.
-    let cornerAlerts = CornerAlerts()
+    let cornerAlerts = CornerAlerts(idleTime: { ScreenAttendance.idleTime })
 
-    /// Shows `alert` in the panel's corner. False while the panel is not on screen: macOS shows it then.
+    /// Shows `alert` in the panel's corner. False while the panel, or the screen, cannot be seen: macOS shows it then.
     func showInCorner(_ alert: LinkCAlert) -> Bool {
-        guard panelVisible else { return false }
+        guard panelVisible, !ScreenAttendance.isScreenOff else { return false }
         cornerAlerts.show(alert)
         return true
     }
