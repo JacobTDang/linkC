@@ -71,7 +71,7 @@ extension AppModel {
             }
         case .split(let project):
             guard splitIsActive(project) else {
-                surface(error: "This split needs two running terminals to open in a window.")
+                surface(error: "This group needs two running terminals to open in a window.")
                 return
             }
         case .browser(let project):
@@ -118,7 +118,7 @@ extension AppModel {
     }
 
     /// A window's title: a terminal's is the one its tab strip shows (its live title, else the stored
-    /// one), a split's is its project's folder and "Split". `titles` is `sessionTitles`, resolved once
+    /// one), a split's is its project's folder and "Group". `titles` is `sessionTitles`, resolved once
     /// for all the windows.
     func windowTitle(for item: TornOffItem, titles: [String: String]) -> String {
         switch item {

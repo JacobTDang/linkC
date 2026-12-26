@@ -2,11 +2,15 @@ import XCTest
 @testable import LinkCKit
 
 final class SplitDragTests: XCTestCase {
-    private let pair = SplitTree.leaf("A").inserting("B", onto: "A", edge: .right)
+    private let pair = SizedSplit(tree: SplitTree.leaf("A").inserting("B", onto: "A", edge: .right))
 
-    /// The root divider moved `distance` points in a 606 pt node.
-    private func widen(_ tree: SplitTree, by distance: Double) -> SplitTree {
-        tree.resizing(at: [], divider: 0, by: distance, length: 606, gap: 6)
+    /// The first pane `distance` points wider, in a window 606 points wide.
+    private func widen(_ split: SizedSplit, by distance: Double) -> SizedSplit {
+        SplitRowLayout(tree: split.tree, columnWidth: split.columnWidth, gap: 6, viewport: 606, margin: 12).widening([0], by: distance)
+    }
+
+    private func joined(_ id: String, _ edge: SplitEdge) -> SizedSplit {
+        SizedSplit(tree: pair.tree.inserting(id, onto: "B", edge: edge))
     }
 
     func testTheFirstStepStartsFromTheShownTree() {
@@ -27,7 +31,7 @@ final class SplitDragTests: XCTestCase {
     /// A drag whose handle went away mid-drag never ended. A step on a tree of another shape starts
     /// over from what that tree shows, rather than resizing a layout that is gone.
     func testAStepOnATreeOfAnotherShapeStartsOver() {
-        let stale = SplitDrag.step(nil, over: pair.inserting("C", onto: "B", edge: .right)) { widen($0, by: 40) }
+        let stale = SplitDrag.step(nil, over: joined("C", .right)) { widen($0, by: 40) }
         let drag = SplitDrag.step(stale, over: pair) { widen($0, by: 30) }
         XCTAssertEqual(drag.start, pair)
         XCTAssertEqual(drag.current, widen(pair, by: 30))
@@ -35,7 +39,7 @@ final class SplitDragTests: XCTestCase {
 
     func testADragShowsOnlyOverATreeOfItsShape() {
         let drag = SplitDrag.step(nil, over: pair) { widen($0, by: 30) }
-        XCTAssertEqual(drag.tree(over: pair), drag.current)
-        XCTAssertNil(drag.tree(over: pair.inserting("C", onto: "B", edge: .bottom)))
+        XCTAssertEqual(drag.split(over: pair), drag.current)
+        XCTAssertNil(drag.split(over: joined("C", .bottom)))
     }
 }

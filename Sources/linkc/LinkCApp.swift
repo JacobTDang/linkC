@@ -985,10 +985,11 @@ final class AppModel {
             subagents: { usage.runningSubagents($0.id) })
     }
 
-    /// The tab showing: the project's Board or Split, an app tab, or the selected session or terminal.
+    /// The tab showing: the project's Board, the pane its split has the focus on, an app tab, or the selected session or
+    /// terminal.
     var selectedTabID: String? {
         if let boardProject { return ProjectTabs.boardID(boardProject) }
-        if let splitProject { return ProjectTabs.splitID(canonical: splitProject) }
+        if let splitProject { return sidebarState.split(for: splitProject)?.focusedLive(in: splittableIDs(in: splitProject)) }
         if let appTab { return appTab.id }
         if let modTab { return ProjectTabs.modTabID(surfaceID: modTab.id) }
         if let browserProject { return ProjectTabs.browserID(canonical: browserProject) }
@@ -1131,13 +1132,14 @@ final class AppModel {
     }
 
     /// What the Split tab renders: the live members in reading order, the one with the keyboard, the live
-    /// titles, and the layout of the live members (the stored one with any member that is not live left
+    /// titles, and the layout and widths of the live members (the stored ones with any member that is not live left
     /// out). One tab-list build and one title resolve, however many panes there are.
     func splitPaneState(in project: String)
-        -> (members: [String], focused: String?, titles: [String: String], layout: SplitTree?) {
+        -> (members: [String], focused: String?, titles: [String: String], layout: SizedSplit?) {
         guard let split = sidebarState.split(for: project) else { return ([], nil, [:], nil) }
         let live = splittableIDs(in: project)
-        return (split.liveMembers(in: live), split.focusedLive(in: live), sessionTitles, split.liveLayout(in: live))
+        let shown = split.pruned(keeping: live)
+        return (shown.members, shown.focused, sessionTitles, shown.layout.map { SizedSplit(tree: $0, columnWidth: shown.columnWidth) })
     }
 
     /// The member to select when `project`'s split shows: its focused pane, or the first terminal pane when
@@ -1195,6 +1197,26 @@ final class AppModel {
         recordNavigationVisit()
     }
 
+    /// Shows `project`'s split with the focus on its pane `id`, as a click on that pane's tab asks. A split in a window
+    /// comes to the front.
+    func showSplit(_ project: String, focusing id: String) {
+        let key = ProjectTabs.standardized(project)
+        guard let split = sidebarState.split(for: key), split.members.contains(id) else { return }
+        if splitProject != key || activeScreen != nil {
+            recordNavigationVisit()
+            // The history gets `id`, not the terminal selected on the way to a pane that is none.
+            let wasNavigating = isNavigatingHistory
+            isNavigatingHistory = true
+            defer { isNavigatingHistory = wasNavigating }
+            markOnScreenSeen()
+            // Before the split shows, so that no other pane of it is taken for the one the user opened.
+            if Self.selectableInSplit(id) { sidebarState.setSplit(split.focusing(id), for: key) }
+            showSplit(key)
+        }
+        pickSplitPane(id, in: key)
+        raise(.split(key), focusing: id)
+    }
+
     /// Has the row of `project`'s split scroll to pane `id`, if it is out of sight.
     func revealInSplit(_ id: String, in project: String) {
         splitReveal = (ProjectTabs.standardized(project), SplitReveal(pane: id, serial: (splitReveal?.reveal.serial ?? 0) + 1))
@@ -1237,6 +1259,7 @@ final class AppModel {
     func pickSplitPane(_ id: String, in project: String) {
         let key = ProjectTabs.standardized(project)
         guard sidebarState.split(for: key)?.members.contains(id) == true else { return }
+        defer { recordNavigationVisit() }
         revealInSplit(id, in: key)
         if isPanelGrid(key), Self.selectableInSplit(id) {
             focus(id)
@@ -1258,7 +1281,7 @@ final class AppModel {
     /// The user let go of a divider in `project`'s split, or double-clicked one: the split keeps the sizes
     /// of `shown`, the layout on screen resized. A layout made before the one on screen changed shape (a
     /// pane ended mid-drag) fits nothing on screen; it is not stored, and that is logged.
-    func resizeSplit(_ shown: SplitTree, in project: String) {
+    func resizeSplit(_ shown: SizedSplit, in project: String) {
         let key = ProjectTabs.standardized(project)
         guard let split = sidebarState.split(for: key) else {
             NSLog("[linkC] pane sizes not stored: %@ has no split now", key)
@@ -1266,7 +1289,7 @@ final class AppModel {
         }
         guard let next = split.resized(shown, liveIDs: splittableIDs(in: key)) else {
             NSLog("[linkC] pane sizes for panes %@ not stored: %@'s split shows another layout now",
-                  shown.leaves.joined(separator: ","), key)
+                  shown.tree.leaves.joined(separator: ","), key)
             return
         }
         sidebarState.setSplit(next, for: key)
@@ -1357,19 +1380,19 @@ final class AppModel {
         } catch ProjectSplit.Refusal.onItself {
             return
         } catch ProjectSplit.Refusal.notSplittable {
-            lastError = "That isn't one of this project's running terminals or mod tabs, so it can't join this split."
+            lastError = "That isn't one of this project's running terminals or mod tabs, so it can't join this group."
         } catch ProjectSplit.Refusal.splitAlreadyShowing {
-            lastError = "This project already has a split — drop onto one of its panes, or close the Split tab first."
+            lastError = "This project already has a group — drop onto one of its panes, or right-click one of its tabs and choose Ungroup first."
         } catch ProjectSplit.Refusal.nothingBeside {
             lastError = "Open one of this project's tabs first, then open another beside it."
         } catch ProjectSplit.Refusal.full {
-            lastError = "The split is full — it holds at most \(SplitLayout.maxPanes) panes."
+            lastError = "The group is full — it holds at most \(SplitLayout.maxPanes) panes."
         } catch {
-            lastError = "Couldn't split: \(error)"
+            lastError = "Couldn't group: \(error)"
         }
     }
 
-    /// Forgets `project`'s split — the user closed its tab. The selected pane stays, shown on its own.
+    /// Forgets `project`'s split — the user ungrouped its tabs. The selected pane stays, shown on its own.
     func dissolveSplit(_ project: String) {
         let key = ProjectTabs.standardized(project)
         let split = sidebarState.split(for: key)
@@ -1407,17 +1430,23 @@ final class AppModel {
         select(tab, in: project)
     }
 
-    /// Selects `tab` as part of `project`, the one it belongs to, without asking which project is current.
-    private func select(_ tab: ProjectTab, in project: String) {
+    /// Shows a tab of the split by itself, full-size. The split keeps it.
+    func showAlone(_ tab: ProjectTab) {
+        guard let project = currentProject else { return }
+        select(tab, in: project, alone: true)
+    }
+
+    /// Selects `tab` as part of `project`, the one it belongs to, without asking which project is current. A tab of
+    /// the project's split shows the split, unless it is wanted `alone`.
+    private func select(_ tab: ProjectTab, in project: String, alone: Bool = false) {
         recordNavigationVisit()
         readingAgent = nil
+        if tab.isGrouped, !alone { return showSplit(project, focusing: tab.id) }
         switch tab.kind {
         case .board:
             showBoard(project)
-        case .split:
-            showSplit(project)
         case .agent, .terminal:
-            // A member's own tab shows it full-size: say so, or the selection would open its split.
+            // Say that it is wanted full-size, or the selection would open the split it is in.
             splitProject = nil
             fullSizeRequest = tab.id
             defer { fullSizeRequest = nil }
@@ -1443,7 +1472,6 @@ final class AppModel {
             preferences.setBoardAdded(false, to: project)
             // Nothing was left to move to: the Board no longer has a tab to show in.
             if boardProject == ProjectTabs.standardized(project) { boardProject = nil }
-        case .split: if let project { dissolveSplit(project) }
         case .agent:
             if let project { moveOff(tab, in: project) }
             stop(tab.id)
@@ -1470,7 +1498,8 @@ final class AppModel {
     /// the selection change would mark its unseen attention seen. The split code selects first for the same
     /// reason ("so it isn't marked seen").
     private func moveOff(_ tab: ProjectTab, in project: String) {
-        let showing = selectedTabID == tab.id
+        // A split stays, showing its other panes: `repairSplitSelection()` selects one.
+        let showing = splitProject == nil && selectedTabID == tab.id
         guard showing || selectedId == tab.id else { return }
         // With no other tab in the project there is deliberately nowhere to keep the panel.
         guard let replacement = ProjectTabs.replacement(

@@ -1,6 +1,6 @@
 import Foundation
 
-/// One tab in a project's strip: its Board, its Split, one of its agent sessions, one of its terminals, or an app.
+/// One tab in a project's strip: its Board, one of its agent sessions, one of its terminals, or an app.
 public struct ProjectTab: Equatable, Sendable, Identifiable {
     public enum Kind: Equatable, Sendable {
         case board
@@ -9,7 +9,6 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
         case app
         /// A tab a mod added with `$.tab.add`.
         case mod
-        case split
         /// The repository's browser, added from the `+` menu.
         case browser
     }
@@ -21,6 +20,8 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
     public let isWorking: Bool
     /// A session of an agent the user started in a terminal of their own: closing it closes that terminal.
     public let adopted: Bool
+    /// A pane of the project's split: its tab stands with the split's others, in one box.
+    public private(set) var isGrouped = false
 
     public init(id: String, kind: Kind, title: String, isWorking: Bool, adopted: Bool = false) {
         self.id = id
@@ -30,32 +31,22 @@ public struct ProjectTab: Equatable, Sendable, Identifiable {
         self.adopted = adopted
     }
 
+    func grouped() -> ProjectTab {
+        var tab = self
+        tab.isGrouped = true
+        return tab
+    }
+
     /// What the tab's close button says it does.
     public var closeHelp: String {
         if kind == .board { return "Close the Board" }
-        if kind == .split { return "Close the split" }
         if kind == .browser { return "Close the browser" }
         return adopted ? "Close this terminal" : "Stop this session"
     }
 
-    /// What dragging this tab's chip carries: a terminal, a mod tab or the Browser carries its id the way
-    /// a terminal does, so it drops on a terminal's edge to split with it; the Split carries its own type,
-    /// which nothing accepts, so only dragging it out does anything. nil for the Board and apps.
-    public var drag: TabDrag? {
-        switch kind {
-        case .agent, .terminal, .mod, .browser, .app: .terminal(id)
-        case .split: .split(id)
-        case .board: nil
-        }
-    }
-}
-
-/// What a tab chip's drag carries.
-public enum TabDrag: Equatable, Sendable {
-    /// A tab's id, as a terminal's chip carries it: split edges, the strip and the sidebar accept it.
-    case terminal(String)
-    /// A Split chip's id, under a type of its own.
-    case split(String)
+    /// The id dragging this tab's chip carries, which split edges, the strip and the sidebar accept: it drops on a
+    /// terminal's edge to split with it. nil for the Board.
+    public var dragID: String? { kind == .board ? nil : id }
 }
 
 /// A project's tabs and how keys move between them. Pure: sessions and terminals come in as values.
@@ -71,11 +62,6 @@ public enum ProjectTabs {
     /// The Board tab's id for a path that is already canonical — no filesystem lookup.
     public static func boardID(canonical path: String) -> String {
         "board:" + path
-    }
-
-    /// The Split tab's id for a canonical project path.
-    public static func splitID(canonical path: String) -> String {
-        "split:" + path
     }
 
     public static func appTabID(project: String, folder: String) -> String {
@@ -101,12 +87,11 @@ public enum ProjectTabs {
         id.hasPrefix("browser:")
     }
 
-    /// What `tab`, in canonical project `project`, opens in its own window: a session or terminal, the
-    /// project's Split or its Browser. nil for the Board, apps and mod tabs, which have no window of their own.
+    /// What `tab`, in canonical project `project`, opens in its own window: a session or terminal, or the
+    /// project's Browser. nil for the Board, apps and mod tabs, which have no window of their own.
     public static func windowItem(for tab: ProjectTab, in project: String) -> TornOffItem? {
         switch tab.kind {
         case .agent, .terminal: .terminal(tab.id)
-        case .split: .split(project)
         case .browser: .browser(project)
         case .board, .app, .mod: nil
         }
@@ -126,7 +111,8 @@ public enum ProjectTabs {
         modSurfaceID(fromTab: id) != nil
     }
 
-    /// The Board when it was added, then the Split when `split` holds two or more live members (terminals and mod tabs), then the project's agent sessions, then its terminals, then its open apps, then the tabs mods added — each in the order they were opened. `titles` holds live
+    /// The Board when it was added, then the project's agent sessions, then its terminals, then its open apps, then the tabs mods added — each in the order they were opened.
+    /// The live members of a `split` that has two or more stand together where the first of them would, in the order of their panes (`isGrouped`). `titles` holds live
     /// session titles, which win over the stored ones. `subagents` is how many a session runs now.
     ///
     /// - Precondition: Each `Session.cwd` is canonicalized upon creation (`Session.init`), so comparing
@@ -164,20 +150,32 @@ public enum ProjectTabs {
         if browser {
             tabs.append(ProjectTab(id: browserID(canonical: folder), kind: .browser, title: "Browser", isWorking: false))
         }
-        if let split, split.isActive(liveIDs: Set(splittableIDs(tabs))) {
-            let index = boardAdded ? 1 : 0
-            tabs.insert(ProjectTab(id: splitID(canonical: folder), kind: .split, title: "Split", isWorking: false), at: index)
-        }
+        guard let split else { return tabs }
+        let members = split.liveMembers(in: Set(splittableIDs(tabs)))
+        guard members.count >= 2, let start = tabs.firstIndex(where: { members.contains($0.id) }) else { return tabs }
+        let group = members.compactMap { id in tabs.first { $0.id == id }?.grouped() }
+        tabs.removeAll { members.contains($0.id) }
+        tabs.insert(contentsOf: group, at: start)
         return tabs
     }
 
-    /// The ids of `tabs` a project's split may hold, in strip order: its terminals and the tabs its mods drew.
-    /// The Board, Split and app tabs are not.
+    /// `tabs` as the strip draws them: the split's together, every other by itself.
+    public static func runs(_ tabs: [ProjectTab]) -> [[ProjectTab]] {
+        tabs.reduce(into: []) { runs, tab in
+            if tab.isGrouped, runs.last?.last?.isGrouped == true {
+                runs[runs.count - 1].append(tab)
+            } else {
+                runs.append([tab])
+            }
+        }
+    }
+
+    /// The ids of `tabs` a project's split may hold, in strip order: all but the Board.
     public static func splittableIDs(_ tabs: [ProjectTab]) -> [String] {
         tabs.compactMap { tab in
             switch tab.kind {
             case .agent, .terminal, .mod, .browser, .app: return tab.id
-            case .board, .split: return nil
+            case .board: return nil
             }
         }
     }
@@ -188,7 +186,7 @@ public enum ProjectTabs {
         tabs.compactMap { tab in
             switch tab.kind {
             case .agent, .terminal: return tab.id
-            case .board, .app, .mod, .split, .browser: return nil
+            case .board, .app, .mod, .browser: return nil
             }
         }
     }

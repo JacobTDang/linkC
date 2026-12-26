@@ -45,7 +45,7 @@ extension TornOffItem {
     /// A split window's title: its project's folder name and "Split". A terminal's window is titled with
     /// the terminal's own title, which the app resolves.
     public static func splitTitle(project: String) -> String {
-        "\(URL(fileURLWithPath: project).lastPathComponent) \u{2014} Split"
+        "\(URL(fileURLWithPath: project).lastPathComponent) \u{2014} Group"
     }
 }
 

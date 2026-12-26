@@ -28,16 +28,25 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
     /// The panes and their sizes; nil when the split holds no terminal.
     public private(set) var layout: SplitTree?
     public private(set) var focused: String?
+    /// The width the user gave the panes (`SizedSplit.columnWidth`), nil while they gave none. Panes that come and go
+    /// leave the others as wide as they were.
+    public private(set) var columnWidth: Double?
 
     /// The terminals, in the order a reader meets the panes.
     public var members: [String] { layout?.leaves ?? [] }
 
-    public init(layout: SplitTree? = nil, focused: String? = nil) {
+    public init(layout: SplitTree? = nil, focused: String? = nil, columnWidth: Double? = nil) {
         if let leaves = layout?.leaves {
             precondition(Set(leaves).count == leaves.count, "a split names a terminal twice: \(leaves)")
         }
         self.layout = layout
         self.focused = focused
+        self.columnWidth = (layout?.columns ?? 0) > 1 ? columnWidth : nil
+    }
+
+    /// This split laid out as `next`, made from its layout by panes that came or went.
+    private func laidOut(as next: SplitTree?, focused: String?) -> ProjectSplit {
+        ProjectSplit(layout: next, focused: focused, columnWidth: next?.columnWidth(after: layout, columnWidth))
     }
 
     /// `members` laid out as the even grid older builds showed (`SplitTree.grid`).
@@ -45,7 +54,7 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         self.init(layout: SplitTree.grid(members), focused: focused)
     }
 
-    private enum CodingKeys: String, CodingKey { case members, focused, layout, sizes }
+    private enum CodingKeys: String, CodingKey { case members, focused, layout, columnWidth, sizes }
 
     /// A stored split is repaired as it is read: duplicate members would put one terminal in two panes,
     /// more than `SplitLayout.maxPanes` would not fit, and a focus that names no member would leave no
@@ -68,7 +77,19 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         let layout = container.contains(.layout)
             ? Self.storedLayout(in: container, members: members)
             : Self.oldGrid(in: container, members: members, repaired: members != stored)
-        self.init(layout: layout, focused: focused)
+        self.init(layout: layout, focused: focused, columnWidth: Self.storedWidth(in: container))
+    }
+
+    /// A width that can't be read or is none costs the user the sizes, not the split.
+    private static func storedWidth(in container: KeyedDecodingContainer<CodingKeys>) -> Double? {
+        do {
+            guard let width = try container.decodeIfPresent(Double.self, forKey: .columnWidth) else { return nil }
+            if width > 0, width.isFinite { return width }
+            NSLog("[linkC] a stored split's column width is %f, so its panes get their usual widths", width)
+        } catch {
+            NSLog("[linkC] a stored split's column width is unreadable, so its panes get their usual widths: %@", "\(error)")
+        }
+        return nil
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -77,6 +98,7 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         try container.encode(members, forKey: .members)
         try container.encodeIfPresent(focused, forKey: .focused)
         try container.encodeIfPresent(layout, forKey: .layout)
+        try container.encodeIfPresent(columnWidth, forKey: .columnWidth)
     }
 
     /// The stored layout, repaired to hold each of `members` once.
@@ -135,9 +157,10 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         guard id != target else { return self }
         let moving = layout.contains(id)
         if !moving, members.count >= SplitLayout.maxPanes { throw Refusal.full }
-        // The target stays, so taking the moved terminal out leaves a tree.
+        // Out first, so that the widths kept are the others' and not its own. The target stays, so that leaves a tree.
         let base = moving ? layout.pruned(to: Set(members).subtracting([id]))! : layout
-        return ProjectSplit(layout: base.inserting(id, onto: target, edge: edge), focused: id)
+        let next = base.inserting(id, onto: target, edge: edge)
+        return ProjectSplit(layout: next, focused: id, columnWidth: next.columnWidth(after: base, base.columnWidth(after: layout, columnWidth)))
     }
 
     /// The split a drop of `id` on `edge` of `target` leaves. Both terminals must be in `splittable`,
@@ -184,7 +207,7 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         case (nil, nil): throw Refusal.nothingBeside
         }
         guard base.leaves.count < SplitLayout.maxPanes else { throw Refusal.full }
-        return ProjectSplit(layout: base.appending(id), focused: id)
+        return live.laidOut(as: base.appending(id), focused: id)
     }
 
     /// Whether to offer opening `id` beside what is on screen: not for the tab on screen, a pane of the split
@@ -204,12 +227,12 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
         let left = next?.leaves ?? []
         var focus = focused
         if focused == id { focus = left.isEmpty ? nil : left[min(index, left.count - 1)] }
-        return ProjectSplit(layout: next, focused: focus)
+        return laidOut(as: next, focused: focus)
     }
 
     public func focusing(_ id: String) -> ProjectSplit {
         guard members.contains(id) else { return self }
-        return ProjectSplit(layout: layout, focused: id)
+        return ProjectSplit(layout: layout, focused: id, columnWidth: columnWidth)
     }
 
     /// Only the members in `ids` — the project's live terminals and mod tabs — and, until `modTabsKnown`
@@ -221,7 +244,7 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
     /// Only the members in `ids` — the project's live terminals and mod tabs — each pane left keeping its
     /// size relative to its neighbours. A focused pane that goes hands the focus to its neighbour.
     public func pruned(keeping ids: Set<String>) -> ProjectSplit {
-        ProjectSplit(layout: layout?.pruned(to: ids), focused: memberNearestFocus(where: ids.contains))
+        laidOut(as: layout?.pruned(to: ids), focused: memberNearestFocus(where: ids.contains))
     }
 
     /// The focused member when it `fits`, else the nearest after it that does, else before it, as `removing(_:)`
@@ -240,11 +263,16 @@ public struct ProjectSplit: Codable, Equatable, Sendable {
     }
 
     /// The split with the sizes of `shown`, a resized copy of the layout its `liveIDs` show, carried back
-    /// into the stored layout (`SplitTree.grafting`). nil when the layout on screen has changed shape
+    /// into the stored layout (`SplitTree.grafting`), so that pruned again it shows the same. nil when the layout on screen has changed shape
     /// since (a pane ended mid-drag): `shown` fits nothing on screen.
-    public func resized(_ shown: SplitTree, liveIDs: Set<String>) -> ProjectSplit? {
-        guard let layout, let live = layout.pruned(to: liveIDs), live.hasSameShape(as: shown) else { return nil }
-        return ProjectSplit(layout: layout.grafting(shown, keeping: liveIDs), focused: focused)
+    public func resized(_ shown: SizedSplit, liveIDs: Set<String>) -> ProjectSplit? {
+        guard let layout, let live = layout.pruned(to: liveIDs), live.hasSameShape(as: shown.tree) else { return nil }
+        let next = layout.grafting(shown.tree, keeping: liveIDs)
+        // One column fills its window and has no width to tell: the others get theirs back when they are.
+        guard live.columns > 1 else { return ProjectSplit(layout: next, focused: focused, columnWidth: columnWidth) }
+        // What a width of 1 here is once the members that are not live are out.
+        let scale = next.pruned(to: liveIDs)?.columnWidth(after: next, 1) ?? 1
+        return ProjectSplit(layout: next, focused: focused, columnWidth: shown.columnWidth.map { $0 / scale })
     }
 
     public func liveMembers(in liveIDs: Set<String>) -> [String] {

@@ -16,7 +16,7 @@ struct TabChipFace: View {
     /// Whether the label takes clicks. A chip with an AppKit drag source behind it lets the press through
     /// to the source instead.
     var labelHitTests = true
-    /// Stops the session or closes the split; nil for a chip with nothing to close.
+    /// Stops the session; nil for a chip with nothing to close.
     var onClose: (() -> Void)?
     var closeHelp = ""
 
@@ -54,12 +54,29 @@ struct TabChipFace: View {
 struct TabChipFill: View {
     let isSelected: Bool
     let hovering: Bool
+    /// Off in the box of a split on screen, which is lit instead (`TabGroupBox`).
+    var underlines = true
 
     var body: some View {
         (isSelected ? Theme.raised : (hovering ? Theme.raisedHover : Color.clear))
             .overlay(alignment: .bottom) {
-                if isSelected { Rectangle().fill(Theme.ui).frame(height: 2) }
+                if isSelected, underlines { Rectangle().fill(Theme.ui).frame(height: 2) }
             }
+    }
+}
+
+/// The box around the tabs of a project's split. It is lit while the split is on screen.
+struct TabGroupBox<Tabs: View>: View {
+    let isShowing: Bool
+    @ViewBuilder let tabs: Tabs
+
+    var body: some View {
+        HStack(spacing: 0) { tabs }
+            .padding(1)
+            .overlay { Rectangle().strokeBorder(isShowing ? Theme.ui : Theme.textTertiary, lineWidth: 1).allowsHitTesting(false) }
+            .padding(.horizontal, 4)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Group")
     }
 }
 

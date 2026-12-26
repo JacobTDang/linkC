@@ -3,8 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 import LinkCKit
 
-/// The strip above the right pane, tabs as words: the project's optional Board, its Split when it has one
-/// showing, then a tab per session, then +, and the selected session's line on the right. ⌘1–⌘9 pick a
+/// The strip above the right pane, tabs as words: the project's optional Board, then a tab per session, those of
+/// its split together in a box, then +, and the selected session's line on the right. ⌘1–⌘9 pick a
 /// tab, ⌃Tab cycles and ⌘K opens the prompt block below, through a local key monitor that exists only
 /// while the strip does.
 struct ProjectTabStrip: View {
@@ -18,7 +18,7 @@ struct ProjectTabStrip: View {
     @State private var keys = TabKeys()
 
     var body: some View {
-        let tabs = model.projectTabs
+        let runs = ProjectTabs.runs(model.projectTabs)
         let selected = model.selectedTabID
         HStack(alignment: .center, spacing: 0) {
             if let onBack {
@@ -28,14 +28,14 @@ struct ProjectTabStrip: View {
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
-                    ForEach(tabs) { tab in
-                        TabChip(tab: tab, status: model.tabStatus(tab.id),
-                                showsShellMark: tab.kind == .terminal && !model.terminalRunsAgent(tab.id),
-                                isSelected: tab.id == selected,
-                                beside: model.currentProject.map { OpenBesideItem(id: tab.id, project: $0, model: model) },
-                                windowActions: windowActions(for: tab),
-                                onSelect: { model.select(tab) },
-                                onClose: tab.kind == .mod ? nil : { requestClose(tab) })
+                    ForEach(runs, id: \.[0].id) { run in
+                        if run[0].isGrouped {
+                            TabGroupBox(isShowing: model.splitProject != nil) {
+                                ForEach(run) { chip($0, selected: selected) }
+                            }
+                        } else {
+                            chip(run[0], selected: selected)
+                        }
                     }
                     Menu {
                         ForEach(model.preferences.agentModels.enabledPeers, id: \.self) { kind in
@@ -110,6 +110,17 @@ struct ProjectTabStrip: View {
         }
     }
 
+    private func chip(_ tab: ProjectTab, selected: String?) -> TabChip {
+        TabChip(tab: tab, status: model.tabStatus(tab.id),
+                showsShellMark: tab.kind == .terminal && !model.terminalRunsAgent(tab.id),
+                isSelected: tab.id == selected,
+                underlines: !tab.isGrouped || model.splitProject == nil,
+                menu: model.currentProject.map { TabMenuItems(model: model, tab: tab, project: $0) },
+                windowActions: windowActions(for: tab),
+                onSelect: { model.select(tab) },
+                onClose: tab.kind == .mod ? nil : { requestClose(tab) })
+    }
+
     /// A session at work, in its own turn or through its subagents, asks first; an idle one closes at once.
     private func requestClose(_ tab: ProjectTab) {
         if tab.kind == .browser, let project = model.currentProject {
@@ -166,6 +177,32 @@ struct OpenBesideItem: View {
     }
 }
 
+/// What the menu of a tab offers besides its own window: to join the split, and for one of its tabs what can be done
+/// with it and with the split as a whole.
+private struct TabMenuItems: View {
+    let model: AppModel
+    let tab: ProjectTab
+    let project: String
+
+    var body: some View {
+        OpenBesideItem(id: tab.id, project: project, model: model)
+        if tab.isGrouped {
+            let window = TornOffItem.split(ProjectTabs.standardized(project))
+            // In its own window the group shows every one of its panes, and the panel only says so.
+            if !model.tornOff.contains(window) { Button("Show Alone") { model.showAlone(tab) } }
+            Button("Take Out of Group") { model.removeFromSplit(tab.id, in: project) }
+            Divider()
+            Button("Ungroup") { model.dissolveSplit(project) }
+            if model.tornOff.contains(window) {
+                Button("Bring Group Back") { model.bringBack(window) }
+            } else {
+                Button("Open Group in Window") { model.tearOff(window, at: nil) }
+            }
+            Divider()
+        }
+    }
+}
+
 /// The Apps section shared by the strip's + menu and the sidebar's project + menu: one item per
 /// app the project can open, each starting it; a manifest that doesn't validate shows its reason
 /// disabled, rather than hiding the app. Nothing shows when the project has no apps.
@@ -187,7 +224,7 @@ func AppsMenuSection(model: AppModel, project: String) -> some View {
     }
 }
 
-/// One tab. A session, terminal, Split or Browser chip is also an AppKit drag source (`DragOutSource`) that
+/// One tab. A session, terminal or Browser chip is also an AppKit drag source (`DragOutSource`) that
 /// opens in a window when dragged out of the panel; the Board and apps just select.
 private struct TabChip: View {
     /// What a chip does with its own window.
@@ -210,15 +247,13 @@ private struct TabChip: View {
     /// A plain terminal's `$`: not for one an agent runs in, which reads as that agent.
     let showsShellMark: Bool
     let isSelected: Bool
-    let beside: OpenBesideItem?
+    let underlines: Bool
+    let menu: TabMenuItems?
     var windowActions: WindowActions?
     let onSelect: () -> Void
     let onClose: (() -> Void)?
 
     @State private var hovering = false
-
-    /// The type of a Split chip's drag. Nothing accepts it, so only dragging out does anything.
-    private static let splitTabType = NSPasteboard.PasteboardType("com.linkc.split-tab")
 
     var body: some View {
         interactive
@@ -227,17 +262,17 @@ private struct TabChip: View {
 
     @ViewBuilder
     private var interactive: some View {
-        if let windowActions, let drag = tab.drag {
+        if let windowActions, let id = tab.dragID {
             // The source sits behind the chip: the label doesn't hit-test, so a press on it reaches the
             // source, and the × above stays a button.
             face(labelHitTests: false, windowActions: windowActions)
                 .background {
-                    DragOutSource(payload: Self.pasteboardItem(drag), onClick: onSelect,
+                    DragOutSource(payload: Self.pasteboardItem(id), onClick: onSelect,
                                   onDraggedOut: { windowActions.tearOff($0) }, toolTip: tab.title)
                 }
                 .background(fill.allowsHitTesting(false))
                 .contextMenu {
-                    beside
+                    menu
                     Button(windowActions.toggleTitle, action: windowActions.toggle)
                 }
                 // The press is an AppKit view VoiceOver can't act on, so the chip says what it does.
@@ -254,7 +289,7 @@ private struct TabChip: View {
                 .help(tab.title)
             if tab.kind == .mod || tab.kind == .app {
                 // A mod tab drops on a terminal's edge to split with it, as a terminal's chip does.
-                chip.draggable(LinkCTerminalDrag(id: tab.id)).contextMenu { beside }
+                chip.draggable(LinkCTerminalDrag(id: tab.id)).contextMenu { menu }
             } else {
                 chip
             }
@@ -269,33 +304,22 @@ private struct TabChip: View {
             closeHelp: tab.closeHelp)
     }
 
-    /// The Board and Split read as words; a session or terminal by its title.
-    private var label: String {
-        switch tab.kind {
-        case .board: return "board"
-        case .split: return "split"
-        default: return tab.title
-        }
-    }
+    /// The Board reads as a word; a session or terminal by its title.
+    private var label: String { tab.kind == .board ? "board" : tab.title }
 
     private var fill: some View {
-        TabChipFill(isSelected: isSelected, hovering: hovering)
+        TabChipFill(isSelected: isSelected, hovering: hovering, underlines: underlines)
     }
 
-    /// `drag` on the pasteboard: a terminal's under the type the panel's split edges, the strip and the
+    /// A tab's id on the pasteboard, under the type the panel's split edges, the strip and the
     /// sidebar accept, so the chip can also be dropped on a terminal's edge to split with it.
-    private static func pasteboardItem(_ drag: TabDrag) -> NSPasteboardItem {
+    private static func pasteboardItem(_ id: String) -> NSPasteboardItem {
         let item = NSPasteboardItem()
-        switch drag {
-        case .terminal(let id):
-            do {
-                let data = try JSONEncoder().encode(LinkCTerminalDrag(id: id))
-                item.setData(data, forType: NSPasteboard.PasteboardType(UTType.linkcTerminal.identifier))
-            } catch {
-                preconditionFailure("A terminal drag always encodes: \(error)")
-            }
-        case .split(let id):
-            item.setString(id, forType: splitTabType)
+        do {
+            let data = try JSONEncoder().encode(LinkCTerminalDrag(id: id))
+            item.setData(data, forType: NSPasteboard.PasteboardType(UTType.linkcTerminal.identifier))
+        } catch {
+            preconditionFailure("A terminal drag always encodes: \(error)")
         }
         return item
     }
