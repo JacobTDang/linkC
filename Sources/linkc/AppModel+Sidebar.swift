@@ -176,8 +176,9 @@ extension AppModel {
 
     /// Once a second while the panel is visible or a torn-off window is open (`syncSweepVisibility()`),
     /// and once as the panel opens: keep a showing split's selection on its panes, forget ended
-    /// sessions, drop split members that are gone, mark what is on screen as seen, keep the project
-    /// order, expand projects that just turned coral, and publish the sidebar's non-observable inputs.
+    /// sessions, put away cards that are out of date, drop split members that are gone, mark what is on
+    /// screen as seen, keep the project order, expand projects that just turned coral, and publish the
+    /// sidebar's non-observable inputs.
     /// The sidebar re-renders on the publish only when one of them changed — a quiet second
     /// re-renders nothing.
     func sampleSidebar() {
@@ -185,6 +186,7 @@ extension AppModel {
         repairSplitSelection()
         attention.retain(only: Set(sessions.map(\.id) + shellRows.map(\.id)))
         markOnScreenSeen(at: now)
+        cornerAlerts.keepCurrent(Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.state) }))
         pruneSplits()
         pruneTornOff()
         // Filed paths are canonical already: `SidebarState` canonicalizes them as it files them.

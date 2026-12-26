@@ -161,7 +161,7 @@ public final class NotificationManager {
             return
         }
         lastDelivery[session.id] = (state: session.state, at: timestamp)
-        deliver(LinkCAlert(id: session.id, sessionId: session.id, tone: Self.tone(for: session.state), title: session.title, body: words,
+        deliver(LinkCAlert(id: session.id, session: .init(id: session.id, state: session.state), tone: Self.tone(for: session.state), title: session.title, body: words,
                            context: "\(session.agentKind.shortName) · \(Self.folderName(session.cwd))"),
                 title: "linkC", body: body)
         onEvent?(LinkCEvent(
@@ -173,7 +173,7 @@ public final class NotificationManager {
     /// Post a generic alert notification with an auto-generated identifier. `project` is the folder it
     /// concerns, which routes its Discord post; nil when it concerns none.
     public func post(title: String, body: String, project: String?, tone: LinkCEvent.Tone = .needsYou) {
-        deliver(LinkCAlert(id: Self.newAlertId(), sessionId: nil, tone: tone, title: Self.eventTitle(title), body: body,
+        deliver(LinkCAlert(id: Self.newAlertId(), session: nil, tone: tone, title: Self.eventTitle(title), body: body,
                            context: project.map(Self.folderName)),
                 title: title, body: body)
         onEvent?(LinkCEvent(kind: .alert, tone: tone, title: Self.eventTitle(title), body: body,
@@ -189,7 +189,7 @@ public final class NotificationManager {
     /// An alert that is never forwarded to Discord: linkC's own word about itself, such as
     /// a webhook that stopped or an update notice.
     public func postLocal(title: String, body: String) {
-        deliver(LinkCAlert(id: Self.newAlertId(), sessionId: nil, tone: .info, title: Self.eventTitle(title), body: body, context: nil),
+        deliver(LinkCAlert(id: Self.newAlertId(), session: nil, tone: .info, title: Self.eventTitle(title), body: body, context: nil),
                 title: title, body: body)
     }
 

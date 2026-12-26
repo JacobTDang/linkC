@@ -3,19 +3,24 @@ import Observation
 
 /// Something linkC tells the user as it happens: a card in the panel's corner, or a macOS notification.
 public struct LinkCAlert: Identifiable, Equatable, Sendable {
+    public struct Subject: Equatable, Sendable {
+        public let id: String
+        public let state: SessionState
+    }
+
     /// The session's id for an alert about a session, so its next one takes this one's place.
     public let id: String
-    /// The session a click opens.
-    public let sessionId: String?
+    /// The session it is about, which a click opens, and the state it reports.
+    public let session: Subject?
     public let tone: LinkCEvent.Tone
     public let title: String
     public let body: String
     /// Where it comes from: the agent and the project's folder.
     public let context: String?
 
-    public init(id: String, sessionId: String?, tone: LinkCEvent.Tone, title: String, body: String, context: String?) {
+    public init(id: String, session: Subject?, tone: LinkCEvent.Tone, title: String, body: String, context: String?) {
         self.id = id
-        self.sessionId = sessionId
+        self.session = session
         self.tone = tone
         self.title = title
         self.body = body
@@ -89,6 +94,17 @@ public final class CornerAlerts {
         followView()
     }
 
+    /// Puts away the cards that are out of date: their session is in another state now, or gone.
+    public func keepCurrent(_ states: [String: SessionState]) {
+        for alert in alerts {
+            guard let session = alert.session else { continue }
+            let state = states[session.id]
+            // A session that finished waits for input next, and is still finished.
+            let isCurrent = state == session.state || (session.state == .finished && state == .waitingIdle)
+            if !isCurrent { dismiss(alert.id) }
+        }
+    }
+
     private func forget(_ id: String) {
         stopClock(of: id)
         alerts.removeAll { $0.id == id }
@@ -130,7 +146,7 @@ public final class CornerAlerts {
     /// How long a card shows; nil for one that stays.
     private static func life(of alert: LinkCAlert) -> Duration? {
         let asksOfYou = alert.tone == .needsYou || alert.tone == .failed
-        if alert.sessionId == nil { return asksOfYou ? nil : long }
+        if alert.session == nil { return asksOfYou ? nil : long }
         return asksOfYou ? long : brief
     }
 }

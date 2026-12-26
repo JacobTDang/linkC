@@ -257,7 +257,7 @@ final class AppModel {
     /// A click on a card: its session opens; an alert about none is only put away.
     func open(_ alert: LinkCAlert) {
         cornerAlerts.dismiss(alert.id)
-        if let id = alert.sessionId { focus(id) }
+        if let id = alert.session?.id { focus(id) }
     }
 
     /// Surface a one-off failure in the panel's hint bar (fail loud, stay standing).

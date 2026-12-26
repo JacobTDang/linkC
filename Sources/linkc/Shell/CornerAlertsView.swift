@@ -17,7 +17,7 @@ struct CornerAlertsView: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             ForEach(alerts.visible) { alert in
-                AlertCard(alert: alert, title: alert.sessionId.flatMap(sessionTitle) ?? alert.title,
+                AlertCard(alert: alert, title: (alert.session?.id).flatMap(sessionTitle) ?? alert.title,
                           onOpen: { onOpen(alert) }, onDismiss: { alerts.dismiss(alert.id) })
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
@@ -76,7 +76,7 @@ private struct AlertCard: View {
                     Text(title).fontWeight(.semibold).foregroundStyle(Theme.textPrimary)
                         .lineLimit(1).truncationMode(.tail)
                         .padding(.trailing, Theme.cellWidth * 2.5)   // the × beside it
-                    Text(alert.body).foregroundStyle(alert.sessionId == nil ? Theme.textSecondary : color)
+                    Text(alert.body).foregroundStyle(alert.session == nil ? Theme.textSecondary : color)
                         .lineLimit(4).fixedSize(horizontal: false, vertical: true)
                     if let context = alert.context {
                         Text(context).font(Theme.mono(Theme.smallSize)).foregroundStyle(Theme.textTertiary)
@@ -103,7 +103,7 @@ private struct AlertCard: View {
         .compositingGroup()
         .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
         .onHover { hovering = $0 }
-        .help(alert.sessionId == nil ? "Dismiss" : "Open \(title)")
+        .help(alert.session == nil ? "Dismiss" : "Open \(title)")
         .accessibilityElement(children: .combine)
         .accessibilityLabel([title, alert.body, alert.context].compactMap { $0 }.joined(separator: ", "))
     }

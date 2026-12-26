@@ -21,7 +21,7 @@ final class AlertRoutingTests: XCTestCase {
         XCTAssertEqual(shown.map(\.body), ["needs permission", "until 5 PM", "installed"])
         XCTAssertEqual(shown.map(\.context), ["Claude · web-shop", "web-shop", nil])
         XCTAssertEqual(shown.map(\.tone), [.needsYou, .needsYou, .info])
-        XCTAssertEqual(shown.map(\.sessionId), ["L1", nil, nil])
+        XCTAssertEqual(shown.map(\.session?.id), ["L1", nil, nil])
     }
 
     func testAnAlertThePanelDoesNotShowIsAMacNotificationAsBefore() {
@@ -71,8 +71,8 @@ final class CornerAlertsTests: XCTestCase {
         return CornerAlerts(idleTime: { [unowned self] in idle }, sleep: { await clock.sleep($0) })
     }
 
-    private func alert(_ id: String, tone: LinkCEvent.Tone = .done, session: Bool = true) -> LinkCAlert {
-        LinkCAlert(id: id, sessionId: session ? id : nil, tone: tone, title: id, body: "finished", context: nil)
+    private func alert(_ id: String, tone: LinkCEvent.Tone = .done, session: Bool = true, state: SessionState = .finished) -> LinkCAlert {
+        LinkCAlert(id: id, session: session ? .init(id: id, state: state) : nil, tone: tone, title: id, body: "finished", context: nil)
     }
 
     private func settle(until done: () -> Bool = { false }) async {
@@ -159,6 +159,18 @@ final class CornerAlertsTests: XCTestCase {
         clock.end(CornerAlerts.brief)
         await settle { alerts.visible.count == 2 }
         XCTAssertEqual(alerts.visible.map(\.id), ["c", "b"])
+    }
+
+    func testACardGoesOnceItsSessionHasMovedOn() {
+        let alerts = alerts()
+        alerts.show(alert("update", tone: .info, session: false))
+        for id in ["asks", "answered", "done"] {
+            alerts.show(alert(id, state: id == "done" ? .finished : .waitingPermission))
+        }
+        alerts.keepCurrent(["asks": .waitingPermission, "answered": .working, "done": .waitingIdle])
+        XCTAssertEqual(alerts.visible.map(\.id), ["done", "asks", "update"], "a finished session that waits for you is still finished")
+        alerts.keepCurrent(["done": .working])
+        XCTAssertEqual(alerts.visible.map(\.id), ["update"], "a session that is gone has nothing to open")
     }
 
     func testHiddenCardsKeepTheirWholeTimeForWhenThePanelIsBack() async {
