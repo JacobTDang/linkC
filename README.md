@@ -25,7 +25,7 @@ work and which need you. The agents can hand tasks and messages to each other.
   ![The top of the panel: processor use with a block per core, memory, network speed, the API's answer time, and linkC's own share](docs/images/system-bar.png)
 - **Layout.** Settings > Layout orders and hides the sections under the projects, moves them to the right,
   or turns the system bar off. Drag the edge of the left column or the mod canvas to resize it, and
-  double-click it for its usual width. The gaps in a split drag the same way, and a double-click evens them out.
+  double-click it for its usual width.
 
 ### Sessions
 
@@ -33,10 +33,12 @@ work and which need you. The agents can hand tasks and messages to each other.
   session. If the project has a session labelled orchestrator (right-click it), the text goes there
   instead; Tab switches to a new session.
   ![The ⌘K prompt bar under a session: a typed task, and the agent, model and reason linkC picked for it](docs/images/prompt-bar.png)
-- **Split.** Drag a terminal onto another to show up to eight together, or right-click a tab or a sidebar
-  row and choose Open Beside. Terminals, mod tabs, apps and the browser can stand side by side. When they do not all
-  fit, the row scrolls: swipe sideways over any of them, or click or drag the bar under them. Drag a tab out of the
-  panel to give it its own window.
+- **Groups.** Drag a terminal onto another to show up to eight together, or right-click a tab or a sidebar
+  row and choose Open Beside. Terminals, mod tabs, apps and the browser can stand side by side. Their tabs stand
+  together in a box: click one to go to its pane, or right-click it to show it alone, take it out or ungroup them all.
+  Drag the line at a pane's right side to size that pane; the others keep their width. Double-click it to even them out.
+  When they do not all fit, the row scrolls: swipe sideways over any of them, or click or drag the bar under them.
+  Drag a tab out of the panel to give it its own window.
   ![A split that scrolls sideways: a session and a mod tab in full, one more pane cut off at each side, and the bar under them](docs/images/split-scroll.png)
   ![A split of four terminals: Claude Code, Codex, Antigravity waiting on a question, and a dev server](docs/images/split.png)
 - **Restart.** Right-click a session to restart its agent on the same conversation, so new settings,

@@ -4,7 +4,9 @@ extension AppModel {
     var navigationDestination: NavigationDestination? {
         if let activeScreen { return .screen(activeScreen) }
         if let boardProject { return .board(project: boardProject) }
-        if let splitProject { return .split(project: splitProject) }
+        if let splitProject {
+            return .split(project: splitProject, pane: sidebarState.split(for: splitProject)?.focusedLive(in: splittableIDs(in: splitProject)))
+        }
         if let appTab {
             return .app(id: appTab.id, project: appTab.project, folder: appTab.folder, name: appTab.name)
         }
@@ -33,7 +35,7 @@ extension AppModel {
         case .screen: nil
         case .board(let project): ProjectTabs.boardID(project)
         case .modTab(let surfaceID, _): ProjectTabs.modTabID(surfaceID: surfaceID)
-        case .split(let project): ProjectTabs.splitID(canonical: project)
+        case .split(_, let pane): pane
         case .browser(let project): ProjectTabs.browserID(canonical: project)
         }
     }
@@ -73,8 +75,9 @@ extension AppModel {
             }
         case .modTab(let surfaceID, let project):
             return modTabSurface(surfaceID: surfaceID, in: project) != nil
-        case .split(let project):
-            return liveSplitMembers(in: project).count >= 2
+        case .split(let project, let pane):
+            let live = liveSplitMembers(in: project)
+            return live.count >= 2 && pane.map(live.contains) != false
         case .browser(let project):
             return browsers.isAdded(in: project)
         }
@@ -94,8 +97,8 @@ extension AppModel {
             showApp(AppTabRef(id: id, project: project, folder: folder, name: name))
         case .modTab(let surfaceID, let project):
             showModTab(surfaceID: surfaceID, in: project)
-        case .split(let project):
-            showSplit(project)
+        case .split(let project, let pane):
+            if let pane { showSplit(project, focusing: pane) } else { showSplit(project) }
         case .browser(let project):
             showBrowser(in: project)
         }

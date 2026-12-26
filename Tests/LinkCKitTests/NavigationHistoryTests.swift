@@ -16,6 +16,14 @@ final class NavigationHistoryTests: XCTestCase {
         XCTAssertEqual(previous, .session("one"))
     }
 
+    /// Each pane of a split is a place: back and forward go from one to the next, past one that is gone.
+    func testThePanesOfASplitArePlacesOfTheirOwn() {
+        var history = NavigationHistory<NavigationDestination>()
+        for pane in ["A", "B", "C"] { history.visit(.split(project: "/p", pane: pane)) }
+        XCTAssertEqual(history.back { $0 != .split(project: "/p", pane: "B") }, .split(project: "/p", pane: "A"))
+        XCTAssertEqual(history.forward { _ in true }, .split(project: "/p", pane: "B"))
+    }
+
     func testBackAndForwardMoveWithoutRecordingAnotherVisit() {
         var history = NavigationHistory<String>()
         history.visit("one")

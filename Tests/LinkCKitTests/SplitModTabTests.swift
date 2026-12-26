@@ -11,7 +11,6 @@ final class SplitModTabTests: XCTestCase {
     func testModAndAppTabsAreSplittableBesideTerminals() {
         let tabs = [
             ProjectTab(id: "board:/p", kind: .board, title: "Board", isWorking: false),
-            ProjectTab(id: "split:/p", kind: .split, title: "Split", isWorking: false),
             ProjectTab(id: "A", kind: .agent(.claude), title: "a", isWorking: false),
             ProjectTab(id: "T", kind: .terminal, title: "t", isWorking: false),
             ProjectTab(id: "app:/p#/f", kind: .app, title: "App", isWorking: false),
@@ -31,26 +30,27 @@ final class SplitModTabTests: XCTestCase {
         let tabs = ProjectTabs.tabs(project: project, sessions: [terminal], shells: [], titles: [:],
                                     openApps: [app], split: split, boardAdded: false)
         XCTAssertEqual(split.members, ["A", id])
-        XCTAssertTrue(tabs.contains { $0.kind == .split })
+        XCTAssertEqual(tabs.filter(\.isGrouped).map(\.id), ["A", id])
         XCTAssertEqual(ProjectTabs.terminalIDs(tabs), ["A"])
         let closed = ProjectTabs.tabs(project: project, sessions: [terminal], shells: [], titles: [:],
                                       split: split, boardAdded: false)
-        XCTAssertFalse(closed.contains { $0.kind == .split })
+        XCTAssertFalse(closed.contains(where: \.isGrouped))
     }
 
-    func testASessionAndAModTabMakeASplitTab() {
+    func testASessionAndAModTabAreGrouped() {
         let a = Session(id: "A", cwd: project, title: "a")
         let tabs = ProjectTabs.tabs(project: project, sessions: [a], shells: [], titles: [:],
                                     modTabs: [(id: roblox, title: "Roblox")],
                                     split: ProjectSplit(members: ["A", roblox], focused: "A"), boardAdded: true)
-        XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID(canonical: project), ProjectTabs.splitID(canonical: project), "A", roblox])
+        XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID(canonical: project), "A", roblox])
+        XCTAssertEqual(tabs.map(\.isGrouped), [false, true, true])
     }
 
     func testAModTabItsModNoLongerDrawsLeavesTheGrid() {
         let a = Session(id: "A", cwd: project, title: "a")
         let tabs = ProjectTabs.tabs(project: project, sessions: [a], shells: [], titles: [:],
                                     split: ProjectSplit(members: ["A", roblox], focused: "A"), boardAdded: true)
-        XCTAssertFalse(tabs.contains { $0.kind == .split }, "the mod is off, reloading or declined: one live pane is no grid")
+        XCTAssertFalse(tabs.contains(where: \.isGrouped), "the mod is off, reloading or declined: one live pane is no grid")
     }
 
     func testATerminalDroppedOnAModTabStartsASplitAndAModTabDroppedOnATerminalJoinsIt() throws {

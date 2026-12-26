@@ -251,8 +251,8 @@ final class TornOffTests: XCTestCase {
     // MARK: Titles
 
     func testASplitWindowIsTitledWithItsProjectsFolder() {
-        XCTAssertEqual(TornOffItem.splitTitle(project: "/Users/me/Projects/linkC"), "linkC \u{2014} Split")
-        XCTAssertEqual(TornOffItem.splitTitle(project: "/Users/me/Projects/linkC/"), "linkC \u{2014} Split")
+        XCTAssertEqual(TornOffItem.splitTitle(project: "/Users/me/Projects/linkC"), "linkC \u{2014} Group")
+        XCTAssertEqual(TornOffItem.splitTitle(project: "/Users/me/Projects/linkC/"), "linkC \u{2014} Group")
     }
 
     func testABrowserWindowIsTitledWithItsProjectsFolder() {

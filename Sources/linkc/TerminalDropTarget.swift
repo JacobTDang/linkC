@@ -93,7 +93,7 @@ private struct TerminalDropDelegate: DropDelegate {
                 switch result {
                 case .success(let drag):
                     guard let project else {
-                        model.surface(error: "Couldn't split: the terminal you dropped on has ended.")
+                        model.surface(error: "Couldn't group: the terminal you dropped on has ended.")
                         return
                     }
                     model.dropTerminal(drag.id, onto: target, edge: edge, in: project)

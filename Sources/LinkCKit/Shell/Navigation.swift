@@ -104,7 +104,8 @@ public enum NavigationDestination: Equatable, Sendable {
     case board(project: String)
     case app(id: String, project: String, folder: String, name: String)
     case modTab(surfaceID: String, project: String)
-    case split(project: String)
+    /// The project's split with the focus on `pane`: each pane is a place of its own. nil when none is live.
+    case split(project: String, pane: String?)
     case browser(project: String)
 
     /// Whether this destination is not a Board, or its project's Board still appears in the strip.

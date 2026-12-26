@@ -215,7 +215,8 @@ public indirect enum SplitTree: Equatable, Sendable {
 
     /// The divider between child `divider` and child `divider + 1` of the node at `path` (child indexes
     /// from the root) moved `distance` points (positive is right or down), in a node `length` points long
-    /// along its axis with `gap` points between two children. Only those two children change. The divider
+    /// along its axis with `gap` points between two children. Only those two children change: this is for a column, whose
+    /// height is its window's; a row gets longer instead (`SplitRowLayout.widening`). The divider
     /// stops where either would fall below its `minimumLength`, and does not move when the two together
     /// hold less than both minimums.
     public func resizing(at path: [Int], divider: Int, by distance: Double, length: Double, gap: Double) -> SplitTree {

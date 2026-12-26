@@ -433,13 +433,13 @@ $.exec("gh", ["pr", "list", "--json", "number,title"])
 - Ids are unique per kind, and a mod may add at most 16 surfaces of one kind.
 - A tab can share the screen with terminals in the project's split. Drag its tab onto the edge of a terminal (or
   a terminal's tab onto the edge of the mod tab), as you split two terminals, or right-click it and choose Open
-  Beside. A pane can be as narrow as 440 points, or less in a small window. When the panes do not all fit, their row
+  Beside. A pane is 440 points wide or more until the user sizes it, or less in a small window, and as narrow as 120 after that. When the panes do not all fit, their row
   scrolls sideways, and a sideways swipe over the tab moves the row, not the page in it. The pane draws the same elements as
   the tab and redraws with it. A click in it gives it the split's focus, but the selected session stays the
   terminal you had. The pane's `×` (or dragging its title onto the tab strip) takes it out of the split, and the
   tab stays. When the mod reloads, is turned off or declined, or no longer shows for the project, its pane
   leaves the split; a split with one pane left ends. A split holding a mod tab opens in its own window like any
-  split (`Open in Window` on the Split tab). A mod tab alone does not.
+  split (right-click one of its tabs, `Open Group in Window`). A mod tab alone does not.
 - A render that returns something that is not an array of elements turns the mod off.
 
 ## Web tabs

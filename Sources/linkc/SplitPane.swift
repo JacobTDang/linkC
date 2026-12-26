@@ -1,17 +1,20 @@
 import LinkCKit
 import SwiftUI
 
-/// A project's Split tab: its live split members laid out as the user built them (`SplitTree`), each a
+/// A project's split: its live members laid out as the user built them (`SplitTree`), each a
 /// full live terminal or a tab a mod drew. A click inside a pane, or on its title row, gives it the keyboard
 /// and the bright title; the title row's × takes it out of the split (its session keeps running).
 ///
-/// Panes that do not all fit side by side at a readable width make a row longer than the tab
+/// Panes that do not all fit side by side make a row longer than the tab
 /// (`SplitTree.rowLength`), which scrolls sideways: a sideways swipe over any pane moves it, and the pane the
 /// user goes to scrolls into view (`SplitRowScroller`). Such a row says how many panes are out of sight at each end
 /// (`SplitRowCounts`), and has a bar under it (`SplitRowBarView`).
 ///
-/// The gaps between panes are dividers, a thin line down each. Dragging one resizes the two panes or groups either side of
-/// it; a double-click evens that row or column out. A member that is not live leaves no hole: the tab
+/// The gaps between panes are dividers, a thin line down each. One in a row sizes the pane or column on its left: the
+/// others keep their width and move along, and the row gets longer or shorter. The last pane has one at its right side
+/// too. A row held at the window's edge scrolls on under the pointer (`SplitRowView.drag`). A divider in a
+/// column sizes the panes above and below it, as a column is as tall as its window. A double-click evens that row or
+/// column out. A member that is not live leaves no hole: the tab
 /// shows the stored layout pruned to the live members (`ProjectSplit.liveLayout`).
 ///
 /// A pane that ends leaves the tab up to a second before the model's repair ends the split, so fewer
@@ -35,9 +38,6 @@ struct SplitPane: View {
     static let titleHeight: CGFloat = 16
     /// The space between two panes. Each one is a divider.
     fileprivate static let gap: CGFloat = 6
-    /// The split's coordinate space: drags are measured in it, so a divider moving under the pointer
-    /// doesn't move the ruler.
-    fileprivate static let space = "splitTree"
 
     var body: some View {
         // Titles and dots read inputs that are not observable (inbox files, the rate-limit clock). They
@@ -53,28 +53,39 @@ struct SplitPane: View {
         Group {
             if let shown = state.layout {
                 // A drag that outlived its layout (a pane ended mid-drag) fits nothing on screen and is not shown.
-                let tree = drag?.tree(over: shown) ?? shown
+                let split = drag?.split(over: shown) ?? shown
                 let reveal = model.splitReveal(in: project)
                 GeometryReader { proxy in
-                    let row = SplitRowLayout(tree: tree, gap: Self.gap,
-                                             viewport: max(0, proxy.size.width - Self.margins.leading - Self.margins.trailing),
-                                             margin: Self.margins.leading)
+                    let row = layout(split, in: proxy.size.width)
                     let margins = EdgeInsets(top: Self.margins.top, leading: Self.margins.leading,
                                              bottom: row.scrolls ? Self.marginAboveBar : Self.margins.bottom, trailing: Self.margins.trailing)
+                    // Room for the row to scroll into while a divider is held at the window's edge.
+                    let reach = drag.map { max(row.length, layout($0.start, in: proxy.size.width).length) + 2 * proxy.size.width }
                     let height = proxy.size.height - (row.scrolls ? SplitRowBarView.height : 0)
                     VStack(spacing: 0) {
                         ScrollView(.horizontal, showsIndicators: false) {
-                            SplitNode(tree: tree, path: [], outer: margins, isTop: true, context: SplitContext(
+                            let context = SplitContext(
                                 model: model, project: project, host: host, panes: panes, focused: state.focused,
                                 row: row, position: position,
                                 dragStep: { resize in drag = SplitDrag.step(drag, over: shown, resize) },
+                                widen: { path, distance, snapping in
+                                    position.scroller?.drag(by: distance) { distance in
+                                        drag = SplitDrag.step(drag, over: shown) {
+                                            layout($0, in: proxy.size.width).widening(path, by: distance, snapping: snapping)
+                                        }
+                                    }
+                                },
                                 endDrag: endDrag,
-                                even: { path in model.resizeSplit(shown.evening(at: path), in: project) }))
-                                .coordinateSpace(.named(Self.space))
+                                even: { path in model.resizeSplit(evened(shown, at: path), in: project) })
+                            SplitNode(tree: split.tree, path: [], outer: margins, isTop: true, context: context)
                                 .frame(width: row.length, height: max(0, height - margins.top - margins.bottom))
+                                .overlay(alignment: .trailing) {
+                                    if split.tree.columns > 1 { SplitRowEnd(outer: margins, context: context) }
+                                }
                                 .background(SplitRowScroller(row: row, position: position, focused: state.focused,
                                                              reveal: reveal, reduceMotion: reduceMotion))
                                 .padding(margins)
+                                .frame(minWidth: reach ?? proxy.size.width, alignment: .leading)
                         }
                         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                         .overlay(alignment: .top) {
@@ -92,9 +103,23 @@ struct SplitPane: View {
         }
     }
 
+    /// `split` as a row in a pane `width` points wide.
+    private func layout(_ split: SizedSplit, in width: CGFloat) -> SplitRowLayout {
+        SplitRowLayout(tree: split.tree, columnWidth: split.columnWidth, gap: Self.gap,
+                       viewport: max(0, width - Self.margins.leading - Self.margins.trailing), margin: Self.margins.leading)
+    }
+
+    /// `split` with the children of the node at `path` the same size. A row as long as the split has its usual width again.
+    private func evened(_ split: SizedSplit, at path: [Int]) -> SizedSplit {
+        // Rows and columns alternate: the split itself, or a row stacked right in it.
+        let isWholeRow = if case .node(.horizontal, _, _) = split.tree { path.isEmpty } else { path.count == 1 }
+        return SizedSplit(tree: split.tree.evening(at: path), columnWidth: isWholeRow ? nil : split.columnWidth)
+    }
+
     /// The drag ended, or its divider went away mid-drag: the split keeps the layout it made, written once
     /// rather than on every step. `resizeSplit` refuses, and logs, a layout of a shape no longer on screen.
     private func endDrag() {
+        position.scroller?.endDrag()
         if let made = drag?.current { model.resizeSplit(made, in: project) }
         drag = nil
     }
@@ -110,8 +135,11 @@ private struct SplitContext {
     let focused: String?
     let row: SplitRowLayout
     let position: SplitRowPosition
-    /// One step of a divider drag: the resize applied to the layout the drag started from (`SplitDrag.step`).
-    let dragStep: ((SplitTree) -> SplitTree) -> Void
+    /// One step of a divider drag: the resize applied to the split the drag started from (`SplitDrag.step`).
+    let dragStep: ((SizedSplit) -> SizedSplit) -> Void
+    /// One step of a drag that sizes the part of the split at a path sideways: its divider is this far from where it was
+    /// taken, on screen. The end of the row stops at the window's edge if the last says so.
+    let widen: ([Int], Double, Bool) -> Void
     let endDrag: () -> Void
     /// Evens the children of the node at a path, and stores that.
     let even: ([Int]) -> Void
@@ -144,11 +172,13 @@ private struct SplitNode: View {
                 stack {
                     ForEach(Array(children.enumerated()), id: \.element.firstLeaf) { index, child in
                         if index > 0 {
-                            ResizeHandle(axis: axis, thickness: SplitPane.gap, space: .named(SplitPane.space),
+                            ResizeHandle(axis: axis, thickness: SplitPane.gap, space: .global,
                                          onDrag: { distance in
+                                             if axis == .horizontal { return context.widen(path + [index - 1], distance, false) }
                                              context.dragStep {
-                                                 $0.resizing(at: path, divider: index - 1, by: distance, length: length,
-                                                             gap: Double(SplitPane.gap))
+                                                 SizedSplit(tree: $0.tree.resizing(at: path, divider: index - 1, by: distance, length: length,
+                                                                                   gap: Double(SplitPane.gap)),
+                                                            columnWidth: $0.columnWidth)
                                              }
                                          },
                                          onEnd: context.endDrag,
@@ -183,6 +213,35 @@ extension SplitNode {
             if index < count - 1 { reach.bottom = gap }
         }
         return reach
+    }
+}
+
+/// The divider at the right side of the last pane, which sizes that one. Its line shows only where the row leaves some of
+/// the window empty: elsewhere the window's edge is there.
+private struct SplitRowEnd: View {
+    let outer: EdgeInsets
+    let context: SplitContext
+
+    var body: some View {
+        let row = context.row
+        // A row's last child; stacked rows get wider all together.
+        let path = if case .node(.horizontal, let children, _) = row.tree { [children.count - 1] } else { [Int]() }
+        ResizeHandle(axis: .horizontal, thickness: SplitPane.gap, space: .global,
+                     onDrag: { context.widen(path, $0, true) },
+                     onEnd: context.endDrag,
+                     onDoubleClick: {
+                         if path.isEmpty {
+                             context.model.resizeSplit(SizedSplit(tree: row.tree), in: context.project)
+                         } else {
+                             context.even([])
+                         }
+                     })
+            .background {
+                if row.length < row.viewport - 0.5 {
+                    Hairline(axis: .vertical).padding(EdgeInsets(top: -outer.top, leading: 0, bottom: -outer.bottom, trailing: 0))
+                }
+            }
+            .offset(x: SplitPane.gap)
     }
 }
 
@@ -265,7 +324,7 @@ private struct SplitCellTitleRow: View {
                 .buttonStyle(.plain)
                 .opacity(hovering ? 1 : 0)
                 .animation(Theme.hoverEase, value: hovering)
-                .help(ProjectTabs.isModTab(id) ? "Take out of the split (the tab stays)" : "Take out of the split (keeps it running)")
+                .help(ProjectTabs.isModTab(id) ? "Take out of the group (the tab stays)" : "Take out of the group (keeps it running)")
         }
         .frame(height: SplitPane.titleHeight)
         .padding(.leading, 4 + insets.leading)

@@ -9,7 +9,7 @@ struct SplitReveal: Equatable {
 }
 
 /// Scrolls a split's row, from behind it in its scroll view: to a pane the user goes to, by a sideways swipe over
-/// any pane, and as its bar asks. It never scrolls by itself otherwise, so a row scrolled by hand stays where it was put.
+/// any pane, as its bar asks, and under a divider held at its window's edge. It never scrolls by itself otherwise, so a row scrolled by hand stays where it was put.
 struct SplitRowScroller: NSViewRepresentable {
     let row: SplitRowLayout
     let position: SplitRowPosition
@@ -37,6 +37,10 @@ final class SplitRowView: NSView {
     private var isOverRow = false
     /// Steps of a swipe whose direction is not clear yet.
     private var held: [NSEvent] = []
+    /// The divider being dragged sideways: how far the row was scrolled when it was taken, how far the pointer went
+    /// since, and what sizes its pane.
+    private var grab: (start: Double, distance: Double, size: (Double) -> Void)?
+    private var pulling: Timer?
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -50,7 +54,7 @@ final class SplitRowView: NSView {
                 pending = (reveal.pane, !next.reduceMotion)
             } else if next.focused != last.focused {
                 pending = next.focused.map { ($0, !next.reduceMotion) }
-            } else if next.row.viewport != last.row.viewport || next.row.length != last.row.length, pending == nil,
+            } else if grab == nil, next.row.viewport != last.row.viewport || next.row.length != last.row.length, pending == nil,
                       let focused = last.focused, last.row.shows(focused, at: offset) {
                 // The window changed: the pane the user works in stays in sight, if it was.
                 pending = (focused, false)
@@ -84,7 +88,7 @@ final class SplitRowView: NSView {
         super.viewDidMoveToWindow()
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        guard window != nil else { return }
+        guard window != nil else { return endDrag() }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseUp]) { [weak self] event in
             guard let self, event.window === self.window else { return event }
             if event.type == .scrollWheel { return self.take(event) }
@@ -110,6 +114,37 @@ final class SplitRowView: NSView {
         if target != self.offset { scroll(clip, to: target, animated: false) }
     }
 
+    // MARK: Dividers
+
+    /// A divider of the row was dragged `distance` points from where it was taken. `size` gets how far that is along the
+    /// row, now and each time the row scrolls on under a pointer held at the window's edge.
+    func drag(by distance: Double, size: @escaping (Double) -> Void) {
+        let start = grab?.start ?? offset
+        grab = (start, distance, size)
+        size(distance + offset - start)
+        guard pulling == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.pull() } }
+        RunLoop.main.add(timer, forMode: .common)
+        pulling = timer
+    }
+
+    func endDrag() {
+        pulling?.invalidate()
+        pulling = nil
+        grab = nil
+    }
+
+    /// The row has room to scroll past its end during a drag (`SplitPane`), which the pane being sized then fills.
+    private func pull() {
+        guard let grab, let row, let clip, let window else { return }
+        let x = clip.convert(window.mouseLocationOutsideOfEventStream, from: nil).x - clip.bounds.minX - row.margin
+        let step = row.pull(at: x, moved: grab.distance)
+        let target = max(0, offset + step)
+        guard target != offset else { return }
+        scroll(clip, to: target, animated: false)
+        grab.size(grab.distance + offset - grab.start)
+    }
+
     /// Reports every scroll from here on, whatever makes it.
     private func follow() {
         guard let clip, clip !== followed else { return }
@@ -132,7 +167,7 @@ final class SplitRowView: NSView {
         guard let pending, let target = row.offset(showing: pending.pane, from: offset) else {
             self.pending = nil
             let kept = row.clamped(offset)
-            if abs(kept - offset) > 0.5, NSEvent.pressedMouseButtons == 0 { scroll(clip, to: kept, animated: false) }
+            if abs(kept - offset) > 0.5, grab == nil, NSEvent.pressedMouseButtons == 0 { scroll(clip, to: kept, animated: false) }
             return
         }
         guard NSEvent.pressedMouseButtons == 0 else { return }

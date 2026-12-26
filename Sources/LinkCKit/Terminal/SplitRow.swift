@@ -1,7 +1,20 @@
 import Foundation
 
-/// A split whose panes do not all fit side by side at a readable width is a row longer than its window, and
-/// scrolls sideways. Which pane is where follows from the layout alone, so nothing more is stored.
+/// A split's panes with the widths the user gave them.
+public struct SizedSplit: Equatable, Sendable {
+    public let tree: SplitTree
+    /// How wide one of the tree's columns is on average, in points; `tree`'s shares say how the columns differ. nil
+    /// until the user sizes a pane: the split then fills its window, or gives each column a readable width.
+    public let columnWidth: Double?
+
+    public init(tree: SplitTree, columnWidth: Double? = nil) {
+        self.tree = tree
+        self.columnWidth = columnWidth
+    }
+}
+
+/// A split whose panes do not all fit side by side at a readable width, or at the widths the user gave them, is a row
+/// longer than its window, and scrolls sideways.
 extension SplitTree {
     /// The width a pane keeps in a row that scrolls, in points: about 60 columns of the terminal's font.
     public static let readablePaneWidth: Double = 480
@@ -29,12 +42,74 @@ extension SplitTree {
 
     /// How long the split is laid out in a window `viewport` points wide: the window's own width while its columns
     /// fit there (`fittingPaneWidth`), else as long as giving each a readable width takes. A window narrower than a
-    /// readable pane makes each column as wide as itself.
-    public func rowLength(viewport: Double, gap: Double) -> Double {
+    /// readable pane makes each column as wide as itself. Columns the user sized (`columnWidth`) are as wide as that
+    /// in any window, and leave the rest of a wider one empty.
+    public func rowLength(viewport: Double, gap: Double, columnWidth: Double? = nil) -> Double {
         guard viewport > 0 else { return 0 }
         let count = Double(columns), gaps = (count - 1) * gap
-        if count == 1 || viewport >= count * Self.fittingPaneWidth + gaps { return viewport }
+        if count == 1 { return viewport }
+        if let columnWidth { return count * columnWidth + gaps }
+        if viewport >= count * Self.fittingPaneWidth + gaps { return viewport }
         return count * min(Self.readablePaneWidth, viewport) + gaps
+    }
+
+    /// The column width that keeps the panes of `old` as wide as they were at `width`, in this tree made from it by
+    /// panes that came or went. A child of the row that did not change tells it, else the child this tree is what is
+    /// left of. nil when there was no width to keep.
+    func columnWidth(after old: SplitTree?, _ width: Double?) -> Double? {
+        guard let old, let width else { return nil }
+        let was = old.asRow, now = asRow, length = width * Double(old.columns)
+        if let before = was.children.firstIndex(where: now.children.contains), let after = now.children.firstIndex(of: was.children[before]) {
+            return length * was.shares[before] / now.shares[after] / Double(columns)
+        }
+        let source = was.children.firstIndex { child in leaves.allSatisfy(child.contains) }
+        return source.map { length * was.shares[$0] / Double(was.children[$0].columns) } ?? width
+    }
+
+    /// The children of the row at the root; any other tree is the one child of its row.
+    private var asRow: (children: [SplitTree], shares: [Double]) {
+        if case .node(.horizontal, let children, let shares) = self { return (children, shares) }
+        return ([self], [1])
+    }
+
+    /// The narrowest this tree gets with its shares as they are: none of its panes below `minPaneWidth`.
+    private func narrowest(gap: Double) -> Double {
+        switch self {
+        case .leaf: return Self.minPaneWidth
+        case .node(.vertical, let children, _): return children.map { $0.narrowest(gap: gap) }.max()!
+        case .node(.horizontal, let children, let shares):
+            return zip(children, shares).map { $0.narrowest(gap: gap) / $1 }.max()! + gap * Double(children.count - 1)
+        }
+    }
+
+    /// The part of the split at `path` (child indexes from the root) made `distance` points wider, in a split laid out
+    /// `length` points long, and the split's length then. In each row on the way there the other children keep their
+    /// width; in each column all of them get as much wider, as they share it. No pane gets narrower than `minPaneWidth`.
+    func widening(_ path: [Int], by distance: Double, length: Double, gap: Double) -> (tree: SplitTree, length: Double) {
+        let distance = max(distance, -max(0, slack(at: path, length: length, gap: gap)))
+        return (widened(path, by: distance, length: length, gap: gap), length + distance)
+    }
+
+    /// How much narrower the part at `path` can get.
+    private func slack(at path: [Int], length: Double, gap: Double) -> Double {
+        guard let index = path.first else { return length - narrowest(gap: gap) }
+        guard case .node(let axis, let children, let shares) = self else { preconditionFailure("no pane at \(path) in \(self)") }
+        let width = axis == .horizontal ? shares[index] * Self.paneSpace(length, count: children.count, gap: gap) : length
+        let own = children[index].slack(at: Array(path.dropFirst()), length: width, gap: gap)
+        guard axis == .vertical else { return own }
+        return children.indices.filter { $0 != index }.map { children[$0].slack(at: [], length: length, gap: gap) }.reduce(own, min)
+    }
+
+    private func widened(_ path: [Int], by distance: Double, length: Double, gap: Double) -> SplitTree {
+        guard let index = path.first else { return self }
+        guard case .node(let axis, var children, let shares) = self else { preconditionFailure("no pane at \(path) in \(self)") }
+        let space = Self.paneSpace(length, count: children.count, gap: gap)
+        let width = axis == .horizontal ? shares[index] * space : length
+        children[index] = children[index].widened(Array(path.dropFirst()), by: distance, length: width, gap: gap)
+        guard axis == .horizontal, space + distance > 0 else { return .node(axis: axis, children: children, shares: shares) }
+        var widths = shares.map { $0 * space }
+        widths[index] += distance
+        return .node(axis: axis, children: children, shares: widths.map { $0 / (space + distance) })
     }
 
     /// Where the pane `id` stands in the split laid out `length` points long, from its left edge. nil for a
@@ -63,6 +138,8 @@ extension SplitTree {
 /// `viewport`. Pure value type.
 public struct SplitRowLayout: Equatable, Sendable {
     public let tree: SplitTree
+    /// The width the user gave its columns, nil for none (`SizedSplit`).
+    public let columnWidth: Double?
     public let gap: Double
     /// The points of the row that show at once between the window's margins.
     public let viewport: Double
@@ -70,12 +147,39 @@ public struct SplitRowLayout: Equatable, Sendable {
     public let margin: Double
     public let length: Double
 
-    public init(tree: SplitTree, gap: Double, viewport: Double, margin: Double) {
+    /// How close to the window's edge the end of the row stops at it.
+    static let snap = 8.0
+    /// The most a divider held at the window's edge scrolls the row in one step.
+    static let longestPull = 12.0
+
+    public init(tree: SplitTree, columnWidth: Double? = nil, gap: Double, viewport: Double, margin: Double) {
         self.tree = tree
+        self.columnWidth = columnWidth
         self.gap = gap
         self.viewport = viewport
         self.margin = margin
-        length = tree.rowLength(viewport: viewport, gap: gap)
+        length = tree.rowLength(viewport: viewport, gap: gap, columnWidth: columnWidth)
+    }
+
+    /// The split with its part at `path` (child indexes from the root) `distance` points wider and every other pane beside
+    /// it as wide as it is, so the row gets longer or shorter. `snapping` has a row that ends near the window's edge end
+    /// at it. A row of the length it would have unsized keeps no width, and goes on filling its window.
+    public func widening(_ path: [Int], by distance: Double, snapping: Bool = false) -> SizedSplit {
+        let snaps = snapping && abs(length + distance - viewport) < Self.snap
+        let made = tree.widening(path, by: snaps ? viewport - length : distance, length: length, gap: gap)
+        if abs(made.length - made.tree.rowLength(viewport: viewport, gap: gap)) < 0.5 { return SizedSplit(tree: made.tree) }
+        let columns = Double(tree.columns)
+        return SizedSplit(tree: made.tree, columnWidth: (made.length - (columns - 1) * gap) / columns)
+    }
+
+    /// How far the row scrolls in one step under a divider dragged to `x`, in points from the window's left margin, once
+    /// the pointer is in the margin at an edge of the window: the pane being sized has the rest of its way out of sight
+    /// there. That starts past where the end of the row snaps to the window, so it can be left there.
+    /// `moved` is how far it was dragged: one that began at the edge pulls only when dragged outward.
+    public func pull(at x: Double, moved: Double) -> Double {
+        let outside = moved > 0 ? x - viewport - Self.snap : -Self.snap - x
+        guard moved != 0, outside > 0 else { return 0 }
+        return (moved > 0 ? 1 : -1) * min(outside, abs(moved), Self.longestPull)
     }
 
     public var scrolls: Bool { length > viewport + 0.5 }

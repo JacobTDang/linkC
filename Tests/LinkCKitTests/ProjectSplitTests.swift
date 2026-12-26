@@ -384,7 +384,7 @@ final class ProjectSplitTests: XCTestCase {
     private func sized(_ members: [String], focused: String? = nil) -> ProjectSplit {
         let split = ProjectSplit(members: members, focused: focused)
         let layout = split.layout!.resizing(at: [], divider: 0, by: 60, length: 606, gap: 6)
-        return split.resized(layout, liveIDs: Set(members))!
+        return split.resized(SizedSplit(tree: layout), liveIDs: Set(members))!
     }
 
     func testMembersAreTheLayoutsPanesInReadingOrder() {
@@ -459,7 +459,7 @@ final class ProjectSplitTests: XCTestCase {
         let split = ProjectSplit(members: ["A", "B", "C"])
         let live: Set<String> = ["A", "C"]
         let shown = try XCTUnwrap(split.liveLayout(in: live)).resizing(at: [], divider: 0, by: 60, length: 606, gap: 6)
-        let resized = try XCTUnwrap(split.resized(shown, liveIDs: live))
+        let resized = try XCTUnwrap(split.resized(SizedSplit(tree: shown), liveIDs: live))
         XCTAssertEqual(resized.members, ["A", "B", "C"])
         XCTAssertEqual(resized.liveLayout(in: live), shown)
     }
@@ -468,8 +468,8 @@ final class ProjectSplitTests: XCTestCase {
     func testResizingWithALayoutOfAnotherShapeIsRefused() {
         let split = ProjectSplit(members: ["A", "B", "C"])
         let stale = SplitTree.grid(["A", "B"])!
-        XCTAssertNil(split.resized(stale, liveIDs: ["A", "B", "C"]))
-        XCTAssertNotNil(split.resized(stale, liveIDs: ["A", "B"]), "with C not live, the screen shows A beside B")
+        XCTAssertNil(split.resized(SizedSplit(tree: stale), liveIDs: ["A", "B", "C"]))
+        XCTAssertNotNil(split.resized(SizedSplit(tree: stale), liveIDs: ["A", "B"]), "with C not live, the screen shows A beside B")
     }
 
     // MARK: - Storing the layout

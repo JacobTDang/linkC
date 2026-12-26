@@ -225,7 +225,6 @@ final class ProjectTabsTests: XCTestCase {
         let tabs = ProjectTabs.tabs(project: "/p/linkc", sessions: [adopted, launched], shells: [], titles: [:], boardAdded: true)
         XCTAssertEqual(tabs.first { $0.id == "t1" }?.closeHelp, "Close this terminal")
         XCTAssertEqual(tabs.first { $0.id == "l1" }?.closeHelp, "Stop this session")
-        XCTAssertEqual(ProjectTab(id: "s", kind: .split, title: "Split", isWorking: false).closeHelp, "Close the split")
     }
 
     func testAnAdoptedTerminalIsOneTabAcrossItsAdoption() {
@@ -294,7 +293,6 @@ final class ProjectTabsTests: XCTestCase {
     /// Every kind of tab, for checks that must hold for each one.
     private let everyKind: [ProjectTab] = [
         ProjectTab(id: "board:/p", kind: .board, title: "Board", isWorking: false),
-        ProjectTab(id: "split:/p", kind: .split, title: "Split", isWorking: false),
         ProjectTab(id: "a", kind: .agent(.claude), title: "a", isWorking: false),
         ProjectTab(id: "t", kind: .terminal, title: "t", isWorking: false),
         ProjectTab(id: "app:/p#/p/a", kind: .app, title: "App", isWorking: false),
@@ -306,22 +304,21 @@ final class ProjectTabsTests: XCTestCase {
     /// to carry: a kind with a window and nothing to drag trapped linkC as soon as its chip drew.
     func testEveryChipThatOpensInAWindowHasSomethingToDrag() {
         for tab in everyKind where ProjectTabs.windowItem(for: tab, in: "/p") != nil {
-            XCTAssertNotNil(tab.drag, "\(tab.kind) opens in a window, so its chip must carry a drag")
+            XCTAssertNotNil(tab.dragID, "\(tab.kind) opens in a window, so its chip must carry a drag")
         }
     }
 
     /// The Browser chip tears off into the Browser's window and drops on a terminal's edge to split, like a terminal.
     func testTheBrowserChipDragsLikeATerminalAndOpensTheBrowsersWindow() {
         let browser = ProjectTab(id: "browser:/p", kind: .browser, title: "Browser", isWorking: false)
-        XCTAssertEqual(browser.drag, .terminal("browser:/p"))
+        XCTAssertEqual(browser.dragID, "browser:/p")
         XCTAssertEqual(ProjectTabs.windowItem(for: browser, in: "/p"), .browser("/p"))
     }
 
     func testEachKindCarriesItsOwnDragAndWindow() {
-        let drags = everyKind.map(\.drag)
-        XCTAssertEqual(drags, [nil, .split("split:/p"), .terminal("a"), .terminal("t"), .terminal("app:/p#/p/a"), .terminal("mod:m.t"), .terminal("browser:/p")])
+        XCTAssertEqual(everyKind.map(\.dragID), [nil, "a", "t", "app:/p#/p/a", "mod:m.t", "browser:/p"])
         let windows = everyKind.map { ProjectTabs.windowItem(for: $0, in: "/p") }
-        XCTAssertEqual(windows, [nil, .split("/p"), .terminal("a"), .terminal("t"), nil, nil, .browser("/p")])
+        XCTAssertEqual(windows, [nil, .terminal("a"), .terminal("t"), nil, nil, .browser("/p")])
     }
 
     func testAModTabIDRoundTrips() {
@@ -368,43 +365,44 @@ final class ProjectTabsTests: XCTestCase {
         }
     }
 
-    func testAnActiveSplitIsTheTabAfterTheBoard() {
+    // MARK: - The tabs of a split
+
+    private func strip(_ ids: [String], split: ProjectSplit?, board: Bool = false) -> [ProjectTab] {
         let project = ProjectPath.canonical(NSTemporaryDirectory())
-        let a = Session(id: "A", cwd: project, title: "a")
-        let b = Session(id: "B", cwd: project, title: "b")
-        let tabs = ProjectTabs.tabs(project: project, sessions: [a, b], shells: [], titles: [:],
-                                    split: ProjectSplit(members: ["A", "B"], focused: "A"), boardAdded: true)
-        XCTAssertEqual(tabs.map(\.id), [ProjectTabs.boardID(canonical: project), ProjectTabs.splitID(canonical: project), "A", "B"])
-        XCTAssertEqual(tabs[1].kind, .split)
-        XCTAssertEqual(tabs[1].title, "Split")
-        XCTAssertFalse(tabs[1].isWorking, "closing a split stops nothing, so it never asks first")
+        return ProjectTabs.tabs(project: project, sessions: ids.map { Session(id: $0, cwd: project, title: $0) }, shells: [], titles: [:],
+                                split: split, boardAdded: board)
     }
 
-    func testAnActiveSplitComesFirstWithoutTheBoard() {
-        let project = ProjectPath.canonical(NSTemporaryDirectory())
-        let a = Session(id: "A", cwd: project, title: "a")
-        let b = Session(id: "B", cwd: project, title: "b")
-        let tabs = ProjectTabs.tabs(project: project, sessions: [a, b], shells: [], titles: [:],
-                                    split: ProjectSplit(members: ["A", "B"], focused: "A"), boardAdded: false)
-
-        XCTAssertEqual(tabs.map(\.id), [ProjectTabs.splitID(canonical: project), "A", "B"])
-        XCTAssertEqual(tabs.first?.kind, .split)
+    /// They stand together where the first of them stood, in the order of their panes. The others keep their order.
+    func testTheTabsOfASplitStandTogetherInPaneOrder() {
+        let tabs = strip(["A", "B", "C", "D", "E"], split: ProjectSplit(members: ["D", "B"], focused: "B"))
+        XCTAssertEqual(tabs.map(\.id), ["A", "D", "B", "C", "E"])
+        XCTAssertEqual(tabs.map(\.isGrouped), [false, true, true, false, false])
     }
 
-    func testASplitWithFewerThanTwoLiveMembersHasNoTab() {
-        let project = ProjectPath.canonical(NSTemporaryDirectory())
-        let a = Session(id: "A", cwd: project, title: "a")
-        let tabs = ProjectTabs.tabs(project: project, sessions: [a], shells: [], titles: [:],
-                                    split: ProjectSplit(members: ["A", "GONE"]), boardAdded: true)
-        XCTAssertFalse(tabs.contains { $0.kind == .split })
+    func testTheTabsOfASplitComeAfterTheBoard() {
+        let tabs = strip(["A", "B"], split: ProjectSplit(members: ["B", "A"]), board: true)
+        XCTAssertEqual(tabs.map(\.kind), [.board, .agent(.claude), .agent(.claude)])
+        XCTAssertEqual(tabs.map(\.id).dropFirst(), ["B", "A"])
     }
 
-    /// The terminals a split may hold: the agent and terminal tabs, in strip order, never the Board, Split or an app.
+    func testASplitWithFewerThanTwoLiveMembersGroupsNothing() {
+        XCTAssertFalse(strip(["A", "B"], split: ProjectSplit(members: ["A", "GONE"])).contains(where: \.isGrouped))
+        XCTAssertFalse(strip(["A", "B"], split: nil).contains(where: \.isGrouped))
+    }
+
+    func testTheStripIsDrawnInRunsWithTheGroupAsOne() {
+        func runs(_ tabs: [ProjectTab]) -> [[String]] { ProjectTabs.runs(tabs).map { $0.map(\.id) } }
+        XCTAssertEqual(runs(strip(["A", "B", "C", "D"], split: ProjectSplit(members: ["C", "B"]))), [["A"], ["C", "B"], ["D"]])
+        XCTAssertEqual(runs(strip(["A", "B"], split: nil)), [["A"], ["B"]])
+        XCTAssertEqual(runs([]), [])
+    }
+
+    /// The terminals a split may hold: the agent and terminal tabs, in strip order, never the Board or an app.
     func testTerminalIDsAreTheAgentAndTerminalTabsInOrder() {
         let tabs = [
             ProjectTab(id: "board:/p", kind: .board, title: "Board", isWorking: false),
-            ProjectTab(id: "split:/p", kind: .split, title: "Split", isWorking: false),
-            ProjectTab(id: "A", kind: .agent(.claude), title: "a", isWorking: false),
+                ProjectTab(id: "A", kind: .agent(.claude), title: "a", isWorking: false),
             ProjectTab(id: "T", kind: .terminal, title: "t", isWorking: false),
             ProjectTab(id: "B", kind: .agent(.codex), title: "b", isWorking: true),
             ProjectTab(id: "app:/p#/f", kind: .app, title: "App", isWorking: false),
