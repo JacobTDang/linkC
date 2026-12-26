@@ -521,8 +521,14 @@ opaque local token for this mod and does not expose a general file or network se
 Registration checks the file is a regular file in scope and recognizes PNG, JPEG, MP4/MOV/M4V,
 MP3, WAV, M4A, AAC and FLAC by their contents, up to 256 MiB each. Playback also depends on the
 codecs supported by WebKit. Files that change during a read are rejected; reloading the mod discards its
-registrations. A mod can register at most 2,000 paths per load. Bad paths, unsupported formats and
-oversized files throw. Feature-detect `$.web.media` when supporting older linkC builds.
+registrations. Bad paths, unsupported formats and oversized files throw. Feature-detect `$.web.media` when
+supporting older linkC builds.
+
+The registrations are a sliding window, and registering is never refused. What the newest published value
+names (`media/…` URLs in it) is never let go, so what the page shows or plays keeps working. Besides those,
+linkC keeps the last 2,000 paths the mod asked for and lets the one asked for longest ago go first. Call
+`$.web.media` for every file you publish, each time you publish: a path asked for again keeps its URL, and a
+path that was let go gets a new one. linkC builds from before the window refuse a 2,001st path instead.
 
 ```ts
 const video = $.web.media("progress/draft.mp4")
