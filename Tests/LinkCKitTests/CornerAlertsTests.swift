@@ -173,6 +173,15 @@ final class CornerAlertsTests: XCTestCase {
         XCTAssertEqual(alerts.visible.map(\.id), ["update"], "a session that is gone has nothing to open")
     }
 
+    func testAFailedTurnsCardStaysWhenLinkCMakesItsSessionReadyAgain() {
+        let alerts = alerts()
+        alerts.show(alert("broke", tone: .failed, state: .error))
+        alerts.keepCurrent(["broke": .ready])
+        XCTAssertEqual(alerts.visible.map(\.id), ["broke"])
+        alerts.keepCurrent(["broke": .working])
+        XCTAssertEqual(alerts.visible, [])
+    }
+
     func testHiddenCardsKeepTheirWholeTimeForWhenThePanelIsBack() async {
         let alerts = alerts()
         alerts.show(alert("a"))

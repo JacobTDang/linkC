@@ -98,9 +98,12 @@ public final class CornerAlerts {
     public func keepCurrent(_ states: [String: SessionState]) {
         for alert in alerts {
             guard let session = alert.session else { continue }
-            let state = states[session.id]
-            // A session that finished waits for input next, and is still finished.
-            let isCurrent = state == session.state || (session.state == .finished && state == .waitingIdle)
+            let isCurrent = switch (session.state, states[session.id]) {
+            // A session that finished waits for input next, and linkC makes one whose turn failed ready again
+            // (`sampleAgentStates`). Nothing new happened in either.
+            case (.finished, .waitingIdle), (.error, .ready): true
+            case (let reported, let now): now == reported
+            }
             if !isCurrent { dismiss(alert.id) }
         }
     }
