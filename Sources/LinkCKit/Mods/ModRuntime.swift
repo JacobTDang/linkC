@@ -160,6 +160,7 @@ final class ModRuntime {
         guard json.utf8.count <= 512 * 1024 else {
             throw ModAPIError(message: "$.web.publish: data exceeds 512 KB")
         }
+        webMedia.keep(namedIn: json)
         result.webData = json
     }
     private var modules: [String: JSValue] = [:]

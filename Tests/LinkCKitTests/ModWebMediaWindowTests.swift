@@ -42,4 +42,32 @@ final class ModWebMediaWindowTests: XCTestCase {
         XCTAssertNotEqual(after.token, before)
         XCTAssertEqual(paths(window), ["a"])
     }
+
+    func testWhatTheNewestPublishedValueNamesIsNeverLetGo() {
+        var window = ModWebMediaWindow(limit: 2)
+        let shown = window.token(for: file("shown")).token
+        window.keep(namedIn: "{\"url\":\"media/\(shown)\"}")
+        for path in ["a", "b", "c", "d"] { _ = window.token(for: file(path)) }
+        XCTAssertEqual(paths(window), ["c", "d", "shown"])
+    }
+
+    func testAnAddressWrittenWithPercentEscapesIsStillNamed() {
+        var window = ModWebMediaWindow(limit: 1)
+        let playing = window.token(for: file("playing")).token
+        let escaped = playing.utf8.map { String(format: "%%%02x", $0) }.joined()
+        window.keep(namedIn: "[\"media/\(escaped)\"]")
+        _ = window.token(for: file("a"))
+        _ = window.token(for: file("b"))
+        XCTAssertEqual(paths(window), ["b", "playing"])
+    }
+
+    func testOnceANewerValueStopsNamingAnAddressItIsLetGoLikeAnyOther() {
+        var window = ModWebMediaWindow(limit: 2)
+        let shown = window.token(for: file("shown")).token
+        window.keep(namedIn: "media/\(shown)")
+        for path in ["a", "b"] { _ = window.token(for: file(path)) }
+        window.keep(namedIn: "{}")
+        _ = window.token(for: file("c"))
+        XCTAssertEqual(paths(window), ["b", "c"])
+    }
 }

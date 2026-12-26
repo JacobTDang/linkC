@@ -328,6 +328,36 @@ final class ModHostTests: XCTestCase {
         XCTAssertNotEqual(aURL, bURL, "media URLs must be scoped to their own mod generation")
     }
 
+    func testWebMediaThePageShowsOutlivesAFullWindowOfNewerFiles() async throws {
+        let project = URL(fileURLWithPath: harness.projectA)
+        let movie = Data([0, 0, 0, 16] + Array("ftypisom".utf8) + [0, 0, 0, 0])
+        try movie.write(to: project.appendingPathComponent("playing.mp4"))
+        for i in 0...2000 { try movie.write(to: project.appendingPathComponent("\(i).mp4")) }
+        // Each run asks for the next 500 files, so that no one call runs into the time limit.
+        let source = """
+        export function register($) {
+          let next = 0
+          $.web.publish({ url: $.web.media("playing.mp4") })
+          $.command.add({ id: "more", title: "More", run() {
+            for (let n = 0; n < 500 && next <= 2000; n++) $.web.media(next++ + ".mp4")
+          } })
+        }
+        """
+        try harness.writeMod("window", in: harness.repoMods(harness.projectA), permissions: ["web", "fs:read", "commands"],
+                             index: source, files: ["web/index.html": "<html></html>"])
+        let host = try harness.makeHost()
+        await host.start(projects: [harness.projectA])
+        let more = try XCTUnwrap(host.commands(for: harness.projectA).first)
+        for _ in 0..<5 { host.run(more) }
+        await host.idle()
+        let tab = try XCTUnwrap(host.surfaces(.tab, project: harness.projectA).first { $0.mod.name == "window" }?.web)
+        guard case let .object(data) = tab.published, case let .string(url) = data["url"] else {
+            return XCTFail("the tab must receive a media URL")
+        }
+        XCTAssertNotNil(tab.page.media[String(url.dropFirst("media/".count))], "what the page shows must not die")
+        XCTAssertEqual(tab.page.media.count, 2001, "the oldest unnamed file must have been let go")
+    }
+
     func testWebMediaAcceptsAgentAudio() async throws {
         let project = URL(fileURLWithPath: harness.projectA)
         try Data("ID3\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}".utf8).write(to: project.appendingPathComponent("take.mp3"))
