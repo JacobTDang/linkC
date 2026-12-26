@@ -154,7 +154,7 @@ final class ModRuntime {
     /// The sessions as the call in progress saw them first: one call sees one state of them.
     private var sessionsSeen: [ModSessionSnapshot]?
     /// The files registered for the mod's web page, by the token in their URL.
-    private var webMedia: [String: ModWebMedia] = [:]
+    private var webMedia = ModWebMediaWindow()
 
     func publishWebData(_ json: String) throws {
         guard json.utf8.count <= 512 * 1024 else {
@@ -446,11 +446,8 @@ final class ModRuntime {
         } else if header.starts(with: [0xff, 0xd8, 0xff]) { mime = "image/jpeg" }
         else if header.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) { mime = "image/png" }
         else { throw ModAPIError(message: "$.web.media: \(path) is not a supported image, audio or video") }
-        if let found = webMedia.first(where: { $0.value.path == url.path }) { return "media/\(found.key)" }
-        guard webMedia.count < 2000 else { throw ModAPIError(message: "$.web.media: at most 2000 media files per mod") }
-        let token = UUID().uuidString.lowercased()
-        webMedia[token] = ModWebMedia(path: url.path, root: root.path, mime: mime)
-        result.webMedia = webMedia
+        let (token, isNew) = webMedia.token(for: ModWebMedia(path: url.path, root: root.path, mime: mime))
+        if isNew { result.webMedia = webMedia.media }
         return "media/\(token)"
     }
 
