@@ -24,7 +24,7 @@ public struct LinkCAlert: Identifiable, Equatable, Sendable {
 }
 
 /// The cards in the panel's top right corner, newest first. Each goes by itself once it could be seen for a while: its
-/// time runs only while it is in view, and not while the pointer is on the cards or the user is away from the Mac. One
+/// time runs only while it is in view on a panel that shows, and not while the pointer is on the cards or the user is away from the Mac. One
 /// that asks something of the user and is about no session stays until it is dismissed: a session that needs you is
 /// also in the attention list, and that alert is nowhere else.
 @MainActor
@@ -44,6 +44,18 @@ public final class CornerAlerts {
         didSet {
             guard !isHeld else { return }
             overdue.forEach(dismiss)
+        }
+    }
+    /// The panel shows, and the cards with it. Hiding it stops every clock; each card has its whole time again after.
+    @ObservationIgnored public var isOnScreen = true {
+        didSet {
+            guard isOnScreen != oldValue else { return }
+            if !isOnScreen {
+                for alert in alerts { stopClock(of: alert.id) }
+                // A window that goes from under the pointer does not say the pointer left it.
+                isHeld = false
+            }
+            followView()
         }
     }
     /// The cards whose time ran out under the pointer.
@@ -90,6 +102,7 @@ public final class CornerAlerts {
     /// Starts the clock of each card that came into view, and stops those of the cards pushed out of it.
     private func followView() {
         for alert in alerts.dropFirst(Self.maxVisible) { stopClock(of: alert.id) }
+        guard isOnScreen else { return }
         for alert in visible where clocks[alert.id] == nil { startClock(of: alert) }
     }
 

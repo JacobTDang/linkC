@@ -189,14 +189,13 @@ final class AppModel {
             if !newValue { markOnScreenSeen() }
         }
         didSet {
+            cornerAlerts.isOnScreen = panelVisible
             syncSweepVisibility()
             updateUsageTimer()
             updateSystemMonitor()
             if !panelVisible {
                 // The inspector laid over the center closes with the panel, so it does not reopen with it.
                 inspectorOverlayOpen = false
-                // A window that goes from under the pointer does not say the pointer left it.
-                cornerAlerts.isHeld = false
                 flushStateToDisk()
             } else if !oldValue {
                 if let notice = pendingStartNotice {

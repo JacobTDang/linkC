@@ -161,6 +161,24 @@ final class CornerAlertsTests: XCTestCase {
         XCTAssertEqual(alerts.visible.map(\.id), ["c", "b"])
     }
 
+    func testHiddenCardsKeepTheirWholeTimeForWhenThePanelIsBack() async {
+        let alerts = alerts()
+        alerts.show(alert("a"))
+        await settle { self.clock.asked.count == 1 }
+        alerts.isHeld = true
+        alerts.isOnScreen = false
+        XCTAssertFalse(alerts.isHeld, "a window that goes from under the pointer does not say the pointer left it")
+        clock.end(CornerAlerts.brief)
+        await settle()
+        XCTAssertEqual(alerts.visible.map(\.id), ["a"])
+        XCTAssertEqual(clock.asked, [], "no clock runs while the panel is hidden")
+        alerts.isOnScreen = true
+        await settle { self.clock.asked.count == 1 }
+        clock.end(CornerAlerts.brief)
+        await settle { alerts.visible.isEmpty }
+        XCTAssertEqual(alerts.visible, [])
+    }
+
     func testACardThatCameWhileYouWereAwayWaitsForYouAndThenShowsItsWholeTime() async {
         let alerts = alerts()
         idle = .seconds(600)
