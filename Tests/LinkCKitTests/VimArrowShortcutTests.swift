@@ -10,6 +10,11 @@ final class VimArrowShortcutTests: XCTestCase {
         XCTAssertEqual(VimArrowShortcut.direction(modifiers: .option, keyCode: 37), .right)
     }
 
+    func testOptionWAndUMapToDeleteAndUndo() {
+        XCTAssertEqual(VimArrowShortcut.action(modifiers: .option, keyCode: 13), .delete)
+        XCTAssertEqual(VimArrowShortcut.action(modifiers: .option, keyCode: 32), .undo)
+    }
+
     func testOtherModifiersAreLeftAlone() {
         XCTAssertNil(VimArrowShortcut.direction(modifiers: [], keyCode: 4))
         XCTAssertNil(VimArrowShortcut.direction(modifiers: [.option, .shift], keyCode: 4))

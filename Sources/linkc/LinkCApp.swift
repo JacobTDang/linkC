@@ -272,6 +272,15 @@ final class AppModel {
     var dictation: DictationController?
     /// The local key monitor for ⌥Q and Esc, installed by `startDictation()`.
     let dictationKey = DictationKey()
+    enum ClosedPanelItem: Equatable {
+        case board(project: String)
+        case browser(project: String)
+        case agent(id: String)
+        case terminal(id: String)
+    }
+    /// Stack of recently closed panels/sessions for ⌥U undo.
+    @ObservationIgnored var closedPanelUndoStack: [ClosedPanelItem] = []
+
     /// ⌥A/⌥S/⌥D while a linkC window is key.
     @ObservationIgnored let navigationKey = NavigationKey()
     /// ⌥H/⌥J/⌥K/⌥L → ←/↓/↑/→ while a linkC window is key.
@@ -1490,14 +1499,17 @@ final class AppModel {
         switch tab.kind {
         case .board:
             guard let project else { return }
+            closedPanelUndoStack.append(.board(project: project))
             moveOff(tab, in: project)
             preferences.setBoardAdded(false, to: project)
             // Nothing was left to move to: the Board no longer has a tab to show in.
             if boardProject == ProjectTabs.standardized(project) { boardProject = nil }
         case .agent:
+            closedPanelUndoStack.append(.agent(id: tab.id))
             if let project { moveOff(tab, in: project) }
             stop(tab.id)
         case .terminal:
+            closedPanelUndoStack.append(.terminal(id: tab.id))
             if let project { moveOff(tab, in: project) }
             stopShell(tab.id)
         case .app:
@@ -1506,6 +1518,7 @@ final class AppModel {
         case .mod: return
         case .browser:
             guard let project else { return }
+            closedPanelUndoStack.append(.browser(project: project))
             moveOff(tab, in: project)
             closeBrowser(in: project)
             // Nothing was left to move to: the Browser no longer has a tab to show in.

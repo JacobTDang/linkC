@@ -62,6 +62,18 @@ extension AppModel {
         focus(id)
     }
 
+    /// ⌥H / ⌥J / ⌥K / ⌥L / ⌥W / ⌥U panel navigation, delete, and undo.
+    func performPanelAction(_ action: VimArrowShortcut.PanelAction) {
+        switch action {
+        case .move(let direction):
+            navigatePanel(direction)
+        case .delete:
+            closeCurrentPanel()
+        case .undo:
+            undoClosePanel()
+        }
+    }
+
     /// ⌥H / ⌥J / ⌥K / ⌥L: when the left column is open, ⌥J/⌥K step down/up through its visible rows;
     /// when it is collapsed (or with ⌥H/⌥L), they move between open split panes or project tabs.
     func navigatePanel(_ direction: VimArrowShortcut.Direction) {
@@ -100,6 +112,63 @@ extension AppModel {
         }
         if let next = VimArrowShortcut.nextID(in: treeRowIDs, current: selectedId, forward: forward) {
             focus(next)
+        }
+    }
+
+    /// ⌥W: closes/deletes the active tab (including the focused pane in a split) or selected session/terminal.
+    func closeCurrentPanel() {
+        if let split = splitProject,
+           let focused = sidebarState.split(for: split)?.focusedLive(in: Set(liveSplitMembers(in: split))),
+           let tab = projectTabs.first(where: { $0.id == focused }) {
+            close(tab)
+            return
+        }
+        if let tabId = selectedTabID, let tab = projectTabs.first(where: { $0.id == tabId }) {
+            close(tab)
+            return
+        }
+        guard let id = selectedId else { return }
+        if sessions.contains(where: { $0.id == id && $0.state != .ended }) {
+            closedPanelUndoStack.append(.agent(id: id))
+            stop(id)
+        } else if shellRows.contains(where: { $0.id == id }) {
+            closedPanelUndoStack.append(.terminal(id: id))
+            stopShell(id)
+        }
+    }
+
+    /// ⌥U: restores the most recently closed tab, session, or terminal.
+    func undoClosePanel() {
+        while let item = closedPanelUndoStack.popLast() {
+            switch item {
+            case .board(let project):
+                if !preferences.isBoardAdded(to: project) {
+                    addBoard(to: project)
+                    return
+                }
+            case .browser(let project):
+                if !browsers.isAdded(in: ProjectTabs.standardized(project)) {
+                    addBrowser(in: project)
+                    return
+                }
+            case .agent(let id):
+                if let session = restorables.first(where: { $0.id == id }) {
+                    restore(session)
+                    return
+                }
+            case .terminal(let id):
+                if let shell = restorableShells.first(where: { $0.id == id }) {
+                    restoreShell(shell)
+                    return
+                }
+            }
+        }
+        if let session = restorables.last {
+            restore(session)
+        } else if let shell = restorableShells.last {
+            restoreShell(shell)
+        } else {
+            navigationMessage.show("nothing to undo")
         }
     }
 
