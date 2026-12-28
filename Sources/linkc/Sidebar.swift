@@ -124,7 +124,7 @@ struct RestorableShellActions {
 }
 
 /// The left column: the project tree with one line per session and unfiled terminals, then with the inspector
-/// on the left its sections (`LeftColumnStack`), the attention block while anything needs you, and the footer.
+/// on the left its sections (`LeftColumnStack`), and the footer.
 /// `isSplit`: it sits beside the center, so it can collapse (where `leftColumnCanFold` says it can); in a narrow
 /// panel it fills the panel instead.
 struct Sidebar: View {
@@ -133,13 +133,10 @@ struct Sidebar: View {
     /// The inspector's sections stack under the tree.
     var holdsInspector = false
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         // The block's retry words read what is not observable (inbox files, the rate-limit clock); the
         // signal re-renders this when that changes.
         let _ = model.sidebarSignal.signal
-        let attention = AttentionBlock(items: model.attentionItems())
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Text("\(model.liveSessionCount) live")
@@ -154,13 +151,12 @@ struct Sidebar: View {
                     .padding(.trailing, -3) // the button's own padding: its « ends on the column's right edge
                 }
             }
+            .frame(height: 36)
             .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 2)
+            .padding(.top, 4)
             .background(WindowDragHandle().ignoresSafeArea(edges: .top))
+            .background(alignment: .bottom) { Hairline(axis: .horizontal) }
             LeftColumnStack(model: model, holdsInspector: holdsInspector)
-            AttentionBlockView(block: attention) { model.openAttentionItem($0) }
-                .zIndex(1)
             Hairline(axis: .horizontal)
             LeftFooter(
                 hasUpdate: model.updateAvailable != nil,
@@ -172,10 +168,6 @@ struct Sidebar: View {
                 ScreensMenu(model: model)
             }
         }
-        // The column's layout eases only when the block appears or goes: the tree makes room above it. Every other
-        // change, a row added to the block, a count, the tree, does not animate. With Reduce Motion the
-        // tree does not move by ease; the block alone fades.
-        .animation(reduceMotion ? nil : .easeOut(duration: AttentionBlock.slideDuration), value: attention.isShown)
     }
 }
 

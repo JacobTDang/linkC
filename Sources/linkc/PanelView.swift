@@ -167,8 +167,9 @@ private struct RightPane: View {
                             TUITextButton(label: "«", help: "Back") { model.goBack() }
                             Spacer()
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.top, 8)
+                        .frame(height: 36)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 4)
                     }
                     ScreenHost(model: model, screen: screen)
                 }
@@ -443,11 +444,11 @@ private struct EmptyStateView: View {
         VStack(spacing: 0) {
             HeroGlyph()
             Text("Ready when you are")
-                .font(.system(size: 19, weight: .bold))
+                .font(Theme.mono(17, weight: .bold))
                 .foregroundStyle(Theme.textPrimary)
                 .padding(.top, 12)
             Text("Autonomous agent & terminal sessions run right here.")
-                .font(.system(size: 11))
+                .font(Theme.mono(Theme.smallSize))
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.top, 3)
             if let agent = model.defaultAgent {
@@ -457,7 +458,7 @@ private struct EmptyStateView: View {
                 HStack(spacing: 6) {
                     QuietLink("Continue last") { model.newSession(agent: agent, mode: .continueLast) }
                     Text("·")
-                        .font(.system(size: 11))
+                        .font(Theme.mono(Theme.smallSize))
                         .foregroundStyle(Theme.textTertiary)
                     QuietLink("Resume…") { model.newSession(agent: agent, mode: .resume) }
                 }
@@ -479,7 +480,7 @@ private struct EmptyStateView: View {
     private func jumpBackIn(_ agent: AgentKind) -> some View {
         VStack(spacing: 8) {
             Text("JUMP BACK IN")
-                .font(.system(size: 9, weight: .bold))
+                .font(Theme.mono(9, weight: .bold))
                 .tracking(0.9)
                 .foregroundStyle(Theme.textTertiary)
             HStack(spacing: 8) {

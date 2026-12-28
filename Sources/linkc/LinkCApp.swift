@@ -274,6 +274,8 @@ final class AppModel {
     let dictationKey = DictationKey()
     /// ⌥A/⌥S/⌥D while a linkC window is key.
     @ObservationIgnored let navigationKey = NavigationKey()
+    /// ⌥H/⌥J/⌥K/⌥L → ←/↓/↑/→ while a linkC window is key.
+    @ObservationIgnored let vimArrowKey = VimArrowKey()
     @ObservationIgnored var navigationHistory = NavigationHistory<NavigationDestination>()
     @ObservationIgnored var isNavigatingHistory = false
     /// A non-error status from an app-wide navigation key.
@@ -554,6 +556,7 @@ final class AppModel {
             startDictation()
             navigationKey.start(for: self)
             trackSystemBarSwitch()
+            vimArrowKey.start()
             // Ship each bundled mod into Application Support before the rest of start continues;
             // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)
@@ -1721,6 +1724,7 @@ final class AppModel {
     func shutdown() {
         discord?.shutdown()
         navigationKey.stop()
+        vimArrowKey.stop()
         modHost?.stop()
         LinkCAppProcess.stopAll(Array(appProcesses.values))
         appProcesses = [:]

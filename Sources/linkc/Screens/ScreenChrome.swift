@@ -11,7 +11,7 @@ struct ScreenHeader<Actions: View>: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(title)
-                .font(.system(size: 14, weight: .semibold))
+                .font(Theme.mono(14, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
             if isBusy {
                 ProgressView()
@@ -37,10 +37,10 @@ struct EmptyHint: View {
     var body: some View {
         VStack(spacing: 8) {
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                .font(Theme.mono(13, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
             Text(message)
-                .font(.system(size: 11))
+                .font(Theme.mono(Theme.smallSize))
                 .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 280)
