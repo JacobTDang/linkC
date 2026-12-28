@@ -3,20 +3,16 @@ import XCTest
 @testable import LinkCKit
 
 final class VimArrowShortcutTests: XCTestCase {
-    func testOptionHJKLMapToVimArrows() {
+    func testOptionHJKLMapToDirections() {
         XCTAssertEqual(VimArrowShortcut.direction(modifiers: .option, keyCode: 4), .left)
         XCTAssertEqual(VimArrowShortcut.direction(modifiers: .option, keyCode: 38), .down)
         XCTAssertEqual(VimArrowShortcut.direction(modifiers: .option, keyCode: 40), .up)
         XCTAssertEqual(VimArrowShortcut.direction(modifiers: .option, keyCode: 37), .right)
     }
 
-    func testOptionShiftPreservesArrowMapping() {
-        XCTAssertEqual(VimArrowShortcut.direction(modifiers: [.option, .shift], keyCode: 4), .left)
-        XCTAssertEqual(VimArrowShortcut.direction(modifiers: [.option, .shift], keyCode: 38), .down)
-    }
-
     func testOtherModifiersAreLeftAlone() {
         XCTAssertNil(VimArrowShortcut.direction(modifiers: [], keyCode: 4))
+        XCTAssertNil(VimArrowShortcut.direction(modifiers: [.option, .shift], keyCode: 4))
         XCTAssertNil(VimArrowShortcut.direction(modifiers: [.command, .option], keyCode: 4))
         XCTAssertNil(VimArrowShortcut.direction(modifiers: [.control, .option], keyCode: 38))
         XCTAssertNil(VimArrowShortcut.direction(modifiers: .command, keyCode: 40))
@@ -27,28 +23,18 @@ final class VimArrowShortcutTests: XCTestCase {
         XCTAssertNil(VimArrowShortcut.direction(modifiers: .option, keyCode: 14))
     }
 
-    func testTranslatedModifiersStripOptionAndKeepShift() {
-        let plain = VimArrowShortcut.translatedModifiers(from: .option)
-        XCTAssertFalse(plain.contains(.option))
-        XCTAssertTrue(plain.contains(.numericPad))
-        XCTAssertTrue(plain.contains(.function))
-
-        let shifted = VimArrowShortcut.translatedModifiers(from: [.option, .shift])
-        XCTAssertFalse(shifted.contains(.option))
-        XCTAssertTrue(shifted.contains(.shift))
-        XCTAssertTrue(shifted.contains(.numericPad))
-        XCTAssertTrue(shifted.contains(.function))
+    func testNextIDWrapsForwardAndBackward() {
+        let ids = ["a", "b", "c"]
+        XCTAssertEqual(VimArrowShortcut.nextID(in: ids, current: "a", forward: true), "b")
+        XCTAssertEqual(VimArrowShortcut.nextID(in: ids, current: "c", forward: true), "a")
+        XCTAssertEqual(VimArrowShortcut.nextID(in: ids, current: "a", forward: false), "c")
+        XCTAssertEqual(VimArrowShortcut.nextID(in: ids, current: "b", forward: false), "a")
     }
 
-    func testArrowKeyCodesAndCharacters() {
-        XCTAssertEqual(VimArrowShortcut.Direction.left.arrowKeyCode, 123)
-        XCTAssertEqual(VimArrowShortcut.Direction.right.arrowKeyCode, 124)
-        XCTAssertEqual(VimArrowShortcut.Direction.down.arrowKeyCode, 125)
-        XCTAssertEqual(VimArrowShortcut.Direction.up.arrowKeyCode, 126)
-
-        XCTAssertEqual(VimArrowShortcut.Direction.left.character, String(UnicodeScalar(NSLeftArrowFunctionKey)!))
-        XCTAssertEqual(VimArrowShortcut.Direction.down.character, String(UnicodeScalar(NSDownArrowFunctionKey)!))
-        XCTAssertEqual(VimArrowShortcut.Direction.up.character, String(UnicodeScalar(NSUpArrowFunctionKey)!))
-        XCTAssertEqual(VimArrowShortcut.Direction.right.character, String(UnicodeScalar(NSRightArrowFunctionKey)!))
+    func testNextIDHandlesEmptyAndMissingSelection() {
+        XCTAssertNil(VimArrowShortcut.nextID(in: [], current: "a", forward: true))
+        XCTAssertEqual(VimArrowShortcut.nextID(in: ["a", "b"], current: nil, forward: true), "a")
+        XCTAssertEqual(VimArrowShortcut.nextID(in: ["a", "b"], current: nil, forward: false), "b")
+        XCTAssertEqual(VimArrowShortcut.nextID(in: ["a", "b"], current: "z", forward: true), "a")
     }
 }

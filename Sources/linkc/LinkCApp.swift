@@ -556,7 +556,7 @@ final class AppModel {
             startDictation()
             navigationKey.start(for: self)
             trackSystemBarSwitch()
-            vimArrowKey.start()
+            vimArrowKey.start(for: self)
             // Ship each bundled mod into Application Support before the rest of start continues;
             // a failure is loud (log + notice + hint bar) the same way an update-swap notice is.
             installBundledMods(coordinator: coordinator)

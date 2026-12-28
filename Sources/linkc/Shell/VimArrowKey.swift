@@ -1,30 +1,21 @@
 import AppKit
 import LinkCKit
 
-/// Translates ⌥H/⌥J/⌥K/⌥L into Left/Down/Up/Right arrow key events in linkC's key window.
+/// ⌥H/⌥J/⌥K/⌥L panel & sidebar navigation through a local monitor in linkC's key window.
 @MainActor
 final class VimArrowKey {
     private var monitor: Any?
 
-    func start() {
+    func start(for model: AppModel) {
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.window?.isKeyWindow == true,
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak model] event in
+            guard let model, event.window?.isKeyWindow == true, NSApp.modalWindow == nil,
                   let direction = VimArrowShortcut.direction(modifiers: event.modifierFlags, keyCode: event.keyCode)
             else { return event }
-            let chars = direction.character
-            return NSEvent.keyEvent(
-                with: event.type,
-                location: event.locationInWindow,
-                modifierFlags: VimArrowShortcut.translatedModifiers(from: event.modifierFlags),
-                timestamp: event.timestamp,
-                windowNumber: event.windowNumber,
-                context: nil,
-                characters: chars,
-                charactersIgnoringModifiers: chars,
-                isARepeat: event.isARepeat,
-                keyCode: direction.arrowKeyCode
-            ) ?? event
+            if !event.isARepeat {
+                model.navigatePanel(direction)
+            }
+            return nil
         }
     }
 

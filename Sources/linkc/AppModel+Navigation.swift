@@ -62,6 +62,47 @@ extension AppModel {
         focus(id)
     }
 
+    /// ⌥H / ⌥J / ⌥K / ⌥L: when the left column is open, ⌥J/⌥K step down/up through its visible rows;
+    /// when it is collapsed (or with ⌥H/⌥L), they move between open split panes or project tabs.
+    func navigatePanel(_ direction: VimArrowShortcut.Direction) {
+        switch direction {
+        case .down, .up:
+            let forward = (direction == .down)
+            let leftOpen = !preferences.leftColumnCollapsed || !leftColumnCanFold
+            if leftOpen {
+                let tree = sidebarSections()
+                let visible = tree.projects.flatMap { $0.isExpanded ? $0.rowIDs : [] } + tree.unfiled.map(\.id)
+                let ids = visible.isEmpty ? treeRowIDs : visible
+                if ids.count > 1, let next = VimArrowShortcut.nextID(in: ids, current: selectedId, forward: forward) {
+                    focus(next)
+                    return
+                }
+            }
+            cycleOpenPanel(forward: forward)
+        case .left, .right:
+            cycleOpenPanel(forward: direction == .right)
+        }
+    }
+
+    private func cycleOpenPanel(forward: Bool) {
+        if let split = splitProject {
+            let members = liveSplitMembers(in: split)
+            let current = sidebarState.split(for: split)?.focusedLive(in: Set(members)) ?? selectedId
+            if let next = VimArrowShortcut.nextID(in: members, current: current, forward: forward) {
+                focusInSplit(next, in: split)
+                return
+            }
+        }
+        let tabs = projectTabs
+        if let tab = ProjectTabs.cycle(from: selectedTabID, in: tabs, backwards: !forward) {
+            select(tab)
+            return
+        }
+        if let next = VimArrowShortcut.nextID(in: treeRowIDs, current: selectedId, forward: forward) {
+            focus(next)
+        }
+    }
+
     private func isNavigationDestinationAlive(_ destination: NavigationDestination) -> Bool {
         guard destination.isBoardAvailable({ preferences.isBoardAdded(to: $0) }) else { return false }
         switch destination {
