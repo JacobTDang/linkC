@@ -90,7 +90,8 @@ extension AppModel {
                     return
                 }
             }
-            cycleOpenPanel(forward: forward)
+            // When the left column is closed, ⌥J moves left and ⌥K moves right across open panels.
+            cycleOpenPanel(forward: direction == .up)
         case .left, .right:
             cycleOpenPanel(forward: direction == .right)
         }
