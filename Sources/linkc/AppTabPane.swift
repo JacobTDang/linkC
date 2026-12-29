@@ -154,6 +154,7 @@ struct AppWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         if let cached = model.appWebViews[key] { return cached.view }
         let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        WebGraphics.shared.add(webView)
         model.appWebViews[key] = CachedAppWebView(view: webView, loaded: url)
         webView.load(URLRequest(url: url))
         return webView
