@@ -10,6 +10,7 @@ extension AppModel {
     func startMods(coordinator: AppCoordinator, support: URL) {
         // Before the host exists, so a chosen theme that no mod can define (mods are off) is known to be missing.
         trackTheme()
+        watchWebGraphics()
         let host: ModHost
         do {
             let directory = ModLoader.defaultUserModsDirectory
@@ -53,6 +54,30 @@ extension AppModel {
         trackModProjects()
         let projects = modProjects
         Task { await host.start(projects: projects) }
+    }
+
+    /// Web pages that macOS stopped drawing come back by themselves. Without the reports (they are for administrators)
+    /// only the tab's own `Restart Page` is left, which the log says.
+    private func watchWebGraphics() {
+        do {
+            try WebGraphics.shared.watch { [weak self] result in
+                switch result {
+                case .success:
+                    self?.show(ModToast(mod: nil, text: "the graphics chip froze: web pages were restarted", tone: .attention))
+                case .failure(let error):
+                    NSLog("[linkC] web pages were not restarted after a graphics freeze: %@", error.localizedDescription)
+                    self?.surface(error: "web pages may be blank: \(error.localizedDescription)")
+                }
+            }
+        } catch {
+            NSLog("[linkC] graphics freezes are not watched, web pages must be restarted by hand: %@", String(describing: error))
+        }
+    }
+
+    /// `Restart Page` in a web tab's menu: a new graphics process, and the page loaded anew.
+    func restartWebPage(_ content: ModWebContent) {
+        do { try WebGraphics.shared.restart() } catch { surface(error: error.localizedDescription) }
+        ModWebView.reload(content)
     }
 
     /// The projects whose repo mods load: every project the sidebar knows.

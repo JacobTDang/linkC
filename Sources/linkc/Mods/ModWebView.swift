@@ -8,6 +8,9 @@ struct ModWebView: View {
     let content: ModWebContent
 
     var body: some View { ModWebPageView(content: content, json: content.page.json) }
+
+    /// Loads the content's pages anew, wherever they show.
+    static func reload(_ content: ModWebContent) { ModWebPages.shared.reload(content.generation) }
 }
 
 /// Shows the page `ModWebPages` has for the content, and gives it back when the tab is left.
@@ -31,6 +34,8 @@ private final class ModWebPages {
     static let shared = ModWebPages()
 
     private var parking = ModWebParking<ModWebLoadedPage>(limit: 2, lifetime: 5 * 60)
+    /// Every page there is, shown or kept.
+    private let loaded = NSHashTable<ModWebLoadedPage>.weakObjects()
     private var expiry: Task<Void, Never>?
     private let memoryPressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -51,7 +56,13 @@ private final class ModWebPages {
             return kept
         }
         content.page.onEnd = { [generation = content.generation] in ModWebPages.shared.end(generation) }
-        return ModWebLoadedPage(content: content)
+        let page = ModWebLoadedPage(content: content)
+        loaded.add(page)
+        return page
+    }
+
+    func reload(_ generation: UUID) {
+        for page in loaded.allObjects where page.generation == generation { page.reload() }
     }
 
     func leave(_ loaded: ModWebLoadedPage) {
@@ -108,6 +119,7 @@ private final class ModWebLoadedPage: NSObject, WKURLSchemeHandler, WKNavigation
         configuration.setURLSchemeHandler(self, forURLScheme: "linkc-mod")
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = self
+        WebGraphics.shared.add(view)
         view.load(URLRequest(url: URL(string: "linkc-mod://\(host)/index.html")!))
         self.view = view
     }
@@ -126,6 +138,12 @@ private final class ModWebLoadedPage: NSObject, WKURLSchemeHandler, WKNavigation
         view.frame = frame.bounds
         view.autoresizingMask = [.width, .height]
         frame.addSubview(view)
+    }
+
+    /// The user asked for it, so a page that was given up is tried again too.
+    func reload() {
+        isDead = false
+        view?.reload()
     }
 
     func close() {

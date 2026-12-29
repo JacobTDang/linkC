@@ -466,6 +466,10 @@ Everything a page moves costs power for as long as it can be seen. A CSS animati
 draw 60 times a second, and inside an SVG it repaints each time. End animations once they have said what they had
 to, or give them a few `steps()`.
 
+Right-click the tab and choose `Restart Page` when a page is blank, one flat colour or stuck: it is loaded anew, and
+WebKit gets a new process to draw with. When the graphics chip freezes, linkC does the second part by itself. A page
+then stays loaded, but what it drew in a `<canvas>` is gone until it draws again.
+
 ### The page in the canvas
 
 `$.canvas.web(title)` shows the same `web/index.html` as a section of the mod canvas, under `title`, and needs

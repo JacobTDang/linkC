@@ -185,6 +185,10 @@ private struct TabMenuItems: View {
     let project: String
 
     var body: some View {
+        if let surface = ProjectTabs.modSurfaceID(fromTab: tab.id),
+           let web = model.modTabSurface(surfaceID: surface, in: project)?.web {
+            Button("Restart Page") { model.restartWebPage(web) }
+        }
         OpenBesideItem(id: tab.id, project: project, model: model)
         if tab.isGrouped {
             let window = TornOffItem.split(ProjectTabs.standardized(project))
