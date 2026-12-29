@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit
 
 /// The kernel readings behind the system bar: about a millisecond for a few hundred processes, and never on the
 /// main thread. A reading the kernel refuses is left nil and logged once.
@@ -27,10 +28,35 @@ public struct SystemReader: Sendable {
 
     public func sample() -> SystemSample {
         let time = Double(mach_absolute_time()) * secondsPerTick
+        let gpu = gpuStats()
         return SystemSample(
             time: time, cores: cores(), memoryUsed: memoryUsed(),
             memoryTotal: value("hw.memsize", UInt64(0)), swapUsed: value("vm.swapusage", xsw_usage())?.xsu_used,
-            pressure: pressure(), interfaces: interfaces(), processes: processes(), app: root)
+            pressure: pressure(), interfaces: interfaces(), processes: processes(), app: root,
+            gpuPercent: gpu.utilization, gpuMemoryUsed: gpu.memory)
+    }
+
+    private func gpuStats() -> (utilization: Int?, memory: UInt64?) {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator) == KERN_SUCCESS else {
+            return (nil, nil)
+        }
+        defer { IOObjectRelease(iterator) }
+        var maxUtilization: Int?
+        var totalMemory: UInt64?
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            defer { IOObjectRelease(service) }
+            guard let unmanaged = IORegistryEntryCreateCFProperty(service, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0),
+                  let stats = unmanaged.takeRetainedValue() as? [String: Any] else { continue }
+            if let util = (stats["Device Utilization %"] as? NSNumber)?.intValue {
+                let clamped = min(100, max(0, util))
+                maxUtilization = max(maxUtilization ?? clamped, clamped)
+            }
+            if let mem = (stats["In use system memory"] as? NSNumber)?.uint64Value {
+                totalMemory = (totalMemory ?? 0) + mem
+            }
+        }
+        return (maxUtilization, totalMemory)
     }
 
     private func refused(_ what: String, _ why: String) {

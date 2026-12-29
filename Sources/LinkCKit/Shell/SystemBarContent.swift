@@ -19,7 +19,7 @@ public struct SystemBarContent: Equatable, Sendable {
 
     public struct Item: Equatable, Sendable, Identifiable {
         public enum Kind: String, CaseIterable, Sendable {
-            case cpu, memory, network, api, linkC
+            case cpu, gpu, memory, network, api, linkC
         }
 
         public var id: Kind { kind }
@@ -50,6 +50,7 @@ public struct SystemBarContent: Equatable, Sendable {
     private let cpu: Item
     /// A block for each core's load, after the percent: the first thing a narrower window drops.
     private let coreBlocks: Span
+    private let gpu: Item
     private let memory: Item
     private let network: Item
     private let api: Item
@@ -78,6 +79,14 @@ public struct SystemBarContent: Equatable, Sendable {
             String(loads.map { Self.blocks[min(Self.blocks.count - 1, max(0, Int($0 * Double(Self.blocks.count))))] })
         }
         coreBlocks = Span(text: (loads ?? String(repeating: " ", count: coreCount)) + " ", tone: busy)
+
+        let gpuPercent = figures?.gpuPercent
+        let gpuTone: Tone = (gpuPercent ?? 0) >= 90 ? .warning : .value
+        let gpuMemory = figures?.gpuMemoryUsed.map { Self.gigabytes($0, decimals: 1) + " GB" } ?? missing
+        gpu = Item(kind: .gpu, spans: [
+            Span(text: "gpu ", tone: .label),
+            Span(text: pad(gpuPercent.map { "\($0)%" }, 4), tone: gpuTone),
+        ], help: "How busy this Mac's GPU is. GPU memory in use: \(gpuMemory)")
 
         let pressure: Tone = switch figures?.pressure {
         case .warning: .warning
@@ -139,7 +148,7 @@ public struct SystemBarContent: Equatable, Sendable {
         }
         var used = 0
         var kept: [Item.Kind] = []
-        for item in [cpu, memory, network, linkC, api] {
+        for item in [cpu, memory, network, linkC, api, gpu] {
             let next = used + (kept.isEmpty ? 0 : Self.gap) + item.columns
             guard next <= columns else { break }
             used = next
@@ -149,7 +158,7 @@ public struct SystemBarContent: Equatable, Sendable {
         if kept.count == Item.Kind.allCases.count, used + coreBlocks.text.count <= columns {
             cpu.spans.insert(coreBlocks, at: 2)
         }
-        return Layout(leading: [cpu, memory, network, api].filter { kept.contains($0.kind) },
+        return Layout(leading: [cpu, gpu, memory, network, api].filter { kept.contains($0.kind) },
                       trailing: kept.contains(.linkC) ? linkC : nil)
     }
 

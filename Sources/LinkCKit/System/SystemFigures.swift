@@ -30,6 +30,8 @@ public struct SystemFigures: Equatable, Sendable {
     public var appMemory: UInt64?
     /// linkC and every process under it. Nil until two samples have them.
     public var programs: [pid_t: Program]?
+    public var gpuPercent: Int?
+    public var gpuMemoryUsed: UInt64?
 
     /// The cores' busy shares added up: two half-busy cores are one in use.
     public var coresInUse: Double? { coreLoads.map { $0.reduce(0, +) } }
@@ -40,7 +42,8 @@ public struct SystemFigures: Equatable, Sendable {
 
     public init(coreLoads: [Double]?, memoryUsed: UInt64?, memoryTotal: UInt64?, swapUsed: UInt64?,
                 pressure: MemoryPressure?, bytesInPerSecond: Double?, bytesOutPerSecond: Double?, linkCCores: Double?,
-                linkCMemory: UInt64?, appCores: Double? = nil, appMemory: UInt64? = nil) {
+                linkCMemory: UInt64?, appCores: Double? = nil, appMemory: UInt64? = nil,
+                gpuPercent: Int? = nil, gpuMemoryUsed: UInt64? = nil) {
         self.coreLoads = coreLoads
         self.memoryUsed = memoryUsed
         self.memoryTotal = memoryTotal
@@ -52,6 +55,8 @@ public struct SystemFigures: Equatable, Sendable {
         self.linkCMemory = linkCMemory
         self.appCores = appCores
         self.appMemory = appMemory
+        self.gpuPercent = gpuPercent
+        self.gpuMemoryUsed = gpuMemoryUsed
     }
 
     public init(from previous: SystemSample, to current: SystemSample) {
@@ -65,7 +70,9 @@ public struct SystemFigures: Equatable, Sendable {
             linkCCores: cores?.values.reduce(0, +),
             linkCMemory: current.processes.map { $0.values.reduce(0) { $0 + $1.memory } },
             appCores: current.app.flatMap { cores?[$0] },
-            appMemory: current.app.flatMap { current.processes?[$0]?.memory })
+            appMemory: current.app.flatMap { current.processes?[$0]?.memory },
+            gpuPercent: current.gpuPercent,
+            gpuMemoryUsed: current.gpuMemoryUsed)
         programs = cores.map { cores in
             (current.processes ?? [:]).reduce(into: [:]) { programs, entry in
                 let (pid, process) = entry

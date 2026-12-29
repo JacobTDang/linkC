@@ -7,11 +7,11 @@ final class SystemBarContentTests: XCTestCase {
 
     private func figures(loads: [Double]? = [Double](repeating: 0, count: 14), used: Double? = 21.4, swap: Double? = 1.25,
                          pressure: MemoryPressure? = .normal, down: Double? = 1_200_000, up: Double? = 80_000,
-                         cores: Double? = 1.9, memory: Double? = 3.2) -> SystemFigures {
+                         cores: Double? = 1.9, memory: Double? = 3.2, gpuPercent: Int? = 24) -> SystemFigures {
         SystemFigures(coreLoads: loads, memoryUsed: used.map { UInt64($0 * Double(gb)) }, memoryTotal: 36 * gb,
                       swapUsed: swap.map { UInt64($0 * Double(gb)) }, pressure: pressure,
                       bytesInPerSecond: down, bytesOutPerSecond: up, linkCCores: cores,
-                      linkCMemory: memory.map { UInt64($0 * Double(gb)) })
+                      linkCMemory: memory.map { UInt64($0 * Double(gb)) }, gpuPercent: gpuPercent)
     }
 
     private func content(_ figures: SystemFigures?, api: APIReach = .reached(milliseconds: 24)) -> SystemBarContent {
@@ -40,9 +40,10 @@ final class SystemBarContentTests: XCTestCase {
     func testAWideBarSaysEverything() {
         let loads = [0.3, 0, 0, 1, 0.2, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         let layout = wide(content(figures(loads: loads)))
-        XCTAssertEqual(layout.leading.map(\.kind), [.cpu, .memory, .network, .api])
+        XCTAssertEqual(layout.leading.map(\.kind), [.cpu, .gpu, .memory, .network, .api])
         XCTAssertEqual(layout.trailing?.kind, .linkC)
         XCTAssertEqual(text(item(.cpu, in: layout)), "cpu  11% ▃▁▁█▂▁▁▁▁▁▁▁▁▁  1.5/14 cores")
+        XCTAssertEqual(text(item(.gpu, in: layout)), "gpu  24%")
         XCTAssertEqual(text(item(.memory, in: layout)), "mem 21.4/36 GB")
         XCTAssertEqual(text(item(.network, in: layout)), "net ↓ 1.2 MB/s ↑  80 KB/s")
         XCTAssertEqual(text(item(.api, in: layout)), "api 24 ms      ")
@@ -56,9 +57,9 @@ final class SystemBarContentTests: XCTestCase {
 
     func testEveryValueKeepsItsWidthFromSmallToLarge() {
         let small = wide(content(figures(loads: [Double](repeating: 0, count: 14), used: 0.1, down: 0, up: 0,
-                                         cores: 0, memory: 0.1), api: .reached(milliseconds: 1)))
+                                         cores: 0, memory: 0.1, gpuPercent: 0), api: .reached(milliseconds: 1)))
         let large = wide(content(figures(loads: [Double](repeating: 1, count: 14), used: 36, down: 1.25e9, up: 999_499,
-                                         cores: 14, memory: 36), api: .reached(milliseconds: 4999)))
+                                         cores: 14, memory: 36, gpuPercent: 100), api: .reached(milliseconds: 4999)))
         for kind in SystemBarContent.Item.Kind.allCases {
             let (a, b) = (item(kind, in: small), item(kind, in: large))
             XCTAssertEqual(text(a).count, text(b).count, "\(kind): '\(text(a))' and '\(text(b))'")
@@ -92,18 +93,20 @@ final class SystemBarContentTests: XCTestCase {
     func testBeforeTheFirstReadingTheValuesArePendingAtTheirFullWidth() {
         let pending = wide(content(nil, api: .checking))
         XCTAssertEqual(text(item(.cpu, in: pending)), "cpu    … \(noBlocks)   …/14 cores", "the blocks' cells are held")
+        XCTAssertEqual(text(item(.gpu, in: pending)), "gpu    …")
         XCTAssertEqual(text(item(.memory, in: pending)), "mem    …/36 GB")
         XCTAssertEqual(text(item(.network, in: pending)), "net ↓        … ↑        …")
         XCTAssertEqual(text(item(.linkC, in: pending)), "app    … cores    … GB")
         let measured = wide(content(figures()))
-        for kind in [SystemBarContent.Item.Kind.cpu, .memory, .network, .linkC] {
+        for kind in [SystemBarContent.Item.Kind.cpu, .gpu, .memory, .network, .linkC] {
             XCTAssertEqual(item(kind, in: pending)?.columns, item(kind, in: measured)?.columns, "\(kind)")
         }
     }
 
     func testARefusedReadingShowsADash() {
-        let refused = wide(content(figures(loads: nil, used: nil, down: nil, up: nil, cores: nil, memory: nil)))
+        let refused = wide(content(figures(loads: nil, used: nil, down: nil, up: nil, cores: nil, memory: nil, gpuPercent: nil)))
         XCTAssertEqual(text(item(.cpu, in: refused)), "cpu    – \(noBlocks)   –/14 cores")
+        XCTAssertEqual(text(item(.gpu, in: refused)), "gpu    –")
         XCTAssertEqual(text(item(.memory, in: refused)), "mem    –/36 GB")
         XCTAssertEqual(text(item(.network, in: refused)), "net ↓        – ↑        –")
         XCTAssertEqual(text(item(.linkC, in: refused)), "app    – cores    – GB")
@@ -115,10 +118,10 @@ final class SystemBarContentTests: XCTestCase {
         let content = content(figures())
         let all = content.fitting(columns: 500, beside: 37)
         XCTAssertTrue(all.showsModLines)
-        XCTAssertEqual(kinds(all), [.cpu, .memory, .network, .api, .linkC])
+        XCTAssertEqual(kinds(all), [.cpu, .gpu, .memory, .network, .api, .linkC])
         let own = kinds(all).reduce(0) { $0 + (item($1, in: all)?.columns ?? 0) + SystemBarContent.gap }
         let exact = content.fitting(columns: own + 37, beside: 37)
-        XCTAssertEqual(kinds(exact), [.cpu, .memory, .network, .api, .linkC])
+        XCTAssertEqual(kinds(exact), [.cpu, .gpu, .memory, .network, .api, .linkC])
         XCTAssertEqual(text(item(.cpu, in: exact)), text(item(.cpu, in: all)), "with the cores' blocks")
         let narrower = content.fitting(columns: own + 36, beside: 37)
         XCTAssertTrue(narrower.showsModLines)
@@ -205,6 +208,8 @@ final class SystemBarContentTests: XCTestCase {
              [.cpu, .memory, .network, .linkC]),
             (cpu + gap + columns(.memory) + gap + columns(.network) + gap + columns(.linkC) + gap + columns(.api),
              [.cpu, .memory, .network, .api, .linkC]),
+            (cpu + gap + columns(.memory) + gap + columns(.network) + gap + columns(.linkC) + gap + columns(.api) + gap + columns(.gpu),
+             [.cpu, .gpu, .memory, .network, .api, .linkC]),
         ]
         var previous: [SystemBarContent.Item.Kind] = []
         for (width, expected) in steps {

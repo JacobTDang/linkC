@@ -15,28 +15,30 @@ struct CornerAlertsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            ForEach(alerts.visible) { alert in
-                AlertCard(alert: alert, title: (alert.session?.id).flatMap(sessionTitle) ?? alert.title,
-                          onOpen: { onOpen(alert) }, onDismiss: { alerts.dismiss(alert.id) })
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+        if !alerts.visible.isEmpty {
+            VStack(alignment: .trailing, spacing: 6) {
+                ForEach(alerts.visible) { alert in
+                    AlertCard(alert: alert, title: (alert.session?.id).flatMap(sessionTitle) ?? alert.title,
+                              onOpen: { onOpen(alert) }, onDismiss: { alerts.dismiss(alert.id) })
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                }
+                if alerts.hiddenCount > 0 {
+                    Text("+\(alerts.hiddenCount) more")
+                        .font(Theme.mono(Theme.smallSize))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Theme.raised)
+                        .transition(.opacity)
+                }
             }
-            if alerts.hiddenCount > 0 {
-                Text("+\(alerts.hiddenCount) more")
-                    .font(Theme.mono(Theme.smallSize))
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Theme.raised)
-                    .transition(.opacity)
-            }
+            .frame(maxWidth: Self.width, alignment: .trailing)
+            .onHover { alerts.isHeld = $0 && !alerts.visible.isEmpty }
+            .animation(Self.motion, value: alerts.visible)
+            // A card that goes while the pointer is on it takes the hover's end with it.
+            .onChange(of: alerts.visible.isEmpty) { _, isEmpty in if isEmpty { alerts.isHeld = false } }
+            .padding(8)
         }
-        .frame(maxWidth: Self.width, alignment: .trailing)
-        .onHover { alerts.isHeld = $0 && !alerts.visible.isEmpty }
-        .animation(Self.motion, value: alerts.visible)
-        // A card that goes while the pointer is on it takes the hover's end with it.
-        .onChange(of: alerts.visible.isEmpty) { _, isEmpty in if isEmpty { alerts.isHeld = false } }
-        .padding(8)
     }
 }
 
